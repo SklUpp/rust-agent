@@ -2158,7 +2158,7 @@ fun ToolExecutionCard(
         else -> null
     }
     val expandedInputContent: (@Composable () -> Unit)? = when {
-        isAsk -> ({})
+        isAsk -> null
         useMultiEdit -> null
         isEditFamily -> ({ editPathRow(true) })
         isWriteMulti -> ({
@@ -2757,7 +2757,8 @@ fun ToolExecutionCard(
                     useMultiEdit -> ({ multiDiffPath = presentation.editFiles.firstOrNull()?.path })
                     isEditFamily -> ({ diffDialogPath = singleEditPath })
                     isWriteMulti -> ({ writeFullPath = presentation.writeFiles.firstOrNull()?.path })
-                    isRead && readTargetLines.size > 1 -> ({ showReadFull = true })
+                    isSingleWrite && writeContent != null -> ({ writeFullContent = writeContent })
+                    isRead -> ({ showReadFull = true })
                     presentation.grepGroups.size > 1 -> ({ showGrepFull = true })
                     else -> ({ showOutputFull = true })
                 }
@@ -2832,7 +2833,7 @@ fun ToolExecutionCard(
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                         ) {
                             Text(
-                                text = "[doc] ${presentation.writeFiles.size}",
+                                text = presentation.writeFiles.size.toString(),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 softWrap = false,
@@ -2846,7 +2847,7 @@ fun ToolExecutionCard(
                     }
                     useMultiEdit -> {
                         Text(
-                            text = "[doc] ${presentation.editFiles.size}",
+                            text = presentation.editFiles.size.toString(),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             softWrap = false,
@@ -2917,7 +2918,8 @@ fun ToolExecutionCard(
                             failed -> showOutputFull = true
                             useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
                             isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
-                            isRead && readTargetLines.size > 1 -> showReadFull = true
+                            isSingleWrite && writeContent != null -> writeFullContent = writeContent
+                            isRead -> showReadFull = true
                             presentation.grepGroups.size > 1 -> showGrepFull = true
                             else -> showOutputFull = true
                         }

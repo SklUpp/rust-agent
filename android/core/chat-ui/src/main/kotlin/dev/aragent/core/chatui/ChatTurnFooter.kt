@@ -130,11 +130,18 @@ fun ChatTurnFooter(
         }
         formatChatTime(shownAt)
     }
-    // Live duration for running turns (Cards+Cleanup): a 1s tick
-    // recomposes only this footer line, never the whole timeline.
-    var liveNowMs by remember(startedAt, summary.outcome) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt, summary.outcome) {
-        if (startedAt != null && finishedAt == null) {
+    // Live duration for a still-running turn only: a 1s tick recomposes
+    // only this footer line, never the whole timeline. Settled
+    // historical turns (interrupted/cancelled/failed, or anything with a
+    // finish instant) never own a live clock.
+    val live = summary.outcome == ChatTurnOutcome.Completed &&
+        startedAt != null &&
+        finishedAt == null
+    var liveNowMs by remember(startedAt, finishedAt, summary.outcome) {
+        mutableStateOf(System.currentTimeMillis())
+    }
+    LaunchedEffect(startedAt, finishedAt, summary.outcome) {
+        if (live) {
             while (true) {
                 delay(LIVE_DURATION_TICK_MS)
                 liveNowMs = System.currentTimeMillis()
@@ -143,7 +150,7 @@ fun ChatTurnFooter(
     }
     val durationMs = if (startedAt != null && finishedAt != null) {
         finishedAt - startedAt
-    } else if (startedAt != null) {
+    } else if (startedAt != null && live) {
         (liveNowMs - startedAt).coerceAtLeast(0L)
     } else {
         null

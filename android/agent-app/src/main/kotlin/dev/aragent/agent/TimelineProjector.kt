@@ -748,7 +748,7 @@ internal fun buildTurns(
         val backend = if (active) {
             null
         } else {
-            userTurnId.takeIf { it.isNotBlank() }?.let { summaryByTurnId[it] }
+            turnId.takeIf { it.isNotBlank() }?.let { summaryByTurnId[it] }
         }
         val summary = if (active) null else summarizeTurn(turn, backend)
         Turn(

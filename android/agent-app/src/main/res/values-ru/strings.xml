@@ -130,6 +130,10 @@
     <string name="session_info_copy_id">Копировать ID сессии</string>
     <string name="session_info_copy_workspace">Копировать путь рабочей папки</string>
     <string name="session_info_transcript_section">Текущий транскрипт</string>
+    <string name="session_info_context_section">Текущий контекст</string>
+    <string name="session_info_context_usage">Использование контекста</string>
+    <string name="session_info_context_tokens">Токены контекста</string>
+    <string name="session_info_context_tokens_value">%1$s / %2$s</string>
     <string name="session_info_usage_section">Использование</string>
     <string name="session_info_user_messages">Сообщения пользователя</string>
     <string name="session_info_assistant_messages">Сообщения ассистента</string>
@@ -176,7 +180,7 @@
     <string name="diagnostics_title">Диагностика</string>
     <string name="appearance_title">Внешний вид</string>
     <string name="chat_status_context">ctx %1$d%%</string>
-    <string name="chat_status_context_under_one">ctx &lt;1%%</string>
+    <string name="chat_status_context_under_one">ctx &lt;1%</string>
     <string name="theme_dark">AMOLED</string>
     <string name="theme_light">Светлая</string>
     <string name="diagnostics_verbose">Подробные логи (30 мин)</string>

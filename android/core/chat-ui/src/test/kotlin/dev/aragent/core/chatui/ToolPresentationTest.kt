@@ -1116,11 +1116,17 @@ class ToolPresentationTest {
             "read",
             parseToolJsonObject("""{"notes":["a","b"],"warnings":["w"]}"""),
         )
-        assertEquals(0, read.badgeCount)
-        assertEquals(listOf("a", "b", "w"), read.lines)
+        assertEquals(1, read.badgeCount)
+        assertEquals(listOf("w", "a", "b"), read.lines)
         val readNotesOnly = buildToolWarnings("read", parseToolJsonObject("""{"notes":["a","b"]}"""))
         assertEquals(0, readNotesOnly.badgeCount)
         assertEquals(listOf("a", "b"), readNotesOnly.lines)
+        val readWarningsOnly = buildToolWarnings(
+            "read",
+            parseToolJsonObject("""{"warnings":["w1","w2"]}"""),
+        )
+        assertEquals(2, readWarningsOnly.badgeCount)
+        assertEquals(listOf("w1", "w2"), readWarningsOnly.lines)
 
         val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
         assertTrue(glob.isTruncated)

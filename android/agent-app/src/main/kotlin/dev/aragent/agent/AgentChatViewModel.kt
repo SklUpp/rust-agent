@@ -1173,12 +1173,15 @@ class AgentChatViewModel(
         viewModelScope.launch { runtime.setCustomThinkingLevel(resolved) }
     }
 
-    private fun currentModelLevels(snapshot: AgentChatUiState): List<String> =
+    private fun currentModelOption(snapshot: AgentChatUiState): ChatModelOption? =
         snapshot.modelOptions.firstOrNull { option ->
             option.modelId == snapshot.model ||
                 option.label == snapshot.model ||
                 "${option.provider}/${option.modelId}" == snapshot.model
-        }?.effectiveThinkingLevels().orEmpty()
+        }
+
+    private fun currentModelLevels(snapshot: AgentChatUiState): List<String> =
+        currentModelOption(snapshot)?.effectiveThinkingLevels().orEmpty()
 
     /**
      * Resolves a persisted custom level against a model's ladder:
@@ -1292,7 +1295,12 @@ class AgentChatViewModel(
      *  every send: kept while declared (or undeclared), reset on
      *  mismatch — never forwarded blindly. */
     private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
-        val levels = currentModelLevels(snapshot)
+        val option = currentModelOption(snapshot)
+        // Explicit reasoning=false models never receive a thinking level
+        // (including custom levels); null reasoning stays unknown and
+        // keeps the existing send path.
+        if (option?.reasoning == false) return null
+        val levels = option?.effectiveThinkingLevels().orEmpty()
         val selected = snapshot.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
         if (selected != null && selected !in levels) {
             return resolveCustomThinkingLevel(selected, levels)
@@ -3562,8 +3570,27 @@ class AgentChatViewModel(
                     id = UUID.randomUUID().toString(),
                     createdAt = event.ts.takeIf { it > 0L } ?: nowMs(),
                 )
+                val usage = event.usage?.toAssistantUsage()
                 _state.update { state ->
-                    state.copy(timeline = state.timeline + ChatTimelineItem.Message(note))
+                    val stats = state.sessionStats
+                    val nextStats = if (usage != null && stats != null) {
+                        stats.copy(
+                            tokensIn = addOptionalTokens(stats.tokensIn, usage.inputTokens),
+                            tokensOut = addOptionalTokens(stats.tokensOut, usage.outputTokens),
+                            cacheReadTokens = addOptionalTokens(stats.cacheReadTokens, usage.cacheReadTokens),
+                            reasoningTokens = addOptionalTokens(stats.reasoningTokens, usage.reasoningTokens),
+                            totalTokens = addOptionalTokens(stats.totalTokens, usageTotalTokens(usage)),
+                            cost = if (usage.cost != null) (stats.cost ?: 0.0) + usage.cost else stats.cost,
+                            premiumRequests = addOptionalTokens(stats.premiumRequests, usage.premiumRequests),
+                            durationMs = addOptionalTokens(stats.durationMs, usage.durationMs),
+                        )
+                    } else {
+                        stats
+                    }
+                    state.copy(
+                        timeline = state.timeline + ChatTimelineItem.Message(note),
+                        sessionStats = nextStats,
+                    )
                 }
                 // Compacted percent drops now, not on the next reply;
                 // a window-less compacted context keeps the prior

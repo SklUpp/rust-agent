@@ -1902,6 +1902,48 @@ internal fun SessionInfoSheet(
                 }
                 val usageStats = state.sessionStats
                 val currentSessionStats = state.sessions.firstOrNull { it.id == sessionId }
+                val contextModel = state.model.takeIf { it.isNotBlank() }
+                    ?: currentSessionStats?.model?.takeIf { it.isNotBlank() }
+                val contextWindow = state.modelOptions.firstOrNull { option ->
+                    contextModel != null && (
+                        option.modelId == contextModel ||
+                            option.label == contextModel ||
+                            "${option.provider}/${option.modelId}" == contextModel
+                    )
+                }?.contextWindow?.takeIf { it > 0L }
+                val contextPercent = state.contextPercent
+                val contextUsedTokens = state.contextUsedTokens
+                if (contextPercent != null || contextUsedTokens > 0L) {
+                    SheetSection(title = stringResource(R.string.session_info_context_section)) {
+                        contextPercent?.let { percent ->
+                            val value = if (percent == 0 && contextUsedTokens > 0L) {
+                                stringResource(R.string.chat_status_context_under_one)
+                            } else {
+                                stringResource(R.string.chat_status_context, percent.coerceAtLeast(0))
+                            }
+                            InfoRow(
+                                label = stringResource(R.string.session_info_context_usage),
+                                value = value,
+                            )
+                        }
+                        if (contextUsedTokens > 0L || contextWindow != null) {
+                            val used = formatCompactCount(contextUsedTokens)
+                            val value = if (contextWindow != null) {
+                                stringResource(
+                                    R.string.session_info_context_tokens_value,
+                                    used,
+                                    formatCompactCount(contextWindow),
+                                )
+                            } else {
+                                used
+                            }
+                            InfoRow(
+                                label = stringResource(R.string.session_info_context_tokens),
+                                value = value,
+                            )
+                        }
+                    }
+                }
                 if (usageStats != null || currentSessionStats != null) {
                     SheetSection(title = stringResource(R.string.session_info_usage_section)) {
                         (currentSessionStats?.model?.takeIf { it.isNotBlank() }

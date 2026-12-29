@@ -138,6 +138,10 @@
     <string name="session_info_copy_id">Copy session ID</string>
     <string name="session_info_copy_workspace">Copy workspace path</string>
     <string name="session_info_transcript_section">Current transcript</string>
+    <string name="session_info_context_section">Current context</string>
+    <string name="session_info_context_usage">Context usage</string>
+    <string name="session_info_context_tokens">Context tokens</string>
+    <string name="session_info_context_tokens_value">%1$s / %2$s</string>
     <string name="session_info_usage_section">Usage</string>
     <string name="session_info_user_messages">User messages</string>
     <string name="session_info_assistant_messages">Assistant messages</string>
@@ -185,7 +189,7 @@
     <string name="diagnostics_title">Diagnostics</string>
     <string name="appearance_title">Appearance</string>
     <string name="chat_status_context">ctx %1$d%%</string>
-    <string name="chat_status_context_under_one">ctx &lt;1%%</string>
+    <string name="chat_status_context_under_one">ctx &lt;1%</string>
     <string name="theme_dark">AMOLED</string>
     <string name="theme_light">Light</string>
     <string name="diagnostics_verbose">Detailed logs (30 min)</string>
