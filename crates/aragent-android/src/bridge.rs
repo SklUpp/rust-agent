@@ -574,7 +574,7 @@ mod event_batch_tests {
 
 	use super::{
 		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
-		MAX_EVENT_BATCH_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
+		MAX_EVENT_BATCH_PARCEL_BYTES, MAX_EVENT_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
 	};
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> EventDrain {
