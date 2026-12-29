@@ -3,9 +3,12 @@ package dev.aragent.core.chatui
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
@@ -128,6 +131,12 @@ fun ChatComposerCore(
         else -> ComposerAction.Send
     }
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
+    // Auxiliary strips above the editor fade/slide in briefly;
+    // Reduce Motion collapses every duration to zero (§4).
+    val stripEnter = fadeIn(tween(animMs)) +
+        expandVertically(tween(animMs), expandFrom = Alignment.Bottom)
+    val stripExit = fadeOut(tween(animMs)) +
+        shrinkVertically(tween(animMs), shrinkTowards = Alignment.Bottom)
     Surface(
         // Blended/transparent dock: no common filled rectangle behind
         // the field pill and buttons; the pill keeps its own 28dp
@@ -139,30 +148,52 @@ fun ChatComposerCore(
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
     ) {
         Column {
-            attachmentStrip()
+            AnimatedVisibility(
+                visible = hasAttachments,
+                enter = stripEnter,
+                exit = stripExit,
+            ) {
+                attachmentStrip()
+            }
             val slashQ = slashQuery(draft)
-            if (slashQ != null && onSlashCommand != null) {
-                val matches = slashCommands
+            val slashMatches = if (slashQ != null && onSlashCommand != null) {
+                slashCommands
                     .filter { it.name.startsWith(slashQ, ignoreCase = true) }
                     .take(MAX_SLASH_SUGGESTIONS)
-                if (matches.isNotEmpty()) {
-                    SlashAutocompleteBar(
-                        suggestions = matches,
-                        onSelect = { command ->
-                            onSlashCommand(command)
-                            onDraftChange("")
-                        },
-                    )
-                }
+            } else {
+                emptyList()
             }
-            val atTok = atToken(draft)
-            if (atTok != null && fileSuggestions.isNotEmpty()) {
-                AtFileAutocompleteBar(
-                    suggestions = fileSuggestions,
-                    onSelect = { path -> onDraftChange(replaceAtToken(draft, atTok.first, path)) },
+            AnimatedVisibility(
+                visible = slashMatches.isNotEmpty(),
+                enter = stripEnter,
+                exit = stripExit,
+            ) {
+                SlashAutocompleteBar(
+                    suggestions = slashMatches,
+                    onSelect = { command ->
+                        onSlashCommand?.invoke(command)
+                        onDraftChange("")
+                    },
                 )
             }
-            if (queuedPrompts.isNotEmpty()) {
+            val atTok = atToken(draft)
+            AnimatedVisibility(
+                visible = atTok != null && fileSuggestions.isNotEmpty(),
+                enter = stripEnter,
+                exit = stripExit,
+            ) {
+                AtFileAutocompleteBar(
+                    suggestions = fileSuggestions,
+                    onSelect = { path ->
+                        if (atTok != null) onDraftChange(replaceAtToken(draft, atTok.first, path))
+                    },
+                )
+            }
+            AnimatedVisibility(
+                visible = queuedPrompts.isNotEmpty(),
+                enter = stripEnter,
+                exit = stripExit,
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -333,7 +364,11 @@ fun ChatComposerCore(
                 }
             }
             }
-            if (thinkingLevels.isNotEmpty() && onThinkingLevelChange != null) {
+            AnimatedVisibility(
+                visible = thinkingLevels.isNotEmpty() && onThinkingLevelChange != null,
+                enter = stripEnter,
+                exit = stripExit,
+            ) {
                 ThinkingLevelChip(
                     levels = thinkingLevels,
                     selected = thinkingLevel,

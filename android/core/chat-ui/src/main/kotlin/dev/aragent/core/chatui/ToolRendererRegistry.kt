@@ -28,6 +28,10 @@ internal enum class ToolIconKind {
     Globe,
     Branch,
     Help,
+    FileText,
+    TerminalPrompt,
+    CodeBrackets,
+    Psychology,
 }
 
 /** Expanded-body branch facet selected by name in ExpandedToolPreview;
@@ -120,14 +124,14 @@ internal object ToolRendererRegistry {
     val fallback = ToolSpec(iconKind = ToolIconKind.Build, archetype = ToolCardArchetype.StructuredCard)
 
     private val shellSpec = ToolSpec(
-        iconKind = ToolIconKind.Terminal,
+        iconKind = ToolIconKind.TerminalPrompt,
         archetype = ToolCardArchetype.CodeOutput,
         commandMode = ToolCommandMode.Shell,
         digestBucket = ToolDigestBucket.Shell,
         showExpandedTarget = false,
     )
     private val readSpec = ToolSpec(
-        iconKind = ToolIconKind.Description,
+        iconKind = ToolIconKind.FileText,
         archetype = ToolCardArchetype.FilePreview,
         bodyKind = ToolBodyKind.Read,
         digestBucket = ToolDigestBucket.Read,
@@ -146,7 +150,7 @@ internal object ToolRendererRegistry {
         payloadWrap = true,
     )
     private val astEditSpec = ToolSpec(
-        iconKind = ToolIconKind.Edit,
+        iconKind = ToolIconKind.CodeBrackets,
         archetype = ToolCardArchetype.DiffCard,
         bodyKind = ToolBodyKind.AstEdit,
         digestBucket = ToolDigestBucket.Changed,
@@ -175,7 +179,7 @@ internal object ToolRendererRegistry {
         showHeaderValueTokens = true,
     )
     private val evalSpec = ToolSpec(
-        iconKind = ToolIconKind.Code,
+        iconKind = ToolIconKind.CodeBrackets,
         archetype = ToolCardArchetype.CodeOutput,
         commandMode = ToolCommandMode.Eval,
         digestBucket = ToolDigestBucket.Eval,
@@ -198,13 +202,13 @@ internal object ToolRendererRegistry {
         showExpandedTarget = false,
     )
     private val webFetchSpec = ToolSpec(
-        iconKind = ToolIconKind.Build,
+        iconKind = ToolIconKind.Globe,
         archetype = ToolCardArchetype.FilePreview,
         showHeaderValueTokens = true,
     )
     private val searchSpec = ToolSpec(iconKind = ToolIconKind.Globe, archetype = ToolCardArchetype.FilePreview)
     private val thinkSpec = ToolSpec(
-        iconKind = ToolIconKind.Edit,
+        iconKind = ToolIconKind.Psychology,
         archetype = ToolCardArchetype.StructuredCard,
         titleItalic = true,
     )

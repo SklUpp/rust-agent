@@ -1390,6 +1390,49 @@ object AragentIcons {
         }
 
 
+        // Feather-style stroke glyphs for tool headers missing a
+        // faithful Material match (mockup u-icon set): file-text,
+        // terminal prompt, code brackets.
+        val FileText: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.FileText") {
+                moveTo(14.0f, 2.0f)
+                lineTo(6.0f, 2.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
+                verticalLineToRelative(16.0f)
+                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
+                horizontalLineToRelative(12.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
+                verticalLineToRelative(-8.0f)
+                lineTo(14.0f, 2.0f)
+                close()
+                moveTo(14.0f, 2.0f)
+                lineTo(14.0f, 8.0f)
+                horizontalLineToRelative(6.0f)
+                lineTo(14.0f, 2.0f)
+            }
+        }
+
+        val TerminalPrompt: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.TerminalPrompt") {
+                moveTo(4.0f, 17.0f)
+                lineTo(10.0f, 11.0f)
+                lineTo(4.0f, 5.0f)
+                moveTo(12.0f, 19.0f)
+                horizontalLineToRelative(8.0f)
+            }
+        }
+
+        val CodeBrackets: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.CodeBrackets") {
+                moveTo(16.0f, 18.0f)
+                lineTo(22.0f, 12.0f)
+                lineTo(16.0f, 6.0f)
+                moveTo(8.0f, 6.0f)
+                lineTo(2.0f, 12.0f)
+                lineTo(8.0f, 18.0f)
+            }
+        }
+
         val Refresh: ImageVector by lazy {
             aragentIcon("Outlined.Refresh") {
                 moveTo(17.65f, 6.35f)

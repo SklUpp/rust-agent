@@ -1,6 +1,8 @@
 package dev.aragent.core.ui
 import android.content.ClipData
 
+import androidx.compose.animation.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -33,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
@@ -43,11 +46,14 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Dialog open fade duration (ms); zero under Reduce Motion. */
+private const val FULL_SCREEN_OPEN_FADE_MS = 100
+
 /** Full-screen dialog shell: title row (weight-1 title, optional subtitle,
  *  [headerActions], close) over a divider, with [content] filling the rest
  *  of the column (it gets [ColumnScope], so it can `Modifier.weight(1f)`). */
 @Composable
-@Suppress("LongParameterList", "FunctionNaming")
+@Suppress("LongParameterList", "LongMethod", "FunctionNaming")
 fun FullScreenDialog(
     title: String,
     closeDescription: String,
@@ -61,9 +67,21 @@ fun FullScreenDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        // Brief fade-in on open (100ms); Reduce Motion keeps it static.
+        val reduceMotion = rememberReduceMotion()
+        val openAlpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
+        LaunchedEffect(Unit) {
+            if (reduceMotion) {
+                openAlpha.snapTo(1f)
+            } else {
+                openAlpha.animateTo(1f, tween(FULL_SCREEN_OPEN_FADE_MS))
+            }
+        }
         Surface(
             color = MaterialTheme.colorScheme.background,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = openAlpha.value },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(

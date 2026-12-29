@@ -428,7 +428,6 @@ fun AssistantMessageCard(
                     Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
                         AssistantTextBlock(
                             text = message.text,
-                            streaming = message.streaming && message.text.isNotBlank(),
                             selectable = longPressAction == null,
                         )
                     }
@@ -493,7 +492,8 @@ fun AssistantMessageCard(
  *  by width. Code/table blocks inside [MarkdownText] stay native
  *  horizontally-scrolling containers within the flow. */
 @Composable
-private fun AssistantTextBlock(text: String, streaming: Boolean = false, selectable: Boolean = true) {
+@Suppress("FunctionNaming")
+private fun AssistantTextBlock(text: String, selectable: Boolean = true) {
     BlockSlot(
         role = BlockRole.Meta,
         contentPadding = PaddingValues(0.dp),
@@ -503,12 +503,6 @@ private fun AssistantTextBlock(text: String, streaming: Boolean = false, selecta
             modifier = Modifier.fillMaxWidth(),
             selectable = selectable,
         )
-        if (streaming) {
-            androidx.compose.material3.LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth().padding(top = LocalAragentSpacingTokens.current.xxs),
-                strokeCap = androidx.compose.ui.graphics.StrokeCap.Round,
-            )
-        }
     }
 }
 

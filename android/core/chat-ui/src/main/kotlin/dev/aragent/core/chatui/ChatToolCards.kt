@@ -3802,6 +3802,10 @@ internal fun toolIconFor(name: String): ImageVector =
             ToolIconKind.Todo -> AragentIcons.Outlined.TodoChecklist
             ToolIconKind.Search -> Icons.Outlined.Search
             ToolIconKind.Code -> AragentIcons.Outlined.Code
+            ToolIconKind.FileText -> AragentIcons.Outlined.FileText
+            ToolIconKind.TerminalPrompt -> AragentIcons.Outlined.TerminalPrompt
+            ToolIconKind.CodeBrackets -> AragentIcons.Outlined.CodeBrackets
+            ToolIconKind.Psychology -> AragentIcons.Outlined.Psychology
             ToolIconKind.Chat -> AragentIcons.AutoMirrored.Outlined.Chat
             ToolIconKind.Folder -> AragentIcons.Outlined.Folder
             ToolIconKind.Globe -> AragentIcons.Outlined.Language
