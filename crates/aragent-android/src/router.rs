@@ -1198,13 +1198,15 @@ static TOOLS_JSON_CACHE: LazyLock<std::sync::RwLock<std::collections::HashMap<u6
 fn tools_json_cached(tools: &[ToolDefinition], fingerprint: u64) -> Arc<str> {
 	if let Some(hit) = TOOLS_JSON_CACHE
 		.read()
-		.expect("tools cache")
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
 		.get(&fingerprint)
 	{
 		return Arc::clone(hit);
 	}
 	let serialized: Arc<str> = Arc::from(serialize_tools(tools).as_str());
-	let mut cache = TOOLS_JSON_CACHE.write().expect("tools cache");
+	let mut cache = TOOLS_JSON_CACHE
+		.write()
+		.unwrap_or_else(std::sync::PoisonError::into_inner);
 	if cache.len() >= 8 {
 		cache.clear();
 	}
@@ -1357,18 +1359,20 @@ fn chat_request_body(
 	let mut body = serde_json::to_string(&head)
 		.map_err(|error| ApiError::internal(format!("request body serialize failed: {error}")))?;
 	if !request.tools.is_empty() {
-		// Fingerprint-keyed cache: latched rosters hit after the
-		// first step; fingerprint 0 (unset) serializes per request.
-		let tools_json = if request.roster_fingerprint != 0 {
-			std::borrow::Cow::Owned(
-				tools_json_cached(&request.tools, request.roster_fingerprint).to_string(),
-			)
+		// Fingerprint-keyed cache: latched rosters borrow the cached
+		// segment; fingerprint 0 (unset) serializes per request.
+		let cached = (request.roster_fingerprint != 0)
+			.then(|| tools_json_cached(&request.tools, request.roster_fingerprint));
+		let serialized;
+		let tools_json: &str = if let Some(cached) = &cached {
+			cached.as_ref()
 		} else {
-			std::borrow::Cow::Owned(serialize_tools(&request.tools))
+			serialized = serialize_tools(&request.tools);
+			serialized.as_str()
 		};
 		body.pop();
 		body.push_str(",\"tools\":");
-		body.push_str(&tools_json);
+		body.push_str(tools_json);
 		body.push_str(",\"tool_choice\":\"auto\"}");
 	}
 	let mut extra = String::new();

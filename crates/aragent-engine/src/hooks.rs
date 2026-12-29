@@ -538,8 +538,6 @@ fn stream_rule_matches(
 
 #[cfg(test)]
 mod tests {
-	use std::borrow::Cow;
-
 	use serde_json::json;
 
 	use super::*;
