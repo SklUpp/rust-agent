@@ -68,4 +68,17 @@ interface AgentRuntime {
 
     /** Persists [id] as the last opened session (clears when blank or null). */
     suspend fun setLastOpenedSessionId(id: String?) = Unit
+
+    /** Persisted permission mode wire name (`yolo`/`accept`/
+     *  `prompt`/`readonly`); `"yolo"` when unset. */
+    suspend fun permissionMode(): String = "yolo"
+
+    /** Persists [mode] and applies it to the live engine policy. */
+    suspend fun setPermissionMode(mode: String) = Unit
+
+    /** Persisted custom (free-form) thinking level, or null. */
+    suspend fun customThinkingLevel(): String? = null
+
+    /** Persists the custom thinking level (clears when blank/null). */
+    suspend fun setCustomThinkingLevel(level: String?) = Unit
 }

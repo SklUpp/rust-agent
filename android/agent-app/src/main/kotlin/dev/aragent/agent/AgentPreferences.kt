@@ -161,6 +161,86 @@ internal class AgentPreferences(
         }
     }
 
+    /** Persisted permission mode wire name; unknown values read
+     *  back as the `yolo` default. */
+    suspend fun permissionMode(): String =
+        try {
+            val stored = lastSessionStore.data.first()[KEY_PERMISSION_MODE]
+            if (stored in PERMISSION_MODES) stored.orEmpty() else "yolo"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "permission_mode_read_failed",
+                "permission mode read failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+            "yolo"
+        }
+
+    suspend fun setPermissionMode(mode: String) {
+        try {
+            lastSessionStore.edit { preferences ->
+                preferences[KEY_PERMISSION_MODE] = if (mode in PERMISSION_MODES) mode else "yolo"
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "permission_mode_persist_failed",
+                "permission mode persist failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+        }
+    }
+
+    /** Persisted free-form thinking level (forwarded verbatim to
+     *  the router as `reasoning_effort`); null when unset. */
+    suspend fun customThinkingLevel(): String? =
+        try {
+            lastSessionStore.data.first()[KEY_CUSTOM_THINKING]
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "custom_thinking_read_failed",
+                "custom thinking level read failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+            null
+        }
+
+    suspend fun setCustomThinkingLevel(level: String?) {
+        try {
+            lastSessionStore.edit { preferences ->
+                val trimmed = level?.trim().orEmpty()
+                if (trimmed.isEmpty()) {
+                    preferences.remove(KEY_CUSTOM_THINKING)
+                } else {
+                    preferences[KEY_CUSTOM_THINKING] = trimmed
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: IOException) {
+            DiagLog.w(
+                "preferences",
+                "custom_thinking_persist_failed",
+                "custom thinking level persist failed",
+                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+                error,
+            )
+        }
+    }
+
     companion object {
         internal const val PREFS_LAST_SESSION = "agent_last_session"
         internal const val PREFS_ROUTER_KEYS = "agent_router_keys"
@@ -168,5 +248,11 @@ internal class AgentPreferences(
         private val KEY_LAST_SESSION = stringPreferencesKey("last_session_id")
         private val KEY_VERBOSE_UNTIL = longPreferencesKey("verbose_until_epoch_ms")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        private val KEY_PERMISSION_MODE = stringPreferencesKey("permission_mode")
+        private val KEY_CUSTOM_THINKING = stringPreferencesKey("custom_thinking_level")
+
+        /** Permission-mode wire names shared with the engine. */
+        internal val PERMISSION_MODES: Set<String> =
+            setOf("yolo", "accept", "prompt", "readonly")
     }
 }

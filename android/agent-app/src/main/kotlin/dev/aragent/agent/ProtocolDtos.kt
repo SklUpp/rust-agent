@@ -596,6 +596,11 @@ data class AskRespondParams(
 )
 
 @Serializable
+data class PolicySetParams(
+    val mode: String
+)
+
+@Serializable
 data class SessionListResult(
     val sessions: List<SessionSummary>
 )
@@ -666,3 +671,8 @@ data class ModelsListResult(
 
 @Serializable
 object EmptyResult
+
+@Serializable
+data class PolicySetResult(
+    val mode: String
+)

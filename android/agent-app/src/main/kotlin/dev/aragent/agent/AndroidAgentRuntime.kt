@@ -530,6 +530,31 @@ internal class AndroidAgentRuntime(
 
     override suspend fun lastOpenedSessionId(): String? = preferences.lastOpenedSessionId()
 
+    override suspend fun permissionMode(): String = preferences.permissionMode()
+
+    override suspend fun setPermissionMode(mode: String) {
+        preferences.setPermissionMode(mode)
+        val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
+        val response = request(
+            buildJsonObject {
+                put("v", 1)
+                put("id", "policy-set")
+                put("method", "policy.set")
+                putJsonObject("params") { put("mode", applied) }
+            }.toString(),
+        )
+        val result = runCatching { Json.parseToJsonElement(response).jsonObject }.getOrNull()
+        if (result?.get("ok")?.jsonPrimitive?.content != "true") {
+            NativeLog.w("policy.set ($applied) not applied: $response")
+        }
+    }
+
+    override suspend fun customThinkingLevel(): String? = preferences.customThinkingLevel()
+
+    override suspend fun setCustomThinkingLevel(level: String?) {
+        preferences.setCustomThinkingLevel(level)
+    }
+
     override suspend fun setLastOpenedSessionId(id: String?) {
         preferences.setLastOpenedSessionId(id)
     }

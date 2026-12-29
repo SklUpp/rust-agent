@@ -67,6 +67,14 @@ impl BashAwarePolicy {
 }
 
 impl Policy for BashAwarePolicy {
+	fn set_permission_mode(
+		&self,
+		mode: aragent_engine::policy::PermissionMode,
+	) -> Result<(), String> {
+		self.inner.apply_mode(mode);
+		Ok(())
+	}
+
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
 		if tool == "eval" {
 			return self.evaluate_eval(args);

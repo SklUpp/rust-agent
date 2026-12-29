@@ -10,7 +10,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,6 +56,7 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.tnum
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
 private const val SEND_STOP_ANIM_MS = 120
@@ -492,11 +492,12 @@ private fun ThinkingLevelChip(
         FilterChip(
             selected = true,
             onClick = {
-                val index = levels.indexOf(effective)
+                // Cycle off the raw selection (as /thinking does):
+                // unset/stale selection advances to the first level.
                 val next = if (levels.isEmpty()) {
                     null
                 } else {
-                    levels[(index + 1).mod(levels.size)]
+                    levels[(levels.indexOf(selected) + 1).mod(levels.size)]
                 }
                 if (next != null) onSelect(next)
             },

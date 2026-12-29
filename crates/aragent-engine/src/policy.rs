@@ -36,6 +36,65 @@ impl PolicyAction {
 	}
 }
 
+/// User-facing permission mode: one preset matrix applied to the
+/// live policy. Wire values are lowercase (`yolo`, `accept`,
+/// `prompt`, `readonly`); unknown values are rejected by hosts.
+/// `Yolo` is the historical default; every mode keeps the hard
+/// floors (hooks-dir Ask, BashAware forbidden denies) intact.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionMode {
+	/// Allow every known tool without prompts (default).
+	#[default]
+	Yolo,
+	/// Ask before writes/execs; reads and meta calls stay allowed.
+	Accept,
+	/// Ask before every tool call.
+	Prompt,
+	/// Deny mutating calls; reads stay allowed.
+	ReadOnly,
+}
+
+impl PermissionMode {
+	/// The preset matrix this mode installs (overrides cleared).
+	#[must_use]
+	pub fn config(self) -> PolicyConfig {
+		use PolicyAction::{Allow, Ask, Deny};
+
+		let mut config = PolicyConfig { default: Allow, overrides: HashMap::new() };
+		match self {
+			Self::Yolo => {},
+			Self::Accept => {
+				for tool in ["write", "edit", "apply_patch", "ast_edit", "bash", "eval", "git"] {
+					config.overrides.insert(tool.to_string(), Ask);
+				}
+			},
+			Self::Prompt => config.default = Ask,
+			Self::ReadOnly => {
+				config.default = Deny;
+				for tool in [
+					"read",
+					"glob",
+					"grep",
+					"ast_grep",
+					"find",
+					"git",
+					"web_search",
+					"web_fetch",
+					"think",
+					"todo",
+					"ask",
+					"memory_edit",
+					"session_search",
+				] {
+					config.overrides.insert(tool.to_string(), Allow);
+				}
+			},
+		}
+		config
+	}
+}
+
 /// Capability a tool call exercises, for subject-based policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Capability {
@@ -486,9 +545,19 @@ impl ToolPolicy {
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = config;
 	}
+
+	/// Install a [`PermissionMode`] preset as the live matrix.
+	pub fn apply_mode(&self, mode: PermissionMode) {
+		self.replace_config(mode.config());
+	}
 }
 
 impl Policy for ToolPolicy {
+	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
+		self.apply_mode(mode);
+		Ok(())
+	}
+
 	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
 		// Snapshot under the read lock; the guard is dropped at the
 		// end of this statement-expression scope (never held across
@@ -655,6 +724,48 @@ mod tests {
 		assert_eq!(exec[0].capability, Capability::Exec);
 		let meta = call_subjects("todo", &json!({"op": "view"}));
 		assert_eq!(meta[0].capability, Capability::Meta);
+	}
+
+	#[test]
+	fn permission_mode_presets_map_to_expected_matrices() {
+		let yolo = PermissionMode::Yolo.config();
+		assert_eq!(yolo.default, PolicyAction::Allow);
+		assert!(yolo.overrides.is_empty());
+
+		let accept = PermissionMode::Accept.config();
+		assert_eq!(accept.default, PolicyAction::Allow);
+		assert_eq!(accept.overrides["write"], PolicyAction::Ask);
+		assert_eq!(accept.overrides["bash"], PolicyAction::Ask);
+		assert!(!accept.overrides.contains_key("read"));
+
+		let prompt = PermissionMode::Prompt.config();
+		assert_eq!(prompt.default, PolicyAction::Ask);
+
+		let readonly = PermissionMode::ReadOnly.config();
+		assert_eq!(readonly.default, PolicyAction::Deny);
+		assert_eq!(readonly.overrides["read"], PolicyAction::Allow);
+		assert_eq!(readonly.overrides["git"], PolicyAction::Allow);
+		assert!(!readonly.overrides.contains_key("write"));
+		let policy = ToolPolicy::new(PermissionMode::ReadOnly.config());
+		assert_eq!(policy.evaluate("write", &serde_json::json!({})), PolicyAction::Deny);
+		assert_eq!(policy.evaluate("read", &serde_json::json!({})), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn tool_policy_set_permission_mode_replaces_live_matrix() {
+		use crate::ports::Policy as _;
+
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		assert_eq!(policy.evaluate("bash", &serde_json::json!({})), PolicyAction::Allow);
+		policy
+			.set_permission_mode(PermissionMode::Prompt)
+			.expect("mode applies");
+		assert_eq!(policy.evaluate("bash", &serde_json::json!({})), PolicyAction::Ask);
+		policy
+			.set_permission_mode(PermissionMode::ReadOnly)
+			.expect("mode applies");
+		assert_eq!(policy.evaluate("bash", &serde_json::json!({})), PolicyAction::Deny);
+		assert_eq!(policy.evaluate("read", &serde_json::json!({})), PolicyAction::Allow);
 	}
 
 	#[test]

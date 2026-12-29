@@ -2118,8 +2118,6 @@ fun ToolExecutionCard(
                                 softFollow = tool.running,
                                 previewOnly = !tool.running && isLongOutputPreview(file.content),
                                 onPreviewClick = { writeFullContent = file.content },
-                                viewerContentDescription = viewerDescription,
-                                onViewerClick = { writeFullContent = file.content },
                                 stateKey = "${tool.id}:${file.path}",
                             ) {
                                 val writeLines = remember(file.content) { splitVerbatimLines(file.content) }
@@ -2161,8 +2159,6 @@ fun ToolExecutionCard(
                 followTail = tool.running,
                 initialScrollToBottom = tool.running,
                 softFollow = tool.running,
-                viewerContentDescription = viewerDescription,
-                onViewerClick = { showInputFull = true },
                 stateKey = tool.id,
             )
         })
@@ -2319,6 +2315,8 @@ fun ToolExecutionCard(
                             if (!fileLines.isNullOrEmpty()) {
                                 OutputBlockSlot(truncated = tool.truncated, failed = failed,
                                     softFollow = tool.running,
+                                    viewerContentDescription = viewerDescription,
+                                    onViewerClick = { diffDialogPath = file.path },
                                 ) {
                                     DiffLinesView(
                                         lines = fileLines,
@@ -2346,6 +2344,8 @@ fun ToolExecutionCard(
                     val diffLines = presentation.diffLines.orEmpty()
                     OutputBlockSlot(truncated = tool.truncated, failed = failed,
                         softFollow = tool.running,
+                        viewerContentDescription = viewerDescription,
+                        onViewerClick = { diffDialogPath = singleEditPath },
                     ) {
                         DiffLinesView(
                             lines = diffLines,
@@ -2399,8 +2399,6 @@ fun ToolExecutionCard(
                         forceViewer = true,
                         softFollow = tool.running,
                         stateKey = tool.id,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showReadFull = true },
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             readTargetLines.forEach { line ->
@@ -2441,8 +2439,6 @@ fun ToolExecutionCard(
                         previewOnly = previewLong,
                         onPreviewClick = { showReadFull = true },
                         stateKey = tool.id,
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showReadFull = true },
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (readBodyText.isNotBlank()) {
@@ -2488,8 +2484,6 @@ fun ToolExecutionCard(
                         softFollow = tool.running,
                         previewOnly = writePreviewLong,
                         onPreviewClick = { writeFullContent = content },
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { writeFullContent = content },
                         stateKey = tool.id,
                     ) {
                         val writeLines = remember(content) { splitVerbatimLines(content) }
@@ -2564,8 +2558,6 @@ fun ToolExecutionCard(
                         softFollow = tool.running,
                         previewOnly = previewLong,
                         onPreviewClick = { showOutputFull = true },
-                        viewerContentDescription = viewerDescription,
-                        onViewerClick = { showOutputFull = true },
                         stateKey = tool.id,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {

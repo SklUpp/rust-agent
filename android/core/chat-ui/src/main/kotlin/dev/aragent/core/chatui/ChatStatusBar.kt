@@ -15,10 +15,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -32,7 +38,6 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalStatusColors
-import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.normalizedFontWeight
@@ -95,12 +100,17 @@ internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
  * instead of token totals.
  */
 @Composable
-@Suppress("UnusedParameter")
+@Suppress("UnusedParameter", "FunctionNaming", "LongMethod", "LongParameterList", "CyclomaticComplexMethod")
 fun ChatStatusBar(
     status: String,
     active: Boolean,
     model: String,
     session: String,
+    permissionMode: String = "yolo",
+    thinkingLevel: String? = null,
+    thinkingLevels: List<String> = emptyList(),
+    onPermissionModeChange: ((String) -> Unit)? = null,
+    onThinkingLevelChange: ((String) -> Unit)? = null,
     tokensIn: Long? = null,
     tokensOut: Long? = null,
     cacheRead: Long? = null,
@@ -214,20 +224,182 @@ fun ChatStatusBar(
                 )
             }
         }
-        // Package 7: workspace/session segment removed; Auto follows model.
-        // No divider here: its right-hand neighbor was removed, so it
-        // read as a dangling dash before the Auto segment.
+        // Mode segment: permission mode plus the model's live
+        // thinking level, `mode:level` (colon per owner), each side
+        // a dropdown when its callback/options are present.
         Box(modifier = Modifier.weight(1f))
-        // Package 7 (owner): model + Auto mode pair on the left; the
-        // workspace/session middle segment is gone.
-        Text(
-            text = "Auto",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
+        StatusModeSegment(
+            permissionMode = permissionMode,
+            thinkingLevel = thinkingLevel,
+            thinkingLevels = thinkingLevels,
+            onPermissionModeChange = onPermissionModeChange,
+            onThinkingLevelChange = onThinkingLevelChange,
         )
         // Shell+Tokens (owner): ctx pill moved to TopBar; the bar
-        // keeps model+Auto and the trailing diagnostics affordance.
+        // keeps model/mode and the trailing diagnostics affordance.
         trailing()
     }
+}
+
+/** Permission modes offered by the status-bar dropdown (wire names
+ *  shared with the engine `PermissionMode` presets). */
+val CHAT_PERMISSION_MODES: List<String> = listOf("yolo", "accept", "prompt", "readonly")
+
+/**
+ * Right-side mode segment: `permissionMode:thinkingLevel` with a
+ * dropdown per side. The thinking side lists the model's extracted
+ * levels plus, when [onThinkingLevelChange] accepts a free-form
+ * value, a custom entry forwarded verbatim to the router as
+ * `reasoning_effort`. Sides without options/callbacks render as
+ * plain text (or are omitted when empty).
+ */
+@Composable
+@Suppress("FunctionNaming", "LongMethod")
+private fun StatusModeSegment(
+    permissionMode: String,
+    thinkingLevel: String?,
+    thinkingLevels: List<String>,
+    onPermissionModeChange: ((String) -> Unit)?,
+    onThinkingLevelChange: ((String) -> Unit)?,
+) {
+    var showPermissionMenu by remember { mutableStateOf(false) }
+    var showThinkingMenu by remember { mutableStateOf(false) }
+    val modeStyle = MaterialTheme.typography.labelMedium
+    val modeColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onPermissionModeChange != null) {
+            Box {
+                Text(
+                    text = permissionMode,
+                    style = modeStyle,
+                    color = modeColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clickable { showPermissionMenu = true }
+                        .padding(horizontal = LocalAragentSpacingTokens.current.xxs),
+                )
+                DropdownMenu(expanded = showPermissionMenu, onDismissRequest = { showPermissionMenu = false }) {
+                    CHAT_PERMISSION_MODES.forEach { mode ->
+                        DropdownMenuItem(
+                            text = { Text(text = mode, style = modeStyle.tnum) },
+                            onClick = {
+                                showPermissionMenu = false
+                                onPermissionModeChange(mode)
+                            },
+                        )
+                    }
+                }
+            }
+        } else if (permissionMode.isNotBlank()) {
+            Text(
+                text = permissionMode,
+                style = modeStyle,
+                color = modeColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        val level = thinkingLevel?.takeIf { it.isNotBlank() }
+        if ((permissionMode.isNotBlank() || onPermissionModeChange != null) && level != null) {
+            Text(
+                text = ":",
+                style = modeStyle,
+                color = modeColor,
+                maxLines = 1,
+            )
+        }
+        if (level != null) {
+            var showCustom by remember { mutableStateOf(false) }
+            if (onThinkingLevelChange != null && thinkingLevels.isNotEmpty()) {
+                Box {
+                    Text(
+                        text = level,
+                        style = modeStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clickable { showThinkingMenu = true }
+                            .padding(horizontal = LocalAragentSpacingTokens.current.xxs),
+                    )
+                    DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
+                        thinkingLevels.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(text = option, style = modeStyle.tnum) },
+                                onClick = {
+                                    showThinkingMenu = false
+                                    onThinkingLevelChange(option)
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(text = "custom…", style = modeStyle) },
+                            onClick = {
+                                showThinkingMenu = false
+                                showCustom = true
+                            },
+                        )
+                    }
+                }
+                if (showCustom) {
+                    CustomThinkingDialog(
+                        initial = level,
+                        onDismiss = { showCustom = false },
+                        onSubmit = { value ->
+                            showCustom = false
+                            onThinkingLevelChange(value)
+                        },
+                    )
+                }
+            } else {
+                Text(
+                    text = level,
+                    style = modeStyle.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/** Free-form thinking level entry (forwarded verbatim to the
+ *  router as `reasoning_effort`); trimmed, empty submission is a
+ *  no-op handled by the caller. */
+@Composable
+@Suppress("FunctionNaming")
+private fun CustomThinkingDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    var value by remember { mutableStateOf(initial) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    val trimmed = value.trim()
+                    if (trimmed.isNotEmpty()) onSubmit(trimmed) else onDismiss()
+                },
+            ) {
+                Text(text = "OK", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text(text = "Cancel", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        text = {
+            androidx.compose.material3.OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                label = { Text(text = "custom thinking level") },
+            )
+        },
+    )
 }

@@ -222,6 +222,15 @@ pub struct AskRespondParams {
 	pub cancelled:  bool,
 }
 
+/// `policy.set`: install a permission-mode preset on the live
+/// policy handle. `mode` is the lowercase wire name; unknown
+/// values are rejected before touching the policy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySetParams {
+	pub mode: String,
+}
+
 /// Typed RPC results (C2). One struct per method response; field order
 /// and `skip_serializing_if` attributes reproduce the exact wire JSON
 /// of the hand-built literals these replaced (pinned by snapshot tests
@@ -330,6 +339,12 @@ pub struct ModelsListResult {
 
 #[derive(Debug, Serialize)]
 pub struct EmptyResult {}
+
+/// `policy.set` reply: the mode now in force.
+#[derive(Debug, Serialize)]
+pub struct PolicySetResult {
+	pub mode: String,
+}
 
 pub fn invalid_method(method: &str) -> ApiError {
 	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))

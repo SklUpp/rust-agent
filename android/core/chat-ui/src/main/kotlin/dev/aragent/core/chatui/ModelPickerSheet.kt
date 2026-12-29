@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -198,9 +200,13 @@ internal fun modelPickerTopOverscrollConnection(listState: LazyListState): Neste
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
+@Suppress("LongMethod", "LongParameterList", "FunctionNaming", "CyclomaticComplexMethod")
 fun ModelPickerSheet(
     models: List<ChatModelOption>,
     currentModel: String?,
+    thinkingLevel: String? = null,
+    customThinkingLevel: String? = null,
+    onThinkingLevelChange: ((String) -> Unit)? = null,
     loading: Boolean = false,
     onRefresh: () -> Unit,
     onSelect: (ChatModelOption) -> Unit,
@@ -415,6 +421,9 @@ fun ModelPickerSheet(
                             ModelPickerRow(
                                 model = model,
                                 selected = model.modelId == currentModel || model.label == currentModel,
+                                thinkingLevel = thinkingLevel,
+                                customThinkingLevel = customThinkingLevel,
+                                onThinkingLevelChange = onThinkingLevelChange,
                                 favorite = modelPickerKey(model) in favorites,
                                 onSelect = { handleSelect(model) },
                                 onToggleFavorite = { handleToggleFavorite(model) },
@@ -474,12 +483,16 @@ private fun ModelModalityIcons(model: ChatModelOption) {
 }
 
 @Composable
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 private fun ModelPickerRow(
     model: ChatModelOption,
     selected: Boolean,
     favorite: Boolean,
     onSelect: () -> Unit,
     onToggleFavorite: () -> Unit,
+    thinkingLevel: String? = null,
+    customThinkingLevel: String? = null,
+    onThinkingLevelChange: ((String) -> Unit)? = null,
 ) {
     // Badges only for metadata the upstream actually sent; absent
     // metadata keeps the plain provider line.
@@ -502,8 +515,89 @@ private fun ModelPickerRow(
         selectable = true,
         onClick = onSelect,
         leading = { ModelModalityIcons(model) },
-        trailing = {
+            trailing = {
             if (selected) {
+                val levels = model.effectiveThinkingLevels()
+                val currentLevel = thinkingLevel?.takeIf { it.isNotBlank() }
+                    ?: customThinkingLevel?.takeIf { it.isNotBlank() }
+                    ?: levels.firstOrNull()
+                if (onThinkingLevelChange != null && levels.isNotEmpty()) {
+                    var showLevels by remember { mutableStateOf(false) }
+                    var showCustom by remember { mutableStateOf(false) }
+                    Box {
+                        Text(
+                            text = currentLevel.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clickable { showLevels = true }
+                                .padding(horizontal = LocalAragentSpacingTokens.current.xxs),
+                        )
+                        androidx.compose.material3.DropdownMenu(
+                            expanded = showLevels,
+                            onDismissRequest = { showLevels = false },
+                        ) {
+                            levels.forEach { option ->
+                                androidx.compose.material3.DropdownMenuItem(
+                                    text = {
+                                        androidx.compose.material3.Text(
+                                            text = option,
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    onClick = {
+                                        showLevels = false
+                                        onThinkingLevelChange(option)
+                                    },
+                                )
+                            }
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = {
+                                    androidx.compose.material3.Text(
+                                        text = "custom…",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                onClick = {
+                                    showLevels = false
+                                    showCustom = true
+                                },
+                            )
+                        }
+                    }
+                    if (showCustom) {
+                        var customValue by remember { mutableStateOf(currentLevel.orEmpty()) }
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showCustom = false },
+                            confirmButton = {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        val trimmed = customValue.trim()
+                                        showCustom = false
+                                        if (trimmed.isNotEmpty()) onThinkingLevelChange(trimmed)
+                                    },
+                                ) {
+                                    androidx.compose.material3.Text(text = "OK")
+                                }
+                            },
+                            dismissButton = {
+                                androidx.compose.material3.TextButton(onClick = { showCustom = false }) {
+                                    androidx.compose.material3.Text(text = "Cancel")
+                                }
+                            },
+                            text = {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = customValue,
+                                    onValueChange = { customValue = it },
+                                    singleLine = true,
+                                    label = { androidx.compose.material3.Text(text = "custom thinking level") },
+                                )
+                            },
+                        )
+                    }
+                }
                 Icon(
                     imageVector = Icons.Outlined.CheckCircle,
                     contentDescription = stringResource(R.string.active),

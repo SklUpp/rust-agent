@@ -2385,6 +2385,17 @@ pub trait Policy: Send + Sync {
 		acc
 	}
 
+	/// Install a user-facing permission mode (`yolo`/`accept`/
+	/// `prompt`/`readonly`). Hosts that own the policy handle push
+	/// the preset; engines without a live-retunable policy report
+	/// unsupported. Default: unsupported (no silent no-op).
+	fn set_permission_mode(
+		&self,
+		_mode: crate::policy::PermissionMode,
+	) -> std::result::Result<(), String> {
+		Err("permission mode is not supported by this policy".to_string())
+	}
+
 	/// [`Policy::evaluate_subjects_parsed`] with the caller-supplied
 	/// known-tool fact: production sites pass `known = true`
 	/// because the call was already prepared against the actor's

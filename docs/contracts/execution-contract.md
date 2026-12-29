@@ -97,6 +97,7 @@ Edit, formatter и merge используют один контракт верс
 | `approval.respond` | Одноразовый ответ по `request_id` на запрос подтверждения |
 | `ask.respond` | Ответы на запрос уточнения у пользователя |
 | `models.list` | Модели с metadata (context window, display name, owner) |
+| `policy.set` | Установить permission-mode пресет (`yolo`/`accept`/`prompt`/`readonly`) на живой policy; неизвестный режим отклоняется |
 
 Встроенные инструменты — в порядке регистрации `default_registry()`:
 

@@ -264,6 +264,12 @@ data class AgentChatUiState(
     /** Selected thinking effort for the next prompt; null = unset
      *  (send path falls back to the model's first effective level). */
     val thinkingLevel: String? = null,
+    /** Custom free-form thinking level (persisted), forwarded
+     *  verbatim as `reasoning_effort` when it is not one of the
+     *  current model's extracted levels; null when unset. */
+    val customThinkingLevel: String? = null,
+    /** Permission mode wire name in force (`yolo` default). */
+    val permissionMode: String = "yolo",
     /** `@` autocomplete suggestions for the current draft token. */
     val fileSuggestions: List<String> = emptyList(),
     val modelsLoading: Boolean = false,
@@ -747,25 +753,97 @@ class AgentChatViewModel(
                     "${it.provider}/${it.modelId}" == selected
             }
             val levels = option?.effectiveThinkingLevels().orEmpty()
-            val level = state.thinkingLevel?.takeIf { it in levels } ?: levels.firstOrNull()
-            state.copy(model = selected, thinkingLevel = level)
+            val custom = resolveCustomThinkingLevel(state.customThinkingLevel, levels)
+            val level = state.thinkingLevel?.takeIf { it in levels } ?: custom ?: levels.firstOrNull()
+            state.copy(model = selected, thinkingLevel = level, customThinkingLevel = custom)
+        }
+        // Persist the reset so a mismatched custom level never
+        // resurrects on the next cold start.
+        val resolved = _state.value.customThinkingLevel
+        viewModelScope.launch { runtime.setCustomThinkingLevel(resolved) }
+    }
+
+    private fun currentModelLevels(snapshot: AgentChatUiState): List<String> =
+        snapshot.modelOptions.firstOrNull { option ->
+            option.modelId == snapshot.model ||
+                option.label == snapshot.model ||
+                "${option.provider}/${option.modelId}" == snapshot.model
+        }?.effectiveThinkingLevels().orEmpty()
+
+    /**
+     * Resolves a persisted custom level against a model's ladder:
+     * kept verbatim while declared (or while the model declares no
+     * ladder), reset to `high` when the ladder offers it, else to
+     * null (provider default) — never forwarded blindly.
+     */
+    private fun resolveCustomThinkingLevel(custom: String?, levels: List<String>): String? {
+        val value = custom?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            value == null -> null
+            value in levels || levels.isEmpty() -> value
+            "high" in levels -> "high"
+            else -> null
         }
     }
 
     fun selectThinkingLevel(level: String?) {
         val normalized = level?.trim()?.takeIf { it.isNotEmpty() }
+        val levels = currentModelLevels(_state.value)
+        // A value outside the current model's extracted ladder is
+        // the custom entry: persist it so it survives restarts.
+        // Blank/cleared input resets the custom slot.
+        if (normalized == null) {
+            _state.update { state ->
+                state.copy(
+                    thinkingLevel = if ("high" in levels) "high" else null,
+                    customThinkingLevel = null,
+                )
+            }
+            viewModelScope.launch { runtime.setCustomThinkingLevel(null) }
+            return
+        }
         _state.update { it.copy(thinkingLevel = normalized) }
+        if (normalized !in levels) {
+            _state.update { it.copy(customThinkingLevel = normalized) }
+            viewModelScope.launch { runtime.setCustomThinkingLevel(normalized) }
+        }
+    }
+
+    /** Applies a permission mode: updates state, persists, and
+     *  pushes the preset to the live engine policy (`policy.set`).
+     *  Unknown modes normalize to `yolo` host-side. */
+    fun selectPermissionMode(mode: String) {
+        _state.update { it.copy(permissionMode = mode) }
+        viewModelScope.launch { runtime.setPermissionMode(mode) }
+    }
+
+    /** Loads persisted permission mode + custom thinking level and
+     *  re-applies the mode to the engine (cold start). */
+    private suspend fun restorePermissionAndThinkingPreferences() {
+        val mode = runtime.permissionMode()
+        _state.update {
+            it.copy(
+                permissionMode = mode,
+                customThinkingLevel = runtime.customThinkingLevel(),
+            )
+        }
+        runtime.setPermissionMode(mode)
     }
 
     /** Thinking level to send now: the selection when it belongs to
      *  the current model's ladder, else the ladder's first entry. */
     private fun effectiveThinkingLevel(snapshot: AgentChatUiState): String? {
-        val levels = snapshot.modelOptions.firstOrNull {
-            it.modelId == snapshot.model || it.label == snapshot.model ||
-                "${it.provider}/${it.modelId}" == snapshot.model
-        }?.effectiveThinkingLevels().orEmpty()
-        if (levels.isEmpty()) return null
-        return snapshot.thinkingLevel?.takeIf { it in levels } ?: levels.firstOrNull()
+        val levels = currentModelLevels(snapshot)
+        val selected = snapshot.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
+        // Custom levels are re-resolved against the current ladder
+        // on every send: kept while declared (or undeclared), reset
+        // to `high`/null on mismatch — never forwarded blindly.
+        return when {
+            selected != null && selected !in levels ->
+                resolveCustomThinkingLevel(selected, levels)
+            levels.isEmpty() -> null
+            else -> selected ?: levels.firstOrNull()
+        }
     }
 
     fun newSession() {
@@ -1776,6 +1854,7 @@ class AgentChatViewModel(
             }
             return
         }
+        restorePermissionAndThinkingPreferences()
         routerSession.primeSecretCaches()
         fetchModelOptions().fold(
             onSuccess = { options ->

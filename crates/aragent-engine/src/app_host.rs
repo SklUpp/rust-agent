@@ -26,13 +26,13 @@ use crate::{
 		WorkspaceBundle, WorkspaceResolver,
 	},
 	protocol::{
-		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, QueueDropParams,
-		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCreateParams,
-		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionLimits,
-		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
-		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
-		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method,
-		parse_params, result_value,
+		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
+		PolicySetResult, QueueDropParams, QueueDropResult, QueueEntryResult, QueueListParams,
+		QueueListResult, SessionCreateParams, SessionDeleteParams, SessionDeleteResult,
+		SessionForkParams, SessionLimits, SessionListResult, SessionOpenParams, SessionRenameParams,
+		SessionRenameResult, SessionResult, SessionRewindParams, SessionRewindResult,
+		SessionStatusParams, SessionStatusResult, TurnCancelParams, TurnPromptParams,
+		TurnPromptResult, invalid_method, parse_params, result_value,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
@@ -542,6 +542,23 @@ impl AppHost {
 					.ask
 					.respond(&params.request_id, params.answers, params.cancelled)?;
 				result_value(EmptyResult {})
+			},
+			"policy.set" => {
+				let params: PolicySetParams = parse_params(params)?;
+				let mode: crate::policy::PermissionMode =
+					serde_json::from_value(Value::String(params.mode.clone())).map_err(|_| {
+						ApiError::invalid_request(format!("unknown permission mode: {}", params.mode))
+					})?;
+				self
+					.policy
+					.set_permission_mode(mode)
+					.map_err(|error| ApiError::conflict(format!("policy.set rejected: {error}")))?;
+				result_value(PolicySetResult {
+					mode: serde_json::to_string(&mode)
+						.map_err(|_| ApiError::internal("policy mode serialize failed"))?
+						.trim_matches('"')
+						.to_string(),
+				})
 			},
 			"models.list" => {
 				let models = self.model.list_models().await?;

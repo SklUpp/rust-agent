@@ -478,6 +478,17 @@ fun AgentChatScreen(
                                     null
                                 },
                                 onSessionInfoClick = { sessionInfoOpen = true },
+                                permissionMode = state.permissionMode,
+                                thinkingLevel = state.thinkingLevel ?: state.customThinkingLevel,
+                                thinkingLevels = (state.modelOptions.firstOrNull { option ->
+                                    option.modelId == state.model ||
+                                        option.label == state.model ||
+                                        "${option.provider}/${option.modelId}" == state.model
+                                }?.effectiveThinkingLevels().orEmpty() +
+                                    listOfNotNull(state.customThinkingLevel?.takeIf { it.isNotBlank() }))
+                                    .distinct(),
+                                onPermissionModeChange = viewModel::selectPermissionMode,
+                                onThinkingLevelChange = viewModel::selectThinkingLevel,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         },
@@ -515,6 +526,9 @@ fun AgentChatScreen(
                     }
                 },
                 currentModel = state.model.takeIf { it.isNotBlank() },
+                thinkingLevel = state.thinkingLevel,
+                customThinkingLevel = state.customThinkingLevel,
+                onThinkingLevelChange = viewModel::selectThinkingLevel,
                 loading = state.modelsLoading,
                 onRefresh = viewModel::refreshModels,
                 onSelect = { option ->
@@ -1168,7 +1182,7 @@ private fun ChatContent(
                                 // show it only for historical turns.
                                 showTurnMeta = row.isLastAssistantText &&
                                     entry.message.model != state.model &&
-                                    dev.aragent.core.ui.modelDisplayName(entry.message.model) !=
+                                    dev.aragent.core.ui.modelDisplayName(entry.message.model.orEmpty()) !=
                                         dev.aragent.core.ui.modelDisplayName(state.model),
                                 modelName = entry.message.model,
                                 thinkingParts = row.thinkingParts,
@@ -1265,6 +1279,7 @@ private fun ChatContent(
                 modifier = Modifier.padding(bottom = 8.dp),
             ) {
                 SmallFloatingActionButton(
+                    shape = MaterialTheme.shapes.extraSmall,
                     modifier = Modifier
                         .size(32.dp)
                         .border(
