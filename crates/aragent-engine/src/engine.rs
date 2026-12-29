@@ -105,9 +105,7 @@ impl Default for EngineConfig {
 			max_output_bytes: 262_144,
 			max_text_bytes: 1_048_576,
 			default_workspace: "default".to_string(),
-			system_prompt: "You are a coding agent. Use the provided tools to inspect and modify \
-			                files inside the workspace; never invent tool results."
-				.to_string(),
+			system_prompt: include_str!("../prompts/system.md").to_string(),
 			append_system_prompt: None,
 			context_files: true,
 			compaction_threshold_percent: COMPACTION_THRESHOLD_PERCENT,
