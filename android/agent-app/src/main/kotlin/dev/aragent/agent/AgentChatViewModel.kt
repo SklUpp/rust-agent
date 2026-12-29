@@ -858,7 +858,9 @@ class AgentChatViewModel(
         } catch (t: Throwable) {
             Result.failure(t)
         }
-        val errorText = result.exceptionOrNull()?.let {
+        val failure = result.exceptionOrNull()
+        if (failure is CancellationException) throw failure
+        val errorText = failure?.let {
             "could not read the selected attachment"
         } ?: result.getOrNull()
         if (errorText != null) {
@@ -876,39 +878,43 @@ class AgentChatViewModel(
             .onUnmappableCharacter(CodingErrorAction.REPORT)
         val buffer = CharBuffer.allocate(STAGED_VALIDATE_CHUNK_BYTES)
         var valid = true
-        file.inputStream().use { input ->
-            var pending = ByteArray(0)
-            var done = false
-            while (!done && valid) {
-                val chunk = ByteArray(STAGED_VALIDATE_CHUNK_BYTES)
-                val read = input.read(chunk)
-                if (read < 0) {
-                    done = true
-                } else if (chunk.copyOf(read).any { it == 0.toByte() }) {
-                    valid = false
-                } else {
-                    val joined = pending + chunk.copyOf(read)
+        try {
+            file.inputStream().use { input ->
+                var pending = ByteArray(0)
+                var done = false
+                while (!done && valid) {
+                    val chunk = ByteArray(STAGED_VALIDATE_CHUNK_BYTES)
+                    val read = input.read(chunk)
+                    if (read < 0) {
+                        done = true
+                    } else if (chunk.copyOf(read).any { it == 0.toByte() }) {
+                        valid = false
+                    } else {
+                        val joined = pending + chunk.copyOf(read)
+                        buffer.clear()
+                        val bb = ByteBuffer.wrap(joined)
+                        valid = try {
+                            decoder.decode(bb, buffer, false)
+                            true
+                        } catch (_: CharacterCodingException) {
+                            false
+                        }
+                        if (valid) pending = joined.copyOfRange(bb.position(), joined.size)
+                    }
+                }
+                if (valid) {
                     buffer.clear()
-                    val bb = ByteBuffer.wrap(joined)
                     valid = try {
-                        decoder.decode(bb, buffer, false)
+                        decoder.decode(ByteBuffer.wrap(pending), buffer, true)
+                        decoder.flush(buffer)
                         true
                     } catch (_: CharacterCodingException) {
                         false
                     }
-                    if (valid) pending = joined.copyOfRange(bb.position(), joined.size)
                 }
             }
-            if (valid) {
-                buffer.clear()
-                valid = try {
-                    decoder.decode(ByteBuffer.wrap(pending), buffer, true)
-                    decoder.flush(buffer)
-                    true
-                } catch (_: CharacterCodingException) {
-                    false
-                }
-            }
+        } catch (_: java.io.IOException) {
+            return false
         }
         return valid
     }

@@ -198,16 +198,18 @@ internal class AndroidAgentRuntime(
                 } else {
                     StreamedAttachment.Inline(buffer.toByteArray())
                 }
-            } catch (t: CancellationException) {
-                spillOut?.close()
-                spillFile?.delete()
-                throw t
             } catch (t: Throwable) {
                 spillOut?.close()
                 spillFile?.delete()
                 throw t
             }
-        }.getOrNull()
+        }.fold(
+            onSuccess = { it },
+            onFailure = { error ->
+                if (error is CancellationException) throw error
+                null
+            },
+        )
     }
 
     override fun deleteStagedAttachment(name: String) {

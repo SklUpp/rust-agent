@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -113,6 +114,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.aragent.core.ui.AragentAlpha
@@ -846,6 +848,7 @@ private fun FullTextDialog(
                     measured + spacingPair.md * 2
                 }
             }
+            val pairListState = rememberLazyListState()
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -856,25 +859,8 @@ private fun FullTextDialog(
                 } else {
                     maxOf(maxWidth, pairContentWidth)
                 }
-                if (!wrap) {
-                    // Copy actions pinned outside the horizontal scroll:
-                    // headers inside the list keep only their labels.
-                    pairLines.first?.let { inputLines ->
-                        FullTextCopyPin(
-                            text = inputLines.joinToString("\n"),
-                            copyDescription = stringResource(R.string.tool_copy_input),
-                            modifier = Modifier.align(Alignment.TopEnd),
-                        )
-                    }
-                    pairLines.second?.let { outputLines ->
-                        FullTextCopyPin(
-                            text = outputLines.joinToString("\n"),
-                            copyDescription = stringResource(R.string.tool_copy_output),
-                            modifier = Modifier.align(Alignment.TopEnd),
-                        )
-                    }
-                }
                 LazyColumn(
+                    state = pairListState,
                     modifier = Modifier
                         .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
                         .width(listWidth),
@@ -923,6 +909,33 @@ private fun FullTextDialog(
                                 wrap = wrap,
                                 textPadding = pairTextPadding,
                                 background = MaterialTheme.colorScheme.surfaceContainerLow,
+                            )
+                        }
+                    }
+                }
+                if (!wrap) {
+                    // Copy actions pinned outside the horizontal scroll,
+                    // aligned with their visible section headers.
+                    val visibleHeaders = pairListState.layoutInfo.visibleItemsInfo
+                    pairLines.first?.let { inputLines ->
+                        visibleHeaders.firstOrNull { it.key == "pair-input-header" }?.let { headerItem ->
+                            FullTextCopyPin(
+                                text = inputLines.joinToString("\n"),
+                                copyDescription = stringResource(R.string.tool_copy_input),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset { IntOffset(0, headerItem.offset.coerceAtLeast(0)) },
+                            )
+                        }
+                    }
+                    pairLines.second?.let { outputLines ->
+                        visibleHeaders.firstOrNull { it.key == "pair-output-header" }?.let { headerItem ->
+                            FullTextCopyPin(
+                                text = outputLines.joinToString("\n"),
+                                copyDescription = stringResource(R.string.tool_copy_output),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset { IntOffset(0, headerItem.offset.coerceAtLeast(0)) },
                             )
                         }
                     }
