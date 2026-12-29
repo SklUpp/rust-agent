@@ -43,6 +43,7 @@ use super::text::{
 };
 use crate::{
 	domain::{ApiError, ErrorCode, Result},
+	floor_char_boundary,
 	ports::{CancelSignal, is_cancelled},
 };
 
@@ -86,15 +87,49 @@ pub(crate) struct ReplaceBatchError {
 	pub error: ApiError,
 }
 
-fn ambiguous(rung: MatchRung, line_numbers: &[usize]) -> ApiError {
-	let shown: Vec<String> = line_numbers.iter().take(5).map(usize::to_string).collect();
-	ApiError::conflict(format!(
-		"multiple occurrences of old text ({} matches at lines {}; {} rung); provide more context \
-		 so the match is unique",
-		line_numbers.len(),
-		shown.join(", "),
+/// Hard byte cap for the ambiguous-match error, including snippets.
+const AMBIGUOUS_MESSAGE_MAX_BYTES: usize = 1024;
+/// Matches whose surrounding context is shown before eliding the rest.
+const AMBIGUOUS_SHOWN_MATCHES: usize = 2;
+/// Suffix appended when an ambiguous-match message is capped.
+const AMBIGUOUS_TRUNCATION_MARKER: &str = "\n… [truncated]";
+
+/// Truncate `message` to at most `max_bytes` on a char boundary.
+fn bounded_message(mut message: String, max_bytes: usize) -> String {
+	if message.len() <= max_bytes {
+		return message;
+	}
+	let budget = max_bytes.saturating_sub(AMBIGUOUS_TRUNCATION_MARKER.len());
+	let end = floor_char_boundary(&message, budget);
+	message.truncate(end);
+	message.push_str(AMBIGUOUS_TRUNCATION_MARKER);
+	message
+}
+
+fn ambiguous(rung: MatchRung, line_numbers: &[usize], lines: &[String]) -> ApiError {
+	let total = line_numbers.len();
+	let shown = total.min(AMBIGUOUS_SHOWN_MATCHES);
+	let mut message = format!(
+		"multiple occurrences of old text ({total} matches; {} rung); provide more context so the \
+		 match is unique",
 		rung.label()
-	))
+	);
+	for (index, &line) in line_numbers.iter().take(shown).enumerate() {
+		message.push_str(&format!("\n\nMatch {} around line {line}:", index + 1));
+		let first_line = line.saturating_sub(1).max(1);
+		let last_line = (line + 1).min(lines.len());
+		for number in first_line..=last_line {
+			if let Some(text) = lines.get(number - 1) {
+				message.push_str(&format!("\n{number}|{text}"));
+			}
+		}
+	}
+	if total > shown {
+		let remaining = total - shown;
+		let noun = if remaining == 1 { "match" } else { "matches" };
+		message.push_str(&format!("\n\n… and {remaining} more {noun}"));
+	}
+	ApiError::conflict(bounded_message(message, AMBIGUOUS_MESSAGE_MAX_BYTES))
 }
 
 fn line_number_at(lf: &str, byte: usize) -> usize {
@@ -576,6 +611,28 @@ fn not_found_fragment(lines: &[String], center: Option<usize>) -> Option<String>
 	(!fragment.is_empty()).then_some(fragment)
 }
 
+/// Minimum trimmed byte length for `new` to count as a non-trivial
+/// replacement in the already-applied hint.
+const ALREADY_APPLIED_MIN_TRIMMED_BYTES: usize = 12;
+
+/// Hint for a zero-match replace whose replacement text already appears in
+/// the file: only for non-trivial, multi-line or length-≥12 payloads, never
+/// for identical `old`/`new` (a no-op is rejected before matching anyway).
+fn already_applied_hint(lf: &str, old: &str, new: &str, new_lf: &str) -> Option<String> {
+	let trimmed = new.trim();
+	let non_trivial = trimmed.len() >= ALREADY_APPLIED_MIN_TRIMMED_BYTES
+		|| (!trimmed.is_empty() && new.contains('\n'));
+	if !non_trivial || new == old {
+		return None;
+	}
+	let byte = lf.find(new_lf)?;
+	let line = line_number_at(lf, byte);
+	Some(format!(
+		"Note: replacement text already appears around line {line} — verify whether this edit was \
+		 already applied"
+	))
+}
+
 /// Apply one `old` → `new` replacement through the ladder.
 pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Result<DecodedText> {
 	if old.is_empty() {
@@ -600,7 +657,7 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 			.iter()
 			.map(|&start| line_number_at(&lf, start))
 			.collect();
-		return Err(ambiguous(MatchRung::Exact, &line_numbers));
+		return Err(ambiguous(MatchRung::Exact, &line_numbers, &lines));
 	}
 	if let Some(&start) = starts.first() {
 		let candidate = exact_candidate(&lf, &lines, &old_lf, &new_lf, start);
@@ -616,7 +673,7 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 				.iter()
 				.map(|candidate| candidate.start_line + 1)
 				.collect();
-			return Err(ambiguous(rung_candidates[0].rung, &line_numbers));
+			return Err(ambiguous(rung_candidates[0].rung, &line_numbers, &lines));
 		}
 		if let Some(candidate) = rung_candidates.first() {
 			return applied_or_noop(text, candidate);
@@ -626,7 +683,7 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 	let best_window = match fuzzy_candidate(&lines, &old_lf, &new_lf) {
 		FuzzyOutcome::Hit(candidate) => return applied_or_noop(text, &candidate),
 		FuzzyOutcome::Ambiguous(line_numbers) => {
-			return Err(ambiguous(MatchRung::Fuzzy, &line_numbers));
+			return Err(ambiguous(MatchRung::Fuzzy, &line_numbers, &lines));
 		},
 		FuzzyOutcome::Miss(best) => best,
 	};
@@ -634,6 +691,10 @@ pub(crate) fn apply_replace_once(text: &DecodedText, old: &str, new: &str) -> Re
 	let mut message = String::from(
 		"old text not found: no match in file (tried exact, trailing-space, uniform-indent, fuzzy)",
 	);
+	if let Some(hint) = already_applied_hint(&lf, old, new, &new_lf) {
+		message.push_str("\n\n");
+		message.push_str(&hint);
+	}
 	if let Some(fragment) = not_found_fragment(&lines, best_window) {
 		message.push_str("\n\nActual file fragment:\n");
 		message.push_str(&fragment);
@@ -719,6 +780,53 @@ mod tests {
 	}
 
 	#[test]
+	fn ambiguous_error_shows_first_two_matches_with_context_and_total() {
+		let file = "line1\nneedle\nafter2\nline4\nneedle\nafter5\nline7\nneedle\nline9\n";
+		let decoded = DecodedText::decode(file).expect("d");
+		let error = apply_replace_once(&decoded, "needle", "pin").expect_err("ambiguous");
+		assert_eq!(error.code, ErrorCode::Conflict);
+		assert!(error.message.contains("3 matches"), "{}", error.message);
+		assert!(error.message.contains("exact rung"), "{}", error.message);
+		assert!(error.message.contains("Match 1 around line 2:"), "{}", error.message);
+		assert!(error.message.contains("1|line1"), "{}", error.message);
+		assert!(error.message.contains("2|needle"), "{}", error.message);
+		assert!(error.message.contains("3|after2"), "{}", error.message);
+		assert!(error.message.contains("Match 2 around line 5:"), "{}", error.message);
+		assert!(error.message.contains("4|line4"), "{}", error.message);
+		assert!(error.message.contains("5|needle"), "{}", error.message);
+		assert!(error.message.contains("6|after5"), "{}", error.message);
+		assert!(!error.message.contains("Match 3"), "{}", error.message);
+		assert!(!error.message.contains("7|line7"), "{}", error.message);
+		assert!(error.message.contains("… and 1 more match"), "{}", error.message);
+	}
+
+	#[test]
+	fn ambiguous_error_caps_many_matches_to_two_and_total() {
+		let body: String = (1..=5).map(|index| format!("hit-{index}\n")).collect();
+		let decoded = DecodedText::decode(&body).expect("d");
+		let error = apply_replace_once(&decoded, "hit-", "pin-").expect_err("ambiguous");
+		assert!(error.message.contains("5 matches"), "{}", error.message);
+		assert!(error.message.contains("Match 1 around line 1:"), "{}", error.message);
+		assert!(error.message.contains("Match 2 around line 2:"), "{}", error.message);
+		assert!(!error.message.contains("Match 3"), "{}", error.message);
+		assert!(error.message.contains("… and 3 more matches"), "{}", error.message);
+		assert!(error.message.len() <= 1024, "{}", error.message.len());
+	}
+
+	#[test]
+	fn ambiguous_error_caps_long_utf8_on_char_boundary() {
+		let long = "é".repeat(2000);
+		let body = format!("{long}\n{long}\n{long}\n");
+		let decoded = DecodedText::decode(&body).expect("d");
+		let error = apply_replace_once(&decoded, &long, "x").expect_err("ambiguous");
+		assert_eq!(error.code, ErrorCode::Conflict);
+		assert!(error.message.len() <= 1024, "{}", error.message.len());
+		assert!(error.message.is_char_boundary(error.message.len()));
+		assert!(error.message.contains("3 matches"), "{}", error.message);
+		assert!(error.message.contains("truncated"), "{}", error.message);
+	}
+
+	#[test]
 	fn zero_matches_everywhere_is_not_found() {
 		let decoded = DecodedText::decode("a\n").expect("d");
 		let error = apply_replace_once(&decoded, "missing", "y").expect_err("not found");
@@ -726,6 +834,60 @@ mod tests {
 		assert!(error.message.contains("not found"), "{}", error.message);
 		assert!(error.message.contains("Actual file fragment"), "{}", error.message);
 		assert!(error.message.contains("1|a"), "{}", error.message);
+		assert!(!error.message.contains("already appears"), "{}", error.message);
+	}
+
+	#[test]
+	fn not_found_reports_already_applied_for_non_trivial_replacement() {
+		let decoded = DecodedText::decode("alpha\nconst ready = true;\nomega\n").expect("decode");
+		let error = apply_replace_once(&decoded, "definitely missing content", "const ready = true;")
+			.expect_err("not found");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		assert!(
+			error.message.contains(
+				"Note: replacement text already appears around line 2 — verify whether this edit was \
+				 already applied"
+			),
+			"{}",
+			error.message
+		);
+		assert!(error.message.contains("Actual file fragment"), "{}", error.message);
+	}
+
+	#[test]
+	fn short_replacement_does_not_trigger_already_applied_hint() {
+		let decoded = DecodedText::decode("0\ntrue\n").expect("decode");
+		for new in ["0", "true"] {
+			let error =
+				apply_replace_once(&decoded, "definitely missing content", new).expect_err("not found");
+			assert_eq!(error.code, ErrorCode::NotFound);
+			assert!(!error.message.contains("already appears"), "{new}: {}", error.message);
+		}
+	}
+
+	#[test]
+	fn multiline_replacement_triggers_already_applied_hint() {
+		let decoded = DecodedText::decode("a\nb\nc\n").expect("decode");
+		let error = apply_replace_once(&decoded, "zz zz zz", "a\nb").expect_err("not found");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		assert!(
+			error
+				.message
+				.contains("replacement text already appears around line 1"),
+			"{}",
+			error.message
+		);
+	}
+
+	#[test]
+	fn genuine_not_found_has_no_already_applied_hint() {
+		let decoded = DecodedText::decode("alpha\nbeta\n").expect("decode");
+		let error =
+			apply_replace_once(&decoded, "missing content here", "replacement text not present")
+				.expect_err("not found");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		assert!(!error.message.contains("already appears"), "{}", error.message);
+		assert!(error.message.contains("Actual file fragment"), "{}", error.message);
 	}
 
 	#[test]
