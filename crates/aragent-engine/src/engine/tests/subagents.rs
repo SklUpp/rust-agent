@@ -742,20 +742,174 @@ async fn app_host_task_child_sees_hooks_set_after_session_open() {
 	host.shutdown().await;
 }
 
+#[tokio::test]
+async fn app_host_task_explorer_role_limit_reminds_ephemerally_in_request_tail() {
+	const EXPLORER_LIMIT: usize = 25;
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let mut script = vec![subagent_step(subagent_tool_response(
+		"c1",
+		"task",
+		json!({"agent_type": "explorer", "prompt": "work"}),
+	))];
+	for step in 1..=EXPLORER_LIMIT {
+		script.push(subagent_step(subagent_tool_response(
+			&format!("r{step}"),
+			"read",
+			json!({"path": format!("file{step}.txt")}),
+		)));
+	}
+	script.push(subagent_step(text_response("parent done")));
+	let mut config = subagent_config(4);
+	config.max_steps = 50;
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, config);
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let result = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::ToolResult { data, .. } if data.name.as_deref() == Some("task") => Some(data),
+			_ => None,
+		})
+		.expect("task result journaled");
+	assert!(!result.ok, "child stops at explorer role limit: {result:?}");
+	let recorded = recorded.lock().expect("recorded");
+	let child: Vec<&RecordedRequest> = recorded
+		.iter()
+		.filter(|request| request.model == "child-m")
+		.collect();
+	assert_eq!(child.len(), EXPLORER_LIMIT, "explorer role cap bounds child steps");
+	let marker = "<system-reminder>";
+	for (index, request) in child.iter().enumerate() {
+		let step = index + 1;
+		assert!(
+			request
+				.system_messages
+				.iter()
+				.all(|message| !message.text.contains(marker)),
+			"step {step}: reminder must stay out of system_messages"
+		);
+		let tail = request.messages.last().expect("request has messages");
+		let expect_reminder = step + 2 >= EXPLORER_LIMIT;
+		assert_eq!(
+			tail.role == MessageRole::User && tail.text.contains(marker),
+			expect_reminder,
+			"step {step}: reminder tail presence"
+		);
+		let history = &request.messages[..request.messages.len().saturating_sub(1)];
+		assert!(
+			history.iter().all(|message| !message.text.contains(marker)),
+			"step {step}: reminder must not enter journaled history"
+		);
+	}
+	let first_tools = &child[0].tool_names;
+	assert!(
+		child
+			.iter()
+			.all(|request| &request.tool_names == first_tools),
+		"reminder must not alter the child tool roster"
+	);
+	for request in recorded.iter().filter(|request| request.model != "child-m") {
+		assert!(
+			request
+				.messages
+				.iter()
+				.chain(&request.system_messages)
+				.all(|message| !message.text.contains(marker)),
+			"parent request must not carry the child reminder"
+		);
+	}
+	drop(recorded);
+	assert!(
+		events.iter().all(|event| !serde_json::to_string(event)
+			.expect("serialize")
+			.contains(marker)),
+		"reminder is never journaled"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_parent_max_steps_caps_child_role_limit() {
+	const PARENT_CAP: usize = 4;
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let mut script = vec![subagent_step(subagent_tool_response(
+		"c1",
+		"task",
+		json!({"agent_type": "explorer", "prompt": "work"}),
+	))];
+	for step in 1..=PARENT_CAP {
+		script.push(subagent_step(subagent_tool_response(
+			&format!("r{step}"),
+			"read",
+			json!({"path": format!("file{step}.txt")}),
+		)));
+	}
+	script.push(subagent_step(text_response("parent done")));
+	let mut config = subagent_config(4);
+	config.max_steps = PARENT_CAP;
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, config);
+	let _session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	let child: Vec<&RecordedRequest> = recorded
+		.iter()
+		.filter(|request| request.model == "child-m")
+		.collect();
+	assert_eq!(child.len(), PARENT_CAP, "parent max_steps caps the higher explorer role limit");
+	let marker = "<system-reminder>";
+	for (index, request) in child.iter().enumerate() {
+		let step = index + 1;
+		let tail = request.messages.last().expect("request has messages");
+		assert_eq!(
+			tail.role == MessageRole::User && tail.text.contains(marker),
+			step + 2 >= PARENT_CAP,
+			"step {step}: capped reminder threshold"
+		);
+	}
+	for request in recorded.iter().filter(|request| request.model != "child-m") {
+		assert!(
+			request
+				.messages
+				.iter()
+				.chain(&request.system_messages)
+				.all(|message| !message.text.contains(marker)),
+			"root session is not reminded"
+		);
+	}
+	drop(recorded);
+	host.shutdown().await;
+}
+
 #[test]
-fn subagent_progress_line_uses_summary_on_char_boundary_with_name_fallback() {
-	let line = crate::app_host::subagent_progress_line("s-sub-1", "read", "read src/main.rs");
-	assert_eq!(line, "[s-sub-1] read src/main.rs\n");
-	let fallback = crate::app_host::subagent_progress_line("s-sub-1", "read", "  ");
-	assert_eq!(fallback, "[s-sub-1] read\n");
+fn subagent_progress_line_uses_short_id_on_char_boundary_with_name_fallback() {
+	let full = "s-sub-0123abcd-4567-89ab-cdef-0123456789ab";
+	let line = crate::app_host::subagent_progress_line(full, "read", "read src/main.rs");
+	assert_eq!(line, "[0123abcd] read src/main.rs\n");
+	let fallback = crate::app_host::subagent_progress_line(full, "read", "  ");
+	assert_eq!(fallback, "[0123abcd] read\n");
 	let long = "é".repeat(100);
-	let truncated = crate::app_host::subagent_progress_line("s-sub-1", "read", &long);
+	let truncated = crate::app_host::subagent_progress_line(full, "read", &long);
 	let body = truncated
-		.strip_prefix("[s-sub-1] ")
+		.strip_prefix("[0123abcd] ")
 		.and_then(|rest| rest.strip_suffix('\n'))
 		.expect("progress line framing");
 	assert_eq!(body.len(), 120, "summary capped at ~120 bytes on a char boundary");
 	assert!(body.chars().all(|ch| ch == 'é'));
+	assert_eq!(
+		crate::app_host::subagent_progress_line("s-sub-1", "read", "read x"),
+		"[1] read x\n",
+		"short suffix is kept whole"
+	);
+	assert_eq!(
+		crate::app_host::subagent_progress_line("plain", "read", "read x"),
+		"[plain] read x\n",
+		"non-subagent ids pass through"
+	);
 }
 
 #[tokio::test]

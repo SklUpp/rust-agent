@@ -30,6 +30,10 @@ use crate::{
 	tool_scheduler::subjects_for_call,
 };
 
+/// Lead time, in steps, for the ephemeral subagent budget reminder
+/// attached to the tail of `request.messages` before the hard stop.
+const SUBAGENT_REMINDER_LEAD_STEPS: usize = 2;
+
 /// Hard cap on one retry sleep: a provider-supplied `Retry-After`
 /// (or any computed backoff) must never park a turn unbounded.
 const MAX_RETRY_SLEEP: Duration = Duration::from_secs(60);
@@ -89,6 +93,10 @@ pub(crate) struct TurnState {
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
 	step_exchanges:        Vec<NormalizedExchange>,
+	/// Ephemeral tail reminder for the current step (subagent roles only):
+	/// consumed by `request_with_loop_warnings` and attached to a copied
+	/// request message list, never to journal state.
+	subagent_reminder:     Option<String>,
 }
 
 impl TurnState {
@@ -104,6 +112,7 @@ impl TurnState {
 			loop_guard_epoch: None,
 			pending_loop_warnings: VecDeque::new(),
 			step_exchanges: Vec::new(),
+			subagent_reminder: None,
 		}
 	}
 
@@ -591,6 +600,26 @@ impl SessionActor {
 		if is_cancelled(cancel) {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
+		// Ephemeral subagent step-budget reminder, staged for the request
+		// build: `steps + 2 >= max_steps` puts a system-reminder in the
+		// tail of the copied model request only (never journal, steer
+		// queue, `system_messages`, or the tool roster).
+		state.subagent_reminder = if crate::app_host::is_subagent_session_id(&self.session_id) {
+			let step = state.steps;
+			let max_steps = state.max_steps;
+			if step.saturating_add(SUBAGENT_REMINDER_LEAD_STEPS) >= max_steps {
+				let remaining = max_steps.saturating_sub(step);
+				Some(format!(
+					"<system-reminder>Subagent step budget: step {step} of {max_steps}; {remaining} \
+					 step(s) remain after this request. Return your findings before the hard \
+					 stop.</system-reminder>"
+				))
+			} else {
+				None
+			}
+		} else {
+			None
+		};
 		Ok(None)
 	}
 
@@ -880,14 +909,16 @@ impl SessionActor {
 
 	/// Appends the donor loop guidance as a warning line to each pending
 	/// repeated call's tool result message in the request about to be
-	/// streamed. Conservative: the journal and the call itself are never
-	/// touched; only the model's next view of that result gains the line.
-	/// Returns `None` (no clone) when nothing is pending.
+	/// streamed, and appends the staged ephemeral subagent reminder as a
+	/// tail user message. Conservative: the journal and the call itself
+	/// are never touched; only the model's next view of that request
+	/// gains them. Returns `None` (no clone) when neither is pending.
 	fn request_with_loop_warnings(
 		request: &ModelRequest,
 		state: &mut TurnState,
 	) -> Option<ModelRequest> {
-		if state.pending_loop_warnings.is_empty() {
+		let reminder = state.subagent_reminder.take();
+		if state.pending_loop_warnings.is_empty() && reminder.is_none() {
 			return None;
 		}
 		let mut patched = request.clone();
@@ -907,6 +938,9 @@ impl SessionActor {
 			}
 			false
 		});
+		if let Some(reminder) = reminder {
+			messages.push(Message::user(reminder));
+		}
 		Some(patched)
 	}
 

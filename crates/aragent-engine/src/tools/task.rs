@@ -21,6 +21,14 @@ pub const MAX_SPAWN_DEPTH: u32 = 2;
 /// Default host-wide cap on concurrently running subagents.
 pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
 
+/// Turn step budget for an explorer child (PLAN Supplement 3 item 1.4).
+/// The effective child cap is `min(role_cap, parent.max_steps)`.
+pub const EXPLORER_MAX_STEPS: usize = 25;
+
+/// Turn step budget for a reviewer child (PLAN Supplement 3 item 1.4).
+/// The effective child cap is `min(role_cap, parent.max_steps)`.
+pub const REVIEWER_MAX_STEPS: usize = 35;
+
 /// Role of a session spawned through the `task` tool. `Main` is the
 /// root session (never spawned through `task`); only `Explorer` and
 /// `Reviewer` are accepted as `agent_type` parameters.
@@ -59,6 +67,17 @@ impl AgentRole {
 			Self::Main => "main",
 			Self::Explorer => "explorer",
 			Self::Reviewer => "reviewer",
+		}
+	}
+
+	/// Role-specific turn step cap; `None` for the root `Main` role
+	/// (which keeps the configured host limit unchanged).
+	#[must_use]
+	pub const fn max_steps(self) -> Option<usize> {
+		match self {
+			Self::Main => None,
+			Self::Explorer => Some(EXPLORER_MAX_STEPS),
+			Self::Reviewer => Some(REVIEWER_MAX_STEPS),
 		}
 	}
 
@@ -781,6 +800,10 @@ mod tests {
 		assert_ne!(explorer, reviewer);
 		assert_eq!(AgentRole::Explorer.as_str(), "explorer");
 		assert_eq!(AgentRole::Reviewer.as_str(), "reviewer");
+		assert_eq!(AgentRole::Explorer.max_steps(), Some(EXPLORER_MAX_STEPS));
+		assert_eq!(AgentRole::Reviewer.max_steps(), Some(REVIEWER_MAX_STEPS));
+		assert_eq!(AgentRole::Main.max_steps(), None);
+		assert!(EXPLORER_MAX_STEPS < REVIEWER_MAX_STEPS);
 		assert_eq!(AgentRole::parse_child("explorer").expect("explorer"), AgentRole::Explorer);
 		assert_eq!(AgentRole::parse_child("reviewer").expect("reviewer"), AgentRole::Reviewer);
 		assert!(AgentRole::parse_child("main").is_err());

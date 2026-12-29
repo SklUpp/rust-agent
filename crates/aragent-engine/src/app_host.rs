@@ -1488,7 +1488,17 @@ impl SubagentBridgeState {
 /// a UTF-8 char boundary).
 const SUBAGENT_PROGRESS_SUMMARY_MAX_BYTES: usize = 120;
 
-/// Formats one child tool progress line: `[{child_id}] {summary}`. The
+/// Short display id for child progress lines: the first 8 hex digits of
+/// the `s-sub-<uuid>` suffix, so the parent UI never shows the internal
+/// `[s-sub-<uuid>]` prefix. Non-subagent ids pass through unchanged.
+pub(crate) fn short_subagent_id(child_id: &str) -> &str {
+	let suffix = child_id
+		.strip_prefix(SUBAGENT_SESSION_PREFIX)
+		.unwrap_or(child_id);
+	suffix.get(..8).unwrap_or(suffix)
+}
+
+/// Formats one child tool progress line: `[{short_id}] {summary}`. The
 /// tool's own `args_summary` already starts with its name and is preferred;
 /// when it is empty (or unknown tool) fall back to the bare tool name, never
 /// concatenating both. Truncation lands on a char boundary near 120 bytes.
@@ -1500,7 +1510,7 @@ pub(crate) fn subagent_progress_line(child_id: &str, name: &str, args_summary: &
 		summary
 	};
 	let end = crate::args::floor_char_boundary(text, SUBAGENT_PROGRESS_SUMMARY_MAX_BYTES);
-	format!("[{child_id}] {}\n", &text[..end])
+	format!("[{}] {}\n", short_subagent_id(child_id), &text[..end])
 }
 
 struct SubagentBridgeSink {
@@ -1646,6 +1656,9 @@ impl SubagentSpawner for AppHostSpawner {
 		};
 		let mut config = self.config.clone();
 		config.system_prompt = role.system_prompt().to_string();
+		if let Some(role_cap) = role.max_steps() {
+			config.max_steps = config.max_steps.min(role_cap);
+		}
 		tracing::info!(
 			ev = "subagent.spawn",
 			parent = %parent_session_id,
