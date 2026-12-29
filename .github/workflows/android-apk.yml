@@ -88,9 +88,10 @@ jobs:
           FILTER_GO: ${{ steps.filter.outputs.go }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "kotlin=true" >> "$GITHUB_OUTPUT"
-            echo "go=true" >> "$GITHUB_OUTPUT"
+            for area in rust kotlin go; do
+              echo "$area=true" >> "$GITHUB_OUTPUT"
+              echo "$area=true" >> "$GITHUB_STEP_SUMMARY"
+            done
             exit 0
           fi
           for area in rust kotlin go; do

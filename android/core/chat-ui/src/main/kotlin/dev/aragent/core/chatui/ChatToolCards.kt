@@ -919,24 +919,28 @@ private fun FullTextDialog(
                     val visibleHeaders = pairListState.layoutInfo.visibleItemsInfo
                     pairLines.first?.let { inputLines ->
                         visibleHeaders.firstOrNull { it.key == "pair-input-header" }?.let { headerItem ->
-                            FullTextCopyPin(
-                                text = inputLines.joinToString("\n"),
-                                copyDescription = stringResource(R.string.tool_copy_input),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset { IntOffset(0, headerItem.offset.coerceAtLeast(0)) },
-                            )
+                            if (headerItem.offset >= 0) {
+                                FullTextCopyPin(
+                                    text = inputLines.joinToString("\n"),
+                                    copyDescription = stringResource(R.string.tool_copy_input),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset { IntOffset(0, headerItem.offset) },
+                                )
+                            }
                         }
                     }
                     pairLines.second?.let { outputLines ->
                         visibleHeaders.firstOrNull { it.key == "pair-output-header" }?.let { headerItem ->
-                            FullTextCopyPin(
-                                text = outputLines.joinToString("\n"),
-                                copyDescription = stringResource(R.string.tool_copy_output),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset { IntOffset(0, headerItem.offset.coerceAtLeast(0)) },
-                            )
+                            if (headerItem.offset >= 0) {
+                                FullTextCopyPin(
+                                    text = outputLines.joinToString("\n"),
+                                    copyDescription = stringResource(R.string.tool_copy_output),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset { IntOffset(0, headerItem.offset) },
+                                )
+                            }
                         }
                     }
                 }
