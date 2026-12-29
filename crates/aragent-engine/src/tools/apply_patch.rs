@@ -38,8 +38,15 @@ fn per_file_result(
 	before: &str,
 	after: &str,
 	error_text: Option<String>,
+	warnings: &[String],
 ) -> PerFileDetails {
 	let (diff, first_changed_line) = numbered_diff(before, after);
+	let (warnings, warnings_truncated) = if warnings.is_empty() {
+		(None, None)
+	} else {
+		let (kept, dropped) = crate::tools::read::cap_warning_list(warnings);
+		(Some(kept), (dropped > 0).then_some(dropped))
+	};
 	PerFileDetails {
 		path: Some(path.to_string()),
 		diff: Some(diff),
@@ -47,8 +54,8 @@ fn per_file_result(
 		is_error: Some(error_text.is_some()),
 		error_text: Some(error_text),
 		first_changed_line,
-		warnings: None,
-		warnings_truncated: None,
+		warnings,
+		warnings_truncated,
 	}
 }
 
@@ -200,7 +207,7 @@ fn prepare_failure_execution(
 		} else {
 			"not applied: preparation failed before any file was written".to_string()
 		};
-		per_file.push(per_file_result(op.dest(), op.kind(), "", "", Some(error_text)));
+		per_file.push(per_file_result(op.dest(), op.kind(), "", "", Some(error_text), &[]));
 	}
 	let dest = sections[index].dest();
 	let details = to_value(&ApplyPatchDetails {
@@ -233,8 +240,13 @@ fn success_execution(prepared: &[PreparedFile]) -> ToolExecution {
 	let mut content_sections: Vec<String> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	for f in prepared {
-		per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None));
-		content_sections.push(format!("{} {}: ok", f.kind, f.path));
+		per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, &f.warnings));
+		let mut section = format!("{} {}: ok", f.kind, f.path);
+		if !f.warnings.is_empty() {
+			section.push('\n');
+			section.push_str(&f.warnings.join("\n"));
+		}
+		content_sections.push(section);
 		applied.push(f.path.clone());
 	}
 	let details = to_value(&ApplyPatchDetails {
@@ -269,7 +281,7 @@ fn commit_failure_execution(
 		let is_move = f.source_path != f.path;
 		let dest_not_rolled_back = report.not_rolled_back.contains(&f.path);
 		if dest_not_rolled_back && !is_move {
-			per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None));
+			per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, &f.warnings));
 			content_sections.push(format!("{} {}: ok", f.kind, f.path));
 			applied.push(f.path.clone());
 		} else {
@@ -294,7 +306,7 @@ fn commit_failure_execution(
 			if is_move && dest_not_rolled_back {
 				content_sections.push(error_text.clone());
 			}
-			per_file.push(per_file_result(&f.path, f.kind, "", "", Some(error_text)));
+			per_file.push(per_file_result(&f.path, f.kind, "", "", Some(error_text), &[]));
 			failed.push(if is_move {
 				f.source_path.clone()
 			} else {

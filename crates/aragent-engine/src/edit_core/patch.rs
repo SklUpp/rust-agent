@@ -977,14 +977,16 @@ async fn prepare_op(vw: &mut VirtualWorkspace<'_>, op: &PatchOp) -> Result<Prepa
 			})?;
 			let before = vw.after_text(path);
 			vw.create(path, decoded).await?;
+			let after = vw.after_text(path);
+			let warnings = crate::syntax_check::syntax_delta(path, &before, &after);
 			Ok(PreparedFile {
 				path: path.clone(),
 				source_path: path.clone(),
 				kind: "add",
 				before,
-				after: vw.after_text(path),
+				after,
 				new_tag: None,
-				warnings: Vec::new(),
+				warnings,
 			})
 		},
 		PatchOp::Delete { path } => {
@@ -1042,14 +1044,16 @@ async fn prepare_op(vw: &mut VirtualWorkspace<'_>, op: &PatchOp) -> Result<Prepa
 					path.clone()
 				},
 			};
+			let after = after_decoded.encode();
+			let warnings = crate::syntax_check::syntax_delta(&dest, &before, &after);
 			Ok(PreparedFile {
 				path: dest,
 				source_path: path.clone(),
 				kind: op.kind(),
 				before,
-				after: after_decoded.encode(),
+				after,
 				new_tag: None,
-				warnings: Vec::new(),
+				warnings,
 			})
 		},
 	}

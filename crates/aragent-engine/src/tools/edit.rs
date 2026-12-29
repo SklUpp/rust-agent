@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_present_str, required_str},
 	details::{EditBatchDetails, EditBatchEntry, EditHashlineDetails, PerFileDetails, to_value},
-	diff::{details_with_diff, edit_context, numbered_diff},
+	diff::{details_with_diff_warnings, edit_context, numbered_diff},
 	domain::{ApiError, Result},
 	edit_core::{
 		EditEngine, EditMode, PreparedFile, hashline::parse_hashline, publish_prepared_files,
@@ -288,6 +288,7 @@ async fn execute_replace(
 				0,
 				Some(failure.index),
 				&failure.error.message,
+				&[],
 			)));
 			return Ok(execution);
 		},
@@ -295,15 +296,41 @@ async fn execute_replace(
 	match engine.commit().await {
 		Ok(_report) => {
 			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, &prepared.after);
+			let warnings = crate::syntax_check::syntax_delta(path, &prepared.before, &prepared.after);
+			let warning_suffix = if warnings.is_empty() {
+				String::new()
+			} else {
+				format!("\n{}", warnings.join("\n"))
+			};
 			if !is_batch {
 				let (before_context, after_context) = edit_context(&prepared.before, &entries[0].0);
-				Ok(ToolExecution::success("ok".to_string(), false)
+				let (kept, dropped) = crate::tools::read::cap_warning_list(&warnings);
+				let capped = if warnings.is_empty() {
+					(None, None)
+				} else {
+					(Some(kept), (dropped > 0).then_some(dropped))
+				};
+				Ok(ToolExecution::success(format!("ok{warning_suffix}"), false)
 					.with_edit_context(before_context, after_context)
-					.with_details(Some(details_with_diff(path, &prepared.before, &prepared.after))))
+					.with_details(Some(details_with_diff_warnings(
+						path,
+						&prepared.before,
+						&prepared.after,
+						capped.0,
+						capped.1,
+					))))
 			} else {
-				let content = vec!["ok"; total].join("\n\n");
-				let details =
-					batch_details(path, &prepared.before, &prepared.after, entries, total, None, "");
+				let content = format!("{}{warning_suffix}", vec!["ok"; total].join("\n\n"));
+				let details = batch_details(
+					path,
+					&prepared.before,
+					&prepared.after,
+					entries,
+					total,
+					None,
+					"",
+					&warnings,
+				);
 				Ok(ToolExecution::success(content, false).with_details(Some(to_value(&details))))
 			}
 		},
@@ -331,7 +358,8 @@ fn replace_commit_failure(
 	let still_applied = report.not_rolled_back.iter().any(|rolled| rolled == path);
 	let applied_count = if still_applied { total } else { 0 };
 	let actual_after = if still_applied { after } else { before };
-	let mut details = batch_details(path, before, actual_after, entries, applied_count, None, "");
+	let mut details =
+		batch_details(path, before, actual_after, entries, applied_count, None, "", &[]);
 	if !report.rolled_back.is_empty() {
 		details.rolled_back = Some(report.rolled_back.clone());
 	}
@@ -363,6 +391,7 @@ fn batch_details(
 	applied: usize,
 	failed_index: Option<usize>,
 	failed_message: &str,
+	warnings: &[String],
 ) -> EditBatchDetails {
 	let (diff, first_changed_line) = numbered_diff(before, after);
 	let entry_values: Vec<EditBatchEntry> = entries
@@ -381,6 +410,12 @@ fn batch_details(
 			}
 		})
 		.collect();
+	let (warnings, warnings_truncated) = if warnings.is_empty() {
+		(None, None)
+	} else {
+		let (kept, dropped) = crate::tools::read::cap_warning_list(warnings);
+		(Some(kept), (dropped > 0).then_some(dropped))
+	};
 	EditBatchDetails {
 		path: Some(path.to_string()),
 		diff: Some(diff),
@@ -390,6 +425,8 @@ fn batch_details(
 		failed_index,
 		rolled_back: None,
 		not_rolled_back: None,
+		warnings,
+		warnings_truncated,
 	}
 }
 

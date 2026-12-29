@@ -25,6 +25,7 @@ pub(crate) mod hooks;
 pub(crate) mod internal_url;
 pub(crate) mod output_sink;
 pub(crate) mod skills;
+pub(crate) mod syntax_check;
 pub use skills::{
 	ParsedSkill, SKILL_INDEX_MAX_BYTES, Skill, SkillContent, SkillSnapshot, compare_skill_order,
 	open_skill, parse_skill_document, resolve_skill_uri, split_frontmatter,

@@ -186,8 +186,24 @@ pub(crate) fn diff_lines_from_ops(ops: &[DiffOp<'_>]) -> Vec<String> {
 /// `details` payload for a file-mutating tool: `{path, diff}` plus
 /// `firstChangedLine` when any line changed (mirrors the edit arm).
 pub(crate) fn details_with_diff(path: &str, before: &str, after: &str) -> Value {
+	details_with_diff_warnings(path, before, after, None, None)
+}
+
+pub(crate) fn details_with_diff_warnings(
+	path: &str,
+	before: &str,
+	after: &str,
+	warnings: Option<Vec<String>>,
+	warnings_truncated: Option<usize>,
+) -> Value {
 	let (diff, first_changed_line) = numbered_diff(before, after);
-	to_value(&FileDiffDetails { path: Some(path.to_string()), diff: Some(diff), first_changed_line })
+	to_value(&FileDiffDetails {
+		path: Some(path.to_string()),
+		diff: Some(diff),
+		first_changed_line,
+		warnings,
+		warnings_truncated,
+	})
 }
 
 /// Numbered diff string shaped after OMP TS

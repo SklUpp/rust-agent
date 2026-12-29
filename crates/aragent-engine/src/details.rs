@@ -237,6 +237,10 @@ pub(crate) struct FileDiffDetails {
 	pub(crate) diff:               Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none", rename = "firstChangedLine")]
 	pub(crate) first_changed_line: Option<usize>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) warnings:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "warningsTruncated")]
+	pub(crate) warnings_truncated: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -270,10 +274,14 @@ pub(crate) struct EditBatchDetails {
 	pub(crate) rolled_back:        Option<Vec<String>>,
 	#[serde(default, skip_serializing_if = "Option::is_none", rename = "notRolledBack")]
 	pub(crate) not_rolled_back:    Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) warnings:           Option<Vec<String>>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "warningsTruncated")]
+	pub(crate) warnings_truncated: Option<usize>,
 }
 
 /// One file result shared by hashline `edit` and `apply_patch`
-/// (`warnings`/`warningsTruncated` appear only for hashline).
+/// (`warnings`/`warningsTruncated` carry staging and syntax-delta warnings).
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct PerFileDetails {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
