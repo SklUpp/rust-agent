@@ -268,15 +268,20 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		});
 	let subtract_read = |value: u64| value.saturating_sub(cache_read_tokens.unwrap_or(0));
 	let input_tokens = match prompt_tokens {
-		Some(prompt) if exclusive_prompt => {
+		Some(prompt) if exclusive_prompt && prompt > 0 => {
 			Some(prompt.saturating_add(cache_write_amount.unwrap_or(0)))
 		},
 		// Inclusive OpenAI/Gemini/DeepSeek prompts already contain the
 		// cache write, so subtract only the read; write stays in input.
-		Some(prompt) => Some(subtract_read(prompt)),
-		None => {
+		// A defined zero prompt is a translator placeholder, not a
+		// measurement: fall through to exclusive `input_tokens` so a
+		// zero `prompt_tokens` next to a positive `input_tokens` never
+		// discards the only real count. The zero itself is preserved
+		// when no other prompt spelling is present.
+		Some(prompt) if prompt > 0 => Some(subtract_read(prompt)),
+		_ => {
 			let input = usage_count(usage, "input_tokens");
-			if responses_details_present {
+			let resolved = if responses_details_present {
 				input.map(subtract_read)
 			} else {
 				// Anthropic-exclusive input excludes both caches: fold
@@ -284,7 +289,8 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 				input
 					.map(|input| input.saturating_add(cache_write_amount.unwrap_or(0)))
 					.or(cache_write_amount)
-			}
+			};
+			resolved.or(prompt_tokens)
 		},
 	};
 	let parsed = ModelUsage {

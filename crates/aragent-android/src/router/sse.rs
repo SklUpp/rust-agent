@@ -1199,6 +1199,44 @@ mod tests {
 	}
 
 	#[test]
+	fn parse_usage_zero_prompt_keeps_exclusive_input_tokens() {
+		// A translator-synthesized `prompt_tokens: 0` must not shadow a
+		// positive exclusive `input_tokens`; the cache write folds into
+		// input and the cache read stays separate.
+		let zero_prompt = parse_usage(Some(&json!({
+			"prompt_tokens": 0,
+			"input_tokens": 42,
+			"output_tokens": 3,
+			"cache_read_input_tokens": 10,
+			"cache_creation_input_tokens": 5,
+		})))
+		.expect("zero-prompt usage");
+		assert_eq!(zero_prompt.input_tokens, Some(47));
+		assert_eq!(zero_prompt.cache_read_tokens, Some(10));
+		assert_eq!(zero_prompt.cache_write_tokens, None);
+		assert_eq!(zero_prompt.output_tokens, Some(3));
+
+		// A zero prompt next to inclusive details clamps the read
+		// subtraction to the exclusive input value.
+		let zero_prompt_details = parse_usage(Some(&json!({
+			"prompt_tokens": 0,
+			"input_tokens": 42,
+			"input_tokens_details": {"cached_tokens": 60},
+		})))
+		.expect("zero-prompt responses usage");
+		assert_eq!(zero_prompt_details.input_tokens, Some(0));
+		assert_eq!(zero_prompt_details.cache_read_tokens, Some(60));
+
+		// With no other count, a defined zero still reports input zero.
+		let zero_only = parse_usage(Some(&json!({
+			"prompt_tokens": 0,
+			"completion_tokens": 1,
+		})))
+		.expect("zero-only usage");
+		assert_eq!(zero_only.input_tokens, Some(0));
+	}
+
+	#[test]
 	fn parse_usage_creation_detail_spelling_and_first_positive_output_reasoning() {
 		// Anthropic-dialect detail spelling `cache_creation_tokens`
 		// (CPA accepts it at openai_claude_response.go:1045): the

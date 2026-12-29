@@ -318,6 +318,7 @@ impl EvalKernelPort for AndroidEvalKernel {
 	async fn eval_python(&self, request: EvalKernelRequest) -> Result<EvalKernelOutcome> {
 		let started = Instant::now();
 		let runtime = self.runtime()?;
+		let cell_env = cell_payload_env(&runtime);
 		let cwd = if request.cwd.as_os_str().is_empty() {
 			self.workspace.clone()
 		} else {
@@ -354,11 +355,11 @@ impl EvalKernelPort for AndroidEvalKernel {
 		});
 		let outcome = if self.session_mode {
 			self
-				.eval_session(&request, runtime, &cwd, token, &timed_out, startup_timeout)
+				.eval_session(&request, runtime, &cell_env, &cwd, token, &timed_out, startup_timeout)
 				.await
 		} else {
 			self
-				.eval_per_call(&request, runtime, &cwd, token, &timed_out, startup_timeout)
+				.eval_per_call(&request, runtime, &cell_env, &cwd, token, &timed_out, startup_timeout)
 				.await
 		};
 		for watcher in &watchers {
@@ -411,6 +412,7 @@ impl AndroidEvalKernel {
 		&self,
 		request: &EvalKernelRequest,
 		runtime: InterpreterRuntime,
+		cell_env: &HashMap<String, String>,
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
@@ -439,7 +441,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		let outcome = execute_on(&kernel, request, cwd, token, timed_out, false).await;
+		let outcome = execute_on(&kernel, request, cwd, cell_env, token, timed_out, false).await;
 		kernel.shutdown().await;
 		outcome
 	}
@@ -448,6 +450,7 @@ impl AndroidEvalKernel {
 		&self,
 		request: &EvalKernelRequest,
 		runtime: InterpreterRuntime,
+		cell_env: &HashMap<String, String>,
 		cwd: &Path,
 		token: CancellationToken,
 		timed_out: &AtomicBool,
@@ -490,7 +493,7 @@ impl AndroidEvalKernel {
 				return Err(map_eval_error(error));
 			},
 		};
-		execute_on(&kernel, request, cwd, token, timed_out, true).await
+		execute_on(&kernel, request, cwd, cell_env, token, timed_out, true).await
 	}
 }
 
@@ -516,15 +519,22 @@ fn cancelled_outcome(output: String, persistent: bool, truncated: bool) -> EvalK
 	}
 }
 
+/// Per-request payload environment: the kernel's filtered runtime env
+/// (`kernel_env` output, secrets already stripped) so the runner never
+/// strips managed keys from a persistent kernel on a narrower payload.
+fn cell_payload_env(runtime: &InterpreterRuntime) -> HashMap<String, String> {
+	runtime.env.clone()
+}
+
 async fn execute_on(
 	kernel: &Kernel,
 	request: &EvalKernelRequest,
 	cwd: &Path,
+	cell_env: &HashMap<String, String>,
 	token: CancellationToken,
 	timed_out: &AtomicBool,
 	persistent: bool,
 ) -> Result<EvalKernelOutcome> {
-	let cell_env: HashMap<String, String> = HashMap::new();
 	let collector = Arc::new(CellCollector::new(request.max_output_bytes));
 	let chunk_collector = Arc::clone(&collector);
 	let display_collector = Arc::clone(&collector);
@@ -532,7 +542,7 @@ async fn execute_on(
 		.execute(&request.code, KernelExecuteOptions {
 			run_id: util::random_token(),
 			cwd,
-			env: &cell_env,
+			env: cell_env,
 			silent: false,
 			store_history: true,
 			cancellation: token.clone(),
@@ -844,6 +854,52 @@ mod tests {
 		assert!(!outcome.timed_out);
 		assert!(marker.exists(), "cell started before cancellation");
 		flip.abort();
+	}
+
+	#[tokio::test]
+	async fn user_cell_env_carries_home_and_tmpdir() {
+		let Some(python) = crate::shell::resolve_python3() else {
+			return;
+		};
+		let workspace = temp_workspace();
+		let port = AndroidEvalKernel::new_with_mode(Some(python), workspace.clone(), true);
+		let (request, _cancel_tx) = test_request(
+			"import os\nprint('HOME=' + os.environ.get('HOME', ''))\nprint('TMPDIR=' + \
+			 os.environ.get('TMPDIR', ''))",
+			"env-session",
+			false,
+			10_000,
+			workspace.clone(),
+		);
+		let outcome = port.eval_python(request).await.expect("env cell");
+		assert_eq!(outcome.exit_code, Some(0), "{}", outcome.output);
+		let tmp_dir = workspace.join(crate::workspace::TEMP_DIR_NAME);
+		assert!(
+			outcome
+				.output
+				.contains(&format!("HOME={}", workspace.display())),
+			"{}",
+			outcome.output
+		);
+		assert!(
+			outcome
+				.output
+				.contains(&format!("TMPDIR={}", tmp_dir.display())),
+			"{}",
+			outcome.output
+		);
+		port.dispose_all().await;
+	}
+
+	#[test]
+	fn cell_payload_env_carries_filtered_runtime_home_and_tmpdir() {
+		let workspace = PathBuf::from("/ws");
+		let tmp_dir = workspace.join(".aragent-tmp");
+		let runtime =
+			InterpreterRuntime::new(PathBuf::from("/python"), kernel_env(&workspace, &tmp_dir));
+		let cell_env = cell_payload_env(&runtime);
+		assert_eq!(cell_env.get("HOME").map(String::as_str), Some("/ws"));
+		assert_eq!(cell_env.get("TMPDIR").map(String::as_str), Some("/ws/.aragent-tmp"));
 	}
 
 	#[tokio::test]

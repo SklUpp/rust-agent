@@ -83,19 +83,37 @@ fn validate_loopback_base_url(base_url: &str) -> Result<()> {
 	Ok(())
 }
 
-/// Whether one listed model declares `image` among its input
-/// modalities. Absent modalities declare nothing.
-fn declares_image_support(model: &ModelInfo) -> bool {
-	model.input.as_ref().is_some_and(|modalities| {
+/// Tri-state image support declared by a listed model: `Some(true)`
+/// when its input modalities include `image`, `Some(false)` when a
+/// non-empty modality list omits `image`, and `None` when modalities
+/// are undeclared (mirrors the UI `supportsVision` gate: undeclared
+/// permits images).
+fn declared_image_support(model: &ModelInfo) -> Option<bool> {
+	let modalities = model
+		.input
+		.as_ref()
+		.filter(|modalities| !modalities.is_empty())?;
+	Some(
 		modalities
 			.iter()
-			.any(|modality| modality.eq_ignore_ascii_case("image"))
-	})
+			.any(|modality| modality.eq_ignore_ascii_case("image")),
+	)
 }
 
-/// TTL for negative image-support resolutions and recorded model
-/// windows: the next stream after expiry re-fetches the models list
-/// instead of trusting stale knowledge for the process lifetime.
+/// Whether one model from a successful models list accepts images. An
+/// unlisted model or undeclared input modalities stay unknown and
+/// permit images, matching the UI gate.
+fn listed_supports_images(models: &[ModelInfo], model: &str) -> bool {
+	models
+		.iter()
+		.find(|listed| listed.id == model)
+		.map_or(true, |listed| declared_image_support(listed).unwrap_or(true))
+}
+
+/// TTL for image-support resolutions (including cached unknown) and
+/// recorded model windows: the next stream after expiry re-fetches the
+/// models list instead of trusting stale knowledge for the process
+/// lifetime.
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// Hard bound on the per-model caches (expired entries pruned on
@@ -110,14 +128,15 @@ const DECODED_ATTACHMENT_MAX_ENTRIES: usize = 16;
 pub struct RouterModelGateway {
 	config:              RouterConfig,
 	client:              reqwest::Client,
-	/// Resolved image support per model id (`true` only when the
-	/// declared input modalities include `image`), stamped at
+	/// Tri-state image support per model id (`Some(true)` declared
+	/// `image`, `Some(false)` declared non-image modalities, `None`
+	/// undeclared/unknown — permits images like the UI), stamped at
 	/// resolution time. Resolved once per model from a *successful*
 	/// models fetch; failed/timed-out fetches cache nothing, so a
 	/// transient outage does not poison the model as text-only.
 	/// Entries expire after [`MODEL_CACHE_TTL`] so a gateway-side
 	/// capability change is picked up without a restart.
-	image_cache:         RwLock<HashMap<String, (bool, Instant)>>,
+	image_cache:         RwLock<HashMap<String, (Option<bool>, Instant)>>,
 	/// Context windows learned from successful models fetches,
 	/// exposed to the engine via `known_model_windows` so
 	/// auto-compaction works before any explicit `models.list` RPC.
@@ -297,11 +316,13 @@ impl RouterModelGateway {
 		self.consume_stream_chunks(chunks, &cancel, &on_delta).await
 	}
 
-	/// Cached image resolution for `model`, expiring entries past
-	/// [`MODEL_CACHE_TTL`]. A failed re-fetch after expiry caches
-	/// nothing and resolves unsupported for that request
-	/// (fail-closed); later streams retry.
-	fn cached_image_support(&self, model: &str) -> Option<bool> {
+	/// Cached tri-state image resolution for `model`, expiring entries
+	/// past [`MODEL_CACHE_TTL`]. The outer `Option` is a cache hit
+	/// (including a cached `None` unknown entry); the inner value is
+	/// the tri-state capability. A failed re-fetch after expiry caches
+	/// nothing and resolves unknown (permit) for that request; later
+	/// streams retry.
+	fn cached_image_support(&self, model: &str) -> Option<Option<bool>> {
 		let now = Instant::now();
 		let mut cache = self.image_cache.write().ok()?;
 		match cache.get(model) {
@@ -339,7 +360,7 @@ impl RouterModelGateway {
 		if let Ok(mut cache) = self.image_cache.write() {
 			prune_expired_images(&mut cache, now);
 			for model in models {
-				insert_bounded(&mut cache, model.id.clone(), (declares_image_support(model), now));
+				insert_bounded(&mut cache, model.id.clone(), (declared_image_support(model), now));
 			}
 		}
 		if let Ok(mut windows) = self.model_windows.write() {
@@ -370,7 +391,7 @@ impl RouterModelGateway {
 				self.record_models(&models);
 				if !models.iter().any(|listed| listed.id == model) {
 					if let Ok(mut cache) = self.image_cache.write() {
-						insert_bounded(&mut cache, model.to_string(), (false, Instant::now()));
+						insert_bounded(&mut cache, model.to_string(), (None, Instant::now()));
 					}
 				}
 				ModelsFetch::Fetched(models)
@@ -411,20 +432,22 @@ impl RouterModelGateway {
 
 	/// Image capability for one request (OMP TS `model.input` gate,
 	/// `session/session-provider-boundary.ts:233`): declared input
-	/// modalities decide. The resolution is fetched once per model
-	/// (via the models list) and cached per model in `image_cache`
-	/// only on a successful fetch; a model absent from a successful
-	/// list, or one declaring no modalities, caches unsupported. A
-	/// failed/timed-out fetch resolves to unsupported for this
-	/// request but caches nothing, so a later request can retry
-	/// once the router is reachable again (never attempted with
-	/// `image_url` parts on a guess). The fetch races the caller's
-	/// cancel token so cancelling during the models fetch is honored
-	/// immediately; a cancelled fetch caches nothing.
+	/// modalities decide, mirroring the UI tri-state permit (undeclared
+	/// modalities or an unlisted model permit images; explicit
+	/// non-image modalities block them). The resolution is fetched once
+	/// per model (via the models list) and cached per model in
+	/// `image_cache` only on a successful fetch; a model absent from a
+	/// successful list, or one declaring no modalities, caches unknown
+	/// (`None`, permits images). A failed/timed-out fetch resolves
+	/// unknown (permits) for this request but caches nothing, so a
+	/// later request can retry once the router is reachable again. The
+	/// fetch races the caller's cancel token so cancelling during the
+	/// models fetch is honored immediately; a cancelled fetch caches
+	/// nothing.
 	///
 	/// `warm` is this stream's already-attempted fetch outcome: a
-	/// fetched list is reused directly, and a failed attempt
-	/// resolves unsupported without a second fetch this stream.
+	/// fetched list is reused directly, and a failed attempt resolves
+	/// unknown without a second fetch this stream.
 	async fn resolve_supports_images_after_warm(
 		&self,
 		request: &ModelRequest,
@@ -439,20 +462,14 @@ impl RouterModelGateway {
 			return false;
 		}
 		if let Some(supports) = self.cached_image_support(&request.model) {
-			return supports;
+			return supports.unwrap_or(true);
 		}
 		match warm {
-			ModelsFetch::Fetched(models) => models
-				.iter()
-				.find(|model| model.id == request.model)
-				.is_some_and(declares_image_support),
-			ModelsFetch::Failed => false,
+			ModelsFetch::Fetched(models) => listed_supports_images(models, &request.model),
+			ModelsFetch::Failed => true,
 			ModelsFetch::Known => match self.fetch_and_record_models(&request.model, cancel).await {
-				ModelsFetch::Fetched(models) => models
-					.iter()
-					.find(|model| model.id == request.model)
-					.is_some_and(declares_image_support),
-				_ => false,
+				ModelsFetch::Fetched(models) => listed_supports_images(&models, &request.model),
+				_ => true,
 			},
 		}
 	}
@@ -1306,7 +1323,7 @@ fn decode_attachment_cached(
 }
 
 /// Drop expired image resolutions before recording a fresh fetch.
-fn prune_expired_images(cache: &mut HashMap<String, (bool, Instant)>, now: Instant) {
+fn prune_expired_images(cache: &mut HashMap<String, (Option<bool>, Instant)>, now: Instant) {
 	cache.retain(|_, (_, stamped)| now.duration_since(*stamped) < MODEL_CACHE_TTL);
 }
 
@@ -1334,10 +1351,34 @@ fn chat_request_body(
 	if request.model.trim().is_empty() {
 		return Err(ApiError::invalid_request("model must not be empty"));
 	}
-	let messages = request
-		.iter_messages()
-		.map(|message| wire_message(message, supports_images, decode_cache))
-		.collect::<Vec<_>>();
+	// Glue every system-role message (the system-context prefix plus any
+	// system message carried in history, e.g. compaction) into ONE
+	// leading `role: system` message. Some OpenAI-compatible proxies and
+	// CPA translators keep only the first or last system message; a
+	// single block gets every provider the same text. The first system
+	// message (the Frozen/Stable prefix) stays byte-for-byte at the start,
+	// with subsequent blocks appended after `\n\n`.
+	let mut system_text = String::new();
+	let mut system_attachments = Vec::new();
+	let mut has_system = false;
+	let mut messages = Vec::new();
+	for message in request.iter_messages() {
+		if message.role == MessageRole::System {
+			if has_system {
+				system_text.push_str("\n\n");
+			}
+			has_system = true;
+			system_text.push_str(&message.text);
+			system_attachments.extend(message.attachments.iter().cloned());
+			continue;
+		}
+		messages.push(wire_message(message, supports_images, decode_cache));
+	}
+	if has_system {
+		let mut system = Message::system(system_text);
+		system.attachments = system_attachments;
+		messages.insert(0, wire_message(&system, supports_images, decode_cache));
+	}
 	// Manual assembly instead of a `RawValue` embed (the workspace
 	// `serde_json` enables only `preserve_order`, not `raw_value`):
 	// serialize the same head object the old code built, then
@@ -1634,6 +1675,55 @@ mod tests {
 		assert_eq!(
 			models[5].thinking_levels.as_deref(),
 			Some(["none".to_string(), "medium".to_string(), "low".to_string()].as_slice())
+		);
+	}
+
+	#[test]
+	fn system_messages_are_glued_into_one_leading_message_preserving_prefix() {
+		let request = ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     vec![
+				Message::system("FROZEN_PREFIX"),
+				Message::system("STABLE"),
+				Message::system("DYNAMIC"),
+			],
+			messages:            Arc::new(vec![
+				Message::system("HISTORY_SYSTEM"),
+				Message::user("hi"),
+			]),
+			first_user_override: None,
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		let body =
+			chat_request_body(&request, false, &DecodedAttachmentCache::default()).expect("body");
+		let parsed: Value = serde_json::from_str(&body).expect("body parses");
+		let messages = parsed["messages"].as_array().expect("messages array");
+		assert_eq!(messages.len(), 2, "only one system message plus the user message");
+		assert_eq!(messages[0]["role"], "system");
+		let content = messages[0]["content"].as_str().expect("system content");
+		assert_eq!(content, "FROZEN_PREFIX\n\nSTABLE\n\nDYNAMIC\n\nHISTORY_SYSTEM");
+		assert!(content.starts_with("FROZEN_PREFIX"), "prefix bytes stay at the start");
+		assert_eq!(messages[1]["role"], "user");
+
+		// A single system message stays byte-identical.
+		let single = ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     vec![Message::system("ONLY_PREFIX")],
+			messages:            Arc::new(vec![Message::user("hi")]),
+			first_user_override: None,
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		let body =
+			chat_request_body(&single, false, &DecodedAttachmentCache::default()).expect("body");
+		assert_eq!(
+			body,
+			r#"{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"ONLY_PREFIX"},{"role":"user","content":"hi"}]}"#
 		);
 	}
 
@@ -2335,12 +2425,12 @@ mod tests {
 			.image_cache
 			.write()
 			.expect("cache")
-			.insert("vision".to_string(), (true, Instant::now()));
+			.insert("vision".to_string(), (Some(true), Instant::now()));
 		gateway
 			.image_cache
 			.write()
 			.expect("cache")
-			.insert("text".to_string(), (false, Instant::now()));
+			.insert("text".to_string(), (Some(false), Instant::now()));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
 			gateway
@@ -2369,7 +2459,7 @@ mod tests {
 			.image_cache
 			.write()
 			.expect("cache")
-			.insert("vision".to_string(), (false, stale));
+			.insert("vision".to_string(), (Some(false), stale));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
 			gateway
@@ -2396,7 +2486,7 @@ mod tests {
 			.image_cache
 			.write()
 			.expect("cache")
-			.insert("vision".to_string(), (true, stale));
+			.insert("vision".to_string(), (Some(true), stale));
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
 			!gateway
@@ -2409,17 +2499,17 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn image_gate_failed_fetch_is_not_cached_and_honors_cancel_without_caching() {
+	async fn image_gate_unknown_fetch_permits_images_and_caches_nothing() {
 		let gateway =
 			RouterModelGateway::new(RouterConfig::new("http://127.0.0.1:9", "key").expect("config"))
 				.expect("gateway");
-		// Failed fetch (nothing listens on the discard port) resolves
-		// unsupported for this request but must NOT cache `false`:
-		// a transient outage would otherwise poison the model as
-		// text-only for the process lifetime and never retry.
+		// Failed fetch (nothing listens on the discard port) leaves the
+		// capability unknown, which permits images like the UI gate,
+		// but must NOT cache anything: a transient outage would
+		// otherwise poison the model as text-only and never retry.
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		assert!(
-			!gateway
+			gateway
 				.resolve_supports_images(&image_request("ghost"), &cancel)
 				.await
 		);
@@ -2437,7 +2527,7 @@ mod tests {
 		let (tx, cancelled) = tokio::sync::watch::channel(true);
 		drop(tx);
 		assert!(
-			!gateway
+			gateway
 				.resolve_supports_images(&image_request("other"), &cancelled)
 				.await
 		);
@@ -2458,7 +2548,7 @@ mod tests {
 			RouterModelGateway::new(RouterConfig::new("http://127.0.0.1:9", "key").expect("config"))
 				.expect("gateway");
 		let models = parse_models(
-			br#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]},{"id":"plain"}]}"#,
+			br#"{"data":[{"id":"vision","context_window":128000,"input":["text","image"]},{"id":"plain"},{"id":"text_only","input":["text"]}]}"#,
 		)
 		.expect("models parse");
 		// The exact hook every successful fetch path (list_models,
@@ -2473,7 +2563,7 @@ mod tests {
 				.expect("cache")
 				.get("vision")
 				.map(|entry| entry.0),
-			Some(true)
+			Some(Some(true))
 		);
 		assert_eq!(
 			gateway
@@ -2482,7 +2572,17 @@ mod tests {
 				.expect("cache")
 				.get("plain")
 				.map(|entry| entry.0),
-			Some(false)
+			Some(None),
+			"undeclared modalities cache unknown, not text-only"
+		);
+		assert_eq!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("text_only")
+				.map(|entry| entry.0),
+			Some(Some(false))
 		);
 	}
 
@@ -2575,7 +2675,7 @@ mod tests {
 				.expect("cache")
 				.get("vision")
 				.map(|entry| entry.0),
-			Some(true)
+			Some(Some(true))
 		);
 		assert_eq!(gateway.known_model_windows().get("vision"), Some(&128_000));
 		stub.stop();
@@ -2595,10 +2695,10 @@ mod tests {
 		let warm = gateway.warm_model_windows("ghost", &cancel).await;
 		assert!(matches!(warm, ModelsFetch::Fetched(_)), "warm fetch succeeded");
 		assert!(
-			!gateway
+			gateway
 				.resolve_supports_images_after_warm(&image_request("ghost"), &cancel, &warm)
 				.await,
-			"model absent from a successful list resolves unsupported"
+			"model absent from a successful list stays unknown and permits images"
 		);
 		assert_eq!(stub.hits(), 1, "warm-up and image gate share one fetch");
 		assert_eq!(
@@ -2608,8 +2708,38 @@ mod tests {
 				.expect("cache")
 				.get("ghost")
 				.map(|entry| entry.0),
-			Some(false),
-			"successful list without the model caches unsupported"
+			Some(None),
+			"successful list without the model caches unknown"
+		);
+		stub.stop();
+	}
+
+	#[tokio::test]
+	async fn undeclared_modalities_permit_images_and_cache_unknown() {
+		let stub =
+			ModelsStub::start("200 OK", r#"{"data":[{"id":"undeclared","context_window":1000}]}"#);
+		let gateway = RouterModelGateway::new(
+			RouterConfig::new(format!("http://{}", stub.addr), "key").expect("config"),
+		)
+		.expect("gateway");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let warm = gateway.warm_model_windows("undeclared", &cancel).await;
+		assert!(matches!(warm, ModelsFetch::Fetched(_)), "warm fetch succeeded");
+		assert!(
+			gateway
+				.resolve_supports_images_after_warm(&image_request("undeclared"), &cancel, &warm,)
+				.await,
+			"undeclared input modalities permit images"
+		);
+		assert_eq!(
+			gateway
+				.image_cache
+				.read()
+				.expect("cache")
+				.get("undeclared")
+				.map(|entry| entry.0),
+			Some(None),
+			"undeclared modalities cache unknown, never false"
 		);
 		stub.stop();
 	}
@@ -2625,10 +2755,10 @@ mod tests {
 		let warm = gateway.warm_model_windows("vision", &cancel).await;
 		assert!(matches!(warm, ModelsFetch::Failed), "warm fetch failed: {warm:?}");
 		assert!(
-			!gateway
+			gateway
 				.resolve_supports_images_after_warm(&image_request("vision"), &cancel, &warm)
 				.await,
-			"failed fetch resolves unsupported for this stream"
+			"failed fetch leaves capability unknown and permits images for this stream"
 		);
 		assert_eq!(stub.hits(), 1, "no second fetch within the same stream");
 		assert!(
