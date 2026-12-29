@@ -120,11 +120,13 @@ impl AndroidGitPort {
 		// be mid-flight), release the retained gitoxide handle after the
 		// operation; the next call reopens transparently.
 		tokio::task::spawn_blocking(move || {
-			let result = port.with_op_lock(|| task(port.clone()));
-			if let Some(repo) = port.inner.repo.get() {
-				repo.release_gix_handle();
-			}
-			result
+			port.with_op_lock(|| {
+				let result = task(port.clone());
+				if let Some(repo) = port.inner.repo.get() {
+					repo.release_gix_handle();
+				}
+				result
+			})
 		})
 		.await
 		.map_err(|_| ApiError::internal("git worker task failed"))?
