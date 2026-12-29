@@ -23,6 +23,7 @@ pub(crate) mod edit_core;
 pub(crate) mod engine;
 pub(crate) mod hooks;
 pub(crate) mod internal_url;
+pub(crate) mod output_sink;
 pub(crate) mod skills;
 pub use skills::{
 	ParsedSkill, SKILL_INDEX_MAX_BYTES, Skill, SkillContent, SkillSnapshot, compare_skill_order,

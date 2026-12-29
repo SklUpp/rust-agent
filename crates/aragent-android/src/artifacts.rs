@@ -45,10 +45,20 @@ use crate::{
 const FILE_MODE: u32 = 0o600;
 const LOG_SUFFIX: &str = ".log";
 
+/// Hard per-artifact write cap for `put` (spilled tool output is
+/// bounded far below this by the kernel/shell caps; the cap exists so
+/// a buggy caller cannot fill the app-private store in one call).
+const MAX_ARTIFACT_PUT_BYTES: usize = 32 * 1024 * 1024;
+/// Whole-store disk budget across all sessions. `put` rejects (does
+/// not evict) past the budget — reads of existing artifacts stay
+/// valid, and the engine output binder degrades to inline elision.
+const MAX_ARTIFACT_STORE_BYTES: u64 = 256 * 1024 * 1024;
+
 struct Inner {
 	sessions_dir: PathBuf,
 	/// Next candidate id per session; protected across concurrent puts.
 	next_ids:     Mutex<HashMap<String, u64>>,
+	budget_bytes: u64,
 }
 
 /// App-private artifact store shared across workspaces for one process.
@@ -60,7 +70,38 @@ pub struct FsArtifactStore {
 impl FsArtifactStore {
 	#[must_use]
 	pub fn new(sessions_dir: PathBuf) -> Self {
-		Self { inner: Arc::new(Inner { sessions_dir, next_ids: Mutex::new(HashMap::new()) }) }
+		Self {
+			inner: Arc::new(Inner {
+				sessions_dir,
+				next_ids: Mutex::new(HashMap::new()),
+				budget_bytes: MAX_ARTIFACT_STORE_BYTES,
+			}),
+		}
+	}
+
+	/// Total bytes of stored artifacts (regular `.log` files only,
+	/// symlinks skipped) — the budget scan for `put`.
+	fn stored_bytes(&self) -> u64 {
+		let root = self.artifacts_root();
+		let mut total: u64 = 0;
+		let Ok(sessions) = fs::read_dir(&root) else {
+			return 0;
+		};
+		for session in sessions.flatten() {
+			if !session.file_type().is_ok_and(|kind| kind.is_dir()) {
+				continue;
+			}
+			let Ok(files) = fs::read_dir(session.path()) else {
+				continue;
+			};
+			for file in files.flatten() {
+				let is_log = file.file_name().to_string_lossy().ends_with(LOG_SUFFIX);
+				if is_log && file.file_type().is_ok_and(|kind| kind.is_file()) {
+					total = total.saturating_add(file.metadata().map(|m| m.len()).unwrap_or(0));
+				}
+			}
+		}
+		total
 	}
 
 	fn artifacts_root(&self) -> PathBuf {
@@ -137,6 +178,14 @@ impl FsArtifactStore {
 	) -> Result<ArtifactRef> {
 		if is_cancelled(cancel) {
 			return Err(ApiError::cancelled());
+		}
+		if bytes.len() > MAX_ARTIFACT_PUT_BYTES {
+			return Err(ApiError::invalid_request(format!(
+				"artifact exceeds the {MAX_ARTIFACT_PUT_BYTES}-byte write cap"
+			)));
+		}
+		if self.stored_bytes().saturating_add(bytes.len() as u64) > self.inner.budget_bytes {
+			return Err(ApiError::internal("artifact storage budget exceeded"));
 		}
 		let contained = self.create_session(session_id)?;
 		let id = {
@@ -677,6 +726,12 @@ mod tests {
 			.expect_err("cancelled read");
 		assert_eq!(error.code, ErrorCode::Cancelled);
 
+		// Per-put cap rejects beyond 32 MiB before any write.
+		let oversize = vec![b'x'; MAX_ARTIFACT_PUT_BYTES + 1];
+		let error = rt
+			.block_on(store.put("s1", &oversize, &ArtifactMeta::text(), cancel.clone()))
+			.expect_err("oversize put");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
 		let big = vec![b'x'; usize::try_from(MAX_INLINE_ARTIFACT_BYTES).expect("cap") + 1];
 		let big_ref = rt
 			.block_on(store.put("s2", &big, &ArtifactMeta::text(), cancel.clone()))
@@ -694,6 +749,27 @@ mod tests {
 		assert!(error.message.contains(":raw:1-3000"), "{}", error.message);
 		assert!(!error.message.contains(&*base.to_string_lossy()), "{}", error.message);
 		let _ = tx.send(true);
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn put_rejects_when_store_budget_exceeded() {
+		let base = temp_base("budget");
+		let sessions = base.join("sessions");
+		let mut store = FsArtifactStore::new(sessions);
+		Arc::get_mut(&mut store.inner)
+			.expect("unique inner")
+			.budget_bytes = 10;
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+		rt.block_on(store.put("s1", b"123456", &ArtifactMeta::text(), cancel.clone()))
+			.expect("first put fits");
+		let error = rt
+			.block_on(store.put("s1", b"1234567", &ArtifactMeta::text(), cancel.clone()))
+			.expect_err("budget exceeded");
+		assert_eq!(error.code, ErrorCode::Internal);
+		assert!(error.message.contains("budget"), "{}", error.message);
+		assert!(rt.block_on(store.resolve("s1", "0")).is_ok(), "existing artifacts stay readable");
 		let _ = fs::remove_dir_all(&base);
 	}
 }

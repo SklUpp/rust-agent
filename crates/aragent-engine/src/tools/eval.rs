@@ -6,7 +6,7 @@ use crate::{
 	args::{
 		combine_output, command_timeout_notice, ensure_only_keys, eval_timeout_duration,
 		optional_bool, optional_str, optional_usize, required_nonempty_str, required_str,
-		shell_single_quote, truncate_text,
+		shell_single_quote,
 	},
 	details::{EvalDetails, to_value},
 	domain::{ApiError, ErrorCode, Result, unique_id},
@@ -143,7 +143,12 @@ impl EvalTool {
 			match port.eval_python(request).await {
 				Ok(outcome) => {
 					if outcome.cancelled {
-						return Ok(cancelled_execution_from_outcome(&outcome, max));
+						return Ok(cancelled_execution_from_outcome(
+							&outcome,
+							max,
+							(ctx.artifact_store.as_ref(), &ctx.session_id, ctx.cancel.clone()),
+						)
+						.await);
 					}
 					return Ok(execution_from_output(
 						outcome.output,
@@ -153,7 +158,9 @@ impl EvalTool {
 						timeout,
 						max,
 						!outcome.persistent,
-					));
+						(ctx.artifact_store.as_ref(), &ctx.session_id, ctx.cancel.clone()),
+					)
+					.await);
 				},
 				// No resolved interpreter on the host: keep the legacy
 				// shell path (with its exit-127 hint) when not guest-mounted;
@@ -224,7 +231,13 @@ impl EvalTool {
 		let _ = ctx.workspace.remove_file(&rel).await;
 		let output = outcome?;
 		if output.cancelled {
-			return Ok(cancelled_execution(&output, max, true));
+			return Ok(cancelled_execution(
+				&output,
+				max,
+				true,
+				(ctx.artifact_store.as_ref(), &ctx.session_id, ctx.cancel.clone()),
+			)
+			.await);
 		}
 		Ok(execution_from_output(
 			combine_output(&output),
@@ -234,34 +247,57 @@ impl EvalTool {
 			timeout,
 			max,
 			true,
-		))
+			(ctx.artifact_store.as_ref(), &ctx.session_id, ctx.cancel.clone()),
+		)
+		.await)
 	}
 }
 
 /// Cancelled stateless shell cell: preserve partial output and annotate
 /// it with the OMP notice instead of falling into the missing-exit path.
-fn cancelled_execution(output: &ShellOutput, max: usize, stateless: bool) -> ToolExecution {
-	cancelled_execution_from_parts(combine_output(output), output.truncated, max, stateless)
+async fn cancelled_execution(
+	output: &ShellOutput,
+	max: usize,
+	stateless: bool,
+	store: (&dyn crate::ports::ArtifactStore, &str, crate::ports::CancelSignal),
+) -> ToolExecution {
+	cancelled_execution_from_parts(combine_output(output), output.truncated, max, stateless, store)
+		.await
 }
 
 /// Cancelled kernel-port cell: same preservation as the shell path,
 /// taken from the outcome's collected partial output.
-fn cancelled_execution_from_outcome(outcome: &EvalKernelOutcome, max: usize) -> ToolExecution {
+async fn cancelled_execution_from_outcome(
+	outcome: &EvalKernelOutcome,
+	max: usize,
+	store: (&dyn crate::ports::ArtifactStore, &str, crate::ports::CancelSignal),
+) -> ToolExecution {
 	cancelled_execution_from_parts(
 		outcome.output.clone(),
 		outcome.truncated,
 		max,
 		!outcome.persistent,
+		store,
 	)
+	.await
 }
 
-fn cancelled_execution_from_parts(
+async fn cancelled_execution_from_parts(
 	combined: String,
 	truncated_flag: bool,
 	max: usize,
 	stateless: bool,
+	store: (&dyn crate::ports::ArtifactStore, &str, crate::ports::CancelSignal),
 ) -> ToolExecution {
-	let (mut content, truncated) = truncate_text(&combined, max);
+	let (mut content, truncated) = crate::output_sink::bound_output(
+		&combined,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		store.0,
+		store.1,
+		store.2,
+		true,
+	)
+	.await;
 	let notice = "[Command cancelled]";
 	if content.is_empty() {
 		content.push_str(notice);
@@ -293,7 +329,7 @@ fn cancelled_execution_from_parts(
 /// Build the `eval` [`ToolExecution`] from settled output, shared by the
 /// shell path and the kernel port so both report identical content rules
 /// and details (`language`/`stateless`/`exit_code`/`timed_out`).
-fn execution_from_output(
+async fn execution_from_output(
 	combined: String,
 	exit_code: Option<i32>,
 	timed_out: bool,
@@ -301,8 +337,17 @@ fn execution_from_output(
 	timeout: Duration,
 	max: usize,
 	stateless: bool,
+	store: (&dyn crate::ports::ArtifactStore, &str, crate::ports::CancelSignal),
 ) -> ToolExecution {
-	let (mut content, truncated) = truncate_text(&combined, max);
+	let (mut content, truncated) = crate::output_sink::bound_output(
+		&combined,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		store.0,
+		store.1,
+		store.2,
+		true,
+	)
+	.await;
 	// OMP eval.ts append rules: a nonzero exit appends
 	// `\n\nCommand exited with code {n}` to real output, or
 	// stands alone when there is none (no "(no output)"
@@ -647,8 +692,16 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::Internal);
 	}
 
-	#[test]
-	fn cancelled_shell_preserves_partial_output() {
+	#[tokio::test]
+	async fn cancelled_shell_preserves_partial_output() {
+		let unavailable = crate::ports::UnavailableArtifactStore;
+		let store = || {
+			(
+				&unavailable as &dyn crate::ports::ArtifactStore,
+				"s-test",
+				tokio::sync::watch::channel(false).1,
+			)
+		};
 		let output = ShellOutput {
 			stdout:    "partial line\n".to_string(),
 			stderr:    String::new(),
@@ -657,7 +710,7 @@ mod tests {
 			timed_out: false,
 			cancelled: true,
 		};
-		let execution = cancelled_execution(&output, 4096, true);
+		let execution = cancelled_execution(&output, 4096, true, store()).await;
 		assert!(!execution.ok);
 		assert_eq!(execution.error.expect("error").code, ErrorCode::Cancelled);
 		assert_eq!(execution.content.as_deref(), Some("partial line\n[Command cancelled]"));
@@ -673,12 +726,20 @@ mod tests {
 			timed_out: false,
 			cancelled: true,
 		};
-		let execution = cancelled_execution(&empty, 4096, true);
+		let execution = cancelled_execution(&empty, 4096, true, store()).await;
 		assert_eq!(execution.content.as_deref(), Some("[Command cancelled]"));
 	}
 
-	#[test]
-	fn output_builder_timeout_and_empty_rules() {
+	#[tokio::test]
+	async fn output_builder_timeout_and_empty_rules() {
+		let unavailable = crate::ports::UnavailableArtifactStore;
+		let store = || {
+			(
+				&unavailable as &dyn crate::ports::ArtifactStore,
+				"s-test",
+				tokio::sync::watch::channel(false).1,
+			)
+		};
 		let execution = execution_from_output(
 			String::new(),
 			None,
@@ -687,7 +748,9 @@ mod tests {
 			Duration::from_secs(5),
 			4096,
 			true,
-		);
+			store(),
+		)
+		.await;
 		assert!(!execution.ok);
 		assert_eq!(execution.error.expect("error").code, ErrorCode::Timeout);
 		assert_eq!(execution.content.as_deref(), Some("[Command timed out after 5 seconds]"));
@@ -695,13 +758,31 @@ mod tests {
 		assert_eq!(details["timed_out"], true);
 		assert!(details.get("exit_code").is_none());
 
-		let execution =
-			execution_from_output(String::new(), Some(0), false, false, Duration::ZERO, 4096, true);
+		let execution = execution_from_output(
+			String::new(),
+			Some(0),
+			false,
+			false,
+			Duration::ZERO,
+			4096,
+			true,
+			store(),
+		)
+		.await;
 		assert!(execution.ok);
 		assert_eq!(execution.content.as_deref(), Some("(no output)"));
 
-		let execution =
-			execution_from_output(String::new(), Some(127), false, false, Duration::ZERO, 4096, true);
+		let execution = execution_from_output(
+			String::new(),
+			Some(127),
+			false,
+			false,
+			Duration::ZERO,
+			4096,
+			true,
+			store(),
+		)
+		.await;
 		assert_eq!(
 			execution.content.as_deref(),
 			Some("Command exited with code 127\nbundled python3 unavailable in this build")

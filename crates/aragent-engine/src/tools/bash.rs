@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::{
 	args::{
 		combine_output, command_timeout_notice, ensure_bash_pty_async_supported, ensure_only_keys,
-		optional_str, optional_usize, required_nonempty_str, truncate_text,
+		optional_str, optional_usize, required_nonempty_str,
 	},
 	details::{BashDetails, to_value},
 	domain::{ApiError, ErrorCode, Result},
@@ -147,7 +147,15 @@ impl BashTool {
 		// Completed output keeps its real result even if cancel
 		// landed while the command ran (entry check above stays).
 		let combined = combine_output(&output);
-		let (mut content, truncated) = truncate_text(&combined, max);
+		let (mut content, truncated) = crate::output_sink::bound_output(
+			&combined,
+			&crate::output_sink::OutputLimits::from_budget(max),
+			ctx.artifact_store.as_ref(),
+			&ctx.session_id,
+			ctx.cancel.clone(),
+			true,
+		)
+		.await;
 		if content.is_empty() && !output.cancelled {
 			content = "(no output)".to_string();
 		}

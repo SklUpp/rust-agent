@@ -9688,3 +9688,13 @@ the following restrictions:
     misrepresented as being the original software.
 
 3.  This notice may not be removed or altered from any source distribution.
+
+----------------------------------------------------------------------
+Adapted clean-room algorithm fragments (MIT, attribution retained):
+- crates/aragent-engine/src/output_sink.rs — per-line clamp and UTF-8
+  boundary helpers adapted from omp2 (can1357/oh-my-pi, Stencil Labs,
+  MIT) crates/agent/src/dispatch.rs; head/tail 60/25 middle-elision
+  proportions adapted from OMP TypeScript (MIT)
+  packages/coding-agent/src/tools/streaming-output.ts. No omp-* crate
+  is linked; the algorithms were reimplemented against the engine
+  ArtifactStore port.
