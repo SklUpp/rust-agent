@@ -164,3 +164,123 @@
 | `aragent-codegraph` | Codegraph MCP уже подключён снаружи; свой граф в кодовой базе не строится | Потребность в офлайн-графе без MCP |
 | `Hash-Todo` | Todo на hashline-строках поверх существующего `todo` | Опыт использования текущего todo в CLI-прогоне |
 | PR 4.7b | Расширение субагентов после PR 4.7a (C.4): роли, лимиты, очередь | Завершение 4.7a и контрольный прогон E.3 |
+
+---
+
+## Дополнение: стабилизация и закрытие аудита (Этапы 1–5)
+
+База аудита — `bdc3e08f`. Порядок строгий 1 → 5, один подпункт = один
+атомарный коммит, после каждого — двойное саморевью (компиляция/Send-Sync/
+контракты/тесты; security/edge-cases/KV-cache/отмена) и лёгкие гейты Termux
+(`rustfmt --check`, `gen-protocol-dto.py --check`,
+`enumerate-contracts.py --check`, `check-docs.py`, `git diff --check`);
+`cargo test/clippy --locked` — на CI. Запрещено: сущности сверх плана
+(`evalgate`, `StopGate`, `Sidecar` и т.п.), крейты `omp-*`, `std::fs` в
+`aragent-engine/src/`.
+
+### Этап 1 (P0) — тесты ReadTool
+
+- `validate`/`prepare`/`parse_read_request_unprobed` всегда выполняют
+  probe-независимые проверки: `validate_read_range` при `offset`/`limit`
+  (в т.ч. `;`-список, селектор), `summarize` + `offset`/`limit` → ошибка,
+  VFS-схема (`artifact://…`) + `offset`/`limit`/`summarize` → ошибка.
+- Probe-зависимые комбинации (`path:10-20`+offset, `a;b`+offset, `a;;b`,
+  `:outline`+offset/limit/summarize) проходят `prepare` (literal probe в
+  `execute` решает) и строго отклоняются в probed-пути +
+  `read_summarize_flag` после probe.
+- 5 тестов приведены к контракту: static-ошибки — через `validate`,
+  probe-зависимые — через `execute`/`execute_parsed` на `MemoryWorkspace`.
+
+### Этап 2 (P1) — Security Gate, SSRF, VFS, схема edit
+
+- 2.1 Policy: `call_subjects("edit")` объединяет пути из `path` и `input`;
+  hashline-цели включают `MV <dest>` (кавычки — как `scan_move_dest`);
+  `protected_write` снимает `guest_mount`-префикс. BashAwarePolicy: хардкод
+  `Deny` на `git reset --hard` и force-push в `main|HEAD|HEAD:main|
+  refs/heads/main` (tokenize по `; && || | \n` с учётом кавычек и `git -C`);
+  `git_guard_action` — тот же refspec-разбор. Регрессии на все обходы.
+- 2.2 SSRF: SIIT-фикс `ipv6_is_blocked`
+  (`segments[..6] == [0,0,0,0,0xffff,0]`) + векторы
+  `::ffff:0:127.0.0.1`, `::ffff:0:169.254.169.254`, `64:ff9b::…`,
+  `64:ff9b:1::…`, `2002:7f00:0001::1`.
+- 2.3 VFS: `MemoryPort::get` (default через `recall`+поиск по id;
+  `SqliteMemoryPort` — через `store.get_visible`, NotFound→`None`);
+  `MemoryUrlHandler::resolve` зовёт `get`; интеграционный тест на реальном
+  `SqliteMemoryPort`. `artifact://` с пустым `host` → листинг через
+  `internal_urls.resolve` (+тест). Probed-расщепление селектора через
+  `ctx.internal_urls.split_selector`; `http(s)` — не резать `:PORT` без
+  пути (оба кейса тестами).
+- 2.4 Hashline-ловушка: `parse_form` без `parse_hashline` (только строка +
+  размер); парсинг строго после проверки режима в `execute_hashline`.
+  `turn_loop::build_model_request`: в Hashline-режиме из схемы `edit`
+  убирать `old`/`new`/`edits` + описание активного режима. Тест:
+  `edit {"input": "*** Begin Patch…"}` в Replace-режиме → ошибка режима с
+  подсказкой про `apply_patch`.
+
+### Этап 3 (P1) — ядро
+
+- 3.1 `output_sink`: индексное сравнение в `bound_output_text` (пустая
+  строка не обрывает хвост); `clamped_any` при обрезке строки +
+  маркер `… [line truncated]` + `needs_spill = spill_allowed`;
+  char-boundary fallback в `fit_transport`; `SessionExportTool` через
+  `bound_output`. Тесты: пустые строки head/tail, 20 KiB строка, export.
+- 3.2 BandAssembler: отменённый ход не защёлкивает `latched_bands`
+  (проверка после `memory.index`/`build_bands`) + тест. `system_messages`:
+  совместимость с CPA/OpenAI/Anthropic/Gemini; если не гарантирована —
+  склейка в одно `role:"system"` через `\n\n` с сохранением префикса
+  `Frozen + Stable`.
+- 3.3 LoopGuard: `mutation_epoch` инкремент только на `FsWrite|VcsWrite`;
+  `Exec` → `exec_since_tree`; наблюдение CrossTurn на уровне шагов
+  (`textual_progress` per-step, без `turn_start_history_len`); ленивое
+  `write_tree` без сброса на 2-м повторе (3× `bash ls` → триггер; 3× bash с
+  изменением файла → НЕ триггерит). Внутриходовый `pending_loop_warnings`
+  привязан к seq/call_id после `sanitize_in_place`; сброс при росте
+  `mutation_epoch`. `STEER_SKIPPED_GUIDANCE` — `content: None`.
+- 3.4 `router.rs supports_images`: tri-state `image_cache` согласована с UI
+  (`input: None` не кэширует ложный `false`); `usage.rs`:
+  `prompt_tokens == Some(0)` + `input_tokens > 0` не теряет токены.
+- 3.5 `eval_kernel cell_env`: свериться с `runner.py`; при потере
+  переменных передавать согласованный `runtime.env` (без секретов) + тест.
+
+### Этап 4 (P2) — утечки и мелочи
+
+- 4.1 `ArtifactStore::dispose_session` в `FsArtifactStore` (удаление +
+  `next_ids`), вызовы из `WorkspaceManager::dispose_session` и fallback
+  `AppHost::session.delete`; тест квоты.
+- 4.2 `:outline`: `outline_declaration_end` без диапазона следующей
+  функции (`block_range_at`), Go `func` + Kotlin `data/enum/sealed/value`/
+  `companion object`; тесты short+long, Kotlin/Python.
+- 4.3 `bridge.rs`: единая бухгалтерия `plain_utf16_cost+2` в
+  `EventQueue::try_push`; `EventDrain` при `overflow_pending` всё равно
+  проверяет `overflow_take` и поднимает durable-маркер.
+- 4.4 `file_search.rs`: `ast_candidates_sync` — unranked `walk_entries` +
+  30 с; `grep_text_sync` multiline — `is_match`/`find_iter` с cancel и
+  бюджетом `+1`.
+- 4.5 Мелочи: `memory_store recent_index` (`sep`, `budget==0`),
+  `replace_commit_failure` без `NOT applied` при `still_applied`,
+  `fuzzy_candidate` порог 0.4, `TurnFinished.seq_end` ≡ fold,
+  `app_host` rewind неактивной сессии → best-effort `git.restore_checkpoint`.
+
+### Этап 5 — C.4 (PR 4.7a) после зелёных Этапов 1–4
+
+- `AgentRole::{Main, Explorer, Reviewer}`: Explorer на `fast_model`
+  (fallback — текущая), subset `read, glob, grep, ast_grep, find, git,
+  recall, session_search`; Reviewer — основная модель, свежий контекст,
+  subset + `git` diff.
+- `TaskTool` 24-м в реестре Main; исключён из `subset` при
+  `depth >= MAX_SPAWN_DEPTH (2)`.
+- Семафор host-уровня: `Reject` на low-RAM Android / `Queue` на Linux
+  (`HostRamProfile` в `bridge.rs`).
+- Изолированный дочерний `SessionActor`, свежие InMemory-сторы без
+  засорения `sessions_dir`; `BridgingEventSink` (в родителя — только
+  `[<child-id>] <tool>` прогресс); каскад `parent_cancel → child_cancel`;
+  salvage-конверт при отмене/ошибке; `ModelUsage` суммируется в родителя.
+- Тесты на ScriptedModel: глубина, изоляция UI-событий, каскад, сумма
+  usage, отказ семафора.
+
+Примечание о текущем HEAD: базовая реализация C.4 уже приземлена
+(`632fd77d`, ship ревьюера) в объёме: subset Explorer —
+`read/find/glob/grep/ast_grep/web_search/web_fetch/think/session_search`,
+Reviewer + `git`; reject-only семафор; `s-sub-` журналы в сторе с удалением
+после хода; usage-проброс не реализован. Этап 5 трактуется как сверка
+дельт с этой спецификацией и приведение к ней отдельными коммитами.
