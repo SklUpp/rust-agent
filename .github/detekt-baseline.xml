@@ -1498,14 +1498,12 @@
     <ID>TooManyFunctions:AgentRepository.kt$AgentBackend</ID>
     <ID>TooManyFunctions:AgentRepository.kt$AgentRepository</ID>
     <ID>TooManyFunctions:AgentRuntime.kt$AgentRuntime</ID>
-    <ID>TooManyFunctions:AgentSettingsSheet.kt$dev.aragent.app.AgentSettingsSheet.kt</ID>
     <ID>TooManyFunctions:AgentSheets.kt$dev.aragent.agent.AgentSheets.kt</ID>
     <ID>TooManyFunctions:AndroidAgentRuntime.kt$AndroidAgentRuntime : AgentRuntime</ID>
     <ID>TooManyFunctions:AragentJni.kt$AragentJni</ID>
     <ID>TooManyFunctions:AragentLog.kt$AragentLog</ID>
     <ID>TooManyFunctions:AskCoordinator.kt$AskCoordinator</ID>
     <ID>TooManyFunctions:BlockContainers.kt$dev.aragent.core.ui.BlockContainers.kt</ID>
-    <ID>TooManyFunctions:ChatSheets.kt$dev.aragent.feature.chat.ChatSheets.kt</ID>
     <ID>TooManyFunctions:ChatTimelineComponents.kt$dev.aragent.core.chatui.ChatTimelineComponents.kt</ID>
     <ID>TooManyFunctions:ChatToolCards.kt$dev.aragent.core.chatui.ChatToolCards.kt</ID>
     <ID>TooManyFunctions:ChatViewModel.kt$ChatViewModel : ViewModel</ID>

@@ -48,6 +48,10 @@ domain: meta
 | `status/sync-brief-chat3-rnd-2026-12-29.md` | Sync Brief Чату 3 (R&D): влитое из PR 4.0–4.5, VFS-схемы и OutputSink-шов, детерминизм/sidecar, PR 4.7a/4.4 gate, Git/CPA v8.1.38 |
 | `status/behavior-ux-architecture-audit-2026-12-29.md` | Поведенческий/UX аудит: band/slot промпт и KV-латч, state machines (steer/subagent/hooks), event contract + Hot vs latched, функциональная карта UI по 5 сценариям, рекомендации |
 | `status/master-plan-phases-0-5-2026-12-29.md` | Мастер-план Фаз 0-5 verbatim (2026-12-29): Фаза 0 1-fix, Legacy Cleanup, BandAssembler/RosterLatch, edit/VFS depth, верификация и субагенты 4.7a; Шаг 0 preflight at ebb0b604 (Фаза 0 closed, legacy graph замкнут внутри себя, output_sink/virtual/log факты) и список коммитов по фазам |
+| `status/qa-eval-architecture-audit-2026-12-29.md` | QA/eval аудит: инвентарь тестовых подсистем доноров (evalgate/cassette/scripted gateway), 4-уровневый контур для rust-agent, топ-10 паттернов по фазам и что не перенимать |
+| `status/scout-qa-block1.md` | Verbatim отчёт скаута QA Block 1: evalgate/verification/roster-probe/security в omp2-blyzer (src parity) |
+| `status/scout-qa-block2.md` | Verbatim отчёт скаута QA Block 2: детерминированные харнессы, ScriptedInference, CassetteTransport, proptest/conformance в omp2-src/blyzer |
+| `status/scout-qa-block3.md` | Verbatim отчёт скаута QA Block 3: TS live-eval, RPC/NDJSON автоматизация, trajectory тесты, MockModel/Fake-SSE |
 | `status/scout-behavior-a.md` | Полный verbatim-отчёт scout-а Behavior A: промпты/KV, state machines, события, конфиг |
 | `status/scout-behavior-b.md` | Полный verbatim-отчёт scout-а Behavior B: Agent Hub, displays[], Approval/Ask, сессии/fork, grouping |
 
