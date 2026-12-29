@@ -960,9 +960,9 @@ mod event_batch_tests {
 		let first = queue.pop_front().expect("turn.started queued");
 		let finished = queue.pop_front().expect("turn.finished queued");
 		let after = queue.pop_front().expect("second turn.started queued");
-		assert!(first.contains(r#""turn.started""#), "{first}");
-		assert!(finished.contains(r#""turn.finished""#), "{finished}");
-		assert!(after.contains(r#""turn.started""#), "{after}");
+		assert!(first.get().contains(r#""turn.started""#), "{first}");
+		assert!(finished.get().contains(r#""turn.finished""#), "{finished}");
+		assert!(after.get().contains(r#""turn.started""#), "{after}");
 	}
 
 	#[test]
@@ -1005,7 +1005,7 @@ mod event_batch_tests {
 		});
 		sink.emit(approval_event());
 		assert_eq!(super::overflow_total(&dropped), 0, "shutdown drops are not overflow drops");
-		assert_eq!(queue.pop_front(), None);
+		assert!(queue.pop_front().is_none());
 		assert_eq!(queue.try_push("x".to_string(), true), Admission::Closed);
 	}
 
