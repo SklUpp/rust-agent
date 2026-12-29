@@ -1534,7 +1534,7 @@ private fun ChatContent(
             onSlashCommand = { command ->
                 when (command.name) {
                     "new" -> viewModel.newSession()
-                    "model" -> modelPickerOpen = true
+                    "model" -> onOpenModelPicker()
                     "thinking" -> {
                         val levels = currentModelOption?.effectiveThinkingLevels().orEmpty()
                         if (levels.isNotEmpty()) {

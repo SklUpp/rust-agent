@@ -662,8 +662,9 @@ mod event_batch_tests {
 	};
 
 	use super::{
-		Admission, CONTROL_EVENT_RESERVE, EVENT_CHANNEL_CAP, EventBatch, EventDrain, EventQueue,
-		MAX_EVENT_BATCH_PARCEL_BYTES, MAX_EVENT_PARCEL_BYTES, NORMAL_EVENT_LIMIT,
+		Admission, CONTROL_EVENT_RESERVE, ENVELOPE_RESERVE_BYTES, EVENT_CHANNEL_CAP, EventBatch,
+		EventDrain, EventQueue, MAX_EVENT_BATCH_PARCEL_BYTES, MAX_EVENT_PARCEL_BYTES,
+		NORMAL_EVENT_LIMIT, batch_event_cost, event_batch_envelope_json, parcel_cost, raw_event,
 	};
 
 	fn drain_with(payloads: Vec<String>, cap: usize) -> EventDrain {
@@ -919,7 +920,9 @@ mod event_batch_tests {
 		});
 		assert_eq!(super::overflow_total(&dropped), 1);
 
-		let queued: Vec<String> = std::iter::from_fn(|| queue.pop_front()).collect();
+		let queued: Vec<String> = std::iter::from_fn(|| queue.pop_front())
+			.map(|event| event.get().to_string())
+			.collect();
 		assert_eq!(queued.len(), NORMAL_EVENT_LIMIT + 3);
 		assert!(
 			queued[NORMAL_EVENT_LIMIT].contains(r#""approval.requested""#),
