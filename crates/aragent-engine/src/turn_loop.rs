@@ -26,7 +26,10 @@ use crate::{
 		CancelSignal, DeltaCallback, EventSink, ModelGateway, PromptRecord, ToolExecution,
 		ToolRegistry, ValidatedCall, add_usage, is_cancelled, wait_cancelled,
 	},
-	repetition::{LoopGuard, NormalizedExchange, RepetitionLimits, TOOL_LOOP_REDIRECT},
+	repetition::{
+		EXACT_CYCLE_REDIRECT, LoopGuard, LoopSignal, NormalizedExchange, RepetitionLimits,
+		TOOL_LOOP_REDIRECT,
+	},
 	tool_scheduler::subjects_for_call,
 };
 
@@ -37,6 +40,74 @@ const SUBAGENT_REMINDER_LEAD_STEPS: usize = 2;
 /// Hard cap on one retry sleep: a provider-supplied `Retry-After`
 /// (or any computed backoff) must never park a turn unbounded.
 const MAX_RETRY_SLEEP: Duration = Duration::from_secs(60);
+
+/// Bounded exact-cycle injection-retry budget per turn.
+const MAX_EXACT_CYCLE_INJECTIONS: usize = 2;
+
+/// Why a successful provider completion carried no usable public answer
+/// (donor `EmptyCompletionKind`, classification precedence preserved).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EmptyCompletionKind {
+	/// No content-bearing signal occurred.
+	NoContent,
+	/// Text was emitted but contained only Unicode whitespace.
+	WhitespaceOnly,
+	/// Reasoning was emitted but no visible text or tool call followed.
+	ThinkingOnly,
+	/// A block/delta began but produced no content.
+	EmptyBlocks,
+}
+
+impl EmptyCompletionKind {
+	/// Donor wire/log string form (`empty.rs:217-226`).
+	pub(crate) const fn as_str(self) -> &'static str {
+		match self {
+			Self::NoContent => "no-content",
+			Self::WhitespaceOnly => "whitespace-only",
+			Self::ThinkingOnly => "thinking-only",
+			Self::EmptyBlocks => "empty-blocks",
+		}
+	}
+
+	/// Engine reason-token form used in `empty_stop/<kind>`.
+	pub(crate) const fn reason_tag(self) -> &'static str {
+		match self {
+			Self::NoContent => "no_content",
+			Self::WhitespaceOnly => "whitespace_only",
+			Self::ThinkingOnly => "thinking_only",
+			Self::EmptyBlocks => "empty_blocks",
+		}
+	}
+}
+
+/// Classifies one empty stop from available response/stream signals using
+/// the donor precedence: reasoning, then any text (whitespace-only), then an
+/// opened-but-empty block, else no content at all.
+fn classify_empty_completion(
+	response_text: &str,
+	streamed_text: &str,
+	reasoning: &str,
+	saw_block: bool,
+) -> EmptyCompletionKind {
+	if reasoning
+		.chars()
+		.any(|character| !character.is_whitespace())
+	{
+		return EmptyCompletionKind::ThinkingOnly;
+	}
+	if !response_text.is_empty() || !streamed_text.is_empty() {
+		return EmptyCompletionKind::WhitespaceOnly;
+	}
+	if saw_block {
+		return EmptyCompletionKind::EmptyBlocks;
+	}
+	EmptyCompletionKind::NoContent
+}
+
+/// Bounded retry guidance appended to the request after an exact-cycle signal.
+fn exact_cycle_guidance(attempt: usize, maximum: usize) -> String {
+	format!("{EXACT_CYCLE_REDIRECT}\nAttempt #{attempt}/{maximum}")
+}
 
 /// Guidance journaled for tools skipped when a steer lands mid-batch:
 /// the call never ran, so its effect must not be assumed done or
@@ -74,32 +145,35 @@ struct PendingLoopWarning {
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps:                 usize,
-	max_steps:             usize,
-	empty_stops:           usize,
-	pending_usage:         Option<ModelUsage>,
-	pending_reasoning:     String,
+	steps:                  usize,
+	max_steps:              usize,
+	empty_stops:            usize,
+	pending_usage:          Option<ModelUsage>,
+	pending_reasoning:      String,
 	/// 1-based LLM-request ordinal within the current turn (0 before the
 	/// first request; increments per issued request including retries).
-	pub(crate) step_index: u32,
+	pub(crate) step_index:  u32,
 	/// Consecutive identical tool-call detector (donor repetition guard);
 	/// lives with the turn so rewind/turn-end starts it fresh.
-	loop_guard:            LoopGuard,
+	loop_guard:             LoopGuard,
 	/// Mutation epoch last observed by [`Self::loop_guard`]; a change
 	/// resets the guard so a mutating tool result restarts detection.
-	loop_guard_epoch:      Option<u32>,
+	loop_guard_epoch:       Option<u32>,
 	/// Repeated calls awaiting their warning line in the next request.
-	pending_loop_warnings: VecDeque<PendingLoopWarning>,
+	pending_loop_warnings:  VecDeque<PendingLoopWarning>,
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
-	step_exchanges:        Vec<NormalizedExchange>,
+	step_exchanges:         Vec<NormalizedExchange>,
 	/// Ephemeral tail reminder for the current step (subagent roles only):
 	/// consumed by `request_with_loop_warnings` and attached to a copied
 	/// request message list, never to journal state.
-	subagent_reminder:     Option<String>,
+	subagent_reminder:      Option<String>,
 	/// Resolved soft step cap for subagent sessions (spawner-set via
 	/// config); `None` keeps the legacy near-hard-cap reminder window.
-	pub(crate) soft_cap:   Option<usize>,
+	pub(crate) soft_cap:    Option<usize>,
+	/// Exact-cycle injection-retries already spent in this turn (cap
+	/// [`MAX_EXACT_CYCLE_INJECTIONS`]).
+	exact_cycle_injections: usize,
 }
 
 impl TurnState {
@@ -117,6 +191,7 @@ impl TurnState {
 			step_exchanges: Vec::new(),
 			subagent_reminder: None,
 			soft_cap: None,
+			exact_cycle_injections: 0,
 		}
 	}
 
@@ -174,6 +249,8 @@ impl TurnState {
 pub(crate) struct ResponseReceipt {
 	response:           ModelResponse,
 	attempt_reasoning:  String,
+	attempt_text:       String,
+	saw_block:          bool,
 	first_delta_at:     Option<Instant>,
 	attempt_started_at: Instant,
 }
@@ -227,6 +304,9 @@ struct DeltaCollector {
 	stream_attempt:    Arc<AtomicU32>,
 	attempt_emitted:   Arc<AtomicBool>,
 	first_delta_at:    Arc<Mutex<Option<Instant>>>,
+	saw_block:         Arc<AtomicBool>,
+	exact_guard:       Arc<Mutex<LoopGuard>>,
+	exact_signal:      Arc<Mutex<Option<LoopSignal>>>,
 }
 
 /// Records freshly fired stream-rule matches for this attempt:
@@ -274,6 +354,9 @@ impl DeltaCollector {
 			stream_attempt: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
 			first_delta_at: Arc::new(Mutex::new(None)),
+			saw_block: Arc::new(AtomicBool::new(false)),
+			exact_guard: Arc::new(Mutex::new(LoopGuard::new(RepetitionLimits::default()))),
+			exact_signal: Arc::new(Mutex::new(None)),
 		}
 	}
 
@@ -346,12 +429,16 @@ impl DeltaCollector {
 		let stream_attempt = Arc::clone(&self.stream_attempt);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
 		let first_delta_at = Arc::clone(&self.first_delta_at);
+		let saw_block = Arc::clone(&self.saw_block);
+		let exact_guard = Arc::clone(&self.exact_guard);
+		let exact_signal = Arc::clone(&self.exact_signal);
 		Arc::new(move |delta: ModelDelta| {
 			// After a TTSR match the child stream is cancelled and no
 			// further deltas are emitted (the step retries clean).
 			if ttsr_fired.load(Ordering::Relaxed) {
 				return;
 			}
+			saw_block.store(true, Ordering::Relaxed);
 			let has_content = match &delta {
 				ModelDelta::Text(text) | ModelDelta::Reasoning(text) => !text.is_empty(),
 				ModelDelta::ToolArguments { id, name, arguments_delta, .. } => {
@@ -385,6 +472,22 @@ impl DeltaCollector {
 						};
 						if fired {
 							return;
+						}
+						// Exact-cycle observation runs only when TTSR
+						// did not fire this step; the signal is handled
+						// after the attempt finishes so TTSR keeps
+						// priority and user cancel is checked first.
+						if let Some(signal) = exact_guard
+							.lock()
+							.unwrap_or_else(std::sync::PoisonError::into_inner)
+							.observe_exact_cycle(&text)
+						{
+							let mut slot = exact_signal
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner);
+							if slot.is_none() {
+								*slot = Some(signal);
+							}
 						}
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::AssistantDelta {
@@ -484,6 +587,16 @@ impl DeltaCollector {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		self.attempt_emitted.store(false, Ordering::Relaxed);
+		self.saw_block.store(false, Ordering::Relaxed);
+		self
+			.exact_guard
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.reset();
+		*self
+			.exact_signal
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 		Instant::now()
 	}
 
@@ -493,6 +606,43 @@ impl DeltaCollector {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clone()
+	}
+
+	fn text_snapshot(&self) -> String {
+		self
+			.attempt_text
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	fn saw_block(&self) -> bool {
+		self.saw_block.load(Ordering::Relaxed)
+	}
+
+	/// Returns the captured exact-cycle signal, forcing one final
+	/// exact-suffix scan for cycles completed after the last cadence scan.
+	fn exact_cycle_signal(&self) -> Option<LoopSignal> {
+		let stored = self
+			.exact_signal
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		if stored.is_some() {
+			return stored;
+		}
+		let signal = self
+			.exact_guard
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.finish_exact_cycle();
+		if signal.is_some() {
+			*self
+				.exact_signal
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner) = signal.clone();
+		}
+		signal
 	}
 
 	fn first_delta(&self) -> Option<Instant> {
@@ -780,6 +930,8 @@ impl SessionActor {
 			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id), registry);
 		let on_delta = collector.callback();
 		let loop_request = Self::request_with_loop_warnings(request, state);
+		let base_request = loop_request.as_ref().unwrap_or(request);
+		let mut cycle_guidance: Option<String> = None;
 		let mut attempt = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
@@ -796,12 +948,16 @@ impl SessionActor {
 				wait_cancelled(&mut outer_cancel).await;
 				let _ = child_sender.send(true);
 			});
+			let stream_request = match &cycle_guidance {
+				Some(guidance) => {
+					let mut patched = base_request.clone();
+					Arc::make_mut(&mut patched.messages).push(Message::user(guidance.clone()));
+					patched
+				},
+				None => base_request.clone(),
+			};
 			let stream_result = model
-				.stream(
-					loop_request.as_ref().unwrap_or(request).clone(),
-					child_receiver,
-					on_delta.clone(),
-				)
+				.stream(stream_request, child_receiver, on_delta.clone())
 				.await;
 			forwarder.abort();
 			match stream_result {
@@ -821,9 +977,65 @@ impl SessionActor {
 						}
 						return AttemptOutcome::Ttsr { matches };
 					}
+					// User cancel keeps first priority over exact-cycle
+					// recovery; fold billed evidence before returning.
+					if is_cancelled(cancel) {
+						if let Some(usage) = &response.usage {
+							add_usage(&mut state.pending_usage, usage);
+						}
+						let reasoning = if response.reasoning.trim().is_empty() {
+							collector.reasoning_snapshot()
+						} else {
+							response.reasoning.clone()
+						};
+						if !reasoning.trim().is_empty() {
+							state.pending_reasoning = reasoning;
+						}
+						return AttemptOutcome::Cancelled;
+					}
+					// Capped exact-cycle injection-retry: only after TTSR
+					// and cancel had their chance. Once the per-turn cap
+					// is spent the response is accepted as-is.
+					if let Some(signal) = collector.exact_cycle_signal() {
+						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
+							state.exact_cycle_injections += 1;
+							let injection = state.exact_cycle_injections;
+							tracing::warn!(
+								ev = "loop.exact_cycle",
+								turn_id = %turn_id,
+								repetitions = signal.repetitions,
+								fingerprint = signal.fingerprint,
+								injection = injection,
+								max_injections = MAX_EXACT_CYCLE_INJECTIONS,
+							);
+							if let Some(usage) = &response.usage {
+								add_usage(&mut state.pending_usage, usage);
+							}
+							let reasoning = if response.reasoning.trim().is_empty() {
+								collector.reasoning_snapshot()
+							} else {
+								response.reasoning.clone()
+							};
+							if !reasoning.trim().is_empty() {
+								state.pending_reasoning = reasoning;
+							}
+							cycle_guidance =
+								Some(exact_cycle_guidance(injection, MAX_EXACT_CYCLE_INJECTIONS));
+							continue;
+						}
+						tracing::warn!(
+							ev = "loop.exact_cycle_capped",
+							turn_id = %turn_id,
+							repetitions = signal.repetitions,
+							fingerprint = signal.fingerprint,
+							injections = state.exact_cycle_injections,
+						);
+					}
 					return AttemptOutcome::Response(ResponseReceipt {
 						response,
 						attempt_reasoning: collector.reasoning_snapshot(),
+						attempt_text: collector.text_snapshot(),
+						saw_block: collector.saw_block(),
 						first_delta_at: collector.first_delta(),
 						attempt_started_at,
 					});
@@ -1004,8 +1216,14 @@ impl SessionActor {
 		shared_records: &Arc<Mutex<HashMap<String, PromptRecord>>>,
 		system_tokens: u64,
 	) -> Result<AssistantOutcome> {
-		let ResponseReceipt { mut response, attempt_reasoning, first_delta_at, attempt_started_at } =
-			receipt;
+		let ResponseReceipt {
+			mut response,
+			attempt_reasoning,
+			attempt_text,
+			saw_block,
+			first_delta_at,
+			attempt_started_at,
+		} = receipt;
 		if is_cancelled(cancel) {
 			if let Some(usage) = &response.usage {
 				add_usage(&mut state.pending_usage, usage);
@@ -1057,6 +1275,12 @@ impl SessionActor {
 		// retried a few times, then terminal — never a silent
 		// successful completion (`turn-recovery.ts:675-750`).
 		if assistant_data.text.trim().is_empty() && assistant_data.tool_calls.is_empty() {
+			let kind = classify_empty_completion(
+				&assistant_data.text,
+				&attempt_text,
+				&assistant_data.reasoning,
+				saw_block,
+			);
 			if let Some(usage) = &assistant_data.usage {
 				add_usage(&mut state.pending_usage, usage);
 			}
@@ -1069,6 +1293,8 @@ impl SessionActor {
 					ev = "turn.empty_stop",
 					turn_id = %turn_id,
 					empty_stops = state.empty_stops,
+					kind = kind.as_str(),
+					reason_tag = kind.reason_tag(),
 				);
 				return Ok(AssistantOutcome::Continue);
 			}
@@ -1082,19 +1308,31 @@ impl SessionActor {
 					self.finish_cancelled(turn_id, model, state).await,
 				));
 			}
+			let reason = format!("empty_stop/{}", kind.reason_tag());
+			tracing::warn!(
+				ev = "turn.empty_stop",
+				turn_id = %turn_id,
+				empty_stops = state.empty_stops,
+				kind = kind.as_str(),
+				reason_tag = kind.reason_tag(),
+				terminal = true,
+			);
+			let mut error = ApiError::new(
+				ErrorCode::Protocol,
+				format!(
+					"provider returned an empty response (no text or tool calls) 3 times; giving up \
+					 ({reason}; kind={})",
+					kind.as_str()
+				),
+			);
+			error.details = Some(serde_json::json!({
+				"kind": kind.as_str(),
+				"empty_completion": kind.reason_tag(),
+				"empty_stops": state.empty_stops,
+			}));
 			return Ok(AssistantOutcome::Finished(
 				self
-					.finish_failed_pending(
-						turn_id,
-						model,
-						state,
-						Some(ApiError::new(
-							ErrorCode::Protocol,
-							"provider returned an empty response (no text or tool calls) 3 times; giving \
-							 up",
-						)),
-						Some("empty_stop".to_string()),
-					)
+					.finish_failed_pending(turn_id, model, state, Some(error), Some(reason))
 					.await,
 			));
 		}

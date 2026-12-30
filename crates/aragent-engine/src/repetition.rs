@@ -25,6 +25,13 @@ pub(crate) const TOOL_LOOP_REDIRECT: &str =
 	 without textual progress. Do not issue that call again with equivalent arguments. Choose a \
 	 different concrete action or finish with the available result.</system-interrupt>";
 
+/// Bounded retry guidance injected when streamed assistant text repeats an
+/// exact cycle (donor `thinking_loop_redirect`, adapted for text repetition).
+pub(crate) const EXACT_CYCLE_REDIRECT: &str =
+	"<system-interrupt reason=\"exact_cycle_detected\">Your output repeated an exact cycle of \
+	 text. Stop repeating it; continue with a different concrete action or a concise final \
+	 answer.</system-interrupt>";
+
 /// Configuration for within-attempt repetition detection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RepetitionLimits {
@@ -107,14 +114,12 @@ impl LoopGuard {
 
 	/// Observes only byte-exact suffix cycles, independent of provider family or
 	/// chunk boundaries.
-	#[allow(dead_code, reason = "donor exact-cycle hook kept for streaming wiring; unit-tested")]
 	pub(crate) fn observe_exact_cycle(&mut self, unit: &str) -> Option<LoopSignal> {
 		self.observe_exact(unit, false)
 	}
 
 	/// Forces the final exact-cycle scan when a stream ends before the cadence
 	/// threshold.
-	#[allow(dead_code, reason = "donor exact-cycle hook kept for streaming wiring; unit-tested")]
 	pub(crate) fn finish_exact_cycle(&self) -> Option<LoopSignal> {
 		self.exact_signal()
 	}

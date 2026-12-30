@@ -9834,7 +9834,17 @@ Adapted repetition detector (MIT, attribution retained):
   Labs, MIT) crates/ai/src/recovery/repetition.rs (donor license: MIT,
   Copyright (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the
   detector was trimmed to the engine's string-unit guard and wired into
-  the turn loop as a conservative warning.
+  the turn loop as a conservative warning, with capped exact-cycle
+  injection-retry (donor text outer-layer guidance adapted).
+----------------------------------------------------------------------
+Adapted empty-completion classifier (MIT, attribution retained):
+- crates/aragent-engine/src/turn_loop.rs — EmptyCompletionKind
+  (NoContent / WhitespaceOnly / ThinkingOnly / EmptyBlocks) and its
+  classification precedence ported from omp2 (can1357/oh-my-pi, Stencil
+  Labs, MIT) crates/ai/src/recovery/empty.rs (donor license: MIT,
+  Copyright (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the
+  donor streaming Stage observer was not ported — only the four-kind
+  decision over the engine response/stream signals.
 ----------------------------------------------------------------------
 Adapted context-overflow classifier (MIT, attribution retained):
 - crates/aragent-android/src/router.rs — ContextOverflow text-evidence

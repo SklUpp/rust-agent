@@ -23,7 +23,7 @@ async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked
 		finish_reason: None,
 	});
 	// Turn 2: three empty stops hit the cap; the turn fails
-	// terminally (reason `empty_stop`), not a silent completion.
+	// terminally (reason `empty_stop/no_content`), not a silent completion.
 	responses.push_back(empty());
 	responses.push_back(empty());
 	responses.push_back(empty());
@@ -103,7 +103,15 @@ async fn empty_stop_retries_then_terminal_failure_and_next_prompt_is_not_blocked
 	assert_eq!(finished.len(), 2, "both turns finished: {events:?}");
 	assert_eq!(finished[0].status, TurnStatus::Completed);
 	assert_eq!(finished[1].status, TurnStatus::Failed);
-	assert_eq!(finished[1].reason.as_deref(), Some("empty_stop"));
+	assert_eq!(finished[1].reason.as_deref(), Some("empty_stop/no_content"));
+	assert!(
+		finished[1]
+			.error
+			.as_ref()
+			.is_some_and(|error| error.message.contains("no-content")),
+		"empty terminal carries classified kind: {:?}",
+		finished[1].error
+	);
 	assert!(
 		finished[1]
 			.error
@@ -546,6 +554,181 @@ async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
 	});
 	let finished = finished.expect("turn finished");
 	assert_eq!(finished.status, TurnStatus::Failed);
-	assert_eq!(finished.reason.as_deref(), Some("empty_stop"));
+	assert_eq!(finished.reason.as_deref(), Some("empty_stop/thinking_only"));
+	assert!(
+		finished
+			.error
+			.as_ref()
+			.is_some_and(|error| error.message.contains("thinking-only")),
+		"reasoning-only terminal carries classified kind: {:?}",
+		finished.error
+	);
+	host.shutdown().await;
+}
+
+fn empty_response_fixture(text: &str, reasoning: &str) -> ModelResponse {
+	ModelResponse {
+		text:          text.to_string(),
+		tool_calls:    Vec::new(),
+		reasoning:     reasoning.to_string(),
+		usage:         None,
+		finish_reason: Some("stop".to_string()),
+	}
+}
+
+async fn assert_empty_kind(script: Vec<ScriptStep>, kind: &str, tag: &str) {
+	let model = Arc::new(ScriptedModel::with_script(script));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	let expected_reason = format!("empty_stop/{tag}");
+	assert_eq!(finished.reason.as_deref(), Some(expected_reason.as_str()));
+	let error = finished.error.as_ref().expect("empty error");
+	assert!(
+		error.message.contains(expected_reason.as_str()),
+		"error detail carries reason tag: {}",
+		error.message
+	);
+	assert!(
+		error.message.contains(kind),
+		"error detail carries kind form {kind}: {}",
+		error.message
+	);
+	let details = error.details.as_ref().expect("error details");
+	assert_eq!(details["kind"], kind);
+	assert_eq!(details["empty_completion"], tag);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn empty_completion_no_content_is_classified() {
+	let step =
+		|| ScriptStep::Deltas { deltas: Vec::new(), response: empty_response_fixture("", "") };
+	assert_empty_kind(vec![step(), step(), step()], "no-content", "no_content").await;
+}
+
+#[tokio::test]
+async fn empty_completion_whitespace_only_is_classified() {
+	let step =
+		|| ScriptStep::Deltas { deltas: Vec::new(), response: empty_response_fixture(" \n\t", "") };
+	assert_empty_kind(vec![step(), step(), step()], "whitespace-only", "whitespace_only").await;
+}
+
+#[tokio::test]
+async fn empty_completion_thinking_only_is_classified() {
+	let step = || ScriptStep::Deltas {
+		deltas:   Vec::new(),
+		response: empty_response_fixture("", "thinking but no answer"),
+	};
+	assert_empty_kind(vec![step(), step(), step()], "thinking-only", "thinking_only").await;
+}
+
+#[tokio::test]
+async fn empty_completion_empty_blocks_is_classified() {
+	let step = || ScriptStep::Deltas {
+		deltas:   vec![ModelDelta::Text(String::new())],
+		response: empty_response_fixture("", ""),
+	};
+	assert_empty_kind(vec![step(), step(), step()], "empty-blocks", "empty_blocks").await;
+}
+
+fn exact_cycle_runaway() -> String {
+	let unit: String = ('a'..='z').chain('A'..='S').collect();
+	assert_eq!(unit.len(), 45);
+	unit.repeat(4)
+}
+
+#[tokio::test]
+async fn exact_cycle_recovery_retries_at_most_twice_per_turn() {
+	let runaway = exact_cycle_runaway();
+	let step = || ScriptStep::Deltas {
+		deltas:   vec![ModelDelta::Text(runaway.clone())],
+		response: text_response(&runaway),
+	};
+	let model = Arc::new(ScriptedModel::with_script(vec![step(), step(), step(), step()]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 3, "cap 2 accepts the third cycle without another request");
+	assert!(
+		recorded[0]
+			.messages
+			.iter()
+			.all(|message| !message.text.contains("exact_cycle_detected")),
+		"first request carries no retry guidance"
+	);
+	for (index, attempt) in [(1usize, "#1/2"), (2usize, "#2/2")] {
+		assert!(
+			recorded[index].messages.iter().any(|message| {
+				message.role == MessageRole::User
+					&& message.text.contains("exact_cycle_detected")
+					&& message.text.contains(attempt)
+			}),
+			"request {index} carries bounded guidance for {attempt}: {:?}",
+			recorded[index].messages
+		);
+	}
+	drop(recorded);
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Completed);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn exact_cycle_recovery_never_intercepts_user_cancel() {
+	let runaway = exact_cycle_runaway();
+	let model = Arc::new(ScriptedModel::with_script(vec![ScriptStep::DeltasThenStall {
+		deltas: vec![ModelDelta::Text(runaway)],
+	}]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	for _ in 0..600 {
+		if recorded.lock().expect("recorded").len() == 1 {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	assert_eq!(recorded.lock().expect("recorded").len(), 1, "first request reached stream");
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"pending exact-cycle signal must not inject a retry after user cancel"
+	);
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Cancelled);
 	host.shutdown().await;
 }
