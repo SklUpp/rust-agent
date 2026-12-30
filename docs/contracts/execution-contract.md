@@ -101,6 +101,10 @@ Edit, formatter и merge используют один контракт верс
 | `models.list` | Модели с metadata (context window, display name, owner) |
 | `policy.set` | Установить permission-mode пресет (`yolo`/`accept`/`prompt`/`readonly`) на живой policy; неизвестный режим отклоняется |
 
+| Payload | Поля |
+|---|---|
+| `ContextUsage` | Авторитетные `used_tokens` (последний ответ провайдера), `window?`, `percent?`, `input_limit?`, `max_output_tokens?` и опциональный `breakdown` `{system, tools, conversation, tool_results, summary, estimated:true}` — локальная оценка `chars/4`, не влияет на `used_tokens`/процент; присутствует в снимках `session.create`/`session.open`/`session.fork` и живом `assistant.message.context`; `tools` кэшируется в `roster_latch` до смены ростера, старые payload без поля декодируются |
+
 Встроенные инструменты — в порядке регистрации `default_registry()`, затем хост-регистрируемые (вне `default_registry()`, allow-list в `scripts/enumerate-contracts.py`):
 
 | Инструмент | Назначение |

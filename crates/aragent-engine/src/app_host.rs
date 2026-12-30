@@ -11,8 +11,8 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
 	domain::{
 		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, JournalEvent, ModelUsage, Result,
-		RewindMode, SessionHeader, SessionSnapshot, SessionSummary, TurnStatus, now_ms, unique_id,
-		validate_session_id,
+		RewindMode, SessionHeader, SessionSnapshot, SessionSummary, TurnStatus,
+		estimate_tools_tokens, now_ms, unique_id, validate_session_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SESSION_STATUS_TIMEOUT, SessionActor, clean_title,
@@ -27,7 +27,8 @@ use crate::{
 		SessionSearchPort, SessionWriter, Shell, SkillUrlHandler, ToolProgress,
 		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
 		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver, wait_cancelled,
+		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver,
+		estimate_context_breakdown, estimate_text_tokens, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
@@ -1249,8 +1250,25 @@ impl AppHost {
 					percent,
 					input_limit,
 					max_output_tokens,
+					breakdown: None,
 				});
 			}
+		}
+		if let Some(ctx) = context.as_mut() {
+			let system_tokens = estimate_text_tokens(&self.config.system_prompt).saturating_add(
+				self
+					.config
+					.append_system_prompt
+					.as_deref()
+					.map_or(0, estimate_text_tokens),
+			);
+			let registry = self.tool_registry_port();
+			let definitions = crate::turn_loop::roster_definitions(&registry, self.config.edit_mode);
+			ctx.breakdown = Some(estimate_context_breakdown(
+				system_tokens,
+				estimate_tools_tokens(&definitions),
+				&history,
+			));
 		}
 		let actor_context = context.clone();
 		let todo_phases: Vec<TodoPhase> = todo_values
@@ -1335,7 +1353,7 @@ impl AppHost {
 			session_search: self.session_search_port(),
 			hooks: self.hooks_snapshot(),
 		};
-		let actor = open_session_actor(
+		let mut actor = open_session_actor(
 			SessionActor::new(
 				session_id.to_string(),
 				snapshot.header.created_at,
@@ -1364,6 +1382,17 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
+		// Snapshot breakdown: replace the config-only system estimate
+		// with the actor's latched-band estimate so the open snapshot
+		// matches the live path (the actor seed context keeps the
+		// config-only value; live recomputes overwrite it anyway).
+		if let Some(model) = snapshot.last_model.as_deref() {
+			if let Some(breakdown) = actor.latched_breakdown(model).await {
+				if let Some(ctx) = snapshot.context.as_mut() {
+					ctx.breakdown = Some(breakdown);
+				}
+			}
+		}
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot, git };
 		*self.active.lock().await = Some(active);

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.encodeToJsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -107,6 +108,47 @@ class ProtocolDtosTest {
             Json.decodeFromJsonElement<SessionRewindPreviewResult>(
                 Json.parseToJsonElement(
                     """{"session_id":"s1","seq":7,"diff":"diff --git a/a b/a\n","truncated":true}""",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun contextUsageDecodesLegacyPayloadWithoutBreakdownAndKeepsEstimatesOptional() {
+        val legacy = Json.decodeFromJsonElement<ContextUsage>(
+            Json.parseToJsonElement("""{"used_tokens":500,"window":128000,"percent":0}"""),
+        )
+        assertEquals(500L, legacy.usedTokens)
+        assertNull(legacy.breakdown)
+
+        val breakdown = ContextBreakdown(
+            system = 10L,
+            tools = 20L,
+            conversation = 30L,
+            toolResults = 40L,
+            summary = 5L,
+            estimated = true,
+        )
+        val decoded = Json.decodeFromJsonElement<ContextUsage>(
+            Json.parseToJsonElement(
+                """{"used_tokens":500,"breakdown":""" +
+                    """{"system":10,"tools":20,"conversation":30,"tool_results":40,"summary":5,"estimated":true}}""",
+            ),
+        )
+        assertEquals(breakdown, decoded.breakdown)
+        val partial = Json.decodeFromJsonElement<ContextBreakdown>(
+            Json.parseToJsonElement("""{"system":7,"estimated":true}"""),
+        )
+        assertEquals(7L, partial.system)
+        assertEquals(0L, partial.tools)
+        assertEquals(
+            ContextStateUpdate(percent = 5, usedTokens = 500L, breakdown = breakdown),
+            contextUpdate(
+                ContextUsage(
+                    usedTokens = 500L,
+                    window = 128_000L,
+                    percent = 5,
+                    breakdown = breakdown,
                 ),
             ),
         )

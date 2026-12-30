@@ -26,6 +26,7 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 			percent:           Some(90),
 			input_limit:       None,
 			max_output_tokens: None,
+			breakdown:         None,
 		}),
 		Vec::new(),
 		Arc::new(ScriptedModel {
@@ -93,6 +94,7 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 		percent:           Some(90),
 		input_limit:       None,
 		max_output_tokens: None,
+		breakdown:         None,
 	});
 	actor
 		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
@@ -124,6 +126,7 @@ async fn compaction_empty_summary_journals_billed_usage_only() {
 			percent:           Some(90),
 			input_limit:       None,
 			max_output_tokens: None,
+			breakdown:         None,
 		}),
 		Vec::new(),
 		Arc::new(ScriptedModel {
@@ -321,6 +324,7 @@ fn reactive_overflow_actor(
 			percent:           Some(6),
 			input_limit:       None,
 			max_output_tokens: None,
+			breakdown:         None,
 		}),
 		Vec::new(),
 		model,
@@ -529,6 +533,7 @@ async fn input_limit_usable_cap_triggers_before_percent_window() {
 		percent:           Some(47),
 		input_limit:       Some(1000),
 		max_output_tokens: Some(100),
+		breakdown:         None,
 	};
 	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
@@ -549,6 +554,7 @@ async fn input_limit_absent_keeps_percent_trigger_only() {
 		percent:           Some(47),
 		input_limit:       None,
 		max_output_tokens: None,
+		breakdown:         None,
 	};
 	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
@@ -620,6 +626,7 @@ async fn superseded_read_results_collapse_only_in_summarizer_input() {
 			percent:           Some(90),
 			input_limit:       None,
 			max_output_tokens: None,
+			breakdown:         None,
 		}),
 		Vec::new(),
 		model,
@@ -728,6 +735,7 @@ async fn manual_compact_journals_and_rejects_parallel_call() {
 		percent:           Some(90),
 		input_limit:       None,
 		max_output_tokens: None,
+		breakdown:         None,
 	};
 	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	actor.compaction_in_flight.store(true, Ordering::SeqCst);

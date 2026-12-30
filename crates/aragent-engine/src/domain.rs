@@ -208,13 +208,30 @@ pub fn roster_fingerprint(tools: &[ToolDefinition]) -> u64 {
 	hash
 }
 
+/// Rough token estimate for one tool roster (`chars/4`, matching
+/// `ports::estimate_message_tokens`). Called once when the roster is
+/// latched so `ContextUsage` recomputes reuse the cached value instead
+/// of re-serializing tool schemas.
+#[must_use]
+pub fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
+	if tools.is_empty() {
+		return 0;
+	}
+	serde_json::to_string(tools)
+		.map(|json| u64::try_from(json.len() / 4).unwrap_or(u64::MAX))
+		.unwrap_or(0)
+}
+
 /// Latched per-actor tool roster: built once per model and reused
 /// across steps so per-step requests share one allocation.
 #[derive(Debug, Clone)]
 pub struct RosterLatch {
-	pub model:       String,
-	pub tools:       Arc<[ToolDefinition]>,
-	pub fingerprint: u64,
+	pub model:        String,
+	pub tools:        Arc<[ToolDefinition]>,
+	pub fingerprint:  u64,
+	/// Cached [`estimate_tools_tokens`] of `tools`, reused by context
+	/// breakdown recomputes until the roster changes.
+	pub tools_tokens: u64,
 }
 /// One user-prompt attachment (OMP TS `ImageContent` adapted to the
 /// minimal text+parts message model, `packages/ai/src/types.ts:759-782`):
@@ -1626,6 +1643,33 @@ impl ModelUsage {
 	}
 }
 
+/// Estimated token composition of the current context beside the
+/// authoritative provider-reported [`ContextUsage::used_tokens`]. Every
+/// field is a local `chars/4` estimate (`estimated: true`), never a
+/// provider claim; the breakdown is optional and never feeds percent or
+/// compaction math.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextBreakdown {
+	/// System blocks (base prompt, workspace rules, memory, model line).
+	#[serde(default)]
+	pub system:       u64,
+	/// Serialized tool roster (`RosterLatch::tools_tokens`).
+	#[serde(default)]
+	pub tools:        u64,
+	/// User/assistant conversation messages in history.
+	#[serde(default)]
+	pub conversation: u64,
+	/// Tool result messages in history.
+	#[serde(default)]
+	pub tool_results: u64,
+	/// Compaction summary message at the head of history, when present.
+	#[serde(default)]
+	pub summary:      u64,
+	/// Always true: these are local estimates, not provider counts.
+	#[serde(default)]
+	pub estimated:    bool,
+}
+
 /// Prompt-token load of the latest assistant reply against the model's
 /// context window, computed by the engine so every UI renders the same
 /// percent. `used_tokens` is input + cache-read of that reply's usage
@@ -1646,6 +1690,10 @@ pub struct ContextUsage {
 	/// declared (compaction reserve math).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub max_output_tokens: Option<u64>,
+	/// Optional estimated composition of the current context, attached at
+	/// `ContextUsage` recompute boundaries. Absent in older payloads.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub breakdown:         Option<ContextBreakdown>,
 }
 
 impl ContextUsage {
@@ -1660,7 +1708,14 @@ impl ContextUsage {
 		let window = window.filter(|w| *w > 0);
 		let percent = window
 			.map(|w| u32::try_from((used_tokens.saturating_mul(100) / w).min(100)).unwrap_or(100));
-		Self { used_tokens, window, percent, input_limit: None, max_output_tokens: None }
+		Self {
+			used_tokens,
+			window,
+			percent,
+			input_limit: None,
+			max_output_tokens: None,
+			breakdown: None,
+		}
 	}
 }
 
@@ -2333,6 +2388,65 @@ mod tests {
 		assert_eq!(unwindowed.percent, None);
 		let over = ContextUsage::from_usage(&usage, Some(5));
 		assert_eq!(over.percent, Some(100));
+	}
+
+	#[test]
+	fn context_usage_breakdown_is_optional_and_marks_estimates() {
+		let legacy: ContextUsage =
+			serde_json::from_str(r#"{"used_tokens":42,"window":100,"percent":42}"#)
+				.expect("legacy payload without breakdown decodes");
+		assert_eq!(legacy.used_tokens, 42);
+		assert!(legacy.breakdown.is_none(), "old payloads carry no breakdown");
+
+		let value = serde_json::to_value(ContextUsage {
+			used_tokens:       42,
+			window:            Some(100),
+			percent:           Some(42),
+			input_limit:       None,
+			max_output_tokens: None,
+			breakdown:         Some(ContextBreakdown {
+				system:       10,
+				tools:        20,
+				conversation: 5,
+				tool_results: 3,
+				summary:      4,
+				estimated:    true,
+			}),
+		})
+		.expect("serialize context usage");
+		assert_eq!(value["breakdown"]["estimated"], true);
+		assert_eq!(value["breakdown"]["system"], 10);
+		assert_eq!(value["breakdown"]["tool_results"], 3);
+		let roundtrip: ContextUsage = serde_json::from_value(value).expect("roundtrip usage");
+		assert_eq!(roundtrip.breakdown.expect("breakdown").tools, 20);
+
+		let partial: ContextBreakdown =
+			serde_json::from_str(r#"{"system":7,"estimated":true}"#).expect("partial breakdown");
+		assert_eq!(partial.system, 7);
+		assert_eq!(partial.tools, 0);
+		assert_eq!(partial.conversation, 0);
+
+		let usage = ModelUsage { input_tokens: Some(8), ..Default::default() };
+		let plain = serde_json::to_value(ContextUsage::from_usage(&usage, None))
+			.expect("serialize plain usage");
+		assert!(plain.get("breakdown").is_none(), "absent breakdown is omitted");
+	}
+
+	#[test]
+	fn estimate_tools_tokens_sizes_serialized_roster() {
+		assert_eq!(estimate_tools_tokens(&[]), 0);
+		let tool = ToolDefinition {
+			name:        "read".to_string(),
+			description: "read a file".to_string(),
+			parameters:  serde_json::json!({"type": "object", "properties": {}}),
+		};
+		let serialized = serde_json::to_string(std::slice::from_ref(&tool)).expect("serialize");
+		assert_eq!(
+			estimate_tools_tokens(std::slice::from_ref(&tool)),
+			u64::try_from(serialized.len() / 4).expect("length fits")
+		);
+		let larger = ToolDefinition { description: "d".repeat(400), ..tool.clone() };
+		assert!(estimate_tools_tokens(&[larger]) > estimate_tools_tokens(&[tool]));
 	}
 
 	#[test]

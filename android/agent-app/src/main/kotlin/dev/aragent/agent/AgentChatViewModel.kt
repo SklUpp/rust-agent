@@ -349,6 +349,9 @@ data class AgentChatUiState(
      *  lets the status bar render `<1%` instead of a stuck `0%`
      *  early in a session (the engine percent is truncated). */
     val contextUsedTokens: Long = 0L,
+    /** Estimated composition of the current context from the engine's
+     *  optional `ContextUsage.breakdown`; null on older payloads. */
+    val contextBreakdown: ContextBreakdown? = null,
     /** True while a manual `session.compact` request is in flight
      *  (single-flight guard for the compact action). */
     val compactionInFlight: Boolean = false,
@@ -1659,8 +1662,9 @@ class AgentChatViewModel(
                 error = null,
                 rateLimitRetryAfterMs = null,
                 rateLimitDeadlineMs = null,
-                contextPercent = snapshotContext?.first,
-                contextUsedTokens = snapshotContext?.second ?: 0L,
+                contextPercent = snapshotContext?.percent,
+                contextUsedTokens = snapshotContext?.usedTokens ?: 0L,
+                contextBreakdown = snapshotContext?.breakdown,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 // Null stats must not wipe live counters;
@@ -1963,6 +1967,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 sessionStats = UiSessionStats(),
@@ -2502,6 +2507,7 @@ class AgentChatViewModel(
                 error = null,
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 sessionStats = null,
@@ -2661,6 +2667,7 @@ class AgentChatViewModel(
                 turnSummaries = emptyList(),
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 input = "",
@@ -3047,10 +3054,14 @@ class AgentChatViewModel(
      *  status-bar percent + used tokens. A present object with a
      *  null percent (the engine had no window for the model)
      *  clears the percent, as the former inline handler did. */
-    private fun applyContextUpdate(update: Pair<Int?, Long?>?) {
-        val (percent, usedTokens) = update ?: return
+    private fun applyContextUpdate(update: ContextStateUpdate?) {
+        update ?: return
         _state.update {
-            it.copy(contextPercent = percent, contextUsedTokens = usedTokens ?: 0L)
+            it.copy(
+                contextPercent = update.percent,
+                contextUsedTokens = update.usedTokens,
+                contextBreakdown = update.breakdown,
+            )
         }
     }
 
@@ -3825,13 +3836,19 @@ class AgentChatViewModel(
                 // Compacted percent drops now, not on the next reply;
                 // a window-less compacted context keeps the prior
                 // percent instead of clearing it mid-session.
-                contextUpdate(event.context)?.let { (percent, usedTokens) ->
-                    if (percent != null) {
-                        _state.update {
-                            it.copy(
-                                contextPercent = percent,
-                                contextUsedTokens = usedTokens ?: it.contextUsedTokens,
+                contextUpdate(event.context)?.let { update ->
+                    _state.update { state ->
+                        when {
+                            update.percent != null -> state.copy(
+                                contextPercent = update.percent,
+                                contextUsedTokens = update.usedTokens,
+                                contextBreakdown = update.breakdown,
                             )
+                            update.breakdown != null -> state.copy(
+                                contextUsedTokens = update.usedTokens,
+                                contextBreakdown = update.breakdown,
+                            )
+                            else -> state
                         }
                     }
                 }

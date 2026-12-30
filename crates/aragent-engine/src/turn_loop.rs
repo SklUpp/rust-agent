@@ -16,7 +16,7 @@ use crate::{
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ErrorCode, EventKind, Message, MessageRole,
 		ModelDelta, ModelRequest, ModelResponse, ModelUsage, Result, RosterLatch, ToolCall,
-		TurnStatus, now_ms, roster_fingerprint,
+		ToolDefinition, TurnStatus, estimate_tools_tokens, now_ms, roster_fingerprint,
 	},
 	edit_core::EditMode,
 	engine::{SessionActor, is_shared_tool},
@@ -36,6 +36,53 @@ use crate::{
 /// Lead time, in steps, for the ephemeral subagent budget reminder
 /// attached to the tail of `request.messages` before the hard stop.
 const SUBAGENT_REMINDER_LEAD_STEPS: usize = 2;
+
+/// Builds the model-facing tool roster from the registry and edit mode.
+/// Shared by the per-turn roster latch and the session-open context
+/// breakdown estimate so both see the same schema transforms.
+pub(crate) fn roster_definitions(
+	registry: &ToolRegistry,
+	edit_mode: EditMode,
+) -> Vec<ToolDefinition> {
+	let mut definitions = registry.definitions();
+	// Hashline trap: outside Hashline mode the `edit`
+	// schema must not advertise the `{input}` form the
+	// runtime would reject; inside it, drop the replace
+	// keys and describe only the hashline payload.
+	if edit_mode != EditMode::Hashline {
+		for definition in &mut definitions {
+			if definition.name == "edit" {
+				if let Some(properties) = definition
+					.parameters
+					.get_mut("properties")
+					.and_then(Value::as_object_mut)
+				{
+					properties.remove("input");
+				}
+				if let Some(cut) = definition.description.find(" In Hashline mode") {
+					definition.description.truncate(cut);
+				}
+			}
+		}
+	} else {
+		for definition in &mut definitions {
+			if definition.name == "edit" {
+				if let Some(properties) = definition
+					.parameters
+					.get_mut("properties")
+					.and_then(Value::as_object_mut)
+				{
+					properties.remove("old");
+					properties.remove("new");
+					properties.remove("edits");
+				}
+				definition.description =
+					"Apply a hashline {input} payload of [PATH#TAG] sections.".to_string();
+			}
+		}
+	}
+	definitions
+}
 
 /// Hard cap on one retry sleep: a provider-supplied `Retry-After`
 /// (or any computed backoff) must never park a turn unbounded.
@@ -858,49 +905,15 @@ impl SessionActor {
 		let (tools, fingerprint) = match &self.roster_latch {
 			Some(latch) if latch.model == model => (Arc::clone(&latch.tools), latch.fingerprint),
 			_ => {
-				let mut definitions = self.registry.definitions();
-				// Hashline trap: outside Hashline mode the `edit`
-				// schema must not advertise the `{input}` form the
-				// runtime would reject; inside it, drop the replace
-				// keys and describe only the hashline payload.
-				if self.config.edit_mode != EditMode::Hashline {
-					for definition in &mut definitions {
-						if definition.name == "edit" {
-							if let Some(properties) = definition
-								.parameters
-								.get_mut("properties")
-								.and_then(Value::as_object_mut)
-							{
-								properties.remove("input");
-							}
-							if let Some(cut) = definition.description.find(" In Hashline mode") {
-								definition.description.truncate(cut);
-							}
-						}
-					}
-				} else {
-					for definition in &mut definitions {
-						if definition.name == "edit" {
-							if let Some(properties) = definition
-								.parameters
-								.get_mut("properties")
-								.and_then(Value::as_object_mut)
-							{
-								properties.remove("old");
-								properties.remove("new");
-								properties.remove("edits");
-							}
-							definition.description =
-								"Apply a hashline {input} payload of [PATH#TAG] sections.".to_string();
-						}
-					}
-				}
-				let tools: Arc<[crate::domain::ToolDefinition]> = Arc::from(definitions);
+				let definitions = roster_definitions(&self.registry, self.config.edit_mode);
+				let tools: Arc<[ToolDefinition]> = Arc::from(definitions);
 				let fingerprint = roster_fingerprint(&tools);
+				let tools_tokens = estimate_tools_tokens(&tools);
 				self.roster_latch = Some(RosterLatch {
 					model: model.to_string(),
 					tools: Arc::clone(&tools),
 					fingerprint,
+					tools_tokens,
 				});
 				(tools, fingerprint)
 			},

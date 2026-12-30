@@ -98,7 +98,26 @@ data class ContextUsage(
     @SerialName("input_limit") val inputLimit: Long? = null,
     // Resolved max output tokens for the responding model, when
     // declared (compaction reserve math).
-    @SerialName("max_output_tokens") val maxOutputTokens: Long? = null
+    @SerialName("max_output_tokens") val maxOutputTokens: Long? = null,
+    // Optional estimated composition of the current context, attached at
+    // `ContextUsage` recompute boundaries. Absent in older payloads.
+    val breakdown: ContextBreakdown? = null
+)
+
+@Serializable
+data class ContextBreakdown(
+    // System blocks (base prompt, workspace rules, memory, model line).
+    val system: Long = 0L,
+    // Serialized tool roster (`RosterLatch::tools_tokens`).
+    val tools: Long = 0L,
+    // User/assistant conversation messages in history.
+    val conversation: Long = 0L,
+    // Tool result messages in history.
+    @SerialName("tool_results") val toolResults: Long = 0L,
+    // Compaction summary message at the head of history, when present.
+    val summary: Long = 0L,
+    // Always true: these are local estimates, not provider counts.
+    val estimated: Boolean = false
 )
 
 @Serializable

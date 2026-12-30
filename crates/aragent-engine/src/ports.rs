@@ -30,7 +30,8 @@ pub use folds::{
 };
 pub use history::{
 	COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, HistorySnapshot, MAX_PROMPT_RECORDS,
-	PromptRecord, apply_history_event, compaction_summary_message, estimate_message_tokens,
+	PromptRecord, apply_history_event, compaction_summary_message, estimate_context_blocks_tokens,
+	estimate_context_breakdown, estimate_message_tokens, estimate_text_tokens,
 	evict_oldest_prompt_records, history_from_events, history_snapshot_from_events,
 	todo_phases_from_events, tool_result_text,
 };
@@ -3324,6 +3325,50 @@ mod tests {
 		});
 		// 16 decoded bytes / 4 = 4 tokens.
 		assert_eq!(estimate_message_tokens(&message), 21 + 1200 + 4);
+	}
+
+	#[test]
+	fn estimate_context_breakdown_classifies_and_sums_segments() {
+		use crate::domain::{HistoryEntry, Message, MessageRole};
+
+		let system_note = Message { role: MessageRole::System, ..Message::user("sys note") };
+		let entries = vec![
+			HistoryEntry::new(1, None, Message::user("hello"), 0),
+			HistoryEntry::new(2, Some(1), Message::assistant("world", Vec::new()), 0),
+			HistoryEntry::new(3, Some(2), Message::tool("c1", "result"), 0),
+			HistoryEntry::new(4, Some(3), compaction_summary_message("earlier work"), 0),
+			HistoryEntry::new(5, Some(4), system_note.clone(), 0),
+		];
+		let breakdown = estimate_context_breakdown(30, 120, &entries);
+		assert!(breakdown.estimated);
+		assert_eq!(breakdown.tools, 120);
+		assert_eq!(
+			breakdown.system,
+			30 + estimate_message_tokens(&system_note),
+			"system rows add to the latched blocks"
+		);
+		assert_eq!(
+			breakdown.conversation,
+			estimate_message_tokens(&entries[0].message)
+				.saturating_add(estimate_message_tokens(&entries[1].message))
+		);
+		assert_eq!(breakdown.tool_results, estimate_message_tokens(&entries[2].message));
+		assert_eq!(breakdown.summary, estimate_message_tokens(&entries[3].message));
+		let total = breakdown
+			.system
+			.saturating_add(breakdown.tools)
+			.saturating_add(breakdown.conversation)
+			.saturating_add(breakdown.tool_results)
+			.saturating_add(breakdown.summary);
+		let expected = 30u64.saturating_add(120).saturating_add(
+			entries
+				.iter()
+				.map(|entry| estimate_message_tokens(&entry.message))
+				.sum::<u64>(),
+		);
+		assert_eq!(total, expected, "segments partition the estimated context");
+		assert_eq!(estimate_context_blocks_tokens(&["x".repeat(40)]), 10);
+		assert_eq!(estimate_text_tokens("12345678"), 2);
 	}
 
 	#[test]

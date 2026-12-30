@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -171,6 +172,9 @@ private val RewindModeChoices = listOf(
 /** TopBar ctx pill thresholds (owner): amber at 65%, error red at 85%. */
 private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
 private const val TOPBAR_CONTEXT_ERROR_PERCENT = 85
+
+private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 36.dp
+private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 4.dp
 
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
@@ -1244,6 +1248,7 @@ private fun ChatContent(
             // status bar. Amber at the warning threshold, error red
             // at the error threshold.
             val ctxPercent = state.contextPercent
+            val ctxBreakdown = state.contextBreakdown
             if (ctxPercent != null) {
                 val ctxColor = when {
                     ctxPercent >= TOPBAR_CONTEXT_ERROR_PERCENT -> MaterialTheme.colorScheme.error
@@ -1251,6 +1256,16 @@ private fun ChatContent(
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 val ctxDescription = stringResource(R.string.context_warn_info_description)
+                val ctxBreakdownDescription = if (ctxBreakdown != null) {
+                    contextBreakdownDescription(ctxBreakdown)
+                } else {
+                    null
+                }
+                val ctxFullDescription = if (ctxBreakdownDescription != null) {
+                    "$ctxDescription $ctxBreakdownDescription"
+                } else {
+                    ctxDescription
+                }
                 // Non-zero usage rounding down to an integer 0 reads
                 // as "ctx <1%", never a misleading 0%.
                 val ctxText = if (ctxPercent == 0 && state.contextUsedTokens > 0L) {
@@ -1258,15 +1273,30 @@ private fun ChatContent(
                 } else {
                     stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0))
                 }
-                Text(
-                    text = ctxText,
-                    style = MaterialTheme.typography.labelSmall.tnum,
-                    color = ctxColor,
-                    maxLines = 1,
+                Row(
                     modifier = Modifier
                         .padding(horizontal = LocalAragentSpacingTokens.current.sm)
-                        .semantics { contentDescription = ctxDescription },
-                )
+                        .semantics { contentDescription = ctxFullDescription },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(
+                        LocalAragentSpacingTokens.current.xs,
+                    ),
+                ) {
+                    if (ctxBreakdown != null) {
+                        ContextBreakdownMeter(
+                            breakdown = ctxBreakdown,
+                            modifier = Modifier.width(TOPBAR_CONTEXT_BREAKDOWN_WIDTH),
+                            barHeight = TOPBAR_CONTEXT_BREAKDOWN_HEIGHT,
+                            showLegend = false,
+                        )
+                    }
+                    Text(
+                        text = ctxText,
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        color = ctxColor,
+                        maxLines = 1,
+                    )
+                }
             }
             if (state.connected && state.sessionId != null) {
                 val compactDescription = stringResource(R.string.context_compact_action)

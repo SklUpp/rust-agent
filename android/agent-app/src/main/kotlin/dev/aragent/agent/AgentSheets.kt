@@ -2009,7 +2009,8 @@ internal fun SessionInfoSheet(
                 }?.contextWindow?.takeIf { it > 0L }
                 val contextPercent = state.contextPercent
                 val contextUsedTokens = state.contextUsedTokens
-                if (contextPercent != null || contextUsedTokens > 0L) {
+                val contextBreakdown = state.contextBreakdown
+                if (contextPercent != null || contextUsedTokens > 0L || contextBreakdown != null) {
                     SheetSection(title = stringResource(R.string.session_info_context_section)) {
                         contextPercent?.let { percent ->
                             val value = if (percent == 0 && contextUsedTokens > 0L) {
@@ -2036,6 +2037,12 @@ internal fun SessionInfoSheet(
                             InfoRow(
                                 label = stringResource(R.string.session_info_context_tokens),
                                 value = value,
+                            )
+                        }
+                        contextBreakdown?.let { breakdown ->
+                            ContextBreakdownMeter(
+                                breakdown = breakdown,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }

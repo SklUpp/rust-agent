@@ -159,6 +159,12 @@
     <string name="session_info_context_usage">Context usage</string>
     <string name="session_info_context_tokens">Context tokens</string>
     <string name="session_info_context_tokens_value">%1$s / %2$s</string>
+    <string name="context_breakdown_estimated">~estimate</string>
+    <string name="context_breakdown_system">System</string>
+    <string name="context_breakdown_tools">Tools</string>
+    <string name="context_breakdown_conversation">Conversation</string>
+    <string name="context_breakdown_tool_results">Tool results</string>
+    <string name="context_breakdown_summary">Compaction summary</string>
     <string name="session_info_usage_section">Usage</string>
     <string name="session_info_user_messages">User messages</string>
     <string name="session_info_assistant_messages">Assistant messages</string>

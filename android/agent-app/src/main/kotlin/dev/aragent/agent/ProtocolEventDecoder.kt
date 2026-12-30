@@ -194,12 +194,20 @@ internal fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Lo
         ((usedTokens * 100L) / window).coerceIn(0L, 100L).toInt()
     }
 
+/** Decoded `context` object: authoritative percent/used tokens plus the
+ *  optional estimated breakdown (null on older payloads). */
+internal data class ContextStateUpdate(
+    val percent: Int?,
+    val usedTokens: Long,
+    val breakdown: ContextBreakdown? = null,
+)
+
 /** DTO form of the live `context` object: null when the event carries
  *  no context object at all. */
-internal fun contextUpdate(context: ContextUsage?): Pair<Int?, Long?>? {
+internal fun contextUpdate(context: ContextUsage?): ContextStateUpdate? {
     context ?: return null
     val percent = resolvedContextPercent(context.percent, context.usedTokens, context.window)
-    return percent to context.usedTokens
+    return ContextStateUpdate(percent, context.usedTokens, context.breakdown)
 }
 
 internal data class AssistantUsage(

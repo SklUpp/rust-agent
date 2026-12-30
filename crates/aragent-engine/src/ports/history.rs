@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::domain::{EventKind, HistoryEntry, JournalEvent, Message};
+use crate::domain::{
+	ContextBreakdown, EventKind, HistoryEntry, JournalEvent, Message, MessageRole,
+};
 
 /// Idempotency record for one user prompt, keyed by `prompt_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,6 +129,55 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
 		}
 	}
 	tokens
+}
+
+/// Rough token estimate for a text block (`chars/4`, matching the
+/// compaction sizing constant).
+#[must_use]
+pub fn estimate_text_tokens(text: &str) -> u64 {
+	u64::try_from(text.len() / 4).unwrap_or(u64::MAX)
+}
+
+/// Rough token estimate for the ordered system context blocks.
+#[must_use]
+pub fn estimate_context_blocks_tokens(blocks: &[String]) -> u64 {
+	blocks
+		.iter()
+		.fold(0u64, |total, block| total.saturating_add(estimate_text_tokens(block)))
+}
+
+/// Builds the estimated [`ContextBreakdown`] at a `ContextUsage`
+/// recompute boundary from the latched system blocks, cached tool-roster
+/// tokens and the stored history entries. Classification: `Tool` rows
+/// are tool results, a compaction summary prefix is the summary, other
+/// system rows join `system`, and remaining user/assistant rows are
+/// conversation.
+#[must_use]
+pub fn estimate_context_breakdown(
+	system_tokens: u64,
+	tools_tokens: u64,
+	entries: &[HistoryEntry],
+) -> ContextBreakdown {
+	let mut breakdown = ContextBreakdown {
+		system: system_tokens,
+		tools: tools_tokens,
+		estimated: true,
+		..ContextBreakdown::default()
+	};
+	for entry in entries {
+		let tokens = estimate_message_tokens(&entry.message);
+		let slot = if entry.message.role == MessageRole::Tool {
+			&mut breakdown.tool_results
+		} else if entry.message.role == MessageRole::System {
+			&mut breakdown.system
+		} else if entry.message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
+			&mut breakdown.summary
+		} else {
+			&mut breakdown.conversation
+		};
+		*slot = slot.saturating_add(tokens);
+	}
+	breakdown
 }
 
 /// Append one folded entry, chaining `parent_seq` to the previous

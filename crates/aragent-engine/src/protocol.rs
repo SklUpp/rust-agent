@@ -598,6 +598,7 @@ mod tests {
 				percent:           Some(1),
 				input_limit:       None,
 				max_output_tokens: None,
+				breakdown:         None,
 			}),
 			step_index: 2,
 		};

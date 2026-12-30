@@ -485,6 +485,40 @@ async fn roster_latch_reuses_arc_until_model_changes() {
 	);
 }
 
+#[test]
+fn roster_latch_caches_tools_tokens_and_breakdown_reuses_it() {
+	let mut actor = test_actor(&[]);
+	let first = actor.build_model_request("m1", &[], None, None);
+	let expected_tools = crate::domain::estimate_tools_tokens(&first.tools[..]);
+	assert!(expected_tools > 0, "non-empty roster has a token estimate");
+	let latch = actor.roster_latch.as_ref().expect("roster latched");
+	assert_eq!(latch.tools_tokens, expected_tools);
+	let latch_tools = Arc::as_ptr(&latch.tools);
+	let tools_tokens = latch.tools_tokens;
+	let second = actor.build_model_request("m1", &[], None, None);
+	let latch_after = actor.roster_latch.as_ref().expect("roster latched");
+	assert!(Arc::ptr_eq(&first.tools, &second.tools));
+	assert_eq!(Arc::as_ptr(&latch_after.tools), latch_tools);
+	assert_eq!(latch_after.tools_tokens, tools_tokens, "cached until roster changes");
+
+	actor.history = vec![
+		HistoryEntry::new(1, None, Message::user("hello"), 0),
+		HistoryEntry::new(2, Some(1), Message::assistant("world", Vec::new()), 0),
+		HistoryEntry::new(3, Some(2), Message::tool("c1", "result"), 0),
+		HistoryEntry::new(4, Some(3), crate::ports::compaction_summary_message("earlier"), 0),
+	];
+	let usage = ModelUsage { input_tokens: Some(10), ..ModelUsage::default() };
+	let context = actor
+		.context_for_usage(&usage, Some("m1"))
+		.expect("context usage");
+	let breakdown = context.breakdown.expect("breakdown attached");
+	assert!(breakdown.estimated);
+	assert_eq!(breakdown.tools, tools_tokens);
+	assert!(breakdown.conversation > 0);
+	assert!(breakdown.tool_results > 0);
+	assert!(breakdown.summary > 0);
+}
+
 #[tokio::test]
 async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));

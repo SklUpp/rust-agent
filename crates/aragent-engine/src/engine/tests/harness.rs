@@ -1160,6 +1160,7 @@ pub(super) fn compaction_test_actor(
 			percent:           Some(90),
 			input_limit:       None,
 			max_output_tokens: None,
+			breakdown:         None,
 		}),
 		Vec::new(),
 		model,

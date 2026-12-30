@@ -151,6 +151,12 @@
     <string name="session_info_context_usage">Использование контекста</string>
     <string name="session_info_context_tokens">Токены контекста</string>
     <string name="session_info_context_tokens_value">%1$s / %2$s</string>
+    <string name="context_breakdown_estimated">~оценка</string>
+    <string name="context_breakdown_system">Система</string>
+    <string name="context_breakdown_tools">Инструменты</string>
+    <string name="context_breakdown_conversation">Диалог</string>
+    <string name="context_breakdown_tool_results">Результаты инструментов</string>
+    <string name="context_breakdown_summary">Сводка сжатия</string>
     <string name="session_info_usage_section">Использование</string>
     <string name="session_info_user_messages">Сообщения пользователя</string>
     <string name="session_info_assistant_messages">Сообщения ассистента</string>

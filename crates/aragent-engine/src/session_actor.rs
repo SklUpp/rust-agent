@@ -10,9 +10,10 @@ use tokio::sync::{mpsc, watch};
 use crate::{
 	context_build::LatchedBands,
 	domain::{
-		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, HistoryEntry,
-		JournalEvent, Message, MessageRole, ModelUsage, Result, RewindMode, ToolCall, ToolResultData,
-		TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms, unique_id,
+		AgentEvent, ApiError, AssistantMessageData, ContextBreakdown, ContextUsage, ErrorCode,
+		EventKind, HistoryEntry, JournalEvent, Message, MessageRole, ModelUsage, Result, RewindMode,
+		ToolCall, ToolResultData, TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms,
+		unique_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SHUTDOWN_TURN_GRACE, SessionStatusView, TOOL_UPDATE_CAP,
@@ -28,8 +29,9 @@ use crate::{
 		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
 		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
 		WebFetchPort, WebSearchPort, Workspace, add_usage, apply_history_event,
-		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
-		sanitize_history_entries, todo_phases_from_events,
+		estimate_context_blocks_tokens, estimate_context_breakdown, evict_oldest_prompt_records,
+		history_snapshot_from_events, is_cancelled, sanitize_history_entries,
+		todo_phases_from_events,
 	},
 	queue::{
 		ActorCommand, QueuedPrompt, RewindTracker, TurnInterrupt, TurnPromptInput, drop_queued,
@@ -1202,7 +1204,41 @@ impl SessionActor {
 			context.input_limit = self.model.known_model_input_limits().get(id).copied();
 			context.max_output_tokens = self.model.known_model_max_output_tokens().get(id).copied();
 		}
+		context.breakdown = Some(self.context_breakdown());
 		Some(context)
+	}
+
+	/// Estimates the current context composition beside authoritative
+	/// usage: latched system blocks, the roster latch's cached tool-schema
+	/// estimate (never re-serialized here), and history classified by the
+	/// shared estimator.
+	pub(crate) fn context_breakdown(&self) -> ContextBreakdown {
+		let system_tokens = estimate_context_blocks_tokens(&self.latched_context_blocks());
+		let tools_tokens = self
+			.roster_latch
+			.as_ref()
+			.map_or(0, |latch| latch.tools_tokens);
+		estimate_context_breakdown(system_tokens, tools_tokens, &self.history)
+	}
+
+	/// Latch the four system bands exactly as the first turn would, then
+	/// estimate the breakdown against them. `None` when latching was
+	/// cancelled before any band latched. Lets the open-snapshot producer
+	/// report the same system segment as the live actor path instead of
+	/// a config-only estimate.
+	pub(crate) async fn latched_breakdown(&mut self, model: &str) -> Option<ContextBreakdown> {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		self.turn_context_blocks(model, &rx).await;
+		self.latched_bands.as_ref()?;
+		let mut breakdown = self.context_breakdown();
+		if breakdown.tools == 0 {
+			// Roster latch builds only on the first turn; estimate the
+			// roster directly so the snapshot tools segment is not zero.
+			breakdown.tools = crate::domain::estimate_tools_tokens(
+				&crate::turn_loop::roster_definitions(&self.registry, self.config.edit_mode),
+			);
+		}
+		Some(breakdown)
 	}
 
 	pub(crate) async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {
@@ -1270,6 +1306,7 @@ impl SessionActor {
 					percent,
 					input_limit,
 					max_output_tokens,
+					breakdown: Some(self.context_breakdown()),
 				})
 			},
 			_ => None,
@@ -1778,10 +1815,7 @@ impl SessionActor {
 		// for the request and its journaling, never retroactively for
 		// these bands.
 		let mut context_blocks = self.turn_context_blocks(&input.model, &cancel).await;
-		let mut system_tokens: u64 = context_blocks
-			.iter()
-			.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
-			.sum();
+		let mut system_tokens = estimate_context_blocks_tokens(&context_blocks);
 		// Model of the most recent step after the `before_model_call`
 		// hook (`input.model` until the first hook runs): journaling,
 		// pending-usage folds, and compaction accounting all stamp
@@ -1809,10 +1843,7 @@ impl SessionActor {
 			// band (memory index); re-derive the rendered blocks without
 			// rebuilding Frozen/Stable.
 			context_blocks = self.latched_context_blocks();
-			system_tokens = context_blocks
-				.iter()
-				.map(|block| u64::try_from(block.len() / 4).unwrap_or(u64::MAX))
-				.sum();
+			system_tokens = estimate_context_blocks_tokens(&context_blocks);
 			// Sanitize-once gate (see `build_model_request`): re-sanitize
 			// in place only after a dirtying append, before this step's
 			// request syncs its shared history snapshot.
