@@ -1591,7 +1591,7 @@ private fun ChatContent(
                 },
             ) {
             val feedCacheWindow = remember {
-                LazyLayoutCacheWindow(ahead = 150.dp, behind = 100.dp)
+                LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.2f)
             }
             LazyColumn(
                 state = listState,
@@ -2262,6 +2262,7 @@ private fun ChatContent(
         ) {
             ChatComposerCore(
                 draft = state.input,
+                sessionId = state.sessionId,
                 streaming = state.running,
                 enabled = state.connected && state.sessionId != null,
                 sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,

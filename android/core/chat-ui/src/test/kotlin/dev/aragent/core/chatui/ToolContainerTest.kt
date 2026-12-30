@@ -257,6 +257,98 @@ class ToolContainerTest {
     // ---- output overflow estimate + meta pill width ----
 
     @Test
+    fun outputOverflowsCappedMatchesFullEstimateOnAllVerbatimShapes() {
+        fun measure(line: String): Int = (line.length / 10) + 1
+        fun reference(text: String, lineHeightDp: Float, maxHeightDp: Float, truncated: Boolean): Boolean =
+            truncated || toolOutputOverflowsEstimate(
+                lineCount = splitVerbatimLines(text).sumOf { measure(it).coerceAtLeast(1) },
+                lineHeightDp = lineHeightDp,
+                maxHeightDp = maxHeightDp,
+                truncated = false,
+            )
+        val texts = listOf(
+            "",
+            "a",
+            "a\n",
+            "\n",
+            "a\n\n",
+            "\n\na",
+            "short\nlines",
+            "x".repeat(25) + "\n" + "y".repeat(5),
+            (1..40).joinToString("\n") { "line-$it-" + "z".repeat(it % 23) },
+        )
+        val heights = listOf(18f, 0f, -1f)
+        val ceilings = listOf(232f, 30f, 0f)
+        for (text in texts) {
+            for (lineHeight in heights) {
+                for (ceiling in ceilings) {
+                    for (truncated in listOf(false, true)) {
+                        assertEquals(
+                            "text=${text.take(20)} lh=$lineHeight max=$ceiling trunc=$truncated",
+                            reference(text, lineHeight, ceiling, truncated),
+                            toolOutputOverflowsCapped(text, lineHeight, ceiling, truncated) { measure(it) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun outputOverflowsCappedStopsMeasuringAtThreshold() {
+        val huge = (1..10_000).joinToString("\n") { "line $it" }
+        var measured = 0
+        val overflow = toolOutputOverflowsCapped(
+            text = huge,
+            lineHeightDp = 18f,
+            maxHeightDp = 232f,
+            truncated = false,
+        ) {
+            measured++
+            1
+        }
+        assertTrue(overflow)
+        // 13 visual lines * 18dp = 234dp > 232dp -> stop at the crossing.
+        assertEquals(13, measured)
+
+        var truncatedMeasured = 0
+        assertTrue(
+            toolOutputOverflowsCapped(huge, 18f, 232f, truncated = true) {
+                truncatedMeasured++
+                1
+            },
+        )
+        assertEquals(0, truncatedMeasured)
+
+        var smallMeasured = 0
+        assertFalse(
+            toolOutputOverflowsCapped("a\nb\nc", 18f, 232f, truncated = false) {
+                smallMeasured++
+                1
+            },
+        )
+        assertEquals(3, smallMeasured)
+    }
+
+    @Test
+    fun outputOverflowsCappedIsStableAcrossRepeatedCalls() {
+        val text = (1..500).joinToString("\n") { "row $it " + "w".repeat(it % 17) }
+        fun run(): Pair<Boolean, Int> {
+            var measured = 0
+            val result = toolOutputOverflowsCapped(text, 18f, 232f, truncated = false) { line ->
+                measured++
+                (line.length / 12) + 1
+            }
+            return result to measured
+        }
+        val first = run()
+        val second = run()
+        assertEquals(first, second)
+        assertTrue(first.first)
+        assertTrue(first.second <= 13)
+    }
+
+    @Test
     fun outputOverflowEstimateUsesLinesAndCeiling() {
         assertTrue(
             toolOutputOverflowsEstimate(

@@ -2178,26 +2178,28 @@ fun ToolExecutionCard(
         tool.truncated,
         headerMeasurer,
         headerDensity,
+        screenWidthDp,
+        spacing,
     ) {
         // Real layout measurement (PLAN 1.2): wrapped logical lines and
         // fontScale 1.3x must count as the visual lines they render as,
-        // not as one fixed-height logical line.
+        // not as one fixed-height logical line. Capped: stops measuring
+        // as soon as the overflow threshold is crossed (huge outputs).
         val contentWidthPx = with(headerDensity) {
             (screenWidthDp.dp - spacing.md * 2).toPx()
         }
-        val visualLines = splitVerbatimLines(outputFullText).sumOf { line ->
+        toolOutputOverflowsCapped(
+            text = outputFullText,
+            lineHeightDp = AragentMono.label.lineHeight.value * headerDensity.fontScale,
+            maxHeightDp = TOOL_OUTPUT_MAX_HEIGHT.value,
+            truncated = tool.truncated,
+        ) { line ->
             headerMeasurer.measure(
                 text = AnnotatedString(line.ifEmpty { " " }),
                 style = AragentMono.label,
                 constraints = Constraints(maxWidth = contentWidthPx.roundToInt().coerceAtLeast(1)),
             ).lineCount.coerceAtLeast(1)
         }
-        tool.truncated || toolOutputOverflowsEstimate(
-            lineCount = visualLines,
-            lineHeightDp = AragentMono.label.lineHeight.value * headerDensity.fontScale,
-            maxHeightDp = TOOL_OUTPUT_MAX_HEIGHT.value,
-            truncated = false,
-        )
     }
     val outputTabs = when {
         useMultiEdit -> presentation.editFiles.size

@@ -1,5 +1,7 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,6 +36,70 @@ class ComposerTokenLogicTest {
     fun replaceAtTokenReplacesTrailingTokenOnly() {
         assertEquals("hello @src/main.kt ", replaceAtToken("hello @src/ma", 6, "src/main.kt"))
         assertEquals("@a.kt ", replaceAtToken("@a", 0, "a.kt"))
+    }
+
+    @Test
+    fun replaceAtTokenKeepsTextAfterCursorInsideToken() {
+        assertEquals(
+            "hello @src/main.kt ma",
+            replaceAtToken("hello @src/ma", 6, "src/main.kt", cursor = 11),
+        )
+    }
+
+    @Test
+    fun sessionStartFieldValuePutsCursorAtDraftEnd() {
+        val fresh = initialComposerFieldValue("restored draft")
+        assertEquals("restored draft", fresh.text)
+        assertEquals(TextRange(14), fresh.selection)
+        val switched = initialComposerFieldValue("another session draft")
+        assertEquals(TextRange("another session draft".length), switched.selection)
+    }
+
+    @Test
+    fun syncFieldValueKeepsMatchingTextAndCompositionUntouched() {
+        val composing = TextFieldValue(
+            text = "ni",
+            selection = TextRange(2),
+            composition = TextRange(0, 2),
+        )
+        val synced = syncComposerFieldValue(composing, "ni")
+        assertTrue(composing === synced)
+        assertEquals(TextRange(0, 2), synced.composition)
+    }
+
+    @Test
+    fun quoteInsertPlacesCursorRightAfterInsertedFragment() {
+        val old = TextFieldValue(text = "old draft", selection = TextRange(3))
+        val quoted = quoteMessageInput("hi", "old draft").orEmpty()
+        assertEquals("> hi\n\nold draft", quoted)
+        val synced = syncComposerFieldValue(old, quoted)
+        assertEquals(quoted, synced.text)
+        assertEquals(TextRange("> hi\n\n".length), synced.selection)
+        assertNull(synced.composition)
+
+        val blank = TextFieldValue(text = "   ", selection = TextRange(3))
+        val quotedBlank = quoteMessageInput("hi", "   ").orEmpty()
+        val syncedBlank = syncComposerFieldValue(blank, quotedBlank)
+        assertEquals(quotedBlank, syncedBlank.text)
+        assertEquals(TextRange(quotedBlank.length), syncedBlank.selection)
+    }
+
+    @Test
+    fun atInsertPlacesCursorAfterFragmentAndPreservesTail() {
+        val atEnd = TextFieldValue(text = "hello @src/ma", selection = TextRange(13))
+        val replaced = replaceAtTokenEdit(atEnd, 6, "src/main.kt")
+        assertEquals("hello @src/main.kt ", replaced.text)
+        assertEquals(TextRange("hello @src/main.kt ".length), replaced.selection)
+
+        val midToken = TextFieldValue(text = "hello @src/ma", selection = TextRange(11))
+        val midReplaced = replaceAtTokenEdit(midToken, 6, "src/main.kt")
+        assertEquals("hello @src/main.kt ma", midReplaced.text)
+        assertEquals(TextRange("hello @src/main.kt ".length), midReplaced.selection)
+
+        val beforeToken = TextFieldValue(text = "hi @a", selection = TextRange(2))
+        val beforeReplaced = replaceAtTokenEdit(beforeToken, 3, "a.kt")
+        assertEquals("hi @a.kt @a", beforeReplaced.text)
+        assertEquals(TextRange("hi @a.kt ".length), beforeReplaced.selection)
     }
 
     @Test

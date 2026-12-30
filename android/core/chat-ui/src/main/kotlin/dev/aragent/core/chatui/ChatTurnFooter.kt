@@ -254,24 +254,35 @@ fun ChatTurnFooter(
         val itemGapPx = with(density) { spacing.sm.roundToPx() }
         val iconGapPx = with(density) { spacing.xxs.roundToPx() }
         val gapPx = itemGapPx
-        val timeWidthPx = time?.let {
-            measurer.measure(it, timeStyle, maxLines = 1, softWrap = false).size.width
-        } ?: 0
+        val timeWidthPx = remember(time, timeStyle, measurer) {
+            time?.let {
+                measurer.measure(it, timeStyle, maxLines = 1, softWrap = false).size.width
+            } ?: 0
+        }
         val leftWidthPx = timeWidthPx
-        val segmentWidths = orderedKeys.associateWith { key ->
-            val segment = segmentsByKey.getValue(key)
-            val textWidthPx = measurer.measure(
-                segment.text,
-                metricStyle,
-                maxLines = 1,
-                softWrap = false,
-            ).size.width
-            val iconWidthPx = if (segment.icon != null) {
-                with(density) { segment.iconSize.roundToPx() } + iconGapPx
-            } else {
-                0
+        val segmentWidths = remember(
+            orderedKeys,
+            segmentsByKey,
+            metricStyle,
+            measurer,
+            density,
+            iconGapPx,
+        ) {
+            orderedKeys.associateWith { key ->
+                val segment = segmentsByKey.getValue(key)
+                val textWidthPx = measurer.measure(
+                    segment.text,
+                    metricStyle,
+                    maxLines = 1,
+                    softWrap = false,
+                ).size.width
+                val iconWidthPx = if (segment.icon != null) {
+                    with(density) { segment.iconSize.roundToPx() } + iconGapPx
+                } else {
+                    0
+                }
+                iconWidthPx + textWidthPx
             }
-            iconWidthPx + textWidthPx
         }
         val metricsAvailablePx = (
             constraints.maxWidth - leftWidthPx - if (leftWidthPx > 0) rowGapPx else 0

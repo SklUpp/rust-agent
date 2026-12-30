@@ -294,6 +294,38 @@ internal fun toolOutputOverflowsEstimate(
 }
 
 /**
+ * Capped variant of [toolOutputOverflowsEstimate] over verbatim lines:
+ * iterates lines lazily and stops as soon as the accumulated visual line
+ * count overflows the ceiling, so huge outputs cost the threshold plus
+ * at most one line instead of every line. The visual line count only
+ * grows (each line contributes >= 1) and the estimate is monotonic in
+ * that count, so early exit yields the exact same boolean as measuring
+ * every line.
+ */
+internal fun toolOutputOverflowsCapped(
+    text: String,
+    lineHeightDp: Float,
+    maxHeightDp: Float,
+    truncated: Boolean,
+    measureVisualLines: (String) -> Int,
+): Boolean {
+    if (truncated) return true
+    if (lineHeightDp <= 0f || maxHeightDp <= 0f || text.isEmpty()) return false
+    var visualLines = 0
+    var index = 0
+    val length = text.length
+    while (index < length) {
+        val newline = text.indexOf('\n', index)
+        val end = if (newline < 0) length else newline
+        visualLines += measureVisualLines(text.substring(index, end)).coerceAtLeast(1)
+        if (visualLines.toFloat() * lineHeightDp > maxHeightDp) return true
+        if (newline < 0) break
+        index = newline + 1
+    }
+    return false
+}
+
+/**
  * Runs a manual expand/collapse toggle in the mandatory order: the
  * pre-change hook fires while the old [current] value is still in effect
  * (the host parks the follow machine in USER_INSPECTING), then
@@ -541,97 +573,123 @@ private fun rememberToolHeaderLayout(
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
     val adjustment = systemFontWeightAdjustment()
-    val titleStyle = MaterialTheme.typography.labelMedium.copy(
-        fontWeight = normalizedFontWeight(
-            if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
-            adjustment,
-        ),
-        fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
-    )
-    val pillStyle = AragentMono.label.tnum
-    val warningStyle = MaterialTheme.typography.labelMedium
-    val titleMaxWidthPx = totalWidthPx * TOOL_HEADER_TITLE_MAX_FRACTION
-    val gapPx = with(density) { spacing.xs.toPx() }
-    val densePx = with(density) { spacing.dense.toPx() }
-    val pillIconPx = with(density) { META_PILL_ICON_SIZE.toPx() }
-    val activityIndicatorPx = with(density) { TASK_ACTIVITY_INDICATOR_SIZE.toPx() }
-    val touchPx = with(density) { dimens.touchTarget.toPx() }
-    val spinnerPx = if (running) with(density) { dimens.iconSm.toPx() } else 0f
-    fun widthOf(text: String, style: TextStyle, maxWidthPx: Float? = null): Float {
-        if (text.isEmpty()) return 0f
-        val constraints = if (maxWidthPx != null && maxWidthPx.isFinite()) {
-            Constraints(maxWidth = maxWidthPx.roundToInt().coerceAtLeast(0))
-        } else {
-            Constraints()
-        }
-        return measurer.measure(
-            text = AnnotatedString(text),
-            style = style,
-            overflow = TextOverflow.Clip,
-            softWrap = false,
-            maxLines = 1,
-            constraints = constraints,
-        ).size.width.toFloat()
-    }
-    val titleWidthPx = widthOf(title, titleStyle, titleMaxWidthPx)
-    val pillWidths = metaPills.map { pill ->
-        val text = metaPillTruncate(pill.text, META_PILL_MAX_CHARS)
-        val icon = pill.icon
-        metaPillWidthPx(
-            textWidthPx = widthOf(text, pillStyle),
-            hasIcon = icon != null && metaPillIconVector(icon) != null,
-            horizontalPaddingPx = densePx,
-            iconSizePx = pillIconPx,
-            iconGapPx = gapPx,
+    val labelMediumStyle = MaterialTheme.typography.labelMedium
+    val monoLabelStyle = AragentMono.label
+    return remember(
+        totalWidthPx,
+        title,
+        titleItalic,
+        running,
+        inputText,
+        metaPills,
+        taskCurrentTool,
+        warningBadge,
+        hasDrill,
+        outputOverflows,
+        truncated,
+        tabCount,
+        hasExpandAction,
+        expanded,
+        density,
+        measurer,
+        spacing,
+        dimens,
+        adjustment,
+        labelMediumStyle,
+        monoLabelStyle,
+    ) {
+        val titleStyle = labelMediumStyle.copy(
+            fontWeight = normalizedFontWeight(
+                if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
+                adjustment,
+            ),
+            fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
         )
-    }
-    var pillsRowWidth = pillWidths.sum() + gapPx * (pillWidths.size - 1).coerceAtLeast(0)
-    if (taskCurrentTool != null) {
-        val activityWidth = metaPillWidthPx(
-            textWidthPx = widthOf(taskCurrentTool, pillStyle),
-            hasIcon = true,
-            horizontalPaddingPx = densePx,
-            iconSizePx = activityIndicatorPx,
-            iconGapPx = gapPx,
-        )
-        val activityGap = if (pillWidths.isNotEmpty()) gapPx else 0f
-        val separatorWidthPx = if (pillWidths.isNotEmpty()) {
-            widthOf("|", MaterialTheme.typography.labelMedium) + gapPx
-        } else {
-            0f
+        val pillStyle = monoLabelStyle.tnum
+        val warningStyle = labelMediumStyle
+        val titleMaxWidthPx = totalWidthPx * TOOL_HEADER_TITLE_MAX_FRACTION
+        val gapPx = with(density) { spacing.xs.toPx() }
+        val densePx = with(density) { spacing.dense.toPx() }
+        val pillIconPx = with(density) { META_PILL_ICON_SIZE.toPx() }
+        val activityIndicatorPx = with(density) { TASK_ACTIVITY_INDICATOR_SIZE.toPx() }
+        val touchPx = with(density) { dimens.touchTarget.toPx() }
+        val spinnerPx = if (running) with(density) { dimens.iconSm.toPx() } else 0f
+        fun widthOf(text: String, style: TextStyle, maxWidthPx: Float? = null): Float {
+            if (text.isEmpty()) return 0f
+            val constraints = if (maxWidthPx != null && maxWidthPx.isFinite()) {
+                Constraints(maxWidth = maxWidthPx.roundToInt().coerceAtLeast(0))
+            } else {
+                Constraints()
+            }
+            return measurer.measure(
+                text = AnnotatedString(text),
+                style = style,
+                overflow = TextOverflow.Clip,
+                softWrap = false,
+                maxLines = 1,
+                constraints = constraints,
+            ).size.width.toFloat()
         }
-        pillsRowWidth += activityGap + separatorWidthPx + activityWidth
+        val titleWidthPx = widthOf(title, titleStyle, titleMaxWidthPx)
+        val pillWidths = metaPills.map { pill ->
+            val text = metaPillTruncate(pill.text, META_PILL_MAX_CHARS)
+            val icon = pill.icon
+            metaPillWidthPx(
+                textWidthPx = widthOf(text, pillStyle),
+                hasIcon = icon != null && metaPillIconVector(icon) != null,
+                horizontalPaddingPx = densePx,
+                iconSizePx = pillIconPx,
+                iconGapPx = gapPx,
+            )
+        }
+        var pillsRowWidth = pillWidths.sum() + gapPx * (pillWidths.size - 1).coerceAtLeast(0)
+        if (taskCurrentTool != null) {
+            val activityWidth = metaPillWidthPx(
+                textWidthPx = widthOf(taskCurrentTool, pillStyle),
+                hasIcon = true,
+                horizontalPaddingPx = densePx,
+                iconSizePx = activityIndicatorPx,
+                iconGapPx = gapPx,
+            )
+            val activityGap = if (pillWidths.isNotEmpty()) gapPx else 0f
+            val separatorWidthPx = if (pillWidths.isNotEmpty()) {
+                widthOf("|", labelMediumStyle) + gapPx
+            } else {
+                0f
+            }
+            pillsRowWidth += activityGap + separatorWidthPx + activityWidth
+        }
+        val warningWidthPx = if (warningBadge > 0) widthOf("⚠ $warningBadge", warningStyle) else 0f
+        val trailingParts = buildList {
+            if (warningWidthPx > 0f) add(warningWidthPx)
+            if (hasDrill) add(touchPx)
+            if (pillsRowWidth > 0f) add(pillsRowWidth)
+        }
+        val trailingWidthPx = trailingParts.sum() + gapPx * (trailingParts.size - 1).coerceAtLeast(0)
+        val inputWidthPx = when {
+            inputText == null -> 0f
+            inputText.contains('\n') -> Float.POSITIVE_INFINITY
+            else -> widthOf(inputText, monoLabelStyle)
+        }
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = totalWidthPx,
+            titleWidthPx = titleWidthPx,
+            spinnerWidthPx = spinnerPx,
+            trailingWidthPx = trailingWidthPx,
+            chevronWidthPx = touchPx,
+            arrowWidthPx = touchPx,
+            gapPx = gapPx,
+            inputIntrinsicWidthPx = inputWidthPx,
+            hasInput = inputText != null,
+            outputOverflows = outputOverflows,
+            truncated = truncated,
+            tabCount = tabCount,
+            hasExpandAction = hasExpandAction,
+            expanded = expanded,
+        )
+        val titleMaxWidthDp = with(density) { titleMaxWidthPx.coerceAtLeast(0f).toDp() }
+        ToolHeaderLayout(decision = decision, titleMaxWidth = titleMaxWidthDp)
     }
-    val warningWidthPx = if (warningBadge > 0) widthOf("⚠ $warningBadge", warningStyle) else 0f
-    val trailingParts = buildList {
-        if (warningWidthPx > 0f) add(warningWidthPx)
-        if (hasDrill) add(touchPx)
-        if (pillsRowWidth > 0f) add(pillsRowWidth)
-    }
-    val trailingWidthPx = trailingParts.sum() + gapPx * (trailingParts.size - 1).coerceAtLeast(0)
-    val inputWidthPx = when {
-        inputText == null -> 0f
-        inputText.contains('\n') -> Float.POSITIVE_INFINITY
-        else -> widthOf(inputText, AragentMono.label)
-    }
-    val decision = computeToolHeaderLayout(
-        totalWidthPx = totalWidthPx,
-        titleWidthPx = titleWidthPx,
-        spinnerWidthPx = spinnerPx,
-        trailingWidthPx = trailingWidthPx,
-        chevronWidthPx = touchPx,
-        arrowWidthPx = touchPx,
-        gapPx = gapPx,
-        inputIntrinsicWidthPx = inputWidthPx,
-        hasInput = inputText != null,
-        outputOverflows = outputOverflows,
-        truncated = truncated,
-        tabCount = tabCount,
-        hasExpandAction = hasExpandAction,
-        expanded = expanded,
-    )
-    val titleMaxWidthDp = with(density) { titleMaxWidthPx.coerceAtLeast(0f).toDp() }
-    return ToolHeaderLayout(decision = decision, titleMaxWidth = titleMaxWidthDp)
 }
 
 @OptIn(ExperimentalFoundationApi::class)

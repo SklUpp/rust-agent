@@ -146,6 +146,7 @@ private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 fun ChatComposerCore(
     draft: String,
+    sessionId: String? = null,
     streaming: Boolean,
     enabled: Boolean = true,
     sendEnabled: Boolean = true,
@@ -194,24 +195,16 @@ fun ChatComposerCore(
     val action = composerAction(streaming, aborting, draft, hasAttachments)
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
     // The editor keeps a local TextFieldValue so selection ties to the
-    // field; the VM draft stays the source of truth for the text. External
-    // draft changes (send clear, quote insert) replace the text with the
-    // cursor clamped rather than resetting the field identity.
-    var fieldValue by remember {
-        mutableStateOf(TextFieldValue(text = draft, selection = TextRange(draft.length)))
+    // field; the VM draft stays the source of truth for the text. Local
+    // field identity is keyed by sessionId so a session switch starts at
+    // the end of the restored draft; external draft changes sync only when
+    // the text actually differs, never resetting active IME composition.
+    var fieldValue by remember(sessionId) {
+        mutableStateOf(initialComposerFieldValue(draft))
     }
-    var syncedDraft by remember { mutableStateOf(draft) }
     SideEffect {
-        if (draft != syncedDraft) {
-            syncedDraft = draft
-            if (fieldValue.text != draft) {
-                val cursor = fieldValue.selection.end.coerceIn(0, draft.length)
-                fieldValue = fieldValue.copy(
-                    text = draft,
-                    selection = TextRange(cursor),
-                    composition = null,
-                )
-            }
+        if (draft != fieldValue.text) {
+            fieldValue = syncComposerFieldValue(fieldValue, draft)
         }
     }
     // Phantom-cursor reset: when the IME hides, park the selection at the
@@ -313,7 +306,12 @@ fun ChatComposerCore(
                 AtFileAutocompleteBar(
                     suggestions = fileSuggestions,
                     onSelect = { path ->
-                        if (atTok != null) onDraftChange(replaceAtToken(draft, atTok.first, path))
+                        val token = atToken(fieldValue.text) ?: atTok
+                        if (token != null) {
+                            val updated = replaceAtTokenEdit(fieldValue, token.first, path)
+                            fieldValue = updated
+                            if (updated.text != draft) onDraftChange(updated.text)
+                        }
                     },
                 )
             }
@@ -661,9 +659,68 @@ fun atToken(draft: String): Pair<Int, String>? {
     return if (at >= 0 && boundary && token.none { it.isWhitespace() }) at to token else null
 }
 
-/** Replaces the `@token` at [atIndex] with `@path ` (trailing space). */
-fun replaceAtToken(draft: String, atIndex: Int, path: String): String =
-    draft.substring(0, atIndex) + "@" + path + " "
+/** Initial local field value for a session: cursor at the draft end. */
+internal fun initialComposerFieldValue(draft: String): TextFieldValue =
+    TextFieldValue(text = draft, selection = TextRange(draft.length))
+
+/**
+ * Syncs the local field from external draft truth only when the text
+ * differs (matching text leaves the live IME composition untouched).
+ * Prefix inserts (quote prepend, restored queue text) place the cursor
+ * right after the inserted fragment; other replacements clamp the old
+ * cursor; clearing the draft collapses the cursor to 0.
+ */
+internal fun syncComposerFieldValue(
+    current: TextFieldValue,
+    draft: String,
+): TextFieldValue {
+    if (current.text == draft) return current
+    val cursor = when {
+        draft.isEmpty() -> 0
+        current.text.isNotEmpty() &&
+            draft.length > current.text.length &&
+            draft.endsWith(current.text) -> draft.length - current.text.length
+        current.text.isBlank() -> draft.length
+        else -> current.selection.end.coerceIn(0, draft.length)
+    }
+    return current.copy(
+        text = draft,
+        selection = TextRange(cursor),
+        composition = null,
+    )
+}
+
+/**
+ * Replaces the `@token` starting at [atIndex] with `@path ` up to
+ * [cursor] (default: draft end). Text after the cursor — including the
+ * token tail when the cursor sits inside the token — is preserved.
+ */
+fun replaceAtToken(
+    draft: String,
+    atIndex: Int,
+    path: String,
+    cursor: Int = draft.length,
+): String {
+    val start = atIndex.coerceIn(0, draft.length)
+    val end = cursor.coerceIn(start, draft.length)
+    return draft.substring(0, start) + "@" + path + " " + draft.substring(end)
+}
+
+/** [replaceAtToken] as a local field edit: selection collapses with the
+ *  cursor right after the inserted `@path ` fragment. */
+internal fun replaceAtTokenEdit(
+    value: TextFieldValue,
+    atIndex: Int,
+    path: String,
+): TextFieldValue {
+    val start = atIndex.coerceIn(0, value.text.length)
+    val fragment = "@$path "
+    return TextFieldValue(
+        text = replaceAtToken(value.text, atIndex, path, cursor = value.selection.end),
+        selection = TextRange(start + fragment.length),
+        composition = null,
+    )
+}
 
 /** Slash-menu rows above the editor (max 5 matches). */
 @Composable
