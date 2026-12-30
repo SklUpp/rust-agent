@@ -3,6 +3,9 @@ package dev.aragent.core.chatui
 import android.graphics.BitmapFactory
 import android.util.Base64
 import android.widget.Toast
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -1772,6 +1775,20 @@ internal fun EditPathRow(
     }
 }
 
+/** Persisted child session id from a task tool result's details (drill-in). */
+internal fun ToolRun.childSessionId(): String? = detailsJson?.let { raw ->
+    runCatching {
+        Json.parseToJsonElement(raw).jsonObject["child_session_id"]?.jsonPrimitive?.content
+    }.getOrNull()
+}
+
+/** Subagent role label from a task call's `agent_type` argument. */
+internal fun ToolRun.taskRoleLabel(): String = args?.let { raw ->
+    runCatching {
+        Json.parseToJsonElement(raw).jsonObject["agent_type"]?.jsonPrimitive?.content
+    }.getOrNull()
+} ?: name
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ToolExecutionCard(
@@ -1787,6 +1804,7 @@ fun ToolExecutionCard(
     @Suppress("UNUSED_PARAMETER") inList: Boolean = false,
 ) {
     val forcedExpandedToolIds = LocalForcedExpandedToolIds.current
+    val openChildSession = LocalOpenChildSession.current
     var expanded by rememberSaveable(tool.id) { mutableStateOf(tool.id in forcedExpandedToolIds) }
     var menuExpanded by rememberSaveable(tool.id) { mutableStateOf(false) }
     var showInputFull by rememberSaveable(tool.id + "-in") { mutableStateOf(false) }
@@ -2841,7 +2859,17 @@ fun ToolExecutionCard(
             },
             headerExtraWeighted = isWriteCard && !(isSingleWrite && expanded),
             headerExtra = {
+                val drillChildId = if (canonicalToolName == "task") tool.childSessionId() else null
                 when {
+                    drillChildId != null && openChildSession != null -> IconButton(
+                        onClick = { openChildSession(drillChildId, tool.taskRoleLabel()) },
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = stringResource(R.string.drill_open_child),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                        )
+                    }
                     presentation.xdDevice != null && !isSingleWrite -> {
                         when {
                             denied -> Text(

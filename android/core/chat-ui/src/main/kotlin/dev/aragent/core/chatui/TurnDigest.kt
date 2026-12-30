@@ -145,6 +145,12 @@ internal val LocalInActionsList = compositionLocalOf { false }
 internal val LocalToolExpansionReporter =
     compositionLocalOf<((String, Boolean) -> Unit)?> { null }
 
+/** Opens a persisted subagent child session from a task card
+ *  (`(childId, roleLabel)`); provided by the host app around the
+ *  chat feed. Null outside a host that supports drill-in. */
+val LocalOpenChildSession =
+    compositionLocalOf<((String, String) -> Unit)?> { null }
+
 /** Tool ids a digest knows were open before it (re)composed its
  *  children; a freshly composed card seeds its expanded state
  *  from this set, so the 1 -> 2+ transition reopens the first

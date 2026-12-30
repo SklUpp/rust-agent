@@ -21,6 +21,29 @@ import java.util.UUID
  */
 class ViewModelContractTest {
 
+    @Test
+    fun drillContextRejectsBlankOrSelfParent() {
+        assertNull(drillContext(null, "s-sub-1", "explorer"))
+        assertNull(drillContext("", "s-sub-1", "explorer"))
+        assertNull(drillContext("s-sub-1", "s-sub-1", "explorer"))
+        assertEquals(
+            DrillInContext(parentId = "s-parent", childId = "s-sub-1", roleLabel = "explorer"),
+            drillContext("s-parent", "s-sub-1", "explorer"),
+        )
+    }
+
+    @Test
+    fun drillStackAfterPopReturnsParentContextAndRemainder() {
+        val first = DrillInContext("s-root", "s-sub-a", "explorer")
+        val second = DrillInContext("s-sub-a", "s-sub-b", "reviewer")
+        val (remaining, popped) = drillStackAfterPop(listOf(first, second))
+        assertEquals(listOf(first), remaining)
+        assertEquals(second, popped)
+        val (emptyRemaining, emptyPopped) = drillStackAfterPop(emptyList())
+        assertTrue(emptyRemaining.isEmpty())
+        assertNull(emptyPopped)
+    }
+
     private fun obj(raw: String) = Json.parseToJsonElement(raw).jsonObject
 
     // Fixture 1 — interrupted snapshot tool row (finished=false).

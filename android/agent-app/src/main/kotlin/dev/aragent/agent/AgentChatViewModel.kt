@@ -89,6 +89,28 @@ data class UiApproval(
     val tier: ApprovalTier = ApprovalTier.Routine,
 )
 
+/** One drill-in level: session [parentId] whose task card opened [childId]. */
+data class DrillInContext(
+    val parentId: String,
+    val childId: String,
+    val roleLabel: String,
+)
+
+/** Drill context for opening [childId] from [parentId]; null when the
+ *  parent is blank or already the child (no-op cases). Pure. */
+internal fun drillContext(parentId: String?, childId: String, roleLabel: String): DrillInContext? =
+    if (parentId.isNullOrBlank() || parentId == childId) {
+        null
+    } else {
+        DrillInContext(parentId = parentId, childId = childId, roleLabel = roleLabel)
+    }
+
+/** Stack after popping one drill level plus the popped context. Pure. */
+internal fun drillStackAfterPop(
+    stack: List<DrillInContext>,
+): Pair<List<DrillInContext>, DrillInContext?> =
+    if (stack.isEmpty()) stack to null else stack.dropLast(1) to stack.last()
+
 /** User choice on an approval card, mapped to `approval.respond` params. */
 enum class ApprovalChoice {
     ALLOW,
@@ -312,6 +334,8 @@ data class AgentChatUiState(
      *  (re)establishes. Distinguishes Stopped from Unreachable. */
     val userStopped: Boolean = false,
     val sessionId: String? = null,
+    /** Drill-in stack: parent contexts while viewing a subagent child session. */
+    val drillStack: List<DrillInContext> = emptyList(),
     val models: List<String> = emptyList(),
     val contextPercent: Int? = null,
     /** Prompt tokens behind [contextPercent] (0 when unknown);
@@ -1409,6 +1433,35 @@ class AgentChatViewModel(
         obj["maxStagedAttachmentBytes"]?.jsonPrimitive?.intOrNull
             ?.takeIf { it in 1..MAX_STAGED_ATTACHMENT_CEILING }
             ?.let { AttachmentLimitState.maxStagedAttachmentBytes = it }
+    }
+
+    /** Drill into a persisted subagent child session from its task card.
+     *  The parent context is pushed only on successful open; the
+     *  engine single-active model closes the parent actor. */
+    fun openChildSession(childId: String, roleLabel: String) {
+        val snapshot = _state.value
+        if (!snapshot.connected) return
+        if (snapshot.running) {
+            _state.update {
+                it.copy(error = "Cannot open a subagent session while a turn is running")
+            }
+            return
+        }
+        val context = drillContext(snapshot.sessionId, childId, roleLabel) ?: return
+        viewModelScope.launch {
+            openSessionInternal(childId)
+            if (_state.value.sessionId == childId) {
+                _state.update { it.copy(drillStack = it.drillStack + context) }
+            }
+        }
+    }
+
+    /** Pop one drill-in level, reopening the parent session. */
+    fun closeDrillIn() {
+        val (remaining, context) = drillStackAfterPop(_state.value.drillStack)
+        if (context == null) return
+        _state.update { it.copy(drillStack = remaining) }
+        viewModelScope.launch { openSessionInternal(context.parentId) }
     }
 
     private suspend fun openSessionInternal(id: String) {

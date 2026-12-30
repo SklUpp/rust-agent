@@ -102,6 +102,7 @@
     <string name="message_rewind_here">Rewind here</string>
     <string name="message_branch_here">Branch from here</string>
     <string name="tool_output_truncated">Output truncated</string>
+    <string name="drill_open_child">Open subagent session</string>
     <string name="tool_copy_value">Copy value</string>
     <string name="tool_details">Details</string>
     <string name="tool_earlier_lines">… %1$d earlier lines</string>

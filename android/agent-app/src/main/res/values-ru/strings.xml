@@ -157,6 +157,8 @@
     <string name="approval_action_required">Требует внимания</string>
     <string name="approval_dismiss">Закрыть запрос</string>
     <string name="approval_stop_all">Остановить все</string>
+    <string name="drill_parent_plaque">Родитель · %1$s [%2$s]</string>
+    <string name="drill_back">К сессии родителя</string>
     <string name="approval_sent">Отправлено</string>
     <string name="approval_waiting_seconds">ожидание %1$d с</string>
     <string name="approval_waiting_minutes">ожидание %1$d мин</string>

@@ -308,9 +308,12 @@ fun AgentChatScreen(
         ) { padding ->
         BackHandler(
             enabled = state.destination == AppDestination.Providers ||
-                state.destination == AppDestination.Diagnostics,
+                state.destination == AppDestination.Diagnostics ||
+                state.drillStack.isNotEmpty(),
         ) {
-            when (state.destination) {
+            if (state.drillStack.isNotEmpty()) {
+                viewModel.closeDrillIn()
+            } else when (state.destination) {
                 AppDestination.Providers -> viewModel.closeProviders()
                 AppDestination.Diagnostics -> viewModel.closeDiagnostics()
                 else -> Unit
@@ -1047,6 +1050,36 @@ private fun ChatContent(
                     modifier = Modifier
                         .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                         .semantics { contentDescription = ctxDescription },
+                )
+            }
+        }
+        val drillTop = state.drillStack.lastOrNull()
+        if (drillTop != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xxs,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = viewModel::closeDrillIn) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = stringResource(R.string.drill_back),
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        R.string.drill_parent_plaque,
+                        drillTop.roleLabel,
+                        drillTop.childId.removePrefix("s-sub-").take(8),
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

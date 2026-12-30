@@ -166,6 +166,8 @@
     <string name="approval_action_required">Action required</string>
     <string name="approval_dismiss">Dismiss request</string>
     <string name="approval_stop_all">Stop all</string>
+    <string name="drill_parent_plaque">Parent · %1$s [%2$s]</string>
+    <string name="drill_back">Back to parent session</string>
     <string name="approval_sent">Sent</string>
     <string name="approval_waiting_seconds">waiting %1$ds</string>
     <string name="approval_waiting_minutes">waiting %1$dm</string>
