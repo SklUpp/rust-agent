@@ -109,6 +109,9 @@
     <string name="message_select_close">Закрыть выделение</string>
     <string name="message_rewind_here">Перемотать сюда</string>
     <string name="message_branch_here">Ответвить</string>
+    <string name="message_action_bar_close">Закрыть действия с сообщением</string>
+    <string name="message_action_select">Выделить</string>
+    <string name="message_action_more">Ещё действия</string>
     <string name="tool_output_truncated">Вывод обрезан</string>
     <string name="drill_open_child">Открыть сессию субагента</string>
     <string name="tool_copy_value">Копировать значение</string>

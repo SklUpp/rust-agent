@@ -234,7 +234,7 @@ private fun taskReportBody(
     modifier: Modifier = Modifier,
 ) {
     if (markdown) {
-        MarkdownText(text = text, modifier = modifier)
+        MarkdownText(text = text, modifier = modifier, selectable = false)
     } else {
         Text(
             text = text,
@@ -1741,7 +1741,11 @@ fun ToolExecutionCard(
             )
         })
         expandedText.isNotBlank() && inputMarkdown -> ({
-            MarkdownText(text = expandedText, modifier = Modifier.fillMaxWidth())
+            MarkdownText(
+                text = expandedText,
+                modifier = Modifier.fillMaxWidth(),
+                selectable = false,
+            )
         })
         expandedText.isNotBlank() -> ({
             Text(
