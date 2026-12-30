@@ -85,7 +85,8 @@ class ComposerTokenLogicTest {
         assertEquals(base.red, dimmed.red, 0.0001f)
         assertEquals(base.green, dimmed.green, 0.0001f)
         assertEquals(base.blue, dimmed.blue, 0.0001f)
-        // Compose Color packs alpha into 8 bits: 0.88 lands on 224/255.
-        assertEquals(0.88f, dimmed.alpha, 0.01f)
+        // Compose Color packs alpha into 8 bits: 0.88 lands exactly on
+        // 224/255, so the pin is near-exact rather than ±1%.
+        assertEquals(224f / 255f, dimmed.alpha, 0.002f)
     }
 }
