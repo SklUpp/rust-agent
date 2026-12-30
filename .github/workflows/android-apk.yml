@@ -345,6 +345,11 @@ jobs:
           key: ${{ runner.os }}-cpa-src-${{ env.NDK_VERSION }}-${{ hashFiles('router-android/go.mod', 'router-android/patches/cpa/*.patch', 'router-android/scripts/prepare-cpa.sh') }}
       - name: Prepare patched CLIProxyAPI source
         run: ./router-android/scripts/prepare-cpa.sh
+      - name: Test Android runtime tuning parser (patch 0002)
+        run: |
+          set -euo pipefail
+          cd router-android/.cpa-src
+          go test ./internal/androidenv/ -count=1
       - name: Test router module
         run: |
           set -euo pipefail

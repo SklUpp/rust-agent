@@ -1,6 +1,6 @@
 --- orig/internal/androidenv/android.go	1970-01-01 05:00:00.000000000 +0500
 +++ new/internal/androidenv/android.go	2026-12-09 17:19:38.762069879 +0500
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,153 @@
 +//go:build android
 +
 +package androidenv
@@ -13,24 +13,21 @@
 +	"path/filepath"
 +	"runtime"
 +	"runtime/debug"
-+	"strconv"
 +	"strings"
 +	"sync"
 +	"time"
 +)
 +
 +const (
-+	termuxResolvConf     = "/data/data/com.termux/files/usr/etc/resolv.conf"
-+	systemResolvConf     = "/etc/resolv.conf"
-+	getpropTimeout       = 500 * time.Millisecond
-+	androidMaxProcs      = 4
-+	androidMemLimitBytes = 88 << 20
-+	androidGCPercent     = 50
++	termuxResolvConf = "/data/data/com.termux/files/usr/etc/resolv.conf"
++	systemResolvConf = "/etc/resolv.conf"
++	getpropTimeout   = 500 * time.Millisecond
 +)
 +
 +var (
-+	configureOnce sync.Once
-+	dnsCache      *nameserverCache
++	configureOnce     sync.Once
++	runtimeTuningOnce sync.Once
++	dnsCache          *nameserverCache
 +)
 +
 +var fallbackDNS = []string{
@@ -65,7 +62,7 @@
 +		}
 +	}
 +
-+	configureRuntimeTuning()
++	ApplyRuntimeTuning()
 +
 +	if _, err := os.Stat(systemResolvConf); !os.IsNotExist(err) {
 +		return
@@ -84,73 +81,17 @@
 +
 +// ApplyRuntimeTuning applies Android GOMAXPROCS, GOMEMLIMIT, and GOGC defaults.
 +// Unlike Configure, it does not touch TLS, TMPDIR, or the DNS resolver, so an
-+// embedder that installs its own Bionic-backed resolver keeps it.
++// embedder that installs its own Bionic-backed resolver keeps it. Tuning is
++// applied once per process.
 +func ApplyRuntimeTuning() {
-+	configureRuntimeTuning()
++	runtimeTuningOnce.Do(configureRuntimeTuning)
 +}
++
 +func configureRuntimeTuning() {
-+	if v := strings.TrimSpace(os.Getenv("GOMAXPROCS")); v != "" {
-+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-+			runtime.GOMAXPROCS(n)
-+		}
-+	} else if runtime.GOMAXPROCS(0) > androidMaxProcs {
-+		runtime.GOMAXPROCS(androidMaxProcs)
-+	}
-+
-+	if v := strings.TrimSpace(os.Getenv("GOMEMLIMIT")); v != "" {
-+		if limit, ok := parseGoMemLimit(v); ok {
-+			debug.SetMemoryLimit(limit)
-+		}
-+	} else {
-+		debug.SetMemoryLimit(androidMemLimitBytes)
-+	}
-+
-+	if v := strings.TrimSpace(os.Getenv("GOGC")); v != "" {
-+		if strings.EqualFold(v, "off") {
-+			debug.SetGCPercent(-1)
-+		} else if pct, err := strconv.Atoi(v); err == nil {
-+			debug.SetGCPercent(pct)
-+		}
-+	} else {
-+		debug.SetGCPercent(androidGCPercent)
-+	}
-+}
-+
-+func parseGoMemLimit(raw string) (int64, bool) {
-+	s := strings.TrimSpace(raw)
-+	if s == "" {
-+		return 0, false
-+	}
-+	i := 0
-+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
-+		i++
-+	}
-+	if i == 0 {
-+		return 0, false
-+	}
-+	val, err := strconv.ParseInt(s[:i], 10, 64)
-+	if err != nil || val < 0 {
-+		return 0, false
-+	}
-+	var mult int64
-+	switch s[i:] {
-+	case "", "B":
-+		mult = 1
-+	case "KiB":
-+		mult = 1 << 10
-+	case "MiB":
-+		mult = 1 << 20
-+	case "GiB":
-+		mult = 1 << 30
-+	case "TiB":
-+		mult = 1 << 40
-+	default:
-+		return 0, false
-+	}
-+	if val > (1<<63-1)/mult {
-+		return 0, false
-+	}
-+	return val * mult, true
++	tuning := resolveRuntimeTuning(os.Getenv, runtime.GOMAXPROCS(0))
++	runtime.GOMAXPROCS(tuning.maxProcs)
++	debug.SetMemoryLimit(tuning.memLimit)
++	debug.SetGCPercent(tuning.gcPercent)
 +}
 +
 +func readResolvNameservers(prefix string) []string {
@@ -749,3 +690,335 @@
 +
 +// ApplyRuntimeTuning is a no-op on non-Android platforms.
 +func ApplyRuntimeTuning() {}
+--- orig/internal/androidenv/tuning.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/tuning.go	2026-12-09 17:25:00.000000000 +0500
+@@ -0,0 +1,127 @@
++package androidenv
++
++import (
++	"math"
++	"strconv"
++	"strings"
++)
++
++const (
++	androidMaxProcs      = 4
++	androidMemLimitBytes = 128 << 20
++	androidGCPercent     = 75
++)
++
++// runtimeTuning is the resolved Go runtime tuning applied on Android.
++type runtimeTuning struct {
++	maxProcs  int
++	memLimit  int64
++	gcPercent int
++}
++
++// resolveRuntimeTuning derives Go runtime tuning from the process environment.
++// Unset, empty, invalid, zero, and negative values fall back to the Android
++// defaults instead of leaving the runtime untouched. GOMEMLIMIT=off maps to
++// math.MaxInt64 (no limit) and GOGC=off maps to -1 (GC disabled).
++func resolveRuntimeTuning(getenv func(string) string, currentMaxProcs int) runtimeTuning {
++	if getenv == nil {
++		getenv = func(string) string { return "" }
++	}
++	return runtimeTuning{
++		maxProcs:  resolveMaxProcs(getenv("GOMAXPROCS"), currentMaxProcs),
++		memLimit:  resolveMemLimit(getenv("GOMEMLIMIT")),
++		gcPercent: resolveGOGC(getenv("GOGC")),
++	}
++}
++
++// resolveMaxProcs returns the GOMAXPROCS value to apply. A positive integer
++// wins; anything else falls back to capping the current value at androidMaxProcs.
++func resolveMaxProcs(raw string, current int) int {
++	if n, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && n > 0 {
++		return n
++	}
++	if current > androidMaxProcs {
++		return androidMaxProcs
++	}
++	if current < 1 {
++		return androidMaxProcs
++	}
++	return current
++}
++
++// resolveMemLimit returns the GOMEMLIMIT byte value to apply, falling back to
++// androidMemLimitBytes when the environment value is invalid or not positive.
++func resolveMemLimit(raw string) int64 {
++	if limit, ok := parseGoMemLimit(raw); ok {
++		return limit
++	}
++	return androidMemLimitBytes
++}
++
++// parseGoMemLimit parses GOMEMLIMIT values: a positive integer byte count with
++// an optional B/KiB/MiB/GiB/TiB suffix, or "off" for no limit (math.MaxInt64).
++func parseGoMemLimit(raw string) (int64, bool) {
++	s := strings.TrimSpace(raw)
++	if s == "" {
++		return 0, false
++	}
++	if strings.EqualFold(s, "off") {
++		return math.MaxInt64, true
++	}
++	i := 0
++	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
++		i++
++	}
++	if i == 0 {
++		return 0, false
++	}
++	val, err := strconv.ParseInt(s[:i], 10, 64)
++	if err != nil || val <= 0 {
++		return 0, false
++	}
++	var mult int64
++	switch s[i:] {
++	case "", "B":
++		mult = 1
++	case "KiB":
++		mult = 1 << 10
++	case "MiB":
++		mult = 1 << 20
++	case "GiB":
++		mult = 1 << 30
++	case "TiB":
++		mult = 1 << 40
++	default:
++		return 0, false
++	}
++	if val > math.MaxInt64/mult {
++		return 0, false
++	}
++	return val * mult, true
++}
++
++// resolveGOGC returns the GOGC percent to apply, falling back to
++// androidGCPercent when the environment value is invalid or not positive.
++// GOGC=off maps to -1, which disables garbage collection.
++func resolveGOGC(raw string) int {
++	if pct, ok := parseGOGC(raw); ok {
++		return pct
++	}
++	return androidGCPercent
++}
++
++// parseGOGC parses GOGC values: a positive percentage or "off" (-1).
++func parseGOGC(raw string) (int, bool) {
++	s := strings.TrimSpace(raw)
++	if s == "" {
++		return 0, false
++	}
++	if strings.EqualFold(s, "off") {
++		return -1, true
++	}
++	pct, err := strconv.Atoi(s)
++	if err != nil || pct <= 0 {
++		return 0, false
++	}
++	return pct, true
++}
+--- orig/internal/androidenv/tuning_test.go	1970-01-01 05:00:00.000000000 +0500
++++ new/internal/androidenv/tuning_test.go	2026-12-09 17:25:00.000000000 +0500
+@@ -0,0 +1,199 @@
++package androidenv
++
++import (
++	"math"
++	"testing"
++)
++
++func envLookup(env map[string]string) func(string) string {
++	return func(key string) string { return env[key] }
++}
++
++func TestResolveRuntimeTuning(t *testing.T) {
++	defaultMem := int64(androidMemLimitBytes)
++	tests := []struct {
++		name            string
++		env             map[string]string
++		currentMaxProcs int
++		wantMaxProcs    int
++		wantMemLimit    int64
++		wantGCPercent   int
++	}{
++		{
++			name:            "unset uses defaults and caps GOMAXPROCS",
++			env:             map[string]string{},
++			currentMaxProcs: 8,
++			wantMaxProcs:    androidMaxProcs,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name:            "unset keeps current GOMAXPROCS below cap",
++			env:             map[string]string{},
++			currentMaxProcs: 2,
++			wantMaxProcs:    2,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name: "valid overrides",
++			env: map[string]string{
++				"GOMAXPROCS": "3",
++				"GOMEMLIMIT": "64MiB",
++				"GOGC":       "100",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    3,
++			wantMemLimit:    64 << 20,
++			wantGCPercent:   100,
++		},
++		{
++			name: "valid overrides with whitespace",
++			env: map[string]string{
++				"GOMAXPROCS": " 6 ",
++				"GOMEMLIMIT": " 256MiB ",
++				"GOGC":       " 50 ",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    6,
++			wantMemLimit:    256 << 20,
++			wantGCPercent:   50,
++		},
++		{
++			name: "invalid values fall back to defaults",
++			env: map[string]string{
++				"GOMAXPROCS": "many",
++				"GOMEMLIMIT": "12XB",
++				"GOGC":       "fast",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    androidMaxProcs,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name: "zero values fall back to defaults",
++			env: map[string]string{
++				"GOMAXPROCS": "0",
++				"GOMEMLIMIT": "0",
++				"GOGC":       "0",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    androidMaxProcs,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name: "invalid GOMAXPROCS keeps current below cap",
++			env: map[string]string{
++				"GOMAXPROCS": "0",
++			},
++			currentMaxProcs: 2,
++			wantMaxProcs:    2,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name: "negative values fall back to defaults",
++			env: map[string]string{
++				"GOMAXPROCS": "-1",
++				"GOMEMLIMIT": "-64MiB",
++				"GOGC":       "-50",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    androidMaxProcs,
++			wantMemLimit:    defaultMem,
++			wantGCPercent:   androidGCPercent,
++		},
++		{
++			name: "off disables memory limit and GC",
++			env: map[string]string{
++				"GOMEMLIMIT": "off",
++				"GOGC":       "OFF",
++			},
++			currentMaxProcs: 8,
++			wantMaxProcs:    androidMaxProcs,
++			wantMemLimit:    math.MaxInt64,
++			wantGCPercent:   -1,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			got := resolveRuntimeTuning(envLookup(tt.env), tt.currentMaxProcs)
++			if got.maxProcs != tt.wantMaxProcs {
++				t.Errorf("maxProcs = %d, want %d", got.maxProcs, tt.wantMaxProcs)
++			}
++			if got.memLimit != tt.wantMemLimit {
++				t.Errorf("memLimit = %d, want %d", got.memLimit, tt.wantMemLimit)
++			}
++			if got.gcPercent != tt.wantGCPercent {
++				t.Errorf("gcPercent = %d, want %d", got.gcPercent, tt.wantGCPercent)
++			}
++		})
++	}
++}
++
++func TestResolveRuntimeTuningNilGetenv(t *testing.T) {
++	got := resolveRuntimeTuning(nil, 16)
++	if got.maxProcs != androidMaxProcs ||
++		got.memLimit != androidMemLimitBytes ||
++		got.gcPercent != androidGCPercent {
++		t.Fatalf("resolveRuntimeTuning(nil, 16) = %+v, want Android defaults", got)
++	}
++}
++
++func TestParseGoMemLimit(t *testing.T) {
++	tests := []struct {
++		raw  string
++		want int64
++		ok   bool
++	}{
++		{raw: "", want: 0, ok: false},
++		{raw: "   ", want: 0, ok: false},
++		{raw: "0", want: 0, ok: false},
++		{raw: "-1", want: 0, ok: false},
++		{raw: "off", want: math.MaxInt64, ok: true},
++		{raw: "OFF", want: math.MaxInt64, ok: true},
++		{raw: "1", want: 1, ok: true},
++		{raw: "1B", want: 1, ok: true},
++		{raw: "1KiB", want: 1 << 10, ok: true},
++		{raw: "64MiB", want: 64 << 20, ok: true},
++		{raw: "2GiB", want: 2 << 30, ok: true},
++		{raw: "1TiB", want: 1 << 40, ok: true},
++		{raw: " 64MiB ", want: 64 << 20, ok: true},
++		{raw: "1.5GiB", want: 0, ok: false},
++		{raw: "64mb", want: 0, ok: false},
++		{raw: "64 MiB", want: 0, ok: false},
++		{raw: "9223372036854775807GiB", want: 0, ok: false},
++		{raw: "9223372036854775807", want: math.MaxInt64, ok: true},
++	}
++	for _, tt := range tests {
++		got, ok := parseGoMemLimit(tt.raw)
++		if ok != tt.ok || got != tt.want {
++			t.Errorf("parseGoMemLimit(%q) = (%d, %v), want (%d, %v)", tt.raw, got, ok, tt.want, tt.ok)
++		}
++	}
++}
++
++func TestParseGOGC(t *testing.T) {
++	tests := []struct {
++		raw  string
++		want int
++		ok   bool
++	}{
++		{raw: "", want: 0, ok: false},
++		{raw: "off", want: -1, ok: true},
++		{raw: "Off", want: -1, ok: true},
++		{raw: "75", want: 75, ok: true},
++		{raw: "0", want: 0, ok: false},
++		{raw: "-10", want: 0, ok: false},
++		{raw: "slow", want: 0, ok: false},
++	}
++	for _, tt := range tests {
++		got, ok := parseGOGC(tt.raw)
++		if ok != tt.ok || got != tt.want {
++			t.Errorf("parseGOGC(%q) = (%d, %v), want (%d, %v)", tt.raw, got, ok, tt.want, tt.ok)
++		}
++	}
++}
