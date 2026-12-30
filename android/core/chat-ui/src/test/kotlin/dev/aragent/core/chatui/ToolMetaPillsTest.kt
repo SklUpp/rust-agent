@@ -15,14 +15,12 @@ class ToolMetaPillsTest {
         output: String = "",
         detailsJson: String = "",
         durationMs: Long? = null,
-        isError: Boolean = false,
     ): ToolRun = ToolRun(
         id = "t1",
         name = name,
         args = args,
         output = output,
         running = false,
-        isError = isError,
         detailsJson = detailsJson,
         durationMs = durationMs,
     )

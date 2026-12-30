@@ -702,10 +702,8 @@ internal fun toolTitleColor(
 private const val IN_JOINER_LEN = 4
 
 /** Header filename emphasis: collapsed preview takes twice the
- *  remaining-width share of the spacer; expanded file-path rows in
- *  the header extra take three shares against one share of facts. */
+ *  remaining-width share of the spacer. */
 private const val HEADER_PREVIEW_WEIGHT = 2f
-private const val HEADER_PATH_WEIGHT = 3f
 
 /** Tools whose collapsed preview carries the mockup italic `in`
  *  connector (Glob/Grep/AST grep pattern-in-path previews). Bash and
@@ -2346,11 +2344,13 @@ fun ToolExecutionCard(
             (showOutputFull && outputFullText.isNotBlank())
         if (showPairFull) {
             val tabs = fullViewPairTabs(
-                input = expandedText,
-                output = outputFullText,
-                inputLabel = stringResource(R.string.tool_input),
-                outputLabel = stringResource(R.string.tool_output),
-                defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
+                FullViewPairSpec(
+                    input = expandedText,
+                    output = outputFullText,
+                    inputLabel = stringResource(R.string.tool_input),
+                    outputLabel = stringResource(R.string.tool_output),
+                    defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
+                ),
             )
             FullViewSheet(
                 toolTitle = displayName,
@@ -3391,35 +3391,7 @@ fun ApprovalArgsPreview(
                     }
                 }
             }
-        if (!lines.isNullOrEmpty()) {
-            OutputBlockSlot(nestedScrollGate = false) {
-                DiffLinesView(lines = lines.orEmpty())
-            }
-        } else {
-            OutputBlockSlot(nestedScrollGate = false) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Args render as markdown (user QA); ask keeps the
-                    // verbatim mono preview. Both wrap by width and
-                    // scroll vertically in the shared bounded body —
-                    // no horizontal scroll in tool containers (§1.1).
-                    if (args.isNotEmpty()) {
-                        if (!markdown) {
-                            SelectionContainer {
-                                Text(
-                                    text = args,
-                                    style = AragentMono.body,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    softWrap = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        } else {
-                            MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
-            }
-        }
+        approvalArgsBody(lines = lines, args = args, markdown = markdown)
         }
     }
     if (showFull && (!lines.isNullOrEmpty() || args.isNotEmpty())) {
@@ -3482,6 +3454,44 @@ fun ApprovalArgsPreview(
     }
 }
 
+/** Body of [ApprovalArgsPreview]: synthesized diff lines when present,
+ *  else the raw args rendered as markdown or verbatim mono. */
+@Composable
+private fun approvalArgsBody(
+    lines: List<DiffLine>?,
+    args: String,
+    markdown: Boolean,
+) {
+    if (!lines.isNullOrEmpty()) {
+        OutputBlockSlot(nestedScrollGate = false) {
+            DiffLinesView(lines = lines.orEmpty())
+        }
+    } else {
+        OutputBlockSlot(nestedScrollGate = false) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Args render as markdown (user QA); ask keeps the
+                // verbatim mono preview. Both wrap by width and
+                // scroll vertically in the shared bounded body —
+                // no horizontal scroll in tool containers (§1.1).
+                if (args.isNotEmpty()) {
+                    if (!markdown) {
+                        SelectionContainer {
+                            Text(
+                                text = args,
+                                style = AragentMono.body,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        MarkdownText(text = args, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Suppress("CyclomaticComplexMethod")
 internal fun toolIconFor(name: String): ImageVector =

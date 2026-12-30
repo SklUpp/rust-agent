@@ -57,22 +57,24 @@ class FullViewTabsTest {
     @Test
     fun bashPairTabsSplitCommandAndResultWithoutEmptyTabs() {
         val tabs = fullViewPairTabs(
-            input = "echo hi\necho bye\n",
-            output = "hi\nbye\n",
-            inputLabel = "Command",
-            outputLabel = "Result",
-            defaultWrap = false,
+            FullViewPairSpec(
+                input = "echo hi\necho bye\n",
+                output = "hi\nbye\n",
+                inputLabel = "Command",
+                outputLabel = "Result",
+                defaultWrap = false,
+            ),
         )
         assertEquals(listOf("Command", "Result"), tabs.map { it.title })
         assertEquals(listOf("echo hi\necho bye", "hi\nbye"), tabs.map { it.content })
         assertTrue(tabs.none { it.defaultWrap })
         assertTrue(tabs.none { it.content.startsWith("\n") || it.content.endsWith("\n") || "\n\n" in it.content })
 
-        val outputOnly = fullViewPairTabs("", "out\n", "Command", "Result")
+        val outputOnly = fullViewPairTabs(FullViewPairSpec("", "out\n", "Command", "Result"))
         assertEquals(listOf("Result"), outputOnly.map { it.title })
-        val inputOnly = fullViewPairTabs("echo one\n", "", "Command", "Result")
+        val inputOnly = fullViewPairTabs(FullViewPairSpec("echo one\n", "", "Command", "Result"))
         assertEquals(listOf("Command"), inputOnly.map { it.title })
-        assertTrue(fullViewPairTabs("\n", "  \n", "Command", "Result").isEmpty())
+        assertTrue(fullViewPairTabs(FullViewPairSpec("\n", "  \n", "Command", "Result")).isEmpty())
     }
 
     @Test

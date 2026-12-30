@@ -186,10 +186,10 @@ internal fun selectDigestGroups(
     } else {
         null
     }
-    if (selection == null) {
-        for (visibleCount in entries.size - 1 downTo 0) {
-            val hiddenOps = entries.drop(visibleCount).sumOf { it.ops }
-            if (hiddenOps <= 0) continue
+    var visibleCount = entries.size - 1
+    while (selection == null && visibleCount >= 0) {
+        val hiddenOps = entries.drop(visibleCount).sumOf { it.ops }
+        if (hiddenOps > 0) {
             val overflowWidth = overflowWidthPx(hiddenOps)
             val total = if (visibleCount == 0) {
                 overflowWidth
@@ -198,9 +198,9 @@ internal fun selectDigestGroups(
             }
             if (total <= available) {
                 selection = DigestGroupSelection(entries.take(visibleCount), hiddenOps)
-                break
             }
         }
+        visibleCount--
     }
     return selection ?: DigestGroupSelection(emptyList(), entries.sumOf { it.ops })
 }
@@ -736,40 +736,46 @@ private fun buildDigestGroupSummaryText(
 private data class DigestGroupLabel(val verb: String, val detail: String)
 
 @Composable
-private fun digestGroupLabel(kind: DigestGroupKind, count: Int): DigestGroupLabel {
-    val verb = stringResource(
-        when (kind) {
-            DigestGroupKind.Explored -> R.string.turn_digest_group_explored
-            DigestGroupKind.Ran -> R.string.turn_digest_group_ran
-            DigestGroupKind.Edited -> R.string.turn_digest_group_edited
-            DigestGroupKind.WebSearches -> R.string.turn_digest_group_web_searches
-            DigestGroupKind.Fetched -> R.string.turn_digest_group_fetched
-            DigestGroupKind.Subagents -> R.string.turn_digest_group_subagents
-            DigestGroupKind.Memory -> R.string.turn_digest_group_memory
-            DigestGroupKind.Todo -> R.string.turn_digest_group_todo
-            DigestGroupKind.Asked -> R.string.turn_digest_group_asked
-        },
+private fun digestGroupLabel(kind: DigestGroupKind, count: Int): DigestGroupLabel =
+    DigestGroupLabel(
+        verb = digestGroupVerbLabel(kind),
+        detail = digestGroupDetailLabel(kind, count),
     )
-    val detail = when (kind) {
-        DigestGroupKind.Explored -> pluralStringResource(
-            R.plurals.turn_digest_group_explored_count, count, count,
-        )
-        DigestGroupKind.Ran -> pluralStringResource(
-            R.plurals.turn_digest_group_ran_count, count, count,
-        )
-        DigestGroupKind.Edited -> pluralStringResource(
-            R.plurals.turn_digest_group_edited_count, count, count,
-        )
-        DigestGroupKind.Fetched -> pluralStringResource(
-            R.plurals.turn_digest_group_fetched_count, count, count,
-        )
-        DigestGroupKind.WebSearches,
-        DigestGroupKind.Subagents,
-        DigestGroupKind.Memory,
-        DigestGroupKind.Todo,
-        DigestGroupKind.Asked -> stringResource(R.string.turn_digest_group_count, count)
-    }
-    return DigestGroupLabel(verb = verb, detail = detail)
+
+@Composable
+private fun digestGroupVerbLabel(kind: DigestGroupKind): String = stringResource(
+    when (kind) {
+        DigestGroupKind.Explored -> R.string.turn_digest_group_explored
+        DigestGroupKind.Ran -> R.string.turn_digest_group_ran
+        DigestGroupKind.Edited -> R.string.turn_digest_group_edited
+        DigestGroupKind.WebSearches -> R.string.turn_digest_group_web_searches
+        DigestGroupKind.Fetched -> R.string.turn_digest_group_fetched
+        DigestGroupKind.Subagents -> R.string.turn_digest_group_subagents
+        DigestGroupKind.Memory -> R.string.turn_digest_group_memory
+        DigestGroupKind.Todo -> R.string.turn_digest_group_todo
+        DigestGroupKind.Asked -> R.string.turn_digest_group_asked
+    },
+)
+
+@Composable
+private fun digestGroupDetailLabel(kind: DigestGroupKind, count: Int): String = when (kind) {
+    DigestGroupKind.Explored -> pluralStringResource(
+        R.plurals.turn_digest_group_explored_count, count, count,
+    )
+    DigestGroupKind.Ran -> pluralStringResource(
+        R.plurals.turn_digest_group_ran_count, count, count,
+    )
+    DigestGroupKind.Edited -> pluralStringResource(
+        R.plurals.turn_digest_group_edited_count, count, count,
+    )
+    DigestGroupKind.Fetched -> pluralStringResource(
+        R.plurals.turn_digest_group_fetched_count, count, count,
+    )
+    DigestGroupKind.WebSearches,
+    DigestGroupKind.Subagents,
+    DigestGroupKind.Memory,
+    DigestGroupKind.Todo,
+    DigestGroupKind.Asked -> stringResource(R.string.turn_digest_group_count, count)
 }
 
 private fun digestGroupAnnotated(

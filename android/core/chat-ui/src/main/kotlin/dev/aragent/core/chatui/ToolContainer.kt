@@ -156,6 +156,9 @@ private const val TOOL_HEADER_TITLE_MAX_FRACTION = 0.45f
 
 private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
 
+/** Length of the ` in ` joiner (space + word + space) in header input. */
+private const val TOOL_HEADER_IN_JOINER_LEN = 4
+
 /**
  * Host hook invoked immediately BEFORE a manual tool-card expand/collapse
  * flips state. The feed host must park its FollowScrollMachine in
@@ -269,10 +272,10 @@ internal fun toolOutputOverflowsEstimate(
     lineHeightDp: Float,
     maxHeightDp: Float,
     truncated: Boolean,
-): Boolean {
-    if (truncated) return true
-    if (lineCount <= 0 || lineHeightDp <= 0f || maxHeightDp <= 0f) return false
-    return lineCount.toFloat() * lineHeightDp > maxHeightDp
+): Boolean = when {
+    truncated -> true
+    lineCount <= 0 || lineHeightDp <= 0f || maxHeightDp <= 0f -> false
+    else -> lineCount.toFloat() * lineHeightDp > maxHeightDp
 }
 
 /**
@@ -300,8 +303,7 @@ internal fun toolReadTargetRange(target: String): String? {
     val colon = trimmed.lastIndexOf(':')
     if (colon <= 0) return null
     val suffix = trimmed.substring(colon + 1)
-    if (suffix.isEmpty() || !(suffix[0].isDigit() || suffix[0] == '-')) return null
-    return suffix
+    return suffix.takeIf { it.isNotEmpty() && (it[0].isDigit() || it[0] == '-') }
 }
 
 /** Path part of one formatted read target (drops a numeric selector). */
@@ -649,7 +651,14 @@ private fun ToolHeader(
     val showHeaderInput = inputText != null &&
         !layout.relocateInputToCompartment &&
         layout.inputAvailablePx > 0f
-    val displayedInput = remember(inputText, inputIsPath, layout.inputOverflows, layout.inputAvailablePx, measurer, density) {
+    val displayedInput = remember(
+        inputText,
+        inputIsPath,
+        layout.inputOverflows,
+        layout.inputAvailablePx,
+        measurer,
+        density,
+    ) {
         val raw = inputText ?: return@remember null
         if (!inputIsPath || !layout.inputOverflows) {
             raw
@@ -774,15 +783,14 @@ private fun ToolHeader(
 }
 
 private fun headerInputAnnotated(text: String, italicInJoiner: Boolean): AnnotatedString {
-    if (!italicInJoiner) return AnnotatedString(text)
-    val inIndex = text.indexOf(" in ")
+    val inIndex = if (italicInJoiner) text.indexOf(" in ") else -1
     if (inIndex < 0) return AnnotatedString(text)
     return buildAnnotatedString {
         append(text.substring(0, inIndex + 1))
         withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
             append("in")
         }
-        append(text.substring(inIndex + 4))
+        append(text.substring(inIndex + TOOL_HEADER_IN_JOINER_LEN))
     }
 }
 
@@ -1113,7 +1121,7 @@ private fun rememberScrollbarFade(
             val vertical = snapshot[0]
             val verticalMoving = snapshot[1]
             val horizontal = snapshot[2]
-            val horizontalMoving = snapshot[3]
+            val horizontalMoving = snapshot[snapshot.lastIndex]
             val active = vertical != lastVertical || horizontal != lastHorizontal ||
                 verticalMoving || horizontalMoving
             lastVertical = vertical

@@ -238,37 +238,41 @@ internal fun fullViewContentLines(content: String): List<String> =
 internal fun fullViewNormalizedContent(text: String): String =
     fullViewContentLines(text).joinToString("\n")
 
+/** Input/output sides for [fullViewPairTabs]. */
+@Immutable
+internal data class FullViewPairSpec(
+    val input: String,
+    val output: String,
+    val inputLabel: String,
+    val outputLabel: String,
+    val inputLanguage: String = "",
+    val defaultWrap: Boolean = true,
+)
+
 /**
  * Command/Result tabs for shell-family and eval full views, pure: an
  * empty side never produces a tab, so a single non-empty side renders
  * with no tab strip (and two sides become Command/Result tabs).
  */
-internal fun fullViewPairTabs(
-    input: String,
-    output: String,
-    inputLabel: String,
-    outputLabel: String,
-    inputLanguage: String = "",
-    defaultWrap: Boolean = true,
-): List<FullViewTab> {
+internal fun fullViewPairTabs(spec: FullViewPairSpec): List<FullViewTab> {
     val tabs = ArrayList<FullViewTab>(2)
-    val inputContent = fullViewNormalizedContent(input)
+    val inputContent = fullViewNormalizedContent(spec.input)
     if (inputContent.isNotBlank()) {
         tabs += FullViewTab(
-            title = inputLabel,
-            fullPath = inputLabel,
+            title = spec.inputLabel,
+            fullPath = spec.inputLabel,
             content = inputContent,
-            language = inputLanguage,
-            defaultWrap = defaultWrap,
+            language = spec.inputLanguage,
+            defaultWrap = spec.defaultWrap,
         )
     }
-    val outputContent = fullViewNormalizedContent(output)
+    val outputContent = fullViewNormalizedContent(spec.output)
     if (outputContent.isNotBlank()) {
         tabs += FullViewTab(
-            title = outputLabel,
-            fullPath = outputLabel,
+            title = spec.outputLabel,
+            fullPath = spec.outputLabel,
             content = outputContent,
-            defaultWrap = defaultWrap,
+            defaultWrap = spec.defaultWrap,
         )
     }
     return tabs

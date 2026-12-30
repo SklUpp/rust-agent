@@ -258,17 +258,45 @@ class ToolContainerTest {
 
     @Test
     fun outputOverflowEstimateUsesLinesAndCeiling() {
-        assertTrue(toolOutputOverflowsEstimate(lineCount = 20, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
-        assertFalse(toolOutputOverflowsEstimate(lineCount = 5, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
-        assertTrue(toolOutputOverflowsEstimate(lineCount = 1, lineHeightDp = 18f, maxHeightDp = 232f, truncated = true))
-        assertFalse(toolOutputOverflowsEstimate(lineCount = 0, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
+        assertTrue(
+            toolOutputOverflowsEstimate(
+                lineCount = 20, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false,
+            ),
+        )
+        assertFalse(
+            toolOutputOverflowsEstimate(
+                lineCount = 5, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false,
+            ),
+        )
+        assertTrue(
+            toolOutputOverflowsEstimate(
+                lineCount = 1, lineHeightDp = 18f, maxHeightDp = 232f, truncated = true,
+            ),
+        )
+        assertFalse(
+            toolOutputOverflowsEstimate(
+                lineCount = 0, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false,
+            ),
+        )
     }
 
     @Test
     fun metaPillWidthIncludesPaddingIconAndGap() {
-        assertEquals(30f, metaPillWidthPx(10f, hasIcon = false, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
-        assertEquals(47f, metaPillWidthPx(10f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
-        assertEquals(33f, metaPillWidthPx(0f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
+        assertEquals(
+            30f,
+            metaPillWidthPx(10f, hasIcon = false, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f),
+            0f,
+        )
+        assertEquals(
+            47f,
+            metaPillWidthPx(10f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f),
+            0f,
+        )
+        assertEquals(
+            33f,
+            metaPillWidthPx(0f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f),
+            0f,
+        )
     }
 
     // ---- read rows: path + range seam ----
