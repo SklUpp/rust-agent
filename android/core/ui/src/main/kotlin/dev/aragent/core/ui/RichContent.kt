@@ -463,73 +463,452 @@ internal fun renderInlineMarkdown(
     codeFg: Color,
     fontWeightAdjustment: Int = 0,
     linkColor: Color = Color.Unspecified,
-): AnnotatedString = buildAnnotatedString {
-    appendInlineSegment(
-        text,
-        InlineMarkdownStyle(codeBg, codeFg, fontWeightAdjustment, linkColor),
-        bold = false,
-        italic = false,
-    )
+): AnnotatedString {
+    val style = InlineMarkdownStyle(codeBg, codeFg, fontWeightAdjustment, linkColor)
+    return buildAnnotatedString {
+        appendInlineNodes(buildInlineNodes(text), style)
+    }
 }
 
-/** Recursive inline pass: bold/italic segments re-parse nested inline
- *  code (and each other) instead of appending raw text — bold-wrapped
- *  code previously rendered literal backticks. */
-private fun AnnotatedString.Builder.appendInlineSegment(
-    text: String,
-    style: InlineMarkdownStyle,
-    bold: Boolean,
-    italic: Boolean,
-) {
-    var i = 0
-    while (i < text.length) {
-        i = when {
-            text.startsWith("**", i) -> appendBoldSegment(text, i, style, italic)
-            text[i] == '`' -> appendInlineCodeSpan(text, i, style)
-            text[i] == '*' && i + 1 < text.length && text[i + 1] != ' ' ->
-                appendItalicSegment(text, i, style, bold)
-            text[i] == '[' -> appendLinkOrBracket(text, i, style, bold, italic)
+private data class InlineCodeSpan(
+    val start: Int,
+    val end: Int,
+    val contentStart: Int,
+    val contentEnd: Int,
+)
+
+private sealed interface InlineToken {
+    data class Text(val value: String) : InlineToken
+    data class Code(val content: String) : InlineToken
+    data class Link(val label: String, val url: String) : InlineToken
+    data class Delimiter(
+        val marker: Char,
+        val remaining: Int,
+        val canOpen: Boolean,
+        val canClose: Boolean,
+    ) : InlineToken
+}
+
+private sealed interface InlineNode {
+    data class Text(val value: String) : InlineNode
+    data class Code(val content: String) : InlineNode
+    data class Link(val label: String, val url: String) : InlineNode
+    data class Styled(
+        val emphasis: InlineEmphasis,
+        val children: MutableList<InlineNode>,
+    ) : InlineNode
+}
+
+private enum class InlineEmphasis { Bold, Italic, Strike }
+
+private data class InlinePair(
+    val openIndex: Int,
+    val closeIndex: Int,
+    val emphasis: InlineEmphasis,
+    val order: Int,
+)
+
+/** Inline token tree: backtick code spans win over every delimiter, so
+ *  markers inside a span never open or close emphasis. */
+private fun buildInlineNodes(text: String): List<InlineNode> {
+    val tokens = tokenizeInline(text)
+    val pairs = pairInlineDelimiters(tokens)
+    return buildInlineNodeTree(tokens, pairs)
+}
+
+/** Pair every backtick run with the next run of the same length in one
+ *  linear pass; an unmatched run stays literal. A matched span consumes
+ *  every run inside it, so spans never nest. */
+private fun findInlineCodeSpans(text: String): List<InlineCodeSpan> {
+    val runStarts = ArrayList<Int>()
+    val runLengths = ArrayList<Int>()
+    var index = 0
+    while (index < text.length) {
+        if (text[index] != '`') {
+            index++
+            continue
+        }
+        val start = index
+        while (index < text.length && text[index] == '`') index++
+        runStarts.add(start)
+        runLengths.add(index - start)
+    }
+    if (runStarts.isEmpty()) return emptyList()
+    val nextSame = IntArray(runStarts.size) { -1 }
+    val nextByLength = HashMap<Int, Int>()
+    for (run in runStarts.indices.reversed()) {
+        val length = runLengths[run]
+        nextSame[run] = nextByLength[length] ?: -1
+        nextByLength[length] = run
+    }
+    val spans = ArrayList<InlineCodeSpan>()
+    var run = 0
+    while (run < runStarts.size) {
+        val closeRun = nextSame[run]
+        if (closeRun < 0) {
+            run++
+            continue
+        }
+        val length = runLengths[run]
+        val openStart = runStarts[run]
+        val closeStart = runStarts[closeRun]
+        spans.add(
+            InlineCodeSpan(
+                start = openStart,
+                end = closeStart + length,
+                contentStart = openStart + length,
+                contentEnd = closeStart,
+            ),
+        )
+        run = closeRun + 1
+    }
+    return spans
+}
+
+private fun tokenizeInline(text: String): MutableList<InlineToken> {
+    val codeSpans = findInlineCodeSpans(text)
+    val codeSpanByStart = HashMap<Int, InlineCodeSpan>(codeSpans.size)
+    codeSpans.forEach { codeSpanByStart[it.start] = it }
+    val tokens = ArrayList<InlineToken>()
+    val literal = StringBuilder()
+    fun flushLiteral() {
+        if (literal.isEmpty()) return
+        tokens.add(InlineToken.Text(literal.toString()))
+        literal.clear()
+    }
+    var index = 0
+    while (index < text.length) {
+        val codeSpan = codeSpanByStart[index]
+        if (codeSpan != null) {
+            flushLiteral()
+            tokens.add(InlineToken.Code(text.substring(codeSpan.contentStart, codeSpan.contentEnd)))
+            index = codeSpan.end
+            continue
+        }
+        val ch = text[index]
+        when (ch) {
+            '[' -> {
+                val link = parseInlineLink(text, index, codeSpanByStart)
+                if (link != null) {
+                    flushLiteral()
+                    tokens.add(InlineToken.Link(link.label, link.url))
+                    index = link.nextIndex
+                } else {
+                    literal.append(ch)
+                    index++
+                }
+            }
+            '*', '_', '~' -> {
+                val start = index
+                while (index < text.length && text[index] == ch) index++
+                val delimiter = buildDelimiter(text, start, index, ch)
+                if (delimiter == null) {
+                    literal.append(text, start, index)
+                } else {
+                    flushLiteral()
+                    tokens.add(delimiter)
+                }
+            }
             else -> {
-                append(text[i])
-                i + 1
+                literal.append(ch)
+                index++
+            }
+        }
+    }
+    flushLiteral()
+    return tokens
+}
+
+private fun buildDelimiter(
+    text: String,
+    start: Int,
+    end: Int,
+    marker: Char,
+): InlineToken.Delimiter? {
+    val count = end - start
+    val prev = text.getOrNull(start - 1)
+    val next = text.getOrNull(end)
+    var canOpen = next != null && !next.isWhitespace()
+    var canClose = prev != null && !prev.isWhitespace()
+    if (marker == '_') {
+        canOpen = canOpen && (prev == null || !prev.isLetterOrDigit())
+        canClose = canClose && (next == null || !next.isLetterOrDigit())
+    }
+    val usable = marker != '~' || count >= 2
+    return if (!usable || (!canOpen && !canClose)) {
+        null
+    } else {
+        InlineToken.Delimiter(
+            marker = marker,
+            remaining = count,
+            canOpen = canOpen,
+            canClose = canClose,
+        )
+    }
+}
+
+private fun parseInlineLink(
+    text: String,
+    start: Int,
+    codeSpanByStart: Map<Int, InlineCodeSpan>,
+): MarkdownLink? {
+    val closeLabel = if (start in text.indices && text[start] == '[') {
+        findInlineLinkLabelEnd(text, start + 1, codeSpanByStart)
+    } else {
+        -1
+    }
+    val closeUrl = if (
+        closeLabel >= 0 &&
+        closeLabel + 1 < text.length &&
+        text[closeLabel + 1] == '('
+    ) {
+        findInlineLinkUrlEnd(text, closeLabel + 2)
+    } else {
+        -1
+    }
+    val label = if (closeLabel >= 0) text.substring(start + 1, closeLabel) else ""
+    val url = if (closeUrl > closeLabel) text.substring(closeLabel + 2, closeUrl).trim() else ""
+    val boundsValid = closeLabel >= 0 && closeUrl > closeLabel
+    val contentValid = label.isNotBlank() && url.isNotEmpty() && url.none { it.isWhitespace() }
+    return if (boundsValid && contentValid) {
+        MarkdownLink(label = label, url = url, nextIndex = closeUrl + 1)
+    } else {
+        null
+    }
+}
+
+/** Index of the `]` closing a link label starting at [labelStart], or -1
+ *  when unterminated, spanning a line break, or running past the text.
+ *  Complete backtick code spans are skipped so brackets inside code do
+ *  not close the label. */
+private fun findInlineLinkLabelEnd(
+    text: String,
+    labelStart: Int,
+    codeSpanByStart: Map<Int, InlineCodeSpan>,
+): Int {
+    var index = labelStart
+    var depth = 0
+    var end = -1
+    while (index < text.length && end < 0) {
+        val codeSpan = codeSpanByStart[index]
+        if (codeSpan != null) {
+            index = codeSpan.end
+            continue
+        }
+        when (text[index]) {
+            '\\' -> index++
+            '[' -> depth++
+            ']' -> if (depth == 0) end = index else depth--
+            '\n', '\r' -> index = text.length
+        }
+        index++
+    }
+    return end
+}
+
+private fun findInlineLinkUrlEnd(text: String, start: Int): Int {
+    var index = start
+    var depth = 0
+    while (index < text.length) {
+        when (text[index]) {
+            '(' -> depth++
+            ')' -> if (depth == 0) return index else depth--
+        }
+        index++
+    }
+    return -1
+}
+
+/** Resolve emphasis markers with a stack so nesting stays well formed and
+ *  unmatched markers keep their literal characters. */
+private fun pairInlineDelimiters(tokens: MutableList<InlineToken>): List<InlinePair> {
+    val pairs = ArrayList<InlinePair>()
+    val globalOpeners = ArrayDeque<Int>()
+    val openersByMarker = HashMap<Char, ArrayDeque<Int>>()
+    for (index in tokens.indices) {
+        val token = tokens[index] as? InlineToken.Delimiter ?: continue
+        val remaining = if (token.canClose) {
+            pairClosingDelimiter(index, tokens, pairs, globalOpeners, openersByMarker)
+        } else {
+            token.remaining
+        }
+        tokens[index] = token.copy(remaining = remaining)
+        if (remaining > 0 && token.canOpen) {
+            globalOpeners.addLast(index)
+            openersByMarker.getOrPut(token.marker) { ArrayDeque() }.addLast(index)
+        }
+    }
+    return pairs
+}
+
+private fun pairClosingDelimiter(
+    index: Int,
+    tokens: MutableList<InlineToken>,
+    pairs: MutableList<InlinePair>,
+    globalOpeners: ArrayDeque<Int>,
+    openersByMarker: HashMap<Char, ArrayDeque<Int>>,
+): Int {
+    val token = tokens[index] as InlineToken.Delimiter
+    var remaining = token.remaining
+    val stack = openersByMarker.getOrPut(token.marker) { ArrayDeque() }
+    while (remaining > 0 && stack.isNotEmpty()) {
+        val openIndex = stack.last()
+        val opener = tokens[openIndex] as InlineToken.Delimiter
+        val width = inlinePairWidth(token.marker, opener.remaining, remaining)
+        if (width == 0) {
+            stack.removeLast()
+            globalOpeners.remove(openIndex)
+            continue
+        }
+        val openerRemaining = opener.remaining - width
+        tokens[openIndex] = opener.copy(remaining = openerRemaining)
+        remaining -= width
+        pairs.add(
+            InlinePair(
+                openIndex = openIndex,
+                closeIndex = index,
+                emphasis = inlineEmphasis(token.marker, width),
+                order = pairs.size,
+            ),
+        )
+        discardOpenersAbove(openIndex, tokens, globalOpeners, openersByMarker)
+        if (openerRemaining == 0) {
+            globalOpeners.removeLast()
+            stack.removeLast()
+        }
+    }
+    return remaining
+}
+
+/** Openers pushed after [openIndex] cannot close without crossing the
+ *  span that just opened at [openIndex]; drop them so their markers
+ *  render as literal text. */
+private fun discardOpenersAbove(
+    openIndex: Int,
+    tokens: List<InlineToken>,
+    globalOpeners: ArrayDeque<Int>,
+    openersByMarker: Map<Char, ArrayDeque<Int>>,
+) {
+    while (globalOpeners.isNotEmpty() && globalOpeners.last() != openIndex) {
+        val discarded = globalOpeners.removeLast()
+        val discardedToken = tokens[discarded] as InlineToken.Delimiter
+        openersByMarker[discardedToken.marker]?.removeLast()
+    }
+}
+
+private fun inlinePairWidth(marker: Char, openerRemaining: Int, closerRemaining: Int): Int = when {
+    marker == '~' -> if (openerRemaining >= 2 && closerRemaining >= 2) 2 else 0
+    openerRemaining >= 2 && closerRemaining >= 2 -> 2
+    else -> 1
+}
+
+private fun inlineEmphasis(marker: Char, width: Int): InlineEmphasis = when {
+    marker == '~' -> InlineEmphasis.Strike
+    width >= 2 -> InlineEmphasis.Bold
+    else -> InlineEmphasis.Italic
+}
+
+private fun indexInlinePairs(
+    pairs: List<InlinePair>,
+): Pair<Map<Int, List<InlinePair>>, Map<Int, List<InlinePair>>> {
+    val opens = HashMap<Int, MutableList<InlinePair>>()
+    val closes = HashMap<Int, MutableList<InlinePair>>()
+    for (pair in pairs) {
+        opens.getOrPut(pair.openIndex) { ArrayList() }.add(pair)
+        closes.getOrPut(pair.closeIndex) { ArrayList() }.add(pair)
+    }
+    for (list in opens.values) {
+        list.sortWith(compareByDescending<InlinePair> { it.closeIndex }.thenBy { it.order })
+    }
+    for (list in closes.values) {
+        list.sortWith(compareByDescending<InlinePair> { it.openIndex }.thenByDescending { it.order })
+    }
+    return opens to closes
+}
+
+private fun buildInlineNodeTree(
+    tokens: List<InlineToken>,
+    pairs: List<InlinePair>,
+): MutableList<InlineNode> {
+    val (opensByToken, closesByToken) = indexInlinePairs(pairs)
+    val root = ArrayList<InlineNode>()
+    val nodeStack = ArrayDeque<MutableList<InlineNode>>()
+    nodeStack.addLast(root)
+    val pairStack = ArrayDeque<InlinePair>()
+    for (index in tokens.indices) {
+        closesByToken[index]?.forEach { close ->
+            if (pairStack.lastOrNull() == close && nodeStack.size > 1) {
+                pairStack.removeLast()
+                nodeStack.removeLast()
+            }
+        }
+        val token = tokens[index]
+        if (token is InlineToken.Delimiter && token.remaining > 0) {
+            appendInlineText(nodeStack.last(), token.marker.toString().repeat(token.remaining))
+        }
+        opensByToken[index]?.forEach { open ->
+            val children = ArrayList<InlineNode>()
+            nodeStack.last().add(InlineNode.Styled(open.emphasis, children))
+            pairStack.addLast(open)
+            nodeStack.addLast(children)
+        }
+        appendInlineToken(token, nodeStack.last())
+    }
+    return root
+}
+
+private fun appendInlineToken(token: InlineToken, nodes: MutableList<InlineNode>) {
+    when (token) {
+        is InlineToken.Text -> appendInlineText(nodes, token.value)
+        is InlineToken.Code -> nodes.add(InlineNode.Code(token.content))
+        is InlineToken.Link -> nodes.add(InlineNode.Link(token.label, token.url))
+        is InlineToken.Delimiter -> Unit
+    }
+}
+
+private fun appendInlineText(nodes: MutableList<InlineNode>, value: String) {
+    if (value.isEmpty()) return
+    val last = nodes.lastOrNull()
+    if (last is InlineNode.Text) {
+        nodes[nodes.size - 1] = InlineNode.Text(last.value + value)
+    } else {
+        nodes.add(InlineNode.Text(value))
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineNodes(
+    nodes: List<InlineNode>,
+    style: InlineMarkdownStyle,
+) {
+    for (node in nodes) {
+        when (node) {
+            is InlineNode.Text -> append(node.value)
+            is InlineNode.Code -> appendInlineCodePill(node.content, style)
+            is InlineNode.Link -> appendInlineLink(node, style)
+            is InlineNode.Styled -> {
+                withStyle(inlineEmphasisSpan(node.emphasis, style)) {
+                    appendInlineNodes(node.children, style)
+                }
             }
         }
     }
 }
 
-private fun AnnotatedString.Builder.appendBoldSegment(
-    text: String,
-    start: Int,
+private fun inlineEmphasisSpan(
+    emphasis: InlineEmphasis,
     style: InlineMarkdownStyle,
-    italic: Boolean,
-): Int {
-    val end = text.indexOf("**", start + 2)
-    if (end <= start + 2) {
-        append("**")
-        return start + 2
-    }
-    val boldWeight = normalizedFontWeight(FontWeight.SemiBold, style.fontWeightAdjustment)
-    withStyle(
-        SpanStyle(
-            fontWeight = boldWeight,
-            fontStyle = if (italic) FontStyle.Italic else null,
-        ),
-    ) {
-        appendInlineSegment(text.substring(start + 2, end), style, bold = true, italic = italic)
-    }
-    return end + 2
+): SpanStyle = when (emphasis) {
+    InlineEmphasis.Bold -> SpanStyle(
+        fontWeight = normalizedFontWeight(FontWeight.SemiBold, style.fontWeightAdjustment),
+    )
+    InlineEmphasis.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+    InlineEmphasis.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
 }
 
-private fun AnnotatedString.Builder.appendInlineCodeSpan(
-    text: String,
-    start: Int,
+private fun AnnotatedString.Builder.appendInlineCodePill(
+    content: String,
     style: InlineMarkdownStyle,
-): Int {
-    val end = text.indexOf('`', start + 1)
-    if (end <= start + 1) {
-        append('`')
-        return start + 1
-    }
+) {
     withStyle(
         SpanStyle(
             fontFamily = AragentMono.label.fontFamily,
@@ -542,52 +921,8 @@ private fun AnnotatedString.Builder.appendInlineCodeSpan(
         // padding without widening gaps before punctuation (SpanStyle
         // backgrounds have no padding/rounding).
         append('\u2009')
-        append(text.substring(start + 1, end))
+        append(content)
         append('\u2009')
-    }
-    return end + 1
-}
-
-private fun AnnotatedString.Builder.appendItalicSegment(
-    text: String,
-    start: Int,
-    style: InlineMarkdownStyle,
-    bold: Boolean,
-): Int {
-    val end = text.indexOf('*', start + 1)
-    if (end <= start + 1) {
-        append('*')
-        return start + 1
-    }
-    withStyle(
-        SpanStyle(
-            fontStyle = FontStyle.Italic,
-            fontWeight = if (bold) {
-                normalizedFontWeight(FontWeight.SemiBold, style.fontWeightAdjustment)
-            } else {
-                null
-            },
-        ),
-    ) {
-        appendInlineSegment(text.substring(start + 1, end), style, bold = bold, italic = true)
-    }
-    return end + 1
-}
-
-private fun AnnotatedString.Builder.appendLinkOrBracket(
-    text: String,
-    start: Int,
-    style: InlineMarkdownStyle,
-    bold: Boolean,
-    italic: Boolean,
-): Int {
-    val link = parseMarkdownLinkAt(text, start)
-    return if (link != null) {
-        appendMarkdownLink(link, style, bold, italic)
-        link.nextIndex
-    } else {
-        append('[')
-        start + 1
     }
 }
 
@@ -595,12 +930,11 @@ private fun AnnotatedString.Builder.appendLinkOrBracket(
  *  [LinkAnnotation.Url] (opened through the LocalUriHandler by Text) with
  *  the primary/underline link style; every other scheme or relative URL
  *  renders its label as plain text with no annotation. */
-private fun AnnotatedString.Builder.appendMarkdownLink(
-    link: MarkdownLink,
+private fun AnnotatedString.Builder.appendInlineLink(
+    link: InlineNode.Link,
     style: InlineMarkdownStyle,
-    bold: Boolean,
-    italic: Boolean,
 ) {
+    val labelNodes = buildInlineNodes(link.label)
     if (isClickableMarkdownUrl(link.url)) {
         withLink(
             LinkAnnotation.Url(
@@ -613,10 +947,10 @@ private fun AnnotatedString.Builder.appendMarkdownLink(
                 ),
             ),
         ) {
-            appendInlineSegment(link.label, style, bold, italic)
+            appendInlineNodes(labelNodes, style)
         }
     } else {
-        appendInlineSegment(link.label, style, bold, italic)
+        appendInlineNodes(labelNodes, style)
     }
 }
 

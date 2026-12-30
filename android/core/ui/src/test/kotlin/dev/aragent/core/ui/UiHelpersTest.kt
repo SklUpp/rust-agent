@@ -106,6 +106,126 @@ class UiHelpersTest {
     }
 
     @Test
+    fun inlineMarkdownCodeSpanWinsOverBoldAndItalicDelimiters() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "**3. `glob` — `**/*`**",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("3. \u2009glob\u2009 — \u2009**/*\u2009", rendered.text)
+        val bold = rendered.spanStyles.single {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold
+        }
+        assertEquals(0, bold.start)
+        assertEquals(rendered.length, bold.end)
+        assertEquals(
+            2,
+            rendered.spanStyles.count {
+                it.item.fontFamily == AragentMono.label.fontFamily &&
+                    it.item.fontSize == AragentMono.label.fontSize
+            },
+        )
+    }
+
+    @Test
+    fun inlineMarkdownParsesNestedDoubleBacktickCodeSpans() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "see ``code ` tick`` and **bold**",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("see \u2009code ` tick\u2009 and bold", rendered.text)
+        val code = rendered.spanStyles.single {
+            it.item.fontFamily == AragentMono.label.fontFamily &&
+                it.item.fontSize == AragentMono.label.fontSize
+        }
+        assertEquals("\u2009code ` tick\u2009", rendered.text.substring(code.start, code.end))
+    }
+
+    @Test
+    fun inlineMarkdownKeepsUnterminatedBacktickLiteral() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "start `unterminated **bold**",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("start `unterminated bold", rendered.text)
+        assertTrue(
+            rendered.spanStyles.none {
+                it.item.fontFamily == AragentMono.label.fontFamily &&
+                    it.item.fontSize == AragentMono.label.fontSize
+            },
+        )
+        assertTrue(
+            rendered.spanStyles.any {
+                it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold
+            },
+        )
+    }
+
+    @Test
+    fun inlineMarkdownLinkLabelSkipsCodeSpanBrackets() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "see [a `] b` c](https://example.com/x)",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("see a \u2009] b\u2009 c", rendered.text)
+        val links = rendered.getLinkAnnotations(0, rendered.length)
+        assertEquals(1, links.size)
+        val link = links.single()
+        assertEquals("a \u2009] b\u2009 c", rendered.text.substring(link.start, link.end))
+        assertEquals(
+            "https://example.com/x",
+            (link.item as androidx.compose.ui.text.LinkAnnotation.Url).url,
+        )
+    }
+
+    @Test
+    fun inlineMarkdownRendersStrikethroughAndUnderscoreEmphasis() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "~~old~~ __new__ _em_ snake_case_name",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("old new em snake_case_name", rendered.text)
+        assertTrue(
+            rendered.spanStyles.any {
+                it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.LineThrough
+            },
+        )
+        assertEquals(
+            1,
+            rendered.spanStyles.count {
+                it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold
+            },
+        )
+        assertEquals(
+            1,
+            rendered.spanStyles.count {
+                it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            },
+        )
+    }
+
+    @Test
+    fun inlineMarkdownKeepsUnmatchedEmphasisMarkersLiteral() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown(
+            "**unclosed and *still",
+            unspecified,
+            unspecified,
+        )
+        assertEquals("**unclosed and *still", rendered.text)
+        assertTrue(rendered.spanStyles.isEmpty())
+    }
+
+    @Test
     fun summarizeErrorExtractsHttp429AndModel() {
         val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""
         val parsed = summarizeError(raw)
