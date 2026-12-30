@@ -4,8 +4,10 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -150,6 +152,20 @@ class BlockContainersTest {
             Offset(0f, -500f), Offset(0f, -500f), NestedScrollSource.SideEffect,
         )
         assertEquals(Offset.Zero, fling)
+    }
+
+    @Test
+    fun boundaryConnectionPassesFlingThroughUnconsumed() {
+        // Flings are never consumed by the boundary connection: the
+        // inner scroll handles its own fling, leftovers go to the parent.
+        val connection = boundaryScrollConnectionFor(ScrollState(initial = 50))
+        runBlocking {
+            assertEquals(Velocity.Zero, connection.onPreFling(Velocity(0f, -1200f)))
+            assertEquals(
+                Offset.Zero,
+                connection.onPostFling(Offset(0f, -1200f), Offset(0f, -1200f)),
+            )
+        }
     }
 
     @Test
