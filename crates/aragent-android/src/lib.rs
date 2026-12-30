@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod ask;
 pub(crate) mod atomic_write;
 pub mod bridge;
+pub mod config_store;
 pub mod eval_kernel;
 pub mod file_search;
 pub(crate) mod git;

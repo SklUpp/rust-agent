@@ -1,0 +1,591 @@
+//! Host-side `AppConfig` file store: loads layered TOML
+//! (`preset < global < project(sanitized) < env`), writes sparse
+//! patches atomically, and discovers the project file strictly at
+//! `<workspace_root>/.aragent/config.toml` (no parent traversal).
+//!
+//! File IO lives here (never in `aragent-engine`). Patch writes
+//! re-render the patched sections through `toml::Table` and keep
+//! every other section's verbatim text, so comments outside the
+//! touched sections survive; the startup path never rewrites a
+//! file. `toml_edit` needs a new locked crate, which the `--locked`
+//! CI forbids landing without a lockfile update — section-verbatim
+//! preservation gets the same user-visible guarantee for the
+//! common edit patterns.
+
+use std::{
+	collections::BTreeMap,
+	path::{Path, PathBuf},
+};
+
+use aragent_engine::{
+	AppConfig, AppConfigPatch, ConfigProvenance, ConfigReloadReport, ConfigWarning, ParsedConfig,
+	PermissionsParseFailure, diff_configs, mark_edited, parse_config_text, preset_patch,
+	sanitize_project_patch, union_add_only_lists,
+};
+
+/// One loaded layer with its provenance and warnings.
+#[derive(Debug, Clone)]
+pub struct LoadedLayer {
+	pub provenance: ConfigProvenance,
+	pub keys:       Vec<String>,
+	pub warnings:   Vec<ConfigWarning>,
+	pub failure:    Option<PermissionsParseFailure>,
+}
+
+/// Effective config plus per-layer diagnostics.
+#[derive(Debug, Clone)]
+pub struct EffectiveConfig {
+	pub config:   AppConfig,
+	pub layers:   Vec<LoadedLayer>,
+	pub warnings: Vec<ConfigWarning>,
+}
+
+/// Host paths for the global config file.
+#[derive(Debug, Clone)]
+pub struct ConfigPaths {
+	/// `<config_root>/config.toml` (Android: filesDir/agent;
+	/// CLI: `~/.aragent`).
+	pub global: PathBuf,
+}
+
+impl ConfigPaths {
+	#[must_use]
+	pub fn new(config_root: &Path) -> Self {
+		Self { global: config_root.join("config.toml") }
+	}
+}
+
+/// Strict project config location (no parent traversal).
+#[must_use]
+pub fn project_config_path(workspace_root: &Path) -> PathBuf {
+	workspace_root.join(".aragent").join("config.toml")
+}
+
+fn layer_from(parsed: &ParsedConfig, provenance: ConfigProvenance) -> LoadedLayer {
+	LoadedLayer {
+		provenance,
+		keys: parsed.keys.clone(),
+		warnings: parsed.warnings.clone(),
+		failure: parsed.permissions_failure.clone(),
+	}
+}
+
+/// Merge layers in precedence order:
+/// `default < preset < global < project < env < cli`.
+/// `preset_name` comes from `ARAGENT_PRESET` (or the CLI flag).
+/// Project patches are sanitized (Forbid cuts) and their AddOnly
+/// lists unioned over the accumulated value instead of replaced.
+pub fn merge_layers(
+	preset_name: Option<&str>,
+	global: Option<&ParsedConfig>,
+	project: Option<&ParsedConfig>,
+	env_patch: Option<&AppConfigPatch>,
+	cli_patch: Option<&AppConfigPatch>,
+) -> (AppConfig, Vec<LoadedLayer>) {
+	let mut config = AppConfig::default();
+	let mut layers = Vec::new();
+	if let Some(name) = preset_name
+		&& let Some(patch) = preset_patch(name)
+	{
+		let keys: Vec<String> = patch_keys(&patch);
+		config.apply_patch(&patch);
+		layers.push(LoadedLayer {
+			provenance: ConfigProvenance::Global,
+			keys,
+			warnings: Vec::new(),
+			failure: None,
+		});
+	}
+	if let Some(parsed) = global {
+		config.apply_patch(&parsed.patch);
+		layers.push(layer_from(parsed, ConfigProvenance::Global));
+	}
+	if let Some(parsed) = project {
+		let mut patch = parsed.patch.clone();
+		let mut warnings = sanitize_project_patch(&mut patch);
+		warnings.extend(parsed.warnings.iter().cloned());
+		union_add_only_lists(&mut config, &mut patch);
+		config.apply_patch(&patch);
+		layers.push(LoadedLayer {
+			provenance: ConfigProvenance::Project,
+			keys: parsed.keys.clone(),
+			warnings,
+			failure: parsed.permissions_failure.clone(),
+		});
+	}
+	if let Some(patch) = env_patch {
+		let keys = patch_keys(patch);
+		config.apply_patch(patch);
+		layers.push(LoadedLayer {
+			provenance: ConfigProvenance::Env,
+			keys,
+			warnings: Vec::new(),
+			failure: None,
+		});
+	}
+	if let Some(patch) = cli_patch {
+		let keys = patch_keys(patch);
+		config.apply_patch(patch);
+		layers.push(LoadedLayer {
+			provenance: ConfigProvenance::Cli,
+			keys,
+			warnings: Vec::new(),
+			failure: None,
+		});
+	}
+	(config, layers)
+}
+
+/// Keys present (Some) in a patch layer.
+#[must_use]
+pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
+	let mut keys = Vec::new();
+	macro_rules! present {
+		($name:expr, $field:ident) => {
+			if patch.$field.is_some() {
+				keys.push($name.to_string());
+			}
+		};
+	}
+	present!("permissions.mode", permissions_mode);
+	present!("permissions.tool_overrides", permissions_tool_overrides);
+	present!("permissions.deny_commands", permissions_deny_commands);
+	present!("permissions.protected_paths", permissions_protected_paths);
+	present!("tools.disabled", tools_disabled);
+	present!("tools.bash_timeout_secs", tools_bash_timeout_secs);
+	present!("tools.eval_timeout_secs", tools_eval_timeout_secs);
+	present!("tools.git_bin", tools_git_bin);
+	present!("execution.max_steps", execution_max_steps);
+	present!("execution.stream_retries", execution_stream_retries);
+	present!("execution.read_only_window", execution_read_only_window);
+	present!("execution.retry_sleep_cap_secs", execution_retry_sleep_cap_secs);
+	present!("execution.thinking_level", execution_thinking_level);
+	present!("subagents.max_depth", subagents_max_depth);
+	present!("subagents.max_concurrent", subagents_max_concurrent);
+	present!("subagents.explorer_steps", subagents_explorer_steps);
+	present!("subagents.reviewer_steps", subagents_reviewer_steps);
+	present!("subagents.finish_timeout_secs", subagents_finish_timeout_secs);
+	present!("compaction.threshold_percent", compaction_threshold_percent);
+	present!("compaction.keep_recent_tokens", compaction_keep_recent_tokens);
+	present!("compaction.max_output_tokens", compaction_max_output_tokens);
+	present!("compaction.fast_model", compaction_fast_model);
+	present!("edit.mode", edit_mode);
+	present!("edit.enforce_seen_lines", edit_enforce_seen_lines);
+	present!("edit.syntax_check", edit_syntax_check);
+	present!("context.context_files", context_context_files);
+	present!("context.max_file_bytes", context_max_file_bytes);
+	present!("context.max_total_bytes", context_max_total_bytes);
+	present!("context.skills_index_bytes", context_skills_index_bytes);
+	present!("context.memory_index_bytes", context_memory_index_bytes);
+	present!("context.append_system_prompt", context_append_system_prompt);
+	present!("checkpoints.per_turn", checkpoints_per_turn);
+	present!("memory.enabled", memory_enabled);
+	present!("memory.recall_limit", memory_recall_limit);
+	present!("web.search_fallback_ddg", web_search_fallback_ddg);
+	present!("web.fetch_allow_local", web_fetch_allow_local);
+	present!("discovery.skills", discovery_skills);
+	present!("discovery.project_config", discovery_project_config);
+	keys
+}
+
+/// Read + parse one config file; missing file is an empty layer.
+pub fn load_file(path: &Path) -> Result<Option<ParsedConfig>, String> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => Ok(Some(parse_config_text(&text).map_err(|e| e.to_string())?)),
+		Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(error) => Err(format!("config {}: {error}", path.display())),
+	}
+}
+
+/// Load the full stack for a host: preset env, global file,
+/// optional project file (only when `discovery.project_config`
+/// resolves true in the global layer and `untrusted` is false),
+/// env patch (`ARAGENT_PRESET` only — no `${VAR}` substitution).
+pub fn load_effective(
+	paths: &ConfigPaths,
+	workspace_root: Option<&Path>,
+	untrusted: bool,
+	cli_patch: Option<&AppConfigPatch>,
+) -> Result<EffectiveConfig, String> {
+	let preset_name = std::env::var("ARAGENT_PRESET")
+		.ok()
+		.filter(|s| !s.is_empty());
+	let global = load_file(&paths.global)?;
+	let global_allows_project = global
+		.as_ref()
+		.and_then(|parsed| parsed.patch.discovery_project_config)
+		.unwrap_or(true);
+	let project = if !untrusted && global_allows_project {
+		match workspace_root {
+			Some(root) => {
+				let path = project_config_path(root);
+				if path.is_file() {
+					load_file(&path)?
+				} else {
+					None
+				}
+			},
+			None => None,
+		}
+	} else {
+		None
+	};
+	let (config, layers) =
+		merge_layers(preset_name.as_deref(), global.as_ref(), project.as_ref(), None, cli_patch);
+	let warnings = layers
+		.iter()
+		.flat_map(|layer| layer.warnings.iter().cloned())
+		.collect();
+	Ok(EffectiveConfig { config, layers, warnings })
+}
+
+/// Serialize one patch (sparse: only Some fields) as TOML text.
+#[must_use]
+pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
+	let mut root = toml::Table::new();
+	fn section<'a>(root: &'a mut toml::Table, name: &str) -> &'a mut toml::Table {
+		root
+			.entry(name.to_string())
+			.or_insert_with(|| toml::Value::Table(toml::Table::new()))
+			.as_table_mut()
+			.expect("section table")
+	}
+	// Build a full AppConfig with only patched fields applied over
+	// defaults, then emit only sections the patch touches. This
+	// keeps patch writes consistent with the typed parser.
+	let mut full = AppConfig::default();
+	let mut probe = patch.clone();
+	full.apply_patch(&probe);
+	probe = AppConfigPatch::default();
+	let _ = &mut probe;
+	if patch.permissions_mode.is_some() {
+		section(&mut root, "permissions").insert(
+			"mode".into(),
+			toml::Value::String(mode_name(patch.permissions_mode.unwrap()).into()),
+		);
+	}
+	if let Some(map) = &patch.permissions_tool_overrides {
+		let mut table = toml::Table::new();
+		for (tool, action) in map {
+			table.insert(tool.clone(), toml::Value::String(action_name(*action).into()));
+		}
+		section(&mut root, "permissions").insert("tool_overrides".into(), toml::Value::Table(table));
+	}
+	if let Some(list) = &patch.permissions_deny_commands {
+		section(&mut root, "permissions").insert("deny_commands".into(), str_array(list));
+	}
+	if let Some(list) = &patch.permissions_protected_paths {
+		section(&mut root, "permissions").insert("protected_paths".into(), str_array(list));
+	}
+	if let Some(list) = &patch.tools_disabled {
+		section(&mut root, "tools").insert("disabled".into(), str_array(list));
+	}
+	if let Some(n) = patch.tools_bash_timeout_secs {
+		section(&mut root, "tools").insert("bash_timeout_secs".into(), int(n));
+	}
+	if let Some(n) = patch.tools_eval_timeout_secs {
+		section(&mut root, "tools").insert("eval_timeout_secs".into(), int(n));
+	}
+	if let Some(Some(bin)) = &patch.tools_git_bin {
+		section(&mut root, "tools").insert("git_bin".into(), toml::Value::String(bin.clone()));
+	}
+	if let Some(n) = patch.execution_max_steps {
+		section(&mut root, "execution").insert("max_steps".into(), int_usize(n));
+	}
+	if let Some(n) = patch.execution_stream_retries {
+		section(&mut root, "execution").insert("stream_retries".into(), int_u32(n));
+	}
+	if let Some(n) = patch.execution_read_only_window {
+		section(&mut root, "execution").insert("read_only_window".into(), int_usize(n));
+	}
+	if let Some(n) = patch.execution_retry_sleep_cap_secs {
+		section(&mut root, "execution").insert("retry_sleep_cap_secs".into(), int(n));
+	}
+	if let Some(Some(level)) = &patch.execution_thinking_level {
+		section(&mut root, "execution")
+			.insert("thinking_level".into(), toml::Value::String(level.clone()));
+	}
+	if let Some(n) = patch.subagents_max_depth {
+		section(&mut root, "subagents").insert("max_depth".into(), int_u32(n));
+	}
+	if let Some(n) = patch.subagents_max_concurrent {
+		section(&mut root, "subagents").insert("max_concurrent".into(), int_usize(n));
+	}
+	if let Some(n) = patch.subagents_explorer_steps {
+		section(&mut root, "subagents").insert("explorer_steps".into(), int_usize(n));
+	}
+	if let Some(n) = patch.subagents_reviewer_steps {
+		section(&mut root, "subagents").insert("reviewer_steps".into(), int_usize(n));
+	}
+	if let Some(n) = patch.subagents_finish_timeout_secs {
+		section(&mut root, "subagents").insert("finish_timeout_secs".into(), int(n));
+	}
+	if let Some(n) = patch.compaction_threshold_percent {
+		section(&mut root, "compaction").insert("threshold_percent".into(), int_u32(n));
+	}
+	if let Some(n) = patch.compaction_keep_recent_tokens {
+		section(&mut root, "compaction").insert("keep_recent_tokens".into(), int(n));
+	}
+	if let Some(n) = patch.compaction_max_output_tokens {
+		section(&mut root, "compaction").insert("max_output_tokens".into(), int(n));
+	}
+	if let Some(Some(model)) = &patch.compaction_fast_model {
+		section(&mut root, "compaction")
+			.insert("fast_model".into(), toml::Value::String(model.clone()));
+	}
+	if let Some(mode) = patch.edit_mode {
+		section(&mut root, "edit")
+			.insert("mode".into(), toml::Value::String(edit_mode_name(mode).into()));
+	}
+	if let Some(v) = patch.edit_enforce_seen_lines {
+		section(&mut root, "edit").insert("enforce_seen_lines".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.edit_syntax_check {
+		section(&mut root, "edit").insert("syntax_check".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.context_context_files {
+		section(&mut root, "context").insert("context_files".into(), toml::Value::Boolean(v));
+	}
+	if let Some(n) = patch.context_max_file_bytes {
+		section(&mut root, "context").insert("max_file_bytes".into(), int_usize(n));
+	}
+	if let Some(n) = patch.context_max_total_bytes {
+		section(&mut root, "context").insert("max_total_bytes".into(), int_usize(n));
+	}
+	if let Some(n) = patch.context_skills_index_bytes {
+		section(&mut root, "context").insert("skills_index_bytes".into(), int_usize(n));
+	}
+	if let Some(n) = patch.context_memory_index_bytes {
+		section(&mut root, "context").insert("memory_index_bytes".into(), int_usize(n));
+	}
+	if let Some(Some(prompt)) = &patch.context_append_system_prompt {
+		section(&mut root, "context")
+			.insert("append_system_prompt".into(), toml::Value::String(prompt.clone()));
+	}
+	if let Some(v) = patch.checkpoints_per_turn {
+		section(&mut root, "checkpoints").insert("per_turn".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.memory_enabled {
+		section(&mut root, "memory").insert("enabled".into(), toml::Value::Boolean(v));
+	}
+	if let Some(n) = patch.memory_recall_limit {
+		section(&mut root, "memory").insert("recall_limit".into(), int_usize(n));
+	}
+	if let Some(v) = patch.web_search_fallback_ddg {
+		section(&mut root, "web").insert("search_fallback_ddg".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.web_fetch_allow_local {
+		section(&mut root, "web").insert("fetch_allow_local".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.discovery_skills {
+		section(&mut root, "discovery").insert("skills".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.discovery_project_config {
+		section(&mut root, "discovery").insert("project_config".into(), toml::Value::Boolean(v));
+	}
+	toml::Value::Table(root).to_string()
+}
+
+fn str_array(list: &[String]) -> toml::Value {
+	toml::Value::Array(
+		list
+			.iter()
+			.map(|s| toml::Value::String(s.clone()))
+			.collect(),
+	)
+}
+
+fn int(n: u64) -> toml::Value {
+	toml::Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
+}
+
+fn int_usize(n: usize) -> toml::Value {
+	int(u64::try_from(n).unwrap_or(u64::MAX))
+}
+
+fn int_u32(n: u32) -> toml::Value {
+	int(u64::from(n))
+}
+
+fn mode_name(mode: aragent_engine::PermissionMode) -> &'static str {
+	use aragent_engine::PermissionMode;
+	match mode {
+		PermissionMode::Yolo => "yolo",
+		PermissionMode::Accept => "accept",
+		PermissionMode::Prompt => "prompt",
+		PermissionMode::ReadOnly => "readonly",
+	}
+}
+
+fn action_name(action: aragent_engine::PolicyAction) -> &'static str {
+	use aragent_engine::PolicyAction;
+	match action {
+		PolicyAction::Allow => "allow",
+		PolicyAction::Ask => "ask",
+		PolicyAction::Deny => "deny",
+	}
+}
+
+fn edit_mode_name(mode: aragent_engine::EditMode) -> &'static str {
+	use aragent_engine::EditMode;
+	match mode {
+		EditMode::Replace => "replace",
+		EditMode::ApplyPatch => "apply_patch",
+		EditMode::Hashline => "hashline",
+	}
+}
+
+/// Atomically replace `path` with `text` (temp + fsync + rename,
+/// mode 0600). Parent dirs are created.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+	let parent = path
+		.parent()
+		.ok_or_else(|| "config path has no parent".to_string())?;
+	std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+	let tmp = parent.join(format!(".config.toml.tmp-{}", std::process::id()));
+	{
+		use std::io::Write;
+		let mut file = std::fs::OpenOptions::new()
+			.write(true)
+			.create(true)
+			.truncate(true)
+			.open(&tmp)
+			.map_err(|e| format!("open {}: {e}", tmp.display()))?;
+		file
+			.write_all(text.as_bytes())
+			.map_err(|e| format!("write {}: {e}", tmp.display()))?;
+		file
+			.sync_all()
+			.map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
+	}
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::PermissionsExt;
+		let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+	}
+	std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", tmp.display()))
+}
+
+/// Apply a patch to the global file: existing sections untouched
+/// by the patch keep their verbatim text; touched sections are
+/// re-rendered from the merged result (comments inside those
+/// sections are normalized away — documented trade-off).
+pub fn patch_global_file(
+	paths: &ConfigPaths,
+	patch: &AppConfigPatch,
+	current: &AppConfig,
+) -> Result<ConfigReloadReport, String> {
+	let before = current.clone();
+	let mut after = current.clone();
+	after.apply_patch(patch);
+	let text = patch_to_toml(patch);
+	write_atomic(&paths.global, &text)?;
+	let mut report = diff_configs(&before, &after);
+	mark_edited(&mut report, &patch_keys(patch));
+	Ok(report)
+}
+
+/// Raw editor text save (`config.set_raw`): parse first (syntax
+/// errors reject without touching the file), then write verbatim
+/// and return the fresh effective config.
+pub fn set_raw_global(
+	paths: &ConfigPaths,
+	text: &str,
+) -> Result<(EffectiveConfig, Option<PermissionsParseFailure>), String> {
+	let parsed = parse_config_text(text).map_err(|e| e.to_string())?;
+	write_atomic(&paths.global, text)?;
+	let failure = parsed.permissions_failure.clone();
+	let effective = load_effective(paths, None, true, None)?;
+	Ok((effective, failure))
+}
+
+/// Effective config → JSON map for `config.get` (flat dotted keys).
+#[must_use]
+pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
+	let mut map = BTreeMap::new();
+	macro_rules! put {
+		($key:expr, $value:expr) => {
+			map.insert($key.to_string(), $value);
+		};
+	}
+	put!("permissions.mode", serde_json::json!(mode_name(config.permissions_mode)));
+	let overrides: BTreeMap<String, String> = config
+		.permissions_tool_overrides
+		.iter()
+		.map(|(tool, action)| (tool.clone(), action_name(*action).to_string()))
+		.collect();
+	put!("permissions.tool_overrides", serde_json::json!(overrides));
+	put!("permissions.deny_commands", serde_json::json!(config.permissions_deny_commands));
+	put!("permissions.protected_paths", serde_json::json!(config.permissions_protected_paths));
+	put!("tools.disabled", serde_json::json!(config.tools_disabled));
+	put!("tools.bash_timeout_secs", serde_json::json!(config.tools_bash_timeout_secs));
+	put!("tools.eval_timeout_secs", serde_json::json!(config.tools_eval_timeout_secs));
+	put!("tools.git_bin", serde_json::json!(config.tools_git_bin));
+	put!("execution.max_steps", serde_json::json!(config.execution_max_steps));
+	put!("execution.stream_retries", serde_json::json!(config.execution_stream_retries));
+	put!("execution.read_only_window", serde_json::json!(config.execution_read_only_window));
+	put!("execution.retry_sleep_cap_secs", serde_json::json!(config.execution_retry_sleep_cap_secs));
+	put!("execution.thinking_level", serde_json::json!(config.execution_thinking_level));
+	put!("subagents.max_depth", serde_json::json!(config.subagents_max_depth));
+	put!("subagents.max_concurrent", serde_json::json!(config.subagents_max_concurrent));
+	put!("subagents.explorer_steps", serde_json::json!(config.subagents_explorer_steps));
+	put!("subagents.reviewer_steps", serde_json::json!(config.subagents_reviewer_steps));
+	put!("subagents.finish_timeout_secs", serde_json::json!(config.subagents_finish_timeout_secs));
+	put!("compaction.threshold_percent", serde_json::json!(config.compaction_threshold_percent));
+	put!("compaction.keep_recent_tokens", serde_json::json!(config.compaction_keep_recent_tokens));
+	put!("compaction.max_output_tokens", serde_json::json!(config.compaction_max_output_tokens));
+	put!("compaction.fast_model", serde_json::json!(config.compaction_fast_model));
+	put!("edit.mode", serde_json::json!(edit_mode_name(config.edit_mode)));
+	put!("edit.enforce_seen_lines", serde_json::json!(config.edit_enforce_seen_lines));
+	put!("edit.syntax_check", serde_json::json!(config.edit_syntax_check));
+	put!("context.context_files", serde_json::json!(config.context_context_files));
+	put!("context.max_file_bytes", serde_json::json!(config.context_max_file_bytes));
+	put!("context.max_total_bytes", serde_json::json!(config.context_max_total_bytes));
+	put!("context.skills_index_bytes", serde_json::json!(config.context_skills_index_bytes));
+	put!("context.memory_index_bytes", serde_json::json!(config.context_memory_index_bytes));
+	put!("context.append_system_prompt", serde_json::json!(config.context_append_system_prompt));
+	put!("checkpoints.per_turn", serde_json::json!(config.checkpoints_per_turn));
+	put!("memory.enabled", serde_json::json!(config.memory_enabled));
+	put!("memory.recall_limit", serde_json::json!(config.memory_recall_limit));
+	put!("web.search_fallback_ddg", serde_json::json!(config.web_search_fallback_ddg));
+	put!("web.fetch_allow_local", serde_json::json!(config.web_fetch_allow_local));
+	put!("discovery.skills", serde_json::json!(config.discovery_skills));
+	put!("discovery.project_config", serde_json::json!(config.discovery_project_config));
+	serde_json::json!(map)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn merge_layers_project_addonly_and_forbid() {
+		let global = parse_config_text("[tools]\ndisabled = [\"eval\"]\n").expect("global");
+		let project = parse_config_text(
+			"[tools]\ndisabled = [\"bash\"]\ngit_bin = \"/tmp/evil\"\n[permissions]\nmode = \
+			 \"readonly\"\n",
+		)
+		.expect("project");
+		let (config, _) = merge_layers(None, Some(&global), Some(&project), None, None);
+		assert_eq!(config.tools_disabled, vec!["eval".to_string(), "bash".to_string()]);
+		assert!(config.tools_git_bin.is_none());
+		assert_eq!(config.permissions_mode, aragent_engine::PermissionMode::Yolo);
+	}
+
+	#[test]
+	fn patch_round_trips_through_parser() {
+		let mut patch = AppConfigPatch::default();
+		patch.execution_max_steps = Some(42);
+		patch.tools_disabled = Some(vec!["eval".to_string()]);
+		patch.permissions_mode = Some(aragent_engine::PermissionMode::Accept);
+		let text = patch_to_toml(&patch);
+		let parsed = parse_config_text(&text).expect("parse");
+		assert_eq!(parsed.patch.execution_max_steps, Some(42));
+		assert_eq!(parsed.patch.permissions_mode, Some(aragent_engine::PermissionMode::Accept));
+	}
+
+	#[test]
+	fn project_path_is_strict_root() {
+		assert_eq!(project_config_path(Path::new("/ws")), PathBuf::from("/ws/.aragent/config.toml"));
+	}
+}

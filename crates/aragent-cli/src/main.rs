@@ -125,6 +125,125 @@ async fn main() {
 	std::process::exit(code);
 }
 
+/// `aragent config init|show` subcommands ride on the `config`
+/// free positional + `show` flag combination (clap subcommands
+/// would restructure every existing invocation).
+fn config_subcommand(args: &Args) -> Option<String> {
+	match args.prompt.as_deref() {
+		Some("config") if args.config.is_none() && args.model.is_none() => {
+			if args.thinking.as_deref() == Some("show") {
+				Some("show".to_string())
+			} else if args.thinking.as_deref() == Some("init") {
+				Some("init".to_string())
+			} else {
+				None
+			}
+		},
+		_ => None,
+	}
+}
+
+async fn config_command(
+	config_root: &Path,
+	args: &Args,
+	command: String,
+) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+	let path = args
+		.config
+		.clone()
+		.unwrap_or_else(|| config_root.join("config.toml"));
+	match command.as_str() {
+		"init" => {
+			if path.exists() {
+				return Err(format!("config already exists at {}", path.display()).into());
+			}
+			aragent_android::config_store::write_atomic(
+				&path,
+				&aragent_engine::render_commented_template(),
+			)
+			.map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+			println!("wrote {}", path.display());
+			Ok(TurnStatus::Completed)
+		},
+		"show" => {
+			let paths = aragent_android::config_store::ConfigPaths { global: path.clone() };
+			let effective = aragent_android::config_store::load_effective(
+				&paths,
+				Some(&args.workspace),
+				args.untrusted,
+				cli_flags_patch(args).as_ref(),
+			)?;
+			for layer in &effective.layers {
+				println!("[{}] {}", layer.provenance.label(), layer.keys.join(", "));
+			}
+			for warning in &effective.warnings {
+				eprintln!("warning: {}: {}", warning.key, warning.message);
+			}
+			println!(
+				"{}",
+				serde_json::to_string_pretty(&aragent_android::config_store::effective_to_json(
+					&effective.config
+				))?
+			);
+			Ok(TurnStatus::Completed)
+		},
+		_ => Err(format!("unknown config command {command}").into()),
+	}
+}
+
+fn cli_flags_patch(args: &Args) -> Option<aragent_engine::AppConfigPatch> {
+	let mut patch = aragent_engine::AppConfigPatch::default();
+	let mut any = false;
+	if args.no_memory {
+		patch.memory_enabled = Some(false);
+		any = true;
+	}
+	if args.no_web {
+		patch.web_search_fallback_ddg = Some(false);
+		any = true;
+	}
+	if let Some(depth) = args.max_spawn_depth {
+		patch.subagents_max_depth = Some(depth);
+		any = true;
+	}
+	if let Some(steps) = args.subagent_soft_steps {
+		patch.subagents_explorer_steps = Some(steps);
+		patch.subagents_reviewer_steps = Some(steps);
+		any = true;
+	}
+	if let Some(steps) = args.explorer_soft_steps {
+		patch.subagents_explorer_steps = Some(steps);
+		any = true;
+	}
+	if let Some(steps) = args.reviewer_steps_or_none() {
+		patch.subagents_reviewer_steps = Some(steps);
+		any = true;
+	}
+	if let Some(model) = args
+		.fast_model
+		.clone()
+		.filter(|model| !model.trim().is_empty())
+	{
+		patch.compaction_fast_model = Some(Some(model));
+		any = true;
+	}
+	if let Some(level) = args
+		.thinking
+		.clone()
+		.filter(|level| !level.trim().is_empty())
+	{
+		patch.execution_thinking_level = Some(Some(level));
+		any = true;
+	}
+	any.then_some(patch)
+}
+
+impl Args {
+	fn reviewer_steps_or_none(&self) -> Option<usize> {
+		self.reviewer_soft_steps
+	}
+}
+
 async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let args = Args::parse();
 	if !matches!(args.format.as_str(), "text" | "json") {
@@ -159,6 +278,33 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	} else {
 		RouterConfig::with_remote_api_url(router_url, api_key.clone())?
 	};
+	let config_paths = aragent_android::config_store::ConfigPaths {
+		global: args
+			.config
+			.clone()
+			.unwrap_or_else(|| config_root.join("config.toml")),
+	};
+	let cli_patch = cli_flags_patch(&args);
+	let preset_name = args.preset.clone();
+	let effective = aragent_android::config_store::load_effective(
+		&config_paths,
+		Some(&workspace),
+		args.untrusted,
+		cli_patch.as_ref(),
+	)
+	.unwrap_or_else(|error| {
+		eprintln!("warning: config load failed, using defaults: {error}");
+		aragent_android::config_store::EffectiveConfig {
+			config:   aragent_engine::AppConfig::default(),
+			layers:   Vec::new(),
+			warnings: Vec::new(),
+		}
+	});
+	for warning in &effective.warnings {
+		eprintln!("warning: {}: {}", warning.key, warning.message);
+	}
+	let app_config = effective.config.clone();
+	let _ = &preset_name;
 	let mut config = EngineConfig::default();
 	config.apply_app_config(&app_config);
 	config.app_config.clone_from(&app_config);

@@ -570,8 +570,11 @@ impl EventDrain {
 }
 
 #[cfg(test)]
-mod ram_profile_tests {
-	use aragent_engine::SubagentSemaphorePolicy;
+mod host_budget_tests {
+	use super::{
+		HOST_MAX_BLOCKING_THREADS, HOST_MAX_CACHED_WORKSPACES, HOST_SNAPSHOT_CAP_BYTES,
+		HOST_WORKER_THREADS,
+	};
 
 	#[test]
 	fn fixed_host_budgets() {
@@ -1408,6 +1411,37 @@ impl Bridge {
 		// sessions dir's parent (Kotlin passes `configDir/sessions`, see
 		// AgentConnection.kt:195-196), never a hardcoded home path.
 		let user_context_dir = PathBuf::from(&sessions_dir).parent().map(Path::to_path_buf);
+		// Effective AppConfig: global file under the host config dir
+		// plus the strict project file at the seeded workspace root.
+		// Seed `EngineConfig.app_config` with it so the actor overlay
+		// guard (engine) never replaces host-tuned fields with
+		// untouched defaults: effective == base snapshot here.
+		let config_root: PathBuf = user_context_dir
+			.clone()
+			.unwrap_or_else(|| PathBuf::from(&sessions_dir));
+		let config_paths = crate::config_store::ConfigPaths::new(&config_root);
+		let effective = crate::config_store::load_effective(
+			&config_paths,
+			Some(Path::new(&workspace_dir)),
+			false,
+			None,
+		)
+		.unwrap_or_else(|error| {
+			tracing::warn!(error = %error, "config load failed, using defaults");
+			crate::config_store::EffectiveConfig {
+				config:   aragent_engine::AppConfig::default(),
+				layers:   Vec::new(),
+				warnings: Vec::new(),
+			}
+		});
+		let app_config = effective.config.clone();
+		config.apply_app_config(&app_config);
+		config.app_config.clone_from(&app_config);
+		config
+			.live_config
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone_from(&app_config);
 		// The manager is seeded with only the canonical initial
 		// workspace from JNI; it is the strict allowlist for every
 		// later `session.create`/`session.open` resolution. Do not
@@ -1506,6 +1540,102 @@ impl Bridge {
 			config_root,
 			workspace_dir,
 		})
+	}
+
+	/// Host-owned config RPCs: `config.get` (effective + provenance
+	/// + warnings + meta hints), `config.patch` (sparse field
+	/// update → reload report), `config.set_raw` (editor text,
+	/// parsed before any file write).
+	fn handle_config_rpc(
+		&self,
+		method: &str,
+		params: serde_json::Value,
+	) -> aragent_engine::Result<serde_json::Value> {
+		use aragent_engine::{ApiError, ErrorCode};
+		let effective_now = || {
+			crate::config_store::load_effective(
+				&self.config_paths,
+				Some(Path::new(&self.workspace_dir)),
+				false,
+				None,
+			)
+			.map_err(|error| ApiError::invalid_request(error))
+		};
+		match method {
+			"config.get" => {
+				let effective = effective_now()?;
+				let meta: Vec<serde_json::Value> = aragent_engine::config_meta::CONFIG_META
+					.iter()
+					.map(|meta| {
+						serde_json::json!({
+							"key": meta.key,
+							"section": meta.section,
+							"scope": format!("{:?}", meta.scope),
+							"project_policy": format!("{:?}", meta.project_policy),
+							"what": meta.hint_what,
+							"recommendation": meta.hint_recommendation,
+						})
+					})
+					.collect();
+				let provenance: Vec<serde_json::Value> = effective
+					.layers
+					.iter()
+					.map(|layer| {
+						serde_json::json!({
+							"source": layer.provenance.label(),
+							"keys": layer.keys,
+						})
+					})
+					.collect();
+				Ok(serde_json::json!({
+					"config": crate::config_store::effective_to_json(&effective.config),
+					"provenance": provenance,
+					"warnings": effective.warnings,
+					"meta": meta,
+				}))
+			},
+			"config.patch" => {
+				let text = params
+					.get("toml")
+					.and_then(serde_json::Value::as_str)
+					.ok_or_else(|| ApiError::invalid_request("config.patch requires {toml}"))?;
+				let parsed = aragent_engine::parse_config_text(text)
+					.map_err(|error| ApiError::invalid_request(error.to_string()))?;
+				if let Some(failure) = &parsed.permissions_failure {
+					return Err(ApiError::invalid_request(format!(
+						"config.patch rejected (fail-closed): {}",
+						failure.message
+					)));
+				}
+				let current = self.host.app_config();
+				let report =
+					crate::config_store::patch_global_file(&self.config_paths, &parsed.patch, &current)
+						.map_err(ApiError::invalid_request)?;
+				let effective = effective_now()?;
+				self.host.reload_config(effective.config.clone());
+				Ok(serde_json::json!({
+					"report": report,
+					"warnings": parsed.warnings,
+					"config": crate::config_store::effective_to_json(&effective.config),
+				}))
+			},
+			"config.set_raw" => {
+				let text = params
+					.get("text")
+					.and_then(serde_json::Value::as_str)
+					.ok_or_else(|| ApiError::invalid_request("config.set_raw requires {text}"))?;
+				let (effective, failure) =
+					crate::config_store::set_raw_global(&self.config_paths, text)
+						.map_err(ApiError::invalid_request)?;
+				self.host.reload_config(effective.config.clone());
+				Ok(serde_json::json!({
+					"config": crate::config_store::effective_to_json(&effective.config),
+					"warnings": effective.warnings,
+					"permissions_failure": failure.map(|f| f.message),
+				}))
+			},
+			_ => Err(ApiError::invalid_request(format!("unknown config method {method}"))),
+		}
 	}
 
 	/// Executes one protocol command frame and returns one response frame.
