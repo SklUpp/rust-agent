@@ -4,9 +4,8 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{
-		combine_output, command_timeout_notice, ensure_only_keys, eval_timeout_duration,
-		optional_bool, optional_str, optional_usize, required_nonempty_str, required_str,
-		shell_single_quote,
+		combine_output, command_timeout_notice, ensure_only_keys, optional_bool, optional_str,
+		optional_usize, required_nonempty_str, required_str, shell_single_quote,
 	},
 	details::{EvalDetails, to_value},
 	domain::{ApiError, ErrorCode, Result, unique_id},

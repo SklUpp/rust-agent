@@ -612,6 +612,10 @@ mod tests {
 		// patterns still hard-Deny in every mode.
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Deny);
 		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "rm -rf /home/user" })),
+			PolicyAction::Ask
+		);
+		assert_eq!(
 			policy.evaluate("bash", &json!({ "command": "git push --force origin main" })),
 			PolicyAction::Ask
 		);

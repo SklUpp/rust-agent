@@ -607,7 +607,10 @@ pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool 
 pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	fn tokens(text: &str) -> Vec<String> {
 		text
-			.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '/' || c == '.'))
+			.split(|c: char| {
+				!(c.is_alphanumeric()
+					|| matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}'))
+			})
 			.filter(|token| !token.is_empty())
 			.map(|token| token.to_ascii_lowercase())
 			.collect()
@@ -936,6 +939,19 @@ impl Policy for ToolPolicy {
 
 	fn protected_floor(&self, subjects: &[CallSubject]) -> bool {
 		self.mode() != PermissionMode::Yolo && protected_write_with(subjects, &self.protected_paths())
+	}
+
+	fn apply_permissions(&self, app: &crate::config::AppConfig) {
+		ToolPolicy::apply_permissions(self, app);
+	}
+
+	fn evaluate_parsed(
+		&self,
+		tool: &str,
+		parsed: &crate::ports::ParsedArgs,
+		raw_args: &Value,
+	) -> PolicyAction {
+		self.evaluate_subjects_parsed_known(&call_subjects(tool, raw_args), parsed, raw_args, true)
 	}
 
 	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {

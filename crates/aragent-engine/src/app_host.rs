@@ -2180,6 +2180,12 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		),
 		session_ports,
 	);
+	let finish_wait = Duration::from_secs(
+		config
+			.live_app_config()
+			.subagents_finish_timeout_secs
+			.max(1),
+	);
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));
 	let (reply_tx, reply_rx) = oneshot::channel();
