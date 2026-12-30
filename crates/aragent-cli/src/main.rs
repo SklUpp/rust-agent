@@ -122,7 +122,7 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	if args.resume.as_deref() == Some("") {
 		return list_sessions(&sessions_dir, args.format == "json").await;
 	}
-	let prompt = read_prompt(args.prompt.as_deref()).await?;
+	let prompt = initial_prompt(args.compact, args.prompt.as_deref()).await?;
 	let api_key = resolve_api_key(args.api_key.as_deref());
 	let workspace = std::fs::canonicalize(&args.workspace)
 		.map_err(|error| format!("workspace {}: {error}", args.workspace.display()))?;
@@ -482,7 +482,7 @@ impl ApprovalPort for StdinApproval {
 		if !prompt.always_patterns.is_empty() {
 			eprintln!("[approval] always scopes: {}", prompt.always_patterns.join(", "));
 		}
-		eprintln!("Allow? [y] allow, [a] allow always, [r <reason>] deny with feedback, [N] deny");
+		eprintln!("Allow? {}", approval_choices_line(!prompt.always_patterns.is_empty()));
 		let patterns = prompt.always_patterns.clone();
 		let mut read = tokio::task::spawn_blocking(move || read_decision(patterns));
 		tokio::select! {
@@ -519,15 +519,30 @@ fn is_loopback_url(url: &str) -> bool {
 			.is_ok_and(|ip| ip.is_loopback())
 }
 
+fn approval_choices_line(allow_always: bool) -> &'static str {
+	if allow_always {
+		"[y] allow, [a] allow always, [r <reason>] deny with feedback, [N] deny"
+	} else {
+		"[y] allow, [r <reason>] deny with feedback, [N] deny"
+	}
+}
+
 fn read_decision(always_patterns: Vec<String>) -> ApprovalDecision {
 	let mut line = String::new();
 	if std::io::stdin().read_line(&mut line).is_err() {
 		return ApprovalDecision::Deny;
 	}
+	decision_from_line(&line, always_patterns)
+}
+
+fn decision_from_line(line: &str, always_patterns: Vec<String>) -> ApprovalDecision {
 	let trimmed = line.trim();
 	match trimmed.to_ascii_lowercase().as_str() {
 		"y" | "yes" => ApprovalDecision::Allow,
-		"a" | "always" => ApprovalDecision::AllowAlways { patterns: always_patterns },
+		"a" | "always" if !always_patterns.is_empty() => {
+			ApprovalDecision::AllowAlways { patterns: always_patterns }
+		},
+		"a" | "always" => ApprovalDecision::Deny,
 		"" | "n" | "no" => ApprovalDecision::Deny,
 		_ => {
 			// Case-insensitive `r `/`r:` prefix; slice the reason from
@@ -545,6 +560,16 @@ fn read_decision(always_patterns: Vec<String>) -> ApprovalDecision {
 			}
 		},
 	}
+}
+
+async fn initial_prompt(
+	compact: bool,
+	prompt: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error>> {
+	if compact {
+		return Ok(String::new());
+	}
+	read_prompt(prompt).await
 }
 
 async fn read_prompt(prompt: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
@@ -824,6 +849,32 @@ fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn approval_choices_hide_allow_always_without_patterns() {
+		let hidden = approval_choices_line(false);
+		assert!(!hidden.contains("[a]"), "{hidden}");
+		assert!(!hidden.contains("allow always"), "{hidden}");
+		assert!(hidden.contains("[y] allow"), "{hidden}");
+		let shown = approval_choices_line(true);
+		assert!(shown.contains("[a] allow always"), "{shown}");
+	}
+
+	#[test]
+	fn allow_always_input_fails_closed_without_patterns() {
+		assert_eq!(decision_from_line("a\n", Vec::new()), ApprovalDecision::Deny);
+		assert_eq!(decision_from_line(" ALWAYS ", Vec::new()), ApprovalDecision::Deny);
+		assert_eq!(
+			decision_from_line("a", vec!["write:src/a.rs".to_string()]),
+			ApprovalDecision::AllowAlways { patterns: vec!["write:src/a.rs".to_string()] }
+		);
+	}
+
+	#[tokio::test]
+	async fn compact_never_reads_the_prompt() {
+		let prompt = initial_prompt(true, Some("-")).await.ok();
+		assert_eq!(prompt.as_deref(), Some(""));
+	}
 
 	#[test]
 	fn approval_preview_redacts_pem_block_across_lines() {

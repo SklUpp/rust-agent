@@ -300,6 +300,7 @@ struct DeltaCollector {
 	attempt_tool_args: Arc<Mutex<HashMap<usize, String>>>,
 	ttsr_matches:      Arc<Mutex<Vec<StreamRuleMatch>>>,
 	ttsr_fired:        Arc<AtomicBool>,
+	exact_fired:       Arc<AtomicBool>,
 	child_cancel:      Arc<watch::Sender<bool>>,
 	stream_attempt:    Arc<AtomicU32>,
 	attempt_emitted:   Arc<AtomicBool>,
@@ -350,6 +351,7 @@ impl DeltaCollector {
 			attempt_tool_args: Arc::new(Mutex::new(HashMap::new())),
 			ttsr_matches: Arc::new(Mutex::new(Vec::new())),
 			ttsr_fired: Arc::new(AtomicBool::new(false)),
+			exact_fired: Arc::new(AtomicBool::new(false)),
 			child_cancel: Arc::new(child_cancel),
 			stream_attempt: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
@@ -425,6 +427,7 @@ impl DeltaCollector {
 		let attempt_tool_args = Arc::clone(&self.attempt_tool_args);
 		let ttsr_matches = Arc::clone(&self.ttsr_matches);
 		let ttsr_fired = Arc::clone(&self.ttsr_fired);
+		let exact_fired = Arc::clone(&self.exact_fired);
 		let child_cancel = Arc::clone(&self.child_cancel);
 		let stream_attempt = Arc::clone(&self.stream_attempt);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
@@ -433,9 +436,10 @@ impl DeltaCollector {
 		let exact_guard = Arc::clone(&self.exact_guard);
 		let exact_signal = Arc::clone(&self.exact_signal);
 		Arc::new(move |delta: ModelDelta| {
-			// After a TTSR match the child stream is cancelled and no
-			// further deltas are emitted (the step retries clean).
-			if ttsr_fired.load(Ordering::Relaxed) {
+			// After a TTSR match or exact-cycle fire the child stream
+			// is cancelled and no further deltas are emitted (the
+			// step retries clean).
+			if ttsr_fired.load(Ordering::Relaxed) || exact_fired.load(Ordering::Relaxed) {
 				return;
 			}
 			saw_block.store(true, Ordering::Relaxed);
@@ -487,13 +491,15 @@ impl DeltaCollector {
 								.unwrap_or_else(std::sync::PoisonError::into_inner);
 							if slot.is_none() {
 								*slot = Some(signal);
-								drop(slot);
-								// Abort the runaway stream now instead of
-								// billing to the provider's finish (TTSR
-								// parity); the Err branch consults the
-								// stored signal after cancel checks.
-								let _ = child_cancel.send(true);
 							}
+							drop(slot);
+							exact_fired.store(true, Ordering::Relaxed);
+							// Abort the runaway stream now instead of
+							// billing to the provider's finish (TTSR
+							// parity); the Err branch consults the
+							// stored signal after cancel checks.
+							let _ = child_cancel.send(true);
+							return;
 						}
 						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::AssistantDelta {
@@ -586,6 +592,7 @@ impl DeltaCollector {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clear();
 		self.ttsr_fired.store(false, Ordering::Relaxed);
+		self.exact_fired.store(false, Ordering::Relaxed);
 		let _ = self.child_cancel.send(false);
 		self.hooks.reset_buffer();
 		*self
@@ -1558,6 +1565,7 @@ impl SessionActor {
 				if run_end - call_index > 1 {
 					tracing::info!(
 						ev = "tools.shared_batch",
+						sid = %self.session_id,
 						turn_id = %turn_id,
 						start_index = call_index,
 						count = run_end - call_index,
@@ -1636,6 +1644,7 @@ impl SessionActor {
 							Err(error) => {
 								tracing::warn!(
 									ev = "tool.prepare_failed",
+									sid = %self.session_id,
 									turn_id = %turn_id,
 									cid = %run_call.id,
 									tool = %run_call.name,
@@ -2009,6 +2018,45 @@ mod tests {
 		let usage = summary.usage.expect("summed usage");
 		assert_eq!(usage.input_tokens, Some(30));
 		assert_eq!(usage.output_tokens, Some(10));
+	}
+
+	struct VecSink(Arc<Mutex<Vec<AgentEvent>>>);
+
+	impl EventSink for VecSink {
+		fn emit(&self, event: AgentEvent) {
+			self.0.lock().expect("events").push(event);
+		}
+	}
+
+	#[test]
+	fn exact_cycle_fire_gates_remaining_deltas_until_next_attempt() {
+		let events = Arc::new(Mutex::new(Vec::new()));
+		let collector = DeltaCollector::new(
+			Arc::new(VecSink(Arc::clone(&events))),
+			Arc::new(HookPipeline::new()),
+			Arc::from("s"),
+			Arc::from("t"),
+			Arc::new(ToolRegistry::new(vec![])),
+		);
+		let on_delta = collector.callback();
+		let unit: String = ('a'..='z').chain('A'..='S').collect();
+		let runaway = unit.repeat(4);
+		on_delta(ModelDelta::Text(runaway));
+		assert!(collector.exact_cycle_signal().is_some(), "exact cycle fires");
+		assert!(!collector.emitted(), "fired delta must not mark the attempt emitted");
+		assert!(events.lock().expect("events").is_empty(), "fired delta must not reach the sink");
+
+		on_delta(ModelDelta::Text("tail".to_string()));
+		on_delta(ModelDelta::Reasoning("tail".to_string()));
+		assert!(
+			events.lock().expect("events").is_empty(),
+			"deltas after the exact-cycle fire are dropped"
+		);
+
+		let _ = collector.begin_attempt();
+		assert!(collector.exact_cycle_signal().is_none(), "next attempt resets the signal");
+		on_delta(ModelDelta::Text("fresh".to_string()));
+		assert_eq!(events.lock().expect("events").len(), 1);
 	}
 
 	#[test]

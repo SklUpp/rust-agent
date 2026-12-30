@@ -694,9 +694,11 @@ impl ToolPolicy {
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = config;
 	}
 
-	/// Install a [`PermissionMode`] preset as the live matrix.
+	/// Install a [`PermissionMode`] preset as the live matrix and
+	/// drop remembered `AllowAlways` patterns.
 	pub fn apply_mode(&self, mode: PermissionMode) {
 		self.replace_config(mode.config());
+		self.clear_allow_always();
 	}
 }
 
@@ -725,6 +727,14 @@ impl Policy for ToolPolicy {
 		subjects
 			.iter()
 			.all(|subject| cache.contains(&subject_pattern(subject)))
+	}
+
+	fn clear_allow_always(&self) {
+		self
+			.allow_always
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clear();
 	}
 
 	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
@@ -988,6 +998,38 @@ mod tests {
 		let policy = ToolPolicy::new(PermissionMode::ReadOnly.config());
 		assert_eq!(policy.evaluate("write", &serde_json::json!({})), PolicyAction::Deny);
 		assert_eq!(policy.evaluate("read", &serde_json::json!({})), PolicyAction::Allow);
+	}
+
+	#[test]
+	fn clear_allow_always_forgets_cache_and_keeps_deny_and_protected_rails() {
+		let policy = ToolPolicy::new(config_with("write", PolicyAction::Deny));
+		let write_a = path_subject("write", "src/a.rs", Capability::FsWrite);
+		let protected = call_subjects("write", &json!({"path": "deny.toml"}));
+		policy.record_allow_always(&["write:src/a.rs".to_string()]);
+		assert!(policy.allow_always_matches(&[write_a.clone()]));
+		assert!(protected_write(&protected));
+
+		// Clones share the cache: clearing through either handle empties both.
+		let cloned = policy.clone();
+		cloned.clear_allow_always();
+		assert!(!policy.allow_always_matches(&[write_a.clone()]));
+		policy.record_allow_always(&["write:src/a.rs".to_string()]);
+		policy.clear_allow_always();
+		assert!(!cloned.allow_always_matches(&[write_a]));
+
+		// Explicit Deny and protected-write detection stay intact.
+		assert_eq!(policy.evaluate("write", &json!({})), PolicyAction::Deny);
+		assert!(protected_write(&protected));
+	}
+
+	#[test]
+	fn apply_mode_clears_remembered_allow_always_patterns() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let write_a = path_subject("write", "src/a.rs", Capability::FsWrite);
+		policy.record_allow_always(&["write:src/a.rs".to_string()]);
+		assert!(policy.allow_always_matches(&[write_a.clone()]));
+		policy.apply_mode(PermissionMode::Prompt);
+		assert!(!policy.allow_always_matches(&[write_a]));
 	}
 
 	#[test]

@@ -2603,6 +2603,10 @@ pub trait Policy: Send + Sync {
 	fn allow_always_matches(&self, _subjects: &[crate::policy::CallSubject]) -> bool {
 		false
 	}
+
+	/// Forget every remembered `AllowAlways` pattern (root-session
+	/// switch/delete and permission-mode changes). Default: no-op.
+	fn clear_allow_always(&self) {}
 }
 
 /// Tool definitions advertised to an OpenAI-compatible model: built

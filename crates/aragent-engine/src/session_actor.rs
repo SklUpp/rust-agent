@@ -1966,6 +1966,7 @@ impl SessionActor {
 		});
 		tracing::info!(
 			ev = "tool.result",
+			sid = %self.session_id,
 			turn_id = %turn_id,
 			cid = %call.id,
 			tool = %call.name,

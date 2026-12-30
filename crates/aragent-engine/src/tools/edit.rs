@@ -19,6 +19,11 @@ use crate::{
 /// unbounded multiplier a single call can request.
 const MAX_BATCH_EDITS: usize = 100;
 
+/// Single-line corrective hint for any invalid key combination.
+const INVALID_FORM_ERROR: &str = "edit requires exactly one form: replace {path, old, new}, batch \
+                                  {path, edits: [{old, new}, ...]}, or hashline {input} (Hashline \
+                                  mode only); provide keys of one form only";
+
 /// The three argument forms of the `edit` tool. Exactly one form
 /// must be present: single `{old, new}`, batch `{edits}`, or the
 /// hashline `{input}` payload (hashline mode only, checked at
@@ -37,7 +42,7 @@ fn parse_form(args: &Value, max_text_bytes: usize) -> Result<EditForm> {
 	let has_edits = args.get("edits").is_some_and(|value| !value.is_null());
 	let has_single = args.get("old").is_some() || args.get("new").is_some();
 	if has_input && (has_single || has_edits) {
-		return Err(ApiError::invalid_request("provide either input or old/new or edits, not both"));
+		return Err(ApiError::invalid_request(INVALID_FORM_ERROR));
 	}
 	if has_input {
 		let input = required_str(args, "input")?;
@@ -52,10 +57,8 @@ fn parse_form(args: &Value, max_text_bytes: usize) -> Result<EditForm> {
 	}
 	let path = required_nonempty_str(args, "path")?.to_string();
 	match (has_single, has_edits) {
-		(true, true) => Err(ApiError::invalid_request("provide either old/new or edits, not both")),
-		(false, false) => {
-			Err(ApiError::invalid_request("provide either old/new or a non-empty edits array"))
-		},
+		(true, true) => Err(ApiError::invalid_request(INVALID_FORM_ERROR)),
+		(false, false) => Err(ApiError::invalid_request(INVALID_FORM_ERROR)),
 		(true, false) => {
 			let old = required_present_str(args, "old")?;
 			let new = required_str(args, "new")?;
@@ -1043,6 +1046,27 @@ mod tests {
 			.expect_err("cancelled");
 		assert_eq!(error.code, ErrorCode::Cancelled);
 		assert_eq!(file_text(&workspace, "a.txt"), "one\ntwo\n");
+	}
+
+	#[test]
+	fn invalid_key_combinations_share_one_line_form_hint() {
+		let tool = EditTool;
+		let cases = [
+			json!({"input": "[a.txt#AB12]\nPUT 1.=1:\n+x\n", "old": "a", "new": "b"}),
+			json!({"path": "a.txt", "old": "a", "new": "b", "edits": [{"old": "a", "new": "b"}]}),
+			json!({"path": "a.txt"}),
+		];
+		for args in cases {
+			let error = tool
+				.validate(&args, 1_000_000)
+				.expect_err("invalid key combination");
+			assert_eq!(error.code, ErrorCode::InvalidRequest);
+			assert_eq!(error.message, INVALID_FORM_ERROR, "{args}");
+			assert_eq!(error.message.lines().count(), 1, "{args}");
+			for form in ["replace", "batch", "hashline"] {
+				assert!(error.message.contains(form), "{form}: {}", error.message);
+			}
+		}
 	}
 
 	#[tokio::test]

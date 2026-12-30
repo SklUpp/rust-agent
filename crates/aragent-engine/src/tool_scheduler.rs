@@ -178,6 +178,7 @@ impl SessionActor {
 			Err(error) => {
 				tracing::warn!(
 					ev = "tool.prepare_failed",
+					sid = %self.session_id,
 					turn_id = %turn_id,
 					cid = %call.id,
 					tool = %call.name,
@@ -533,6 +534,7 @@ impl SessionActor {
 			Err(error) => {
 				tracing::warn!(
 					ev = "tool.prepare_failed",
+					sid = %self.session_id,
 					cid = %call_id,
 					tool = %name,
 					error_code = ?error.code,
@@ -657,6 +659,7 @@ impl ToolInvoker for ActorToolInvoker {
 				Err(error) => {
 					tracing::warn!(
 						ev = "tool.prepare_failed",
+						sid = %ctx.session_id,
 						turn_id = %self.turn_id,
 						cid = %nested_call_id,
 						tool = %name,

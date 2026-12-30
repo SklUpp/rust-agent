@@ -165,6 +165,10 @@ impl Policy for BashAwarePolicy {
 		self.inner.allow_always_matches(subjects)
 	}
 
+	fn clear_allow_always(&self) {
+		self.inner.clear_allow_always();
+	}
+
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
 		if tool == "eval" {
 			return self.evaluate_eval(args);
@@ -1667,6 +1671,22 @@ mod tests {
 		let config = config_with("bash", PolicyAction::Deny);
 		assert_eq!(
 			policy(config).evaluate("bash", &json!({ "command": "ls -la" })),
+			PolicyAction::Deny
+		);
+	}
+
+	#[test]
+	fn clear_allow_always_delegates_and_keeps_rails() {
+		let policy = policy(config_with("bash", PolicyAction::Allow));
+		let subjects = aragent_engine::call_subjects("bash", &json!({ "command": "ls" }));
+		policy.record_allow_always(&["bash".to_string()]);
+		assert!(policy.allow_always_matches(&subjects));
+		policy.clear_allow_always();
+		assert!(!policy.allow_always_matches(&subjects));
+		// Clearing the remembered cache never weakens hard rails.
+		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Ask);
+		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "git push --force origin main" })),
 			PolicyAction::Deny
 		);
 	}

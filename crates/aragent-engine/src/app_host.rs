@@ -72,6 +72,33 @@ fn reject_subagent_session_id(id: &str) -> Result<()> {
 	Ok(())
 }
 
+/// Root session id for `session_id` given the persisted summaries:
+/// non-subagent ids are roots; subagent ids resolve through
+/// `parent_session_id` links.
+fn root_session_id_in(sessions: &[SessionSummary], session_id: &str) -> Option<String> {
+	let mut current = session_id.to_string();
+	let mut hops = 0usize;
+	while is_subagent_session_id(&current) {
+		if hops >= sessions.len() {
+			return None;
+		}
+		let summary = sessions.iter().find(|summary| summary.id == current)?;
+		current = summary.parent_session_id.clone()?;
+		hops += 1;
+	}
+	Some(current)
+}
+
+/// Whether opening `next_session_id` clears remembered `AllowAlways`
+/// patterns: switching to a different root does; drill-in to an
+/// `s-sub-*` child never does.
+fn root_switch_clears_allow_always(previous_root: Option<&str>, next_session_id: &str) -> bool {
+	if is_subagent_session_id(next_session_id) {
+		return false;
+	}
+	previous_root != Some(next_session_id)
+}
+
 /// Application service: owns session lifecycle and dispatches protocol
 /// commands.
 pub struct AppHost {
@@ -435,8 +462,9 @@ impl AppHost {
 					None => self.config.default_workspace.clone(),
 				};
 				let _lifecycle = self.lifecycle_gate.lock().await;
-				self.close_active().await;
 				let session_id = unique_id("s");
+				self.clear_allow_always_on_root_open(&session_id).await;
+				self.close_active().await;
 				self.store.create(&session_id, &stored_workspace).await?;
 				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
@@ -445,6 +473,9 @@ impl AppHost {
 				let params: SessionOpenParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let _lifecycle = self.lifecycle_gate.lock().await;
+				self
+					.clear_allow_always_on_root_open(&params.session_id)
+					.await;
 				self.close_active().await;
 				let snapshot = self.open_session(&params.session_id).await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
@@ -456,6 +487,9 @@ impl AppHost {
 				let was_active = self.close_active_if(&params.session_id).await;
 				match self.store.delete(&params.session_id).await {
 					Ok(()) => {
+						if !is_subagent_session_id(&params.session_id) {
+							self.policy.clear_allow_always();
+						}
 						// Dispose only on success: a failed delete that
 						// restores the active actor must keep its kernel
 						// (and the resolver cache entry) alive.
@@ -547,6 +581,7 @@ impl AppHost {
 					}
 					return Err(error);
 				}
+				self.clear_allow_always_on_root_open(&new_session_id).await;
 				self.close_active().await;
 				let snapshot = self.open_session(&new_session_id).await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
@@ -679,6 +714,7 @@ impl AppHost {
 					.policy
 					.set_permission_mode(mode)
 					.map_err(|error| ApiError::conflict(format!("policy.set rejected: {error}")))?;
+				self.policy.clear_allow_always();
 				result_value(PolicySetResult {
 					mode: serde_json::to_string(&mode)
 						.map_err(|_| ApiError::internal("policy mode serialize failed"))?
@@ -990,6 +1026,28 @@ impl AppHost {
 			return Ok(false);
 		}
 		Ok(reply_rx.await.unwrap_or(false))
+	}
+
+	async fn active_root_session_id(&self) -> Option<String> {
+		let active_id = {
+			let guard = self.active.lock().await;
+			guard.as_ref().map(|active| active.session_id.clone())
+		}?;
+		if !is_subagent_session_id(&active_id) {
+			return Some(active_id);
+		}
+		let sessions = self.store.list().await.ok()?;
+		root_session_id_in(&sessions, &active_id)
+	}
+
+	async fn clear_allow_always_on_root_open(&self, next_session_id: &str) {
+		if is_subagent_session_id(next_session_id) {
+			return;
+		}
+		let previous_root = self.active_root_session_id().await;
+		if root_switch_clears_allow_always(previous_root.as_deref(), next_session_id) {
+			self.policy.clear_allow_always();
+		}
 	}
 
 	async fn close_active(&self) {
@@ -1877,5 +1935,64 @@ async fn wait_for_subagent_turn(
 				);
 			},
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn summary(id: &str, parent: Option<&str>) -> SessionSummary {
+		SessionSummary {
+			id:                id.to_string(),
+			created_at:        0,
+			workspace:         "ws".to_string(),
+			title:             None,
+			last_activity_at:  None,
+			file_size_bytes:   None,
+			message_count:     None,
+			model:             None,
+			pinned:            false,
+			archived:          false,
+			fork_of:           None,
+			parent_session_id: parent.map(str::to_string),
+			last_turn_status:  None,
+			corrupt:           false,
+		}
+	}
+
+	#[test]
+	fn root_session_resolution_follows_parent_chain() {
+		let sessions = vec![
+			summary("s-root", None),
+			summary("s-sub-a", Some("s-root")),
+			summary("s-sub-b", Some("s-sub-a")),
+			summary("s-other", None),
+		];
+		assert_eq!(root_session_id_in(&sessions, "s-root").as_deref(), Some("s-root"));
+		assert_eq!(root_session_id_in(&sessions, "s-sub-a").as_deref(), Some("s-root"));
+		assert_eq!(root_session_id_in(&sessions, "s-sub-b").as_deref(), Some("s-root"));
+		assert_eq!(root_session_id_in(&sessions, "s-missing"), None);
+		assert_eq!(root_session_id_in(&sessions, "s-sub-lost"), None);
+	}
+
+	#[test]
+	fn root_switch_clears_only_between_distinct_roots() {
+		assert!(root_switch_clears_allow_always(Some("s-a"), "s-b"));
+		assert!(root_switch_clears_allow_always(None, "s-b"));
+		assert!(!root_switch_clears_allow_always(Some("s-a"), "s-a"));
+		assert!(!root_switch_clears_allow_always(Some("s-a"), "s-sub-child"));
+		assert!(!root_switch_clears_allow_always(None, "s-sub-child"));
+
+		// Drill-in child and return to its owning root keep the cache;
+		// switching from a drilled-in child to another root clears it.
+		let sessions = vec![
+			summary("s-root", None),
+			summary("s-sub-child", Some("s-root")),
+			summary("s-other", None),
+		];
+		let previous_root = root_session_id_in(&sessions, "s-sub-child");
+		assert!(!root_switch_clears_allow_always(previous_root.as_deref(), "s-root"));
+		assert!(root_switch_clears_allow_always(previous_root.as_deref(), "s-other"));
 	}
 }
