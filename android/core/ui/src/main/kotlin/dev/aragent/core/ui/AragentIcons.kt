@@ -1950,7 +1950,7 @@ object AragentIcons {
         // ATT-24 tool-meta pill glyphs (stroke, MatchRing family):
         // blank sheet, grep match entry, subject lines, memory chip.
         /** Blank sheet outline with a folded corner and no text lines,
-         *  for file pills (same fold geometry as [FileText]). */
+         *  for file pills. */
         val FileSheet: ImageVector by lazy {
             aragentStrokeIcon("Outlined.FileSheet") {
                 moveTo(14.0f, 3.0f)

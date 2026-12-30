@@ -496,22 +496,21 @@ private fun gitStatusFileCountOf(detailsRoot: JsonValue.Obj?, op: String?): Int?
     return total.takeIf { it > 0 }?.toInt()
 }
 
-/** Default token -> vector mapping for icons already present in
- *  [AragentIcons.Outlined]. File/Lines/GrepMatch/Memory tokens resolve
- *  to null until their outline vectors exist; callers can pass a
- *  mapping to [ToolMetaPill] for those. */
+/** Default token -> vector mapping into [AragentIcons.Outlined]:
+ *  File/Lines/GrepMatch/Memory resolve to the ATT-24 wave-1.1 outline
+ *  glyphs (FileSheet/SubjectLines/GrepMatch/MemoryChip); the rest to
+ *  pre-existing members. Callers can still override via [ToolMetaPill]. */
 internal fun metaPillIconVector(icon: MetaPillIcon): ImageVector? = when (icon) {
+    MetaPillIcon.File -> AragentIcons.Outlined.FileSheet
+    MetaPillIcon.Lines -> AragentIcons.Outlined.SubjectLines
+    MetaPillIcon.GrepMatch -> AragentIcons.Outlined.GrepMatch
+    MetaPillIcon.Memory -> AragentIcons.Outlined.MemoryChip
     MetaPillIcon.Folder -> AragentIcons.Outlined.Folder
     MetaPillIcon.Branch -> AragentIcons.Outlined.GitBranch
     MetaPillIcon.Check -> AragentIcons.Outlined.Check
     MetaPillIcon.Blocked -> AragentIcons.Outlined.ErrorOutline
     MetaPillIcon.Globe -> AragentIcons.Outlined.Language
     MetaPillIcon.Link -> AragentIcons.Outlined.GlobeDownload
-    MetaPillIcon.File,
-    MetaPillIcon.Lines,
-    MetaPillIcon.GrepMatch,
-    MetaPillIcon.Memory,
-    -> null
 }
 
 /**
