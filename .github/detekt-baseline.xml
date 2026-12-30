@@ -30,7 +30,7 @@
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$AgentChatViewModel$private fun startPolling()</ID>
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun stagePendingAttachment( kind: String, noun: String, mimeError: (cleanMime: String) -&gt; String?, name: String, mime: String, bytes: ByteArray, )</ID>
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$internal fun naturalModelCompare(a: String, b: String): Int</ID>
-    <ID>CyclomaticComplexMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (Boolean) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, )</ID>
+    <ID>CyclomaticComplexMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun AskCard( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, modal: Boolean = false, )</ID>
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
@@ -96,7 +96,7 @@
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineMessage( message: ChatMessage, menuActions: MessageMenuActions, showTurnMeta: Boolean = false, modelName: String? = null, thinkingParts: List&lt;String&gt; = emptyList(), )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineNotice(message: ChatMessage)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TodoFloatingBar(items: List&lt;TodoUiItem&gt;, sessionKey: String = "", modifier: Modifier = Modifier)</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (Boolean) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, )</ID>
+    <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun FoldedApprovalRow( approval: UiApproval, queuePosition: Int = 1, queueTotal: Int = 1, onClick: (() -&gt; Unit)? = null, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun FoldedAskRow( ask: UiAsk, onClick: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun WaitingAgeTag(requestedAtMs: Long)</ID>
@@ -106,7 +106,7 @@
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun DeleteSessionDialog( session: UiSession, canDelete: Boolean, onConfirm: () -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun EmptySheetMessage( title: String, body: String, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun InfoRow( label: String, value: String, )</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@Composable private fun InlineApprovalRow( approval: UiApproval, submitting: Boolean, onRespond: (Boolean) -&gt; Unit, )</ID>
+    <ID>FunctionNaming:AgentSheets.kt$@Composable private fun InlineApprovalRow( approval: UiApproval, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun PromptCardShell( showStripe: Boolean = true, stripeColor: Color? = null, onClick: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun RenameSessionDialog( session: UiSession, initialTitle: String, onConfirm: (String) -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
@@ -139,7 +139,6 @@
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun TodoStatusIcon(status: String, modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ToolResultImages(images: List&lt;ToolImageBlock&gt;)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun DiffStatsText( stats: DiffStats, modifier: Modifier = Modifier, staged: Boolean = false, )</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun EditPathRow( path: String, stats: DiffStats, modifier: Modifier = Modifier, staged: Boolean = false, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun FoldVisibility( visible: Boolean, modifier: Modifier = Modifier, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable internal fun TextBlockBody( text: String, color: Color, modifier: Modifier = Modifier, style: TextStyle = AragentMono.label, markdown: Boolean = false, fontStyle: FontStyle = FontStyle.Normal, followTail: Boolean = false, initialScrollToBottom: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, )</ID>
@@ -196,7 +195,7 @@
     <ID>LongMethod:AgentChatViewModel.kt$AgentChatViewModel$private fun startPolling()</ID>
     <ID>LongMethod:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun openSessionInternal(id: String)</ID>
     <ID>LongMethod:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun start()</ID>
-    <ID>LongMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (Boolean) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, )</ID>
+    <ID>LongMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>LongMethod:AgentSheets.kt$@Composable private fun AskOptionRow( multi: Boolean, selected: Boolean, enabled: Boolean, title: String, onSelect: () -&gt; Unit, description: String? = null, preview: String? = null, detail: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>LongMethod:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
     <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun AskCard( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, modal: Boolean = false, )</ID>
@@ -247,7 +246,7 @@
     <ID>LongMethod:TurnDigest.kt$internal fun summarizeTurnDigestWithPresentations( tools: List&lt;ToolRun&gt;, durationMs: Long? = null, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default, ): TurnDigestResult</ID>
     <ID>LongParameterList:AgentChatScreen.kt$( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
     <ID>LongParameterList:AgentChatViewModel.kt$AgentChatViewModel$( kind: String, noun: String, mimeError: (cleanMime: String) -&gt; String?, name: String, mime: String, bytes: ByteArray, )</ID>
-    <ID>LongParameterList:AgentSheets.kt$( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (Boolean) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, )</ID>
+    <ID>LongParameterList:AgentSheets.kt$( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>LongParameterList:AgentSheets.kt$( multi: Boolean, selected: Boolean, enabled: Boolean, text: String, onSelect: () -&gt; Unit, onTextChange: (String) -&gt; Unit, )</ID>
     <ID>LongParameterList:AgentSheets.kt$( multi: Boolean, selected: Boolean, enabled: Boolean, title: String, onSelect: () -&gt; Unit, description: String? = null, preview: String? = null, detail: (@Composable () -&gt; Unit)? = null, )</ID>
     <ID>LongParameterList:AgentSheets.kt$( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
@@ -951,7 +950,6 @@
     <ID>MaxLineLength:AgentSheets.kt$InfoRow(label = stringResource(R.string.chat_stats_total_tokens), value = formatCompactCount(it))</ID>
     <ID>MaxLineLength:AgentSheets.kt$imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore</ID>
     <ID>MaxLineLength:AndroidAgentRuntime.kt$AndroidAgentRuntime$RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = openCodeKeyValue)</ID>
-    <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$Json.encodeToJsonElement(ApprovalRespondParams(requestId = approval.requestId, allow = allow)).jsonObject</ID>
     <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$fun</ID>
     <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)</ID>
     <ID>MaxLineLength:AskCoordinatorTest.kt$AskCoordinatorTest$assertEquals(listOf(first, second, third), enqueueApproval(enqueueApproval(enqueueApproval(emptyList(), first), second), third))</ID>
@@ -971,7 +969,6 @@
     <ID>MaxLineLength:Components.kt$CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd), strokeWidth = 2.dp)</ID>
     <ID>MaxLineLength:DetailsFacts.kt$if</ID>
     <ID>MaxLineLength:ModelPickerSheet.kt$key = { index, model -&gt; "$sectionIndex\u0000${model.provider}\u0000${model.modelId}\u0000$index" }</ID>
-    <ID>MaxLineLength:ProtocolEventDecoderTest.kt$ProtocolEventDecoderTest$"""{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1","tool":"bash","summary":"run"}""" to AgentEvent.ApprovalRequested::class</ID>
     <ID>MaxLineLength:ProtocolEventDecoderTest.kt$ProtocolEventDecoderTest$"""{"type":"ask.requested","request_id":"r2","session_id":"s1","call_id":"c2","questions":[]}""" to AgentEvent.AskRequested::class</ID>
     <ID>MaxLineLength:ProtocolEventDecoderTest.kt$ProtocolEventDecoderTest$"""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"hi"}""" to AgentEvent.AssistantDelta::class</ID>
     <ID>MaxLineLength:ProtocolEventDecoderTest.kt$ProtocolEventDecoderTest$"""{"type":"assistant.message","session_id":"s1","seq":7,"ts":100,"turn_id":"t1","text":"hi"}""" to AgentEvent.AssistantMessage::class</ID>
@@ -1050,8 +1047,6 @@
     <ID>MaxLineLength:ToolRendererRegistryTest.kt$ToolRendererRegistryTest$for</ID>
     <ID>MaxLineLength:TurnDigest.kt$actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount)</ID>
     <ID>MaxLineLength:TurnDigest.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
-    <ID>MaxLineLength:TurnDigest.kt$if</ID>
-    <ID>MaxLineLength:TurnDigest.kt$pluralStringResource(R.plurals.turn_digest_files_changed, digest.changedFiles.size, digest.changedFiles.size)</ID>
     <ID>MaxLineLength:TurnDigest.kt$val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)</ID>
     <ID>MaxLineLength:UiHelpersTest.kt$UiHelpersTest$val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""</ID>
     <ID>NestedBlockDepth:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>

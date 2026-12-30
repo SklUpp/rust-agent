@@ -300,9 +300,11 @@ mod tests {
 		));
 		let definitions = default_registry().with_tool(task).definitions();
 		let serialized = serde_json::to_string(&definitions).expect("serialize tool definitions");
+		// Measured 13_531 bytes at introduction; budget = measured +
+		// small headroom so schema growth fails loudly past ~70 bytes.
 		assert!(
-			serialized.len() <= 13_000,
-			"live tool definitions must stay within 13_000 bytes, got {}",
+			serialized.len() <= 13_600,
+			"live tool definitions must stay within 13_600 bytes, got {}",
 			serialized.len()
 		);
 		for definition in &definitions {

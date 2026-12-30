@@ -98,7 +98,8 @@ class ProtocolEventDecoderTest {
             """{"type":"tool.update","session_id":"s1","call_id":"c1","text":"chunk"}""" to AgentEvent.ToolUpdate::class,
             """{"type":"tool.arguments_delta","session_id":"s1","turn_id":"t1","arguments_delta":"{\"cmd\":"}""" to AgentEvent.ToolArgumentsDelta::class,
             """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":true}""" to AgentEvent.ToolResult::class,
-            """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1","tool":"bash","summary":"run","tier":"routine"}""" to AgentEvent.ApprovalRequested::class,
+            """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1",""" +
+                """"tool":"bash","summary":"run","tier":"routine"}""" to AgentEvent.ApprovalRequested::class,
             """{"type":"ask.requested","request_id":"r2","session_id":"s1","call_id":"c2","questions":[]}""" to AgentEvent.AskRequested::class,
             """{"type":"turn.finished","session_id":"s1","seq":10,"ts":210,"turn_id":"t1","status":"completed"}""" to AgentEvent.TurnFinished::class,
             """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,

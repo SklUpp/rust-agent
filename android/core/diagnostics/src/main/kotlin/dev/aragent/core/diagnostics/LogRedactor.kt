@@ -34,7 +34,8 @@ object LogRedactor {
         """(?i)("([\w.-]*?(?:token|secret|apikey|password|passwd))"\s*:\s*")((?:\\.|[^"\\])*)(")""",
     )
     private val suffixKeyValueRegex = Regex(
-        """(?i)\b([\w.-]*?(?:token|secret|apikey|password|passwd))(["']?\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s,;}\]]+))""",
+        """(?i)\b([\w.-]*?(?:token|secret|apikey|password|passwd))(["']?\s*[:=]\s*)""" +
+            """(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s,;}\]]+))""",
     )
 
     private val bearerRegex = Regex("""(?i)\b(bearer\s+)([^\s"',;}\]]+)""")
@@ -103,29 +104,10 @@ object LogRedactor {
         var result = jsonSecretRegex.replace(text) { match ->
             "${match.groupValues[G1]}$REDACTED${match.groupValues[G3]}"
         }
-        result = jsonSuffixRegex.replace(result) { match ->
-            "${match.groupValues[G1]}$REDACTED${match.groupValues[G4]}"
-        }
         // Container values collapse before the plain key/value regexes
         // can partially consume their first element.
         result = redactJsonContainers(result)
-        result = bearerRegex.replace(result) { match ->
-            "${match.groupValues[G1]}$REDACTED"
-        }
-        result = authorizationHeaderRegex.replace(result) { match ->
-            when {
-                match.groups[G2] != null -> "${match.groupValues[G1]}\"$REDACTED\""
-                match.groups[G3] != null -> "${match.groupValues[G1]}'$REDACTED'"
-                else -> "${match.groupValues[G1]}$REDACTED"
-            }
-        }
-        result = httpExtraHeaderRegex.replace(result) { match ->
-            when {
-                match.groups[G2] != null -> "${match.groupValues[G1]}\"$REDACTED\""
-                match.groups[G3] != null -> "${match.groupValues[G1]}'$REDACTED'"
-                else -> "${match.groupValues[G1]}$REDACTED"
-            }
-        }
+        result = redactHeaderValues(result)
         result = keyValueSecretRegex.replace(result) { match ->
             when {
                 match.groups[G3] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}\"$REDACTED\""
@@ -133,13 +115,7 @@ object LogRedactor {
                 else -> "${match.groupValues[G1]}${match.groupValues[G2]}$REDACTED"
             }
         }
-        result = suffixKeyValueRegex.replace(result) { match ->
-            when {
-                match.groups[G3] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}\"$REDACTED\""
-                match.groups[G4] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}'$REDACTED'"
-                else -> "${match.groupValues[G1]}${match.groupValues[G2]}$REDACTED"
-            }
-        }
+        result = redactSuffixKeys(result)
         result = skRegex.replace(result, "sk-$REDACTED")
         result = ghpRegex.replace(result, "ghp_$REDACTED")
         result = ghoRegex.replace(result, "gho_$REDACTED")
@@ -208,6 +184,47 @@ object LogRedactor {
         return text.length
     }
 
+    private fun redactHeaderValues(text: String): String {
+        var result = bearerRegex.replace(text) { match ->
+            "${match.groupValues[G1]}$REDACTED"
+        }
+        result = authorizationHeaderRegex.replace(result) { match ->
+            when {
+                match.groups[G2] != null -> "${match.groupValues[G1]}\"$REDACTED\""
+                match.groups[G3] != null -> "${match.groupValues[G1]}'$REDACTED'"
+                else -> "${match.groupValues[G1]}$REDACTED"
+            }
+        }
+        result = httpExtraHeaderRegex.replace(result) { match ->
+            when {
+                match.groups[G2] != null -> "${match.groupValues[G1]}\"$REDACTED\""
+                match.groups[G3] != null -> "${match.groupValues[G1]}'$REDACTED'"
+                else -> "${match.groupValues[G1]}$REDACTED"
+            }
+        }
+        return result
+    }
+
+    private fun redactSuffixKeys(text: String): String {
+        var result = jsonSuffixRegex.replace(text) { match ->
+            "${match.groupValues[G1]}$REDACTED${match.groupValues[G4]}"
+        }
+        result = suffixKeyValueRegex.replace(result) { match ->
+            when {
+                match.groups[G3] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}\"$REDACTED\""
+                match.groups[G4] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}'$REDACTED'"
+                else -> "${match.groupValues[G1]}${match.groupValues[G2]}$REDACTED"
+            }
+        }
+        return result
+    }
+
+    private fun isSensitiveContainerStart(text: String, colon: Int, value: Int, key: String): Boolean {
+        val atColon = colon < text.length && text[colon] == ':'
+        val atContainer = value < text.length && (text[value] == '{' || text[value] == '[')
+        return atColon && atContainer && !key.contains('\\') && isSensitiveKey(key)
+    }
+
     private fun redactJsonContainers(text: String): String {
         val out = StringBuilder(text.length)
         var index = 0
@@ -220,11 +237,7 @@ object LogRedactor {
                 while (colon < text.length && text[colon].isWhitespace()) colon++
                 var value = colon + 1
                 while (value < text.length && text[value].isWhitespace()) value++
-                if (
-                    colon < text.length && text[colon] == ':' &&
-                    value < text.length && (text[value] == '{' || text[value] == '[') &&
-                    !key.contains('\\') && isSensitiveKey(key)
-                ) {
+                if (isSensitiveContainerStart(text, colon, value, key)) {
                     out.append(text, index, value)
                     out.append(REDACTED)
                     index = consumeContainer(text, value)
