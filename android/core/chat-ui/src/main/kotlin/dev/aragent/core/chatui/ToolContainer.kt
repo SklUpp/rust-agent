@@ -776,7 +776,7 @@ private fun ToolHeader(
                         modifier = Modifier.size(dimens.touchTarget),
                     ) {
                         Icon(
-                            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                            imageVector = AragentIcons.Outlined.CallSplit,
                             contentDescription = drillContentDescription,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(dimens.iconSm),
