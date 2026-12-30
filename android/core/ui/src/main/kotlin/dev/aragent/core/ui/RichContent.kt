@@ -34,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1050,18 +1052,26 @@ fun CodeBlockCard(
     // Compact language label sits left; icon-only Wrap + Copy stay right.
     val spacing = LocalAragentSpacingTokens.current
     val colorScheme = MaterialTheme.colorScheme
-    val highlightPalette = remember(colorScheme) {
-        CodeHighlightPalette(
-            // Package 9 (owner): chat code monochrome.
+    val stripeColors = LocalAragentStripeColors.current
+    val highlightPalette = remember(colorScheme, stripeColors) {
+        SyntaxPalette(
+            // Package 9 (owner): chat code monochrome; diff colours mirror
+            // DiffLinesView via LocalAragentStripeColors.
             keyword = colorScheme.onSurface,
             string = colorScheme.onSurface,
             comment = colorScheme.onSurfaceVariant,
             number = colorScheme.onSurface,
+            diffAdded = stripeColors.diffAdded,
+            diffRemoved = stripeColors.diffRemoved,
         )
     }
-    val highlightedCode = remember(code, language, highlightPalette) {
-        CodeHighlight.highlight(code, language, highlightPalette)
-    }
+    // Plain first frame; tokenization runs on Dispatchers.Default. The key
+    // group resets state on content change so stale output never shows.
+    val highlightedCode = key(code, language, highlightPalette) {
+        produceState<AnnotatedString>(initialValue = AnnotatedString(code)) {
+            value = SyntaxHighlighter.highlight(code, language, highlightPalette)
+        }
+    }.value
     val languageLabel = language.trim().takeIf { it.isNotEmpty() }
     var wrapped by rememberSaveable { mutableStateOf(false) }
     val copiedState = rememberCopiedState(code)
