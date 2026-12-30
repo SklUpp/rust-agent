@@ -125,12 +125,11 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   `at_seq = 0` и `at_seq > max_seq` с `InvalidRequest`. Расхождение только
   в тест-дубле; поведение продакшна корректно, Rust в срезе не менялся.
 - ATT-24 (полная доводка UI/UX, `PLAN.md` Дополнение 6) — волны
-  1.1–4.2 — done (1.1–4.1 — SHIP; 4.2 — SHIP условно, компиляция
-  ждёт CI); волна 5 — docs-sync трёх файлов выполнен, чеклист
-  приёмки: 6 PASS, 3 PENDING (360dp+1.3x, обе темы, CI); CI — run
-  `52779677437` на `f58e1735` in progress на момент записи,
-  предшественник `52777941485` на `c3468684` — failure
-  (AnimatedVisibility без ColumnScope, исправлено `f58e1735`).
+  1.1–4.2 — done (все SHIP; компиляция и тесты подтверждены CI,
+  см. ниже); волна 5 — docs-sync трёх файлов выполнен, чеклист
+  приёмки: 7 PASS, 2 PENDING (360dp+1.3x, обе темы — визуальные
+  проверки на устройстве); CI — run `52782231176` на `0551ae15df`:
+  success (Rust, Gradle compile/tests, detekt, ktlint, lint, APK).
   1.1 включает фикс
   `Some(128)`: exit-сообщение
   `crates/aragent-engine/src/tools/bash.rs:238` —
@@ -202,9 +201,9 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 | Захардкоженные `#000/#FFF` в новых файлах | `rg -n -e '#000' -e '#FFF' -e 'Color\(0x' -e 'Color\.Black' -e 'Color\.White'` по 7 новым файлам (`ToolContainer.kt`, `ToolMetaPills.kt`, `SyntaxHighlighter.kt`, `FullViewSheet.kt`, `MessageActionBar.kt`, `ContextUsedPopup.kt`, `ComposerPanel.kt`) | PASS: 0 совпадений |
 | 360dp + 1.3x | живая проверка не выполнялась; unit-уровень: `ChatTurnFooterMetricsTest.selectKeysHidesSpeedFirstUnderWidthPressure` | PENDING (визуально — CI/устройство) |
 | Обе темы (AMOLED + Light) | живая проверка не выполнялась; код: 0 хардкод-цветов в новых файлах (строка выше) | PENDING (визуально — CI/устройство) |
-| CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52779677437` на `f58e1735` | PENDING (in progress на момент записи; предшественник `52777941485` на `c3468684` — failure, AnimatedVisibility без ColumnScope, исправлено `f58e1735`) |
+| CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52782231176` на `0551ae15df` | PASS: success (все джобы зелёные); предшественники `52777941485`/`52776244680` — failure компиляции, закрыты `c3468684`, `f58e1735`, `0551ae15df` |
 
-Итог чеклиста: 6 PASS, 0 FAIL, 3 PENDING (живые/CI-проверки).
+Итог чеклиста: 7 PASS, 0 FAIL, 2 PENDING (живые визуальные проверки).
 
 ## Отложенные модули
 

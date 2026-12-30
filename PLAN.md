@@ -749,14 +749,15 @@ delete-метод порта + скан ссылок); 5.6 — заблокир�
 
 ## Дополнение 6 — ATT-24: полная доводка UI/UX Android-клиента (2026-12-30)
 
-**Статус:** волны 1.1–4.2 — done (1.1–4.1 — SHIP; 4.2 — SHIP условно,
-компиляция ждёт CI); волна 5 — docs-sync по `pr-d-interface-rules.md`,
+**Статус:** волны 1.1–4.2 — done (все SHIP; компиляция и тесты
+подтверждены CI, см. ниже); волна 5 — docs-sync по `pr-d-interface-rules.md`,
 `PLAN.md`, `plan-execution-state.md` выполнен; чеклист приёмки:
-6 PASS, 3 PENDING (360dp+1.3x, обе темы, CI) — результаты в
-`plan-execution-state.md`, раздел ATT-24. CI — run `52779677437`
-на `f58e1735` in progress на момент записи; предшественник
-`52777941485` на `c3468684` — failure (AnimatedVisibility без
-ColumnScope, исправлено `f58e1735`). Правила процесса —
+7 PASS, 2 PENDING (360dp+1.3x, обе темы — визуальные проверки на
+устройстве) — результаты в `plan-execution-state.md`, раздел
+ATT-24. CI — run `52782231176` на `0551ae15df`: success (Rust,
+Gradle compile/tests, detekt, ktlint, lint, APK). Предшественники
+`52777941485`/`52776244680` — failure компиляции, закрыты
+фиксами `c3468684`, `f58e1735`, `0551ae15df`. Правила процесса —
 как в Supplement 5 + добавки брифа: 1 подпункт = 1 атомарный коммит
 + независимый Reviewer + Termux-гейты (rustfmt/ktlint/DTO/контракты/
 docs/diff-check); тяжёлое — CI. Никаких заглушек/TODO/дублирующего UI;
