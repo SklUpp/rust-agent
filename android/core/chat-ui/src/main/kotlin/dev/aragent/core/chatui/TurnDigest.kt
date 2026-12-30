@@ -85,7 +85,13 @@ internal data class TurnDigest(
 internal enum class DigestSummaryKind { Commands, Reads, Changes, Searches, Other }
 
 @Immutable
-internal data class DigestSummaryEntry(val kind: DigestSummaryKind, val count: Int)
+internal data class DigestSummaryEntry(
+    val kind: DigestSummaryKind,
+    val count: Int,
+    /** Tool invocations behind [count]; differs only for Changes, where
+     *  [count] is distinct files but overflow must count hidden calls. */
+    val callCount: Int = count,
+)
 
 @Immutable
 internal data class DigestSummarySelection(
@@ -113,7 +119,11 @@ internal fun digestSummaryEntries(digest: TurnDigest): List<DigestSummaryEntry> 
         digest.changedCallCount
     }
     if (changed > 0) {
-        entries += DigestSummaryEntry(DigestSummaryKind.Changes, changed)
+        entries += DigestSummaryEntry(
+            DigestSummaryKind.Changes,
+            changed,
+            callCount = digest.changedCallCount.takeIf { it > 0 } ?: changed,
+        )
     }
     if (digest.searchCount > 0) {
         entries += DigestSummaryEntry(DigestSummaryKind.Searches, digest.searchCount)
@@ -132,7 +142,7 @@ internal fun selectDigestSummary(
     maxCategories: Int = DIGEST_SUMMARY_MAX_CATEGORIES,
 ): DigestSummarySelection {
     val visible = entries.take(maxCategories)
-    val overflow = entries.drop(visible.size).sumOf { it.count }
+    val overflow = entries.drop(visible.size).sumOf { it.callCount }
     return DigestSummarySelection(visible = visible, overflow = overflow)
 }
 

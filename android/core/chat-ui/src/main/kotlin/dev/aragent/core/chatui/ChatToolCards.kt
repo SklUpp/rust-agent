@@ -474,10 +474,10 @@ internal fun toolOutputCopyText(
 /** Bash slot-3 text (§6): settled duration only (`131ms`),
  *  `×1   131ms` on failure (three-space air, no dot join); no duration
  *  fact → no slot text. */
-internal fun bashCardSlotText(factsLines: List<String>, failed: Boolean): String? {
+internal fun bashCardSlotText(factsLines: List<String>, showErrorBadge: Boolean): String? {
     val duration = factsLines.firstOrNull(::isDurationFact) ?: return null
     val parts = ArrayList<String>()
-    if (failed) parts += "×1"
+    if (showErrorBadge) parts += "×1"
     parts += duration
     return parts.joinToString("   ")
 }
@@ -485,9 +485,9 @@ internal fun bashCardSlotText(factsLines: List<String>, failed: Boolean): String
 /** Eval slot-3 text (§6): only non-default facts (language/reset,
  *  duration above 200ms) plus `×` on failure; default `py` and
  *  persistence/exit prose stay hidden. */
-internal fun evalCardSlotText(factsLines: List<String>, failed: Boolean): String? {
+internal fun evalCardSlotText(factsLines: List<String>, showErrorBadge: Boolean): String? {
     val parts = ArrayList<String>()
-    if (failed) parts += "×"
+    if (showErrorBadge) parts += "×"
     parts += factsLines.filter { fact ->
         fact.isNotBlank() &&
             !fact.startsWith("exit ") &&
@@ -2264,9 +2264,9 @@ fun ToolExecutionCard(
             null
         }
         spec.commandMode == ToolCommandMode.Shell ->
-            bashCardSlotText(presentation.factsLines, failed)
+            bashCardSlotText(presentation.factsLines, showErrorBadge)
         spec.commandMode == ToolCommandMode.Eval ->
-            evalCardSlotText(presentation.factsLines, failed)
+            evalCardSlotText(presentation.factsLines, showErrorBadge)
         else -> {
             val facts = presentation.factsLines.joinToString(" ").takeIf { it.isNotBlank() }
             listOfNotNull(headerMetaText, facts).joinToString(" ").takeIf { it.isNotBlank() }

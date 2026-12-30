@@ -519,7 +519,24 @@ class ChatToolCardsTurnDigestTest {
             tool(id = "3", name = "edit", args = """{"path":"c.kt","oldText":"m","newText":"n"}"""),
         )
         val entries = digestSummaryEntries(summarizeTurnDigest(runs))
-        assertEquals(listOf(DigestSummaryEntry(DigestSummaryKind.Changes, 2)), entries)
+        // Count is distinct files (2); callCount is invocations (3 edits),
+        // which is what a hidden Changes overflow must report.
+        assertEquals(
+            listOf(DigestSummaryEntry(DigestSummaryKind.Changes, 2, callCount = 3)),
+            entries,
+        )
+    }
+
+    @Test
+    fun digestSummaryOverflowCountsHiddenChangeCallsNotFiles() {
+        val selection = selectDigestSummary(
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestSummaryEntry(DigestSummaryKind.Changes, 1, callCount = 5),
+            ),
+        )
+        assertEquals(5, selection.overflow)
     }
 
     @Test
