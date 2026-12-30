@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.unit.Dp
 
 /** True while an `ast_edit` call is only staged: still running, or
  *  finished with engine `details.applied == false` (the staging
@@ -127,6 +128,163 @@ internal fun writeLineCountOf(files: List<WriteFileDisplay>): Int =
             file.diffLines?.count { it.kind == DiffKind.Added } ?: 0
         }
     }
+
+/** Full-view tabs for a multi-file Read: one tab per titled section,
+ *  workspace root stripped from the header path, first line parsed from
+ *  a `:a-b` path suffix. Untitled sections never become tabs. Pure. */
+internal fun fullViewReadTabs(
+    text: String,
+    workspaceRoot: String,
+    defaultWrap: Boolean = true,
+): List<FullViewTab> = fullViewReadTabs(splitFullTextSections(text), workspaceRoot, defaultWrap)
+
+/** Sections overload for [fullViewReadTabs] (shares the already-split
+ *  `readSections` with the `readFullViewTabIndex` seam). Pure. */
+internal fun fullViewReadTabs(
+    sections: List<Pair<String?, List<String>>>,
+    workspaceRoot: String,
+    defaultWrap: Boolean = true,
+): List<FullViewTab> = sections.mapNotNull { (path, lines) ->
+    val rawPath = path?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    FullViewTab(
+        title = toolReadTargetPath(rawPath).substringAfterLast('/'),
+        fullPath = rawPath.withoutWorkspaceRoot(workspaceRoot),
+        content = lines.joinToString("\n"),
+        startLine = fullViewStartLineOf(rawPath),
+        defaultWrap = defaultWrap,
+    )
+}
+
+/** Full-view tabs for a multi-file Write: one tab per file, each with
+ *  its own verbatim content (normalized to lines, never glued). Pure. */
+internal fun fullViewWriteTabs(
+    files: List<WriteFileDisplay>,
+    workspaceRoot: String,
+    defaultWrap: Boolean = true,
+): List<FullViewTab> = files.map { file ->
+    FullViewTab(
+        title = file.path.substringAfterLast('/'),
+        fullPath = file.path.withoutWorkspaceRoot(workspaceRoot),
+        content = fullViewNormalizedContent(file.content),
+        defaultWrap = defaultWrap,
+    )
+}
+
+/** One diff line of a full-view edit tab (`+N|text` style). Pure. */
+internal fun fullViewDiffLineText(line: DiffLine): String {
+    val num = line.number?.let { "$it|" } ?: ""
+    val sign = when (line.kind) {
+        DiffKind.Added -> "+"
+        DiffKind.Removed -> "-"
+        DiffKind.Context -> " "
+    }
+    return "$sign$num${line.text}"
+}
+
+/** Full-view tabs for a multi-file Edit/ApplyPatch/AstEdit: one diff tab
+ *  per file, each with its own line set (never glued). Pure. */
+internal fun fullViewEditTabs(
+    files: List<EditFileDisplay>,
+    workspaceRoot: String,
+    defaultWrap: Boolean = true,
+): List<FullViewTab> = files.map { file ->
+    FullViewTab(
+        title = file.path.substringAfterLast('/'),
+        fullPath = file.path.withoutWorkspaceRoot(workspaceRoot),
+        content = file.diffLines.orEmpty().joinToString("\n") { fullViewDiffLineText(it) },
+        language = "diff",
+        isDiff = true,
+        defaultWrap = defaultWrap,
+    )
+}
+
+/** One-based tab position label (`2/3`); empty for untabbed sheets. */
+internal fun fullViewTabPosition(active: Int, count: Int): String =
+    if (count <= 1) "" else "${active + 1}/$count"
+
+/** Active tab clamped to the tab range (null for an empty sheet). */
+internal fun fullViewActiveTab(tabs: List<FullViewTab>, active: Int): FullViewTab? {
+    if (tabs.isEmpty()) return null
+    return tabs[active.coerceIn(0, tabs.lastIndex)]
+}
+
+/** Copy payload: always the active tab's content only. */
+internal fun fullViewActiveCopyText(tabs: List<FullViewTab>, active: Int): String =
+    fullViewActiveTab(tabs, active)?.content.orEmpty()
+
+/** Highest displayed line number of a tab, inclusive. */
+internal fun fullViewMaxLineNumber(startLine: Int, lineCount: Int): Int =
+    startLine.coerceAtLeast(1) + (lineCount - 1).coerceAtLeast(0)
+
+/** Gutter digit count strictly from the maximum displayed line number. */
+internal fun fullViewGutterDigits(startLine: Int, lineCount: Int): Int =
+    fullViewMaxLineNumber(startLine, lineCount).toString().length
+
+/**
+ * Gutter width: measured mono digit width × digits of the max line number.
+ * No two-digit floor: a nine-line file gets a one-digit gutter.
+ */
+internal fun fullViewGutterWidthDp(
+    digitWidthDp: Dp,
+    startLine: Int,
+    lineCount: Int,
+): Dp = digitWidthDp * fullViewGutterDigits(startLine, lineCount)
+
+/** Verbatim lines of a tab body (no trailing empty line from a final `\n`). */
+internal fun fullViewContentLines(content: String): List<String> =
+    splitVerbatimLines(content)
+
+/** Tab body normalized to verbatim lines joined by `\n`. */
+internal fun fullViewNormalizedContent(text: String): String =
+    fullViewContentLines(text).joinToString("\n")
+
+/**
+ * Command/Result tabs for shell-family and eval full views, pure: an
+ * empty side never produces a tab, so a single non-empty side renders
+ * with no tab strip (and two sides become Command/Result tabs).
+ */
+internal fun fullViewPairTabs(
+    input: String,
+    output: String,
+    inputLabel: String,
+    outputLabel: String,
+    inputLanguage: String = "",
+    defaultWrap: Boolean = true,
+): List<FullViewTab> {
+    val tabs = ArrayList<FullViewTab>(2)
+    val inputContent = fullViewNormalizedContent(input)
+    if (inputContent.isNotBlank()) {
+        tabs += FullViewTab(
+            title = inputLabel,
+            fullPath = inputLabel,
+            content = inputContent,
+            language = inputLanguage,
+            defaultWrap = defaultWrap,
+        )
+    }
+    val outputContent = fullViewNormalizedContent(output)
+    if (outputContent.isNotBlank()) {
+        tabs += FullViewTab(
+            title = outputLabel,
+            fullPath = outputLabel,
+            content = outputContent,
+            defaultWrap = defaultWrap,
+        )
+    }
+    return tabs
+}
+
+/** First line number carried by a read target/path (`src/A.kt:10-55` → 10). */
+internal fun fullViewStartLineOf(path: String): Int {
+    val colon = path.lastIndexOf(':')
+    if (colon <= 0) return 1
+    val suffix = path.substring(colon + 1)
+    return if (suffix.isNotEmpty() && (suffix[0].isDigit() || suffix[0] == '-')) {
+        toolReadStartLine(suffix)
+    } else {
+        1
+    }
+}
 
 /** Per-file writes from `details.perFileResults`/`details.files`
  *  or args `files`/`writes`: objects carry `path` + `content`

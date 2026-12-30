@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -157,9 +155,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private const val FULLTEXT_ASCII_LIMIT = 128
-private const val FULLTEXT_MEASURE_CANDIDATES = 3
-private const val WIDE_GLYPH_WEIGHT = 2
 private const val ERROR_EXCERPT_MAX_LINES = 3
 
 
@@ -688,43 +683,6 @@ internal fun splitFullTextSections(text: String): List<Pair<String?, List<String
     }
 }
 
-/** One tab of a full-text dialog: `label` strip text (`1/3`, file name)
- *  plus the tab body verbatim lines. */
-internal data class FullTextTab(val label: String, val title: String, val lines: List<String>)
-
-/** Tabs for a full-text dialog, pure: an explicit input/output pair
- *  wins ([pair] non-null); otherwise multi-file sections become one
- *  tab per file; a single section needs no tabs (`null`). */
-internal fun fullTextTabs(
-    text: String,
-    multiFile: Boolean,
-    pair: Pair<List<String>, List<String>>?,
-    stackPair: Boolean = false,
-): List<FullTextTab>? {
-    // Pair labels are placeholders here; the composable localizes
-    // them through tool_input/tool_output resources when rendering.
-    val sections = if (multiFile && pair == null) {
-        splitFullTextSections(text).filter { it.first != null }
-    } else {
-        emptyList()
-    }
-    if (pair != null && stackPair) return null
-    return when {
-        pair != null -> listOfNotNull(
-            pair.first.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_INPUT_LABEL, PAIR_INPUT_LABEL, it) },
-            pair.second.takeIf { it.isNotEmpty() }?.let { FullTextTab(PAIR_OUTPUT_LABEL, PAIR_OUTPUT_LABEL, it) },
-        ).takeIf { it.size == 2 }
-        sections.size > 1 -> sections.map { (path, lines) ->
-            FullTextTab(
-                label = path?.substringAfterLast('/') ?: path.orEmpty(),
-                title = path.orEmpty(),
-                lines = lines,
-            )
-        }
-        else -> null
-    }
-}
-
 /** Header title color: pending and italic titles mute; failed and
  *  policy-denied cards keep the monochrome name (`syntax.title`) so
  *  only the leading icon carries the error color. Pure for unit tests. */
@@ -754,484 +712,6 @@ private const val HEADER_PATH_WEIGHT = 3f
  *  other generic tools render their command preview plain. */
 private fun previewUsesItalicInJoiner(toolName: String): Boolean =
     toolName in setOf("glob", "grep", "ast_grep")
-
-private const val PAIR_INPUT_LABEL = "Input"
-private const val PAIR_OUTPUT_LABEL = "Output"
-
-/** Position label for the active tab (`2/3`); empty for untabbed dialogs. */
-internal fun fullTextTabPosition(active: Int, count: Int): String =
-    if (count <= 1) "" else "${active + 1}/$count"
-
-/** External full-screen view of complete untruncated content: virtualized
- *  LazyColumn rows (never one Text over a huge payload), Copy and wrap
- *  toggle in the header. Multi-file content and a tabbed input/output
- *  [pair] render as tabs (position `2/3`, Copy copies the active tab
- *  only); a stacked [pair] renders full-width input/output sections
- *  glued by one edge-to-edge divider, each with its own icon copy
- *  button and selectable text; a single body needs no tabs (§9). */
-@Composable
-@Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming", "LongParameterList")
-private fun FullTextDialog(
-    title: String,
-    text: String,
-    markdown: Boolean,
-    multiFile: Boolean = false,
-    pair: Pair<List<String>, List<String>>? = null,
-    explicitTabs: List<FullTextTab>? = null,
-    initialTab: Int = 0,
-    stackedPair: Boolean = false,
-    headerAction: (@Composable () -> Unit)? = null,
-    defaultWrap: Boolean = true,
-    onDismiss: () -> Unit,
-) {
-    var wrap by rememberSaveable(defaultWrap) { mutableStateOf(defaultWrap) }
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
-    val copiedLabel = stringResource(R.string.tool_copied)
-    val sections = remember(text, multiFile) {
-        if (multiFile) splitFullTextSections(text) else listOf(null to splitVerbatimLines(text))
-    }
-    val tabs = explicitTabs?.takeIf { it.size > 1 } ?: remember(text, multiFile, pair, stackedPair) {
-        fullTextTabs(text, multiFile, pair, stackPair = stackedPair)
-    }
-    var activeTab by remember(tabs?.size ?: 0, initialTab) {
-        mutableIntStateOf(initialTab.coerceIn(0, (tabs?.size ?: 1) - 1))
-    }
-    val activeLines = tabs?.getOrNull(activeTab)?.lines
-    // Stacked pairs render both sections with no tab strip (activeLines
-    // is null); the dialog-level Copy copies both sections in display
-    // order, while each section header copies only its own lines.
-    val copyText = activeLines?.joinToString("\n")
-        ?: pair?.takeIf { stackedPair }?.let { (input, output) ->
-            listOfNotNull(
-                input.takeIf { it.isNotEmpty() },
-                output.takeIf { it.isNotEmpty() },
-            ).flatten().joinToString("\n")
-        }
-        ?: text
-    val lineNumberWidth = LocalAragentDimensTokens.current.iconLg * 2
-    val hScroll = rememberScrollState()
-    // No-wrap content width from REAL measurement: the 0.601 heuristic
-    // cuts wide glyphs (CJK/emoji). Top-3 widest candidate lines by a
-    // weight heuristic, measured once; max wins.
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    val spacingTokens = LocalAragentSpacingTokens.current
-    val nowrapContentWidth = remember(sections, activeLines, measurer, density) {
-        val allLines = activeLines ?: sections.flatMap { it.second }
-        val candidates = allLines
-            .distinct()
-            .sortedByDescending { line ->
-                line.sumOf { ch -> if (ch.code < FULLTEXT_ASCII_LIMIT) 1 else WIDE_GLYPH_WEIGHT }
-            }
-            .take(FULLTEXT_MEASURE_CANDIDATES)
-        val measured = candidates.maxOfOrNull { line ->
-            with(density) {
-                measurer.measure(
-                    text = AnnotatedString(line.ifEmpty { " " }),
-                    style = AragentMono.body,
-                    overflow = TextOverflow.Clip,
-                    softWrap = false,
-                    maxLines = 1,
-                    constraints = Constraints(),
-                ).size.width.toDp()
-            }
-        } ?: 0.dp
-        measured + lineNumberWidth + spacingTokens.lg * 2
-    }
-    val pairLines: Pair<List<String>?, List<String>?>? = pair?.let {
-        it.first.takeIf { lines -> lines.isNotEmpty() } to it.second.takeIf { lines -> lines.isNotEmpty() }
-    }
-    // Tabs exist only for file lists (multi read/edit/write/grep).
-    // An input/output pair is two sections in one body, split by a
-    // divider — never tabs.
-    val fileTabs = if (pair != null) null else tabs
-    FullScreenDialog(
-        title = fileTabs?.getOrNull(activeTab)?.title?.takeIf { it.isNotBlank() } ?: title,
-        wrapTitle = true,
-        showHeaderDivider = false,
-        subtitle = null,
-        closeDescription = stringResource(R.string.tool_close_full_view),
-        onDismiss = onDismiss,
-        headerActions = {
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(copyText))
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                    Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                },
-                modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.ContentCopy,
-                    contentDescription = stringResource(R.string.full_text_copy),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                )
-            }
-            if (!markdown && headerAction != null) {
-                headerAction.invoke()
-            } else if (!markdown) {
-                IconButton(
-                    onClick = { wrap = !wrap },
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.WrapText,
-                        contentDescription = stringResource(R.string.diff_wrap_toggle),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                    )
-                }
-            }
-        },
-    ) {
-        if (pairLines != null) {
-            val pairHScroll = rememberScrollState()
-            val density2 = LocalDensity.current
-            val spacingPair = LocalAragentSpacingTokens.current
-            val pairTextPadding = PaddingValues(
-                start = spacingPair.md,
-                end = spacingPair.md,
-            )
-            val pairMeasurer = rememberTextMeasurer()
-            val pairContentWidth = remember(
-                pairLines, pairMeasurer, density2, wrap,
-            ) {
-                if (wrap) {
-                    0.dp
-                } else {
-                    val candidates = listOfNotNull(pairLines.first, pairLines.second)
-                        .flatten()
-                        .distinct()
-                        .sortedByDescending { line ->
-                            line.sumOf { ch -> if (ch.code < FULLTEXT_ASCII_LIMIT) 1 else WIDE_GLYPH_WEIGHT }
-                        }
-                        .take(FULLTEXT_MEASURE_CANDIDATES)
-                    val measured = candidates.maxOfOrNull { line ->
-                        with(density2) {
-                            pairMeasurer.measure(
-                                text = AnnotatedString(line.ifEmpty { " " }),
-                                style = AragentMono.body,
-                                overflow = TextOverflow.Clip,
-                                softWrap = false,
-                                maxLines = 1,
-                                constraints = Constraints(),
-                            ).size.width.toDp()
-                        }
-                    } ?: 0.dp
-                    measured + spacingPair.md * 2
-                }
-            }
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                val listWidth = if (wrap) {
-                    maxWidth
-                } else {
-                    maxOf(maxWidth, pairContentWidth)
-                }
-                SelectionContainer {
-                    LazyColumn(
-                        modifier = Modifier
-                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(pairHScroll))
-                            .width(listWidth),
-                    ) {
-                        pairLines.first?.let { inputLines ->
-                            item(key = "pair-in-header") {
-                                FullTextPairSectionHeader(
-                                    label = stringResource(R.string.tool_input),
-                                    lines = inputLines,
-                                )
-                            }
-                            itemsIndexed(
-                                items = inputLines,
-                                key = { index, _ -> "pair-in-$index" },
-                            ) { _, line ->
-                                FullTextPairRow(
-                                    text = line,
-                                    wrap = wrap,
-                                    textPadding = pairTextPadding,
-                                )
-                            }
-                        }
-                        if (pairLines.first != null && pairLines.second != null) {
-                            item(key = "pair-divider") {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            }
-                        }
-                        pairLines.second?.let { outputLines ->
-                            item(key = "pair-out-header") {
-                                FullTextPairSectionHeader(
-                                    label = stringResource(R.string.tool_output),
-                                    lines = outputLines,
-                                    background = MaterialTheme.colorScheme.surfaceContainerLow,
-                                )
-                            }
-                            itemsIndexed(
-                                items = outputLines,
-                                key = { index, _ -> "pair-out-$index" },
-                            ) { _, line ->
-                                FullTextPairRow(
-                                    text = line,
-                                    wrap = wrap,
-                                    textPadding = pairTextPadding,
-                                    background = MaterialTheme.colorScheme.surfaceContainerLow,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (fileTabs != null) {
-            FullTextTabStrip(
-                tabs = fileTabs,
-                active = activeTab,
-                onSelect = { activeTab = it },
-            )
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
-            )
-        }
-        val showMarkdownBody = markdown && pair == null && pairLines == null
-        if (showMarkdownBody) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-            ) {
-                MarkdownText(
-                    text = activeLines?.joinToString("\n") ?: text,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        } else if (pairLines == null && activeLines != null) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth()
-                    .then(
-                        if (wrap) Modifier else Modifier.horizontalScroll(hScroll),
-                    ),
-            ) {
-                SelectionContainer {
-                    LazyColumn(
-                        modifier = Modifier
-                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-                    ) {
-                        itemsIndexed(
-                            items = activeLines,
-                            key = { index, _ -> "t-$activeTab-$index" },
-                        ) { index, line ->
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                if (tabs != null) {
-                                    Text(
-                                        text = (index + 1).toString(),
-                                        style = AragentMono.body,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                            alpha = AragentAlpha.alpha60,
-                                        ),
-                                        softWrap = false,
-                                        textAlign = TextAlign.End,
-                                        modifier = Modifier
-                                            .width(lineNumberWidth)
-                                            .padding(end = LocalAragentSpacingTokens.current.sm),
-                                    )
-                                }
-                                Text(
-                                    text = line.ifEmpty { " " },
-                                    style = AragentMono.body,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    softWrap = wrap,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (pairLines == null) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth()
-                    .then(
-                        if (wrap) Modifier else Modifier.horizontalScroll(hScroll),
-                    ),
-            ) {
-                SelectionContainer {
-                    LazyColumn(
-                        modifier = Modifier
-                            .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-                    ) {
-                        sections.forEachIndexed { sectionIndex, section ->
-                            val (title, lines) = section
-                            if (title != null) {
-                                item(key = "h-$sectionIndex") {
-                                    Text(
-                                        text = "── $title ──",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.xs),
-                                    )
-                                }
-                            }
-                            itemsIndexed(
-                                items = lines,
-                                key = { index, _ -> "l-$sectionIndex-$index" },
-                            ) { index, line ->
-                                Row(modifier = Modifier.fillMaxWidth()) {
-                                    if (multiFile) {
-                                        Text(
-                                            text = (index + 1).toString(),
-                                            style = AragentMono.body,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                                alpha = AragentAlpha.alpha60,
-                                            ),
-                                            softWrap = false,
-                                            textAlign = TextAlign.End,
-                                            modifier = Modifier
-                                                .width(lineNumberWidth)
-                                                .padding(end = LocalAragentSpacingTokens.current.sm),
-                                        )
-                                    }
-                                    Text(
-                                        text = line.ifEmpty { " " },
-                                        style = AragentMono.body,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        softWrap = wrap,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Scrollable tab strip for full-text dialogs (many files scroll
- *  horizontally; the active tab is tinted primary). */
-@Composable
-@Suppress("FunctionNaming")
-private fun FullTextTabStrip(tabs: List<FullTextTab>, active: Int, onSelect: (Int) -> Unit) {
-    val spacing = LocalAragentSpacingTokens.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = spacing.md, vertical = spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-    ) {
-        tabs.forEachIndexed { index, tab ->
-            val selected = index == active
-            Column(
-                modifier = Modifier
-                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                    .clickable { onSelect(index) }
-                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Bottom,
-            ) {
-                Text(
-                    text = tab.label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (selected) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    softWrap = false,
-                )
-                Spacer(modifier = Modifier.height(spacing.xxs))
-                Box(
-                    modifier = Modifier
-                        .height(3.dp)
-                        .fillMaxWidth()
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                        ),
-                )
-            }
-        }
-    }
-}
-
-/** Section header for a stacked input/output pair: localized label plus
- *  its own Copy button that copies exactly that section's lines. */
-@Composable
-@Suppress("FunctionNaming")
-private fun FullTextPairSectionHeader(
-    label: String,
-    lines: List<String>,
-    background: Color? = null,
-) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
-    val copiedLabel = stringResource(R.string.tool_copied)
-    val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (background != null) Modifier.background(background) else Modifier)
-            .padding(start = spacing.md, end = spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            softWrap = false,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(
-            onClick = {
-                clipboard.setText(AnnotatedString(lines.joinToString("\n")))
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-            },
-            modifier = Modifier.size(dimens.touchTarget),
-        ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.ContentCopy,
-                contentDescription = "$label ${stringResource(R.string.full_text_copy)}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(dimens.iconMd),
-            )
-        }
-    }
-}
-
-@Composable
-@Suppress("FunctionNaming")
-private fun FullTextPairRow(
-    text: String,
-    wrap: Boolean,
-    textPadding: PaddingValues,
-    background: Color? = null,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (background != null) Modifier.background(background) else Modifier,
-            ),
-    ) {
-        Text(
-            text = text.ifEmpty { " " },
-            style = AragentMono.body,
-            color = MaterialTheme.colorScheme.onSurface,
-            softWrap = wrap,
-            modifier = Modifier.padding(textPadding),
-        )
-    }
-}
 
 /** True inside the flat expanded body of a [UnifiedBlockCard]: output
  *  slots render transparent (no `surfaceContainerHigh` fill over the
@@ -2191,7 +1671,6 @@ fun ToolExecutionCard(
         else -> false
     }) || presentation.images.isNotEmpty() || tool.truncated
     val outputTitle = displayName
-    val inputTitle = stringResource(R.string.tool_full_view_title, displayName, stringResource(R.string.tool_args))
     val overallLineNumbers = remember(presentation.diffLines) { diffLineNumbers(presentation.diffLines.orEmpty()) }
     val metaPills: List<MetaPillSegment> = remember(
         tool.id,
@@ -2840,41 +2319,25 @@ fun ToolExecutionCard(
             val path = multiDiffPath.orEmpty()
             val files = presentation.editFiles
             val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
-            val tabs = files.map { file ->
-                FullTextTab(
-                    label = file.path.substringAfterLast('/'),
-                    title = file.path.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                    lines = file.diffLines.orEmpty().map { line ->
-                        val num = line.number?.let { "$it|" } ?: ""
-                        when (line.kind) {
-                            DiffKind.Added -> "+$num${line.text}"
-                            DiffKind.Removed -> "-$num${line.text}"
-                            DiffKind.Context -> " $num${line.text}"
-                        }
-                    },
-                )
-            }
-            FullTextDialog(
-                title = displayName,
-                text = tabs.getOrNull(initial)?.lines?.joinToString("\n").orEmpty(),
-                markdown = false,
-                explicitTabs = tabs.takeIf { it.size > 1 },
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = fullViewEditTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
             ) { multiDiffPath = null }
         }
         if (showGrepFull && presentation.grepGroups.size > 1) {
             val tabs = presentation.grepGroups.map { group ->
-                FullTextTab(
-                    label = group.file.substringAfterLast('/'),
-                    title = group.file.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                    lines = group.matches.map { match -> "${match.lineNo}${match.marker} ${match.text}" },
+                FullViewTab(
+                    title = group.file.substringAfterLast('/'),
+                    fullPath = group.file.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
+                    content = group.matches.joinToString("\n") { match ->
+                        "${match.lineNo}${match.marker} ${match.text}"
+                    },
                 )
             }
-            FullTextDialog(
-                title = displayName,
-                text = tabs.firstOrNull()?.lines?.joinToString("\n").orEmpty(),
-                markdown = false,
-                explicitTabs = tabs,
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = tabs,
                 initialTab = 0,
             ) { showGrepFull = false }
         }
@@ -2882,38 +2345,41 @@ fun ToolExecutionCard(
         val showPairFull = (showInputFull && expandedText.isNotBlank()) ||
             (showOutputFull && outputFullText.isNotBlank())
         if (showPairFull) {
-            val pair = splitVerbatimLines(expandedText) to splitVerbatimLines(outputFullText)
-            FullTextDialog(
-                title = if (openedFromOutput) outputTitle else inputTitle,
-                text = if (openedFromOutput) outputFullText else expandedText,
-                markdown = inputMarkdown && !openedFromOutput,
-                pair = pair,
-                initialTab = if (openedFromOutput) 1 else 0,
-                stackedPair = true,
+            val tabs = fullViewPairTabs(
+                input = expandedText,
+                output = outputFullText,
+                inputLabel = stringResource(R.string.tool_input),
+                outputLabel = stringResource(R.string.tool_output),
                 defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
+            )
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = tabs,
+                initialTab = if (openedFromOutput) 1 else 0,
             ) {
                 showInputFull = false
                 showOutputFull = false
             }
         }
         writeFullContent?.let { content ->
-            FullTextDialog(title = inputTitle, text = content, markdown = false) { writeFullContent = null }
+            val path = singleWritePath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = listOf(
+                    FullViewTab(
+                        title = path.ifBlank { displayName }.substringAfterLast('/'),
+                        fullPath = path.ifBlank { displayName },
+                        content = content,
+                    ),
+                ),
+            ) { writeFullContent = null }
         }
         writeFullPath?.let { path ->
             val files = presentation.writeFiles
             val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
-            val tabs = files.map { file ->
-                FullTextTab(
-                    label = file.path.substringAfterLast('/'),
-                    title = file.path.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                    lines = splitVerbatimLines(file.content),
-                )
-            }
-            FullTextDialog(
-                title = inputTitle,
-                text = files.getOrNull(initial)?.content.orEmpty(),
-                markdown = false,
-                explicitTabs = tabs.takeIf { it.size > 1 },
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = fullViewWriteTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
             ) { writeFullPath = null }
         }
@@ -2924,40 +2390,41 @@ fun ToolExecutionCard(
             val readFileCount = maxOf(readTargetLines.size, sectionCount, notePathCount)
             val multiRead = readFileCount > 1 ||
                 presentation.primaryText.startsWith("Note: interpreted as")
-            val readDialogTitle = if (multiRead) {
-                pluralStringResource(
-                    R.plurals.tool_read_files_count,
-                    readFileCount,
-                    readFileCount,
+            val singleTarget = readTargetLines.firstOrNull().orEmpty()
+            val fallbackTitle = if (multiRead) {
+                pluralStringResource(R.plurals.tool_read_files_count, readFileCount, readFileCount)
+            } else {
+                singleTarget
+            }
+            val singlePath = singleTarget.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                .ifBlank { fallbackTitle }
+            // FullView 1.3 tabs come from the same readSections that
+            // readFullViewTabIndex indexes, so tapping a multi-file row
+            // opens its file tab directly. Note-only multi-file reads
+            // split the primary text itself.
+            val sectionTabs = when {
+                readSections.isNotEmpty() -> fullViewReadTabs(readSections, LocalWorkspaceRoot.current)
+                multiRead -> fullViewReadTabs(presentation.primaryText, LocalWorkspaceRoot.current)
+                else -> emptyList()
+            }
+            val tabs = sectionTabs.ifEmpty {
+                listOf(
+                    FullViewTab(
+                        title = singlePath.ifBlank { displayName },
+                        fullPath = singlePath,
+                        content = presentation.primaryText,
+                        startLine = fullViewStartLineOf(singleTarget),
+                    ),
                 )
-            } else {
-                readTargetLines.firstOrNull().orEmpty()
             }
-            // Keyed tab rows for FullView 1.3: each file section is a
-            // tab with the workspace root stripped from its title; the
-            // tapped multi-file row's index (readFullViewTabIndex seam)
-            // selects the initial tab.
-            val readTabs = readSections
-                .filter { it.first != null }
-                .map { (title, lines) ->
-                    val rawTitle = title.orEmpty()
-                    FullTextTab(
-                        label = rawTitle.substringAfterLast('/'),
-                        title = rawTitle.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                        lines = lines,
-                    )
-                }
-            val initialReadTab = if (readTabs.isNotEmpty()) {
-                readFullTab.coerceIn(0, readTabs.size - 1)
+            val initialReadTab = if (tabs.size > 1) {
+                readFullTab.coerceIn(0, tabs.lastIndex)
             } else {
-                readFullTab
+                0
             }
-            FullTextDialog(
-                title = readDialogTitle,
-                text = presentation.primaryText,
-                markdown = false,
-                multiFile = multiRead,
-                explicitTabs = readTabs.takeIf { it.size > 1 },
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = tabs,
                 initialTab = initialReadTab,
             ) { showReadFull = false }
         }
@@ -3247,7 +2714,16 @@ private fun TodoBodyView(
         )
     }
     if (showFull) {
-        FullTextDialog(title = dialogTitle, text = allLines.joinToString("\n"), markdown = false) { showFull = false }
+        FullViewSheet(
+            toolTitle = dialogTitle,
+            tabs = listOf(
+                FullViewTab(
+                    title = dialogTitle,
+                    fullPath = dialogTitle,
+                    content = allLines.joinToString("\n"),
+                ),
+            ),
+        ) { showFull = false }
     }
 }
 
@@ -3990,11 +3466,17 @@ fun ApprovalArgsPreview(
                 }
             }
         } else {
-            FullTextDialog(
-                title = fullTitle,
-                text = args,
-                markdown = markdown,
-                defaultWrap = !fullViewDefaultsNoWrap(toolName),
+            FullViewSheet(
+                toolTitle = toolName,
+                tabs = listOf(
+                    FullViewTab(
+                        title = label,
+                        fullPath = label,
+                        content = args,
+                        language = if (markdown) "markdown" else "",
+                        defaultWrap = !fullViewDefaultsNoWrap(toolName),
+                    ),
+                ),
             ) { showFull = false }
         }
     }
