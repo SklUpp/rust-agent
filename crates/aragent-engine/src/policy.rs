@@ -621,10 +621,13 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		if needle.is_empty() || needle.len() > haystack.len() {
 			continue;
 		}
-		if haystack
-			.windows(needle.len())
-			.any(|window| window == needle.as_slice())
-		{
+		// All tokens must match contiguously; the final pattern
+		// token may prefix-match a longer haystack token (so
+		// `of=/dev/` covers `of=/dev/sda`).
+		if haystack.windows(needle.len()).any(|window| {
+			window[..needle.len() - 1] == needle[..needle.len() - 1]
+				&& window[needle.len() - 1].starts_with(&needle[needle.len() - 1])
+		}) {
 			return true;
 		}
 	}
