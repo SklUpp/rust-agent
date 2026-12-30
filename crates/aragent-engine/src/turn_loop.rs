@@ -1071,11 +1071,14 @@ impl SessionActor {
 					if is_cancelled(cancel) {
 						return AttemptOutcome::Cancelled;
 					}
-					// Our own exact-cycle abort surfaces here as a
-					// Cancelled error: take the same capped
-					// injection-retry path as the Ok branch instead
-					// of classifying it as a user cancellation.
-					if let Some(signal) = collector.exact_cycle_signal() {
+					// Our own exact-cycle abort surfaces uniformly as
+					// Cancelled from the gateway: gate on that code so
+					// a real provider error racing the abort keeps its
+					// identity (retryable/terminal classification below)
+					// instead of becoming guidance retries.
+					if error.code == ErrorCode::Cancelled
+						&& let Some(signal) = collector.exact_cycle_signal()
+					{
 						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
 							state.exact_cycle_injections += 1;
 							let injection = state.exact_cycle_injections;
@@ -1098,7 +1101,16 @@ impl SessionActor {
 							fingerprint = signal.fingerprint,
 							injections = state.exact_cycle_injections,
 						);
-						return AttemptOutcome::Cancelled;
+						// Cap spent on our own abort: terminal protocol
+						// failure, not a user cancellation (the Ok
+						// branch accepts the capped response instead).
+						return AttemptOutcome::Terminal {
+							error:   ApiError::new(
+								ErrorCode::Protocol,
+								"exact cycle persisted after capped retries",
+							),
+							emitted: collector.emitted(),
+						};
 					}
 					if error.code == ErrorCode::Cancelled {
 						return AttemptOutcome::Cancelled;
