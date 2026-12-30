@@ -101,9 +101,11 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   Остаются: остальные UI-полировки из списка исследования, дымовой
   прогон на устройстве, E.3-контрольный прогон.
 - Дополнение 5 — ATT-22 (комплексная доводка поверх `42334c1b`):
-  волны 1–3 и волна 4 (4.1–4.2) — done; волна 5 (5.1–5.6) не начата
-  (строго после зелёного CI волн 1–4; E.3/Device Smoke — гейт квоты
-  эндпоинта и живого устройства, `PLAN.md` Дополнение 5).
+  волны 1–4 — done; волна 5: 5.1–5.3 — done, 5.4 — только мокап
+  (реализация остановлена владельцем; вход — сайдбар), 5.5 — outline
+  и salvage usage done, fd lazy уже реализован, artifacts scan
+  отложен до дизайна порта; 5.6 (E.3/Device Smoke) — гейт квоты
+  эндпоинта и живого устройства, `PLAN.md` Дополнение 5.
   Волна 1: 1.1 `23311971` + `9fceab59`; 1.2 `fc415ba9` + `63f5842f`;
   1.3 `0395488f` + `1b73f84b`; 1.4 `a7215e41` + `ce7528db`.
   Волна 2: 2.1 `92e59831` + `3303dab6`; 2.2 `fb7e5464` + `4ddaa130`.
@@ -111,6 +113,8 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   3.3 `3f83f688` + `d13326a3`.
   Волна 4: 4.1 `97ab2bee` + `675caf49`; 4.2 `358d80ae` + `71e8bd90` + docs-синхронизация
   и bucket-тесты `formatRelativeAge` (этот коммит).
+  Волна 5: 5.1 `4550751c`; 5.2 `bc50949d`; 5.3 `7c47a6ad`;
+  5.5 outline `e9cfed9e`, salvage `cc9c5e0e`.
   Директива владельца: все кнопки — только иконками
   (`contentDescription` — текстом), без текстовых подписей на кнопках.
   Закрыт P3 `InMemorySessionLog::fork`: тест-дубль в коде называется
@@ -131,11 +135,16 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 
 ## Унаследованные P3-риски (не блокируют)
 
-- `outline_code`: многострочные/однострочные аннотации могут пропускаться
-  skip-циклом; per-declaration clone/hash — perf-наблюдение.
-- Неполный salvage-путь: usage без compaction/synthetic токенов;
-  TTSR/retry конflation дельт.
+- `outline_code`: bracket-aware skip приземлён (`e9cfed9e`); остаточный
+  риск — raw-строки/char-литералы со скобками в атрибутах;
+  per-declaration clone/hash — perf-наблюдение.
+- Salvage usage: compaction/synthetic закрыты (`cc9c5e0e`); остался
+  TTSR/retry conflation дельт в partial text.
 - Stage 2.4: ошибка режима edit может всплыть после approval под Ask.
 - Untracked-мутации невидимы для checkpoint tree OID (policy).
-- Lazy memory store удерживает fd; `restore_inactive_rewind_checkpoint`
-  сканирует artifacts list.
+- Lazy memory store: `SqliteMemoryPort` лениво открывает один fd на
+  время жизни порта (by design; внешних `MemoryStore::open` нет).
+- `restore_inactive_rewind_checkpoint` не сканирует artifacts: порт
+  умеет `list`, но нет per-artifact delete; сироты после inactive
+  rewind недостижимы из оставшегося журнала (ссылки срезаны rewind),
+  цена — только storage (design отложен).

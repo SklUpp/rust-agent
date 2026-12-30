@@ -477,8 +477,10 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
 
 Блоки A–E, Дополнения 1–3 (стабилизация, ATT-19, ATT-20) и Дополнение 4
 (ATT-21, волны 1–4; волна 5 — частично, дизайнерская партия 1) приземлены. По
-Дополнению 5 (ATT-22) волны 1–3 и волна 4 (4.1–4.2) — **done**; волна 5
-(5.1–5.6) не начата (строго после зелёного CI волн 1–4). Гейт CI и фаза 2
+Дополнению 5 (ATT-22) волны 1–4 — **done**; волна 5: 5.1–5.3 done,
+5.4 — только мокап, 5.5 — outline/salvage done, fd lazy уже реализован,
+artifacts scan отложен; 5.6 — гейт квоты эндпоинта и живого устройства.
+Гейт CI и фаза 2
 (E.3) — в процессе; фаза 3 — по согласованию. Реестр по коммитам и остатки:
 `docs/status/plan-execution-state.md`.
 
@@ -608,7 +610,12 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
 мутируется; токены `input + cache_read`).
 
 **Статус (2026-12-30):** 1.1–1.4, 2.1–2.2, 3.1–3.3, 4.1–4.2 — done;
-5.1–5.6 — не начаты (волна 5 строго после зелёного CI волн 1–4).
+5.1–5.3 — done (`4550751c`, `bc50949d`, `7c47a6ad` + ревью-фиксы);
+5.4 — только мокап (реализация остановлена владельцем; вход — сайдбар);
+5.5 — outline (`e9cfed9e`) и salvage usage (`cc9c5e0e`) done, fd lazy уже
+реализован (`SqliteMemoryPort`), artifacts scan отложен (нужен
+delete-метод порта + скан ссылок); 5.6 — заблокирован квотой эндпоинта
+и отсутствием устройства.
 
 ### Волна 1 — Безопасность, движок, CLI, 90 Гц, RAM, диагностика
 
@@ -731,6 +738,9 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
 - **5.5** P3-точечно: `outline_code` skip аннотаций; salvage usage с
   compaction/synthetic; fd lazy memory store; скан artifacts в
   `restore_inactive_rewind_checkpoint`.
+  (disposition 2026-12-30: outline + salvage — done, см. статус выше;
+  fd lazy — уже ленивый `SqliteMemoryPort`; artifacts scan — отложен
+  до дизайна порта.)
 - **5.6** Верификация: E.3 перезапуск (гейт — квота эндпоинта) и живой
   Device Smoke (≤3 `follow_transition`/свайп, 0 `durMs>60s`, 0 крашей
   после SwipeUpClean, PSS :router ≤100 МБ, 90 Гц, SAF, drill-in+
