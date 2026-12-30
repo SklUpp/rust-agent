@@ -922,9 +922,10 @@ impl AppHost {
 			staged:           false,
 			paths:            Vec::new(),
 			context:          None,
-			// Probe one byte past the cap so the engine-side truncation
-			// flag stays exact while the port stops rendering early.
-			max_output_bytes: Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 1),
+			// Probe past the cap by a max UTF-8 sequence length so the
+			// port's char-boundary walk-down cannot land exactly on the
+			// cap when bytes were dropped (keeps the truncated flag exact).
+			max_output_bytes: Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 4),
 		};
 		let raw = git.diff(&request).await?;
 		let (diff, truncated) = truncate_rewind_preview(&raw);

@@ -368,8 +368,8 @@ async fn rewind_preview_uses_checkpoint_diff_and_caps_at_64k() {
 		assert!(!requests[0].staged);
 		assert_eq!(
 			requests[0].max_output_bytes,
-			Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 1),
-			"preview bounds materialization at the port with a one-byte probe"
+			Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 4),
+			"preview bounds materialization at the port with a cap+4 probe"
 		);
 	}
 
