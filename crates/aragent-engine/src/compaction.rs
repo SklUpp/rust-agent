@@ -399,9 +399,13 @@ impl SessionActor {
 		if self.compaction_in_flight.load(Ordering::SeqCst) {
 			return false;
 		}
-		if self
-			.compaction_cooldown_until
-			.is_some_and(|deadline| deadline > Instant::now())
+		// The error cooldown stops the automatic loop from hammering a
+		// failing summarizer; a manual/forced call is one-shot, not
+		// that loop, so it bypasses the gate.
+		if !bypass_threshold
+			&& self
+				.compaction_cooldown_until
+				.is_some_and(|deadline| deadline > Instant::now())
 		{
 			return false;
 		}

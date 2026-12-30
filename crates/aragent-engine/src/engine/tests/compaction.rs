@@ -471,7 +471,7 @@ async fn reactive_context_overflow_does_not_retry_after_emitted_delta() {
 	);
 }
 
-fn compaction_test_actor(
+fn manual_compact_test_actor(
 	writer_events: Arc<Mutex<Vec<JournalEvent>>>,
 	context: Option<ContextUsage>,
 ) -> SessionActor {
@@ -530,7 +530,7 @@ async fn input_limit_usable_cap_triggers_before_percent_window() {
 		input_limit:       Some(1000),
 		max_output_tokens: Some(100),
 	};
-	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
 	actor
 		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
@@ -550,7 +550,7 @@ async fn input_limit_absent_keeps_percent_trigger_only() {
 		input_limit:       None,
 		max_output_tokens: None,
 	};
-	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	let (_cancel_tx, cancel_rx) = watch::channel(false);
 	actor
 		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
@@ -729,11 +729,11 @@ async fn manual_compact_journals_and_rejects_parallel_call() {
 		input_limit:       None,
 		max_output_tokens: None,
 	};
-	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	let mut actor = manual_compact_test_actor(Arc::clone(&writer_events), Some(context));
 	actor.compaction_in_flight.store(true, Ordering::SeqCst);
 	let rejected = actor.manual_compact(Some("m1")).await;
 	assert!(
-		rejected.is_err_and(|error| error.message.contains("already in progress")),
+		matches!(&rejected, Err(error) if error.message.contains("already in progress")),
 		"parallel manual compaction must be rejected: {rejected:?}"
 	);
 	actor.compaction_in_flight.store(false, Ordering::SeqCst);

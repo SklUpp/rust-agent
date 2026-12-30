@@ -487,6 +487,12 @@ impl DeltaCollector {
 								.unwrap_or_else(std::sync::PoisonError::into_inner);
 							if slot.is_none() {
 								*slot = Some(signal);
+								drop(slot);
+								// Abort the runaway stream now instead of
+								// billing to the provider's finish (TTSR
+								// parity); the Err branch consults the
+								// stored signal after cancel checks.
+								let _ = child_cancel.send(true);
 							}
 						}
 						attempt_emitted.store(true, Ordering::Relaxed);
@@ -768,7 +774,7 @@ impl SessionActor {
 					.saturating_sub(SUBAGENT_REMINDER_LEAD_STEPS)
 					.max(1)
 			});
-			if step >= threshold {
+			if step > threshold {
 				let remaining = max_steps.saturating_sub(step);
 				Some(format!(
 					"<system-reminder>Subagent step budget: step {step} reached the soft limit \
@@ -1062,7 +1068,39 @@ impl SessionActor {
 					if !matches.is_empty() {
 						return AttemptOutcome::Ttsr { matches };
 					}
-					if is_cancelled(cancel) || error.code == ErrorCode::Cancelled {
+					if is_cancelled(cancel) {
+						return AttemptOutcome::Cancelled;
+					}
+					// Our own exact-cycle abort surfaces here as a
+					// Cancelled error: take the same capped
+					// injection-retry path as the Ok branch instead
+					// of classifying it as a user cancellation.
+					if let Some(signal) = collector.exact_cycle_signal() {
+						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
+							state.exact_cycle_injections += 1;
+							let injection = state.exact_cycle_injections;
+							tracing::warn!(
+								ev = "loop.exact_cycle",
+								turn_id = %turn_id,
+								repetitions = signal.repetitions,
+								fingerprint = signal.fingerprint,
+								injection = injection,
+								max_injections = MAX_EXACT_CYCLE_INJECTIONS,
+							);
+							cycle_guidance =
+								Some(exact_cycle_guidance(injection, MAX_EXACT_CYCLE_INJECTIONS));
+							continue;
+						}
+						tracing::warn!(
+							ev = "loop.exact_cycle_capped",
+							turn_id = %turn_id,
+							repetitions = signal.repetitions,
+							fingerprint = signal.fingerprint,
+							injections = state.exact_cycle_injections,
+						);
+						return AttemptOutcome::Cancelled;
+					}
+					if error.code == ErrorCode::Cancelled {
 						return AttemptOutcome::Cancelled;
 					}
 					// OMP parity (narrower): retry transient provider

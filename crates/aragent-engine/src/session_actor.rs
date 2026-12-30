@@ -673,6 +673,7 @@ impl SessionActor {
 		// (pending batch of the discarded tail must not leak).
 		self.sanitize_in_place();
 		self.last_context = None;
+		self.last_turn_id = None;
 		self.turn_accounting = None;
 		self.current_step_index = 0;
 		self.cross_turn_warning_pending = false;

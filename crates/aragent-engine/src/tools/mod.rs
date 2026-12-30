@@ -51,8 +51,9 @@ pub use retain::RetainTool;
 use serde_json::Value;
 pub use session_search::{SessionExportTool, SessionSearchTool};
 pub use task::{
-	AgentRole, DEFAULT_MAX_CONCURRENT_SUBAGENTS, MAX_SPAWN_DEPTH, SubagentOutcome, SubagentPorts,
-	SubagentRequest, SubagentSemaphore, SubagentSemaphorePolicy, SubagentSpawner, TaskTool,
+	AgentRole, DEFAULT_MAX_CONCURRENT_SUBAGENTS, EXPLORER_MAX_STEPS, MAX_SPAWN_DEPTH,
+	REVIEWER_MAX_STEPS, SubagentOutcome, SubagentPorts, SubagentRequest, SubagentSemaphore,
+	SubagentSemaphorePolicy, SubagentSpawner, TaskTool,
 };
 pub use think::ThinkTool;
 pub use todo::TodoTool;

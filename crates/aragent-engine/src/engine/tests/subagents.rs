@@ -756,7 +756,8 @@ async fn app_host_task_child_sees_hooks_set_after_session_open() {
 
 #[tokio::test]
 async fn app_host_task_explorer_role_limit_reminds_ephemerally_in_request_tail() {
-	const EXPLORER_LIMIT: usize = 25;
+	const EXPLORER_SOFT: usize = 25;
+	const EXPLORER_HARD: usize = 38;
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let mut script = vec![subagent_step(subagent_tool_response(
@@ -764,7 +765,7 @@ async fn app_host_task_explorer_role_limit_reminds_ephemerally_in_request_tail()
 		"task",
 		json!({"agent_type": "explorer", "prompt": "work"}),
 	))];
-	for step in 1..=EXPLORER_LIMIT {
+	for step in 1..=EXPLORER_HARD {
 		script.push(subagent_step(subagent_tool_response(
 			&format!("r{step}"),
 			"read",
@@ -792,7 +793,7 @@ async fn app_host_task_explorer_role_limit_reminds_ephemerally_in_request_tail()
 		.iter()
 		.filter(|request| request.model == "child-m")
 		.collect();
-	assert_eq!(child.len(), EXPLORER_LIMIT, "explorer role cap bounds child steps");
+	assert_eq!(child.len(), EXPLORER_HARD, "explorer hard cap bounds child steps");
 	let marker = "<system-reminder>";
 	for (index, request) in child.iter().enumerate() {
 		let step = index + 1;
@@ -804,7 +805,7 @@ async fn app_host_task_explorer_role_limit_reminds_ephemerally_in_request_tail()
 			"step {step}: reminder must stay out of system_messages"
 		);
 		let tail = request.messages.last().expect("request has messages");
-		let expect_reminder = step + 2 >= EXPLORER_LIMIT;
+		let expect_reminder = step > EXPLORER_SOFT;
 		assert_eq!(
 			tail.role == MessageRole::User && tail.text.contains(marker),
 			expect_reminder,
