@@ -73,7 +73,8 @@ fn approval_context(
 	subjects: &[crate::policy::CallSubject],
 	session_id: &str,
 ) -> (Vec<String>, Option<String>, ApprovalTier) {
-	let tier = if crate::policy::protected_write(subjects)
+	let protected = crate::policy::protected_write(subjects);
+	let tier = if protected
 		|| subjects
 			.iter()
 			.any(|subject| subject.capability == crate::policy::Capability::Exec)
@@ -85,7 +86,15 @@ fn approval_context(
 	let origin = session_id
 		.strip_prefix("s-sub-")
 		.map(|_| crate::app_host::short_subagent_id(session_id).to_string());
-	(crate::policy::subject_patterns(subjects), origin, tier)
+	// Protected writes always prompt (cache recompute), so offering
+	// rememberable patterns for them would promise persistence that
+	// can never take effect.
+	let patterns = if protected {
+		Vec::new()
+	} else {
+		crate::policy::subject_patterns(subjects)
+	};
+	(patterns, origin, tier)
 }
 
 /// Buffered live-progress state for one bash call: the progress
@@ -256,6 +265,7 @@ impl SessionActor {
 				.await;
 		}
 		let (always_patterns, origin, tier) = approval_context(&subjects, &self.session_id);
+		let offered_patterns = always_patterns.clone();
 		let prompt = ApprovalPrompt {
 			session_id: self.session_id.clone(),
 			call_id: call.id.clone(),
@@ -288,7 +298,13 @@ impl SessionActor {
 					.await
 			},
 			ApprovalDecision::AllowAlways { patterns } => {
-				self.policy.record_allow_always(&patterns);
+				// Only patterns the prompt actually offered may be
+				// remembered; the wire decision is client-controlled.
+				let remembered: Vec<String> = patterns
+					.into_iter()
+					.filter(|pattern| offered_patterns.contains(pattern))
+					.collect();
+				self.policy.record_allow_always(&remembered);
 				self
 					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
 					.await
@@ -682,6 +698,7 @@ impl ToolInvoker for ActorToolInvoker {
 					if !remembered {
 						let (always_patterns, origin, tier) =
 							approval_context(&subjects, &ctx.session_id);
+						let offered_patterns = always_patterns.clone();
 						let prompt = ApprovalPrompt {
 							session_id: ctx.session_id.clone(),
 							call_id: nested_call_id.clone(),
@@ -703,7 +720,11 @@ impl ToolInvoker for ActorToolInvoker {
 								);
 							},
 							ApprovalDecision::AllowAlways { patterns } => {
-								self.policy.record_allow_always(&patterns);
+								let remembered: Vec<String> = patterns
+									.into_iter()
+									.filter(|pattern| offered_patterns.contains(pattern))
+									.collect();
+								self.policy.record_allow_always(&remembered);
 								tracing::info!(
 									ev = "approval.decision",
 									turn_id = %self.turn_id,

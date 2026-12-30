@@ -84,6 +84,7 @@ class AskCoordinatorTest {
             tool = "bash",
             summary = "run $requestId",
             alwaysPatterns = alwaysPatterns,
+            tier = ApprovalTier.Routine,
         )
 
     private fun okResponse() = JsonObject(mapOf("ok" to JsonPrimitive(true)))

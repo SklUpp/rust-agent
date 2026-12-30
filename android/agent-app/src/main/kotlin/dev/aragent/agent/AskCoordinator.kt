@@ -233,7 +233,10 @@ internal class AskCoordinator(
 
     /** Stop = deny every pending approval in the queue. */
     fun stopApprovals() {
+        if (state.value.approvalSubmitting) return
         val pending = state.value.pendingApprovals.ifEmpty { listOfNotNull(state.value.approval) }
+        if (pending.isEmpty()) return
+        state.update { it.copy(approvalSubmitting = true) }
         for (queued in pending) {
             scope.launch {
                 val response = sendRequest(
@@ -248,7 +251,12 @@ internal class AskCoordinator(
                         current.copy(
                             pendingApprovals = remaining,
                             approval = remaining.firstOrNull(),
+                            approvalSubmitting = remaining.isNotEmpty(),
                         )
+                    }
+                } else {
+                    state.update {
+                        it.copy(approvalSubmitting = false, error = responseError(response))
                     }
                 }
             }

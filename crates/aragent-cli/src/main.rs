@@ -529,14 +529,20 @@ fn read_decision(always_patterns: Vec<String>) -> ApprovalDecision {
 		"y" | "yes" => ApprovalDecision::Allow,
 		"a" | "always" => ApprovalDecision::AllowAlways { patterns: always_patterns },
 		"" | "n" | "no" => ApprovalDecision::Deny,
-		_ => match trimmed
-			.strip_prefix("r ")
-			.or_else(|| trimmed.strip_prefix("r:"))
-		{
-			Some(reason) if !reason.trim().is_empty() => {
-				ApprovalDecision::DenyWithFeedback { reason: reason.trim().to_string() }
-			},
-			_ => ApprovalDecision::Deny,
+		_ => {
+			// Case-insensitive `r `/`r:` prefix; slice the reason from
+			// the original line (the 2-byte prefix is ASCII either way).
+			let lower = trimmed.to_ascii_lowercase();
+			let reason = lower
+				.strip_prefix("r ")
+				.or_else(|| lower.strip_prefix("r:"))
+				.map(|_| trimmed[2..].trim());
+			match reason {
+				Some(reason) if !reason.is_empty() => {
+					ApprovalDecision::DenyWithFeedback { reason: reason.to_string() }
+				},
+				_ => ApprovalDecision::Deny,
+			}
 		},
 	}
 }
