@@ -328,6 +328,7 @@ internal fun isCrashExit(reason: Int, status: Int, description: String): Boolean
             else -> false
         }
 
+@TargetApi(Build.VERSION_CODES.R)
 private fun pruneNonCrashExitFiles(crashesDir: File) {
     crashesDir.listFiles { file ->
         file.isFile && file.name.startsWith("exit-") && file.name.endsWith(".json")
@@ -408,7 +409,7 @@ private fun pruneCrashes(crashesDir: File) {
     }
 }
 
-@TargetApi(Build.VERSION_CODES.TIRAMISU)
+@TargetApi(Build.VERSION_CODES.R)
 @Suppress("CyclomaticComplexMethod")
 internal fun exitReasonName(reason: Int): String = when (reason) {
     ApplicationExitInfo.REASON_UNKNOWN -> "REASON_UNKNOWN"

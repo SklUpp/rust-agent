@@ -630,7 +630,11 @@ class AgentChatViewModel(
                 // listener is up; the provider catalog snapshot can
                 // still lag, so refetch with bounded retries instead
                 // of a single shot that wedges the picker empty.
-                routerSession.scheduleModelRefreshRetry()
+                // While connecting, primeModels owns the retry cadence;
+                // a parallel background retry would flicker loading state.
+                if (!_state.value.connecting) {
+                    routerSession.scheduleModelRefreshRetry()
+                }
             }
         }
         launchConnect()
