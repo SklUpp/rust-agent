@@ -58,13 +58,7 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 			// Decorated declarations start their AST node on the
 			// annotation row; skip annotation lines so the signature
 			// and range begin at the declaration line itself.
-			let mut sig = start;
-			while lines.get(sig - 1).is_some_and(|l| {
-				let t = l.trim();
-				t.starts_with('@') || t.starts_with("#[")
-			}) {
-				sig += 1;
-			}
+			let sig = skip_annotation_lines(&lines, start);
 			let first_line = lines.get(sig - 1).copied().unwrap_or_default();
 			let mapped_name = mapped_name_at(&names_by_line, start as u32, sig as u32, first_line);
 			if let Some(signature) = signature_at(&lines, sig.saturating_sub(1), mapped_name) {
@@ -82,6 +76,52 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 	let mut out = entries.join("\n");
 	out.push('\n');
 	Some(out)
+}
+
+/// Advance past annotation lines starting at the 1-based `sig`, tracking
+/// bracket depth so multi-line attributes (`#[derive(\n…)]`, Kotlin
+/// `@Annotation(\n…)`) are skipped whole instead of stopping mid-attribute
+/// at the first continuation line. Brackets inside double-quoted/backtick
+/// strings and `//` comments are ignored (quote state carries across
+/// lines), mirroring `delimiter_depth`; raw strings and char literals
+/// remain a documented line-heuristic limit.
+fn skip_annotation_lines(lines: &[&str], mut sig: usize) -> usize {
+	let mut depth: i32 = 0;
+	let mut quote: Option<u8> = None;
+	let mut escaped = false;
+	while let Some(line) = lines.get(sig - 1) {
+		let t = line.trim();
+		let starts_attr = t.starts_with('@') || t.starts_with("#[");
+		if depth == 0 && quote.is_none() && !starts_attr {
+			break;
+		}
+		let bytes = t.as_bytes();
+		let mut i = 0;
+		while i < bytes.len() {
+			let byte = bytes[i];
+			if let Some(open) = quote {
+				if escaped {
+					escaped = false;
+				} else if byte == b'\\' {
+					escaped = true;
+				} else if byte == open {
+					quote = None;
+				}
+				i += 1;
+				continue;
+			}
+			match byte {
+				b'"' | b'`' => quote = Some(byte),
+				b'/' if bytes.get(i + 1) == Some(&b'/') => break,
+				b'[' | b'(' => depth += 1,
+				b']' | b')' => depth = (depth - 1).max(0),
+				_ => {},
+			}
+			i += 1;
+		}
+		sig += 1;
+	}
+	sig
 }
 
 fn mapped_name_at<'a>(
@@ -432,6 +472,22 @@ mod tests {
 		let code = "int\ncompute(int x) {\n    return x + 1;\n}\n";
 		let outline = outline_code(code, "calc.c").expect("outline");
 		assert!(outline.contains("[lines 1-4] int compute(int x) {"), "{outline}");
+	}
+
+	#[test]
+	fn multiline_attribute_is_skipped_before_signature() {
+		let code =
+			"#[derive(\n    Debug,\n    Clone,\n)]\npub fn decorated(x: u32) -> u32 {\n    x\n}\n";
+		let outline = outline_code(code, "lib.rs").expect("outline");
+		assert!(outline.contains("[lines 5-7] pub fn decorated(x: u32) -> u32 {"), "{outline}");
+		assert!(!outline.contains("Debug"), "attribute body stays out: {outline}");
+	}
+
+	#[test]
+	fn bracket_inside_attribute_string_does_not_swallow_declaration() {
+		let code = "#[doc = \"opening (\"]\npub fn after_string(x: u32) -> u32 {\n    x\n}\n";
+		let outline = outline_code(code, "lib.rs").expect("outline");
+		assert!(outline.contains("[lines 2-4] pub fn after_string(x: u32) -> u32 {"), "{outline}");
 	}
 
 	#[test]
