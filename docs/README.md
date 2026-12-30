@@ -55,6 +55,7 @@ domain: meta
 | `status/pr-d-interface-rules.md` | правила интерфейса агента (приоритет 2): монохром, плотность, значки/разделители, лента/ход, единый шаблон вывода, полный просмотр, оболочка/листы, платформа |
 | `status/pr-d-assets-sourcing.md` | ассеты PR-D: Inter v4.1 / JetBrains Mono v2.304 / Material Icon Theme 5.41.0 — URL, пины, маппинг иконок, решения по умолчанию |
 | `status/final-audit-2026-12-30.md` | **historical**: финальный аудит HEAD `cd3cf477`: верификация 8 блоков (brush-дубль, overflow-классификатор отсутствует, Denied≠Failed, CLI-блокеры E.3), отбор DO-NOW/LATER/STRIKE и roadmap фазами 0–3 с гейтами; roadmap исполнен как ATT-20 (Дополнение 3 в `PLAN.md`) |
+| `status/deep-audit-att22-2026-12-30.md` | **active**: глубокий аудит после ATT-22 (HEAD `0dcfd3f1`): ядро/UI vs доноры, blind spots (checkpoint GC, мёртвые hooks, artifact budget), переоценка отложенного, roadmap и решения владельца; верификация скаутов родителем |
 | `status/plan-execution-state.md` | живой реестр исполнения `PLAN.md`: блоки A–E и дополнения 1–3 по коммитам, остатки (E.3, Фаза 3), отложенные модули, унаследованные P3-риски |
 | `status/project-history.md` | обзор и история проекта: архитектура трёх процессов, инварианты, хронология вех (2026-11 → блоки A–E → ATT-21), порядок чтения доков; живое состояние — в `plan-execution-state.md` |
 | `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
