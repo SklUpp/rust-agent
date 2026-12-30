@@ -102,6 +102,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -2705,10 +2706,30 @@ fun ToolExecutionCard(
             }
         }
     }
-    val collapsedOutputOverflow = remember(outputFullText, tool.truncated) {
+    val headerMeasurer = rememberTextMeasurer()
+    val headerDensity = LocalDensity.current
+    val collapsedOutputOverflow = remember(
+        outputFullText,
+        tool.truncated,
+        headerMeasurer,
+        headerDensity,
+    ) {
+        // Real layout measurement (PLAN 1.2): wrapped logical lines and
+        // fontScale 1.3x must count as the visual lines they render as,
+        // not as one fixed-height logical line.
+        val contentWidthPx = with(headerDensity) {
+            (LocalConfiguration.current.screenWidthDp.dp - spacing.md * 2).toPx()
+        }
+        val visualLines = splitVerbatimLines(outputFullText).sumOf { line ->
+            headerMeasurer.measure(
+                text = AnnotatedString(line.ifEmpty { " " }),
+                style = AragentMono.label,
+                constraints = Constraints(maxWidth = contentWidthPx.roundToInt().coerceAtLeast(1)),
+            ).lineCount.coerceAtLeast(1)
+        }
         tool.truncated || toolOutputOverflowsEstimate(
-            lineCount = splitVerbatimLines(outputFullText).size,
-            lineHeightDp = 18f,
+            lineCount = visualLines,
+            lineHeightDp = AragentMono.label.lineHeight.value * headerDensity.fontScale,
             maxHeightDp = TOOL_OUTPUT_MAX_HEIGHT.value,
             truncated = false,
         )

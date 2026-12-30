@@ -127,6 +127,7 @@ import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
+import dev.aragent.core.chatui.LocalToolInspectOnToggle
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.diagnostics.DiagLog
@@ -1402,6 +1403,21 @@ private fun ChatContent(
                 LocalWorkspaceRoot provides state.sessionInfo.workspace,
                 LocalTickerMs provides viewModel.tickerMs,
                 LocalOpenChildSession provides viewModel::openChildSession,
+                // ATT-24 wave 1.2: tool expand/collapse pins the feed to
+                // USER_INSPECTING before the flip so the pin effect can
+                // never yank the viewport during the toggle (PLAN 1.2,
+                // no expand jump).
+                LocalToolInspectOnToggle provides {
+                    if (followState != FollowState.USER_INSPECTING) {
+                        logFollowTransition(
+                            followState,
+                            FollowState.USER_INSPECTING,
+                            "tool_toggle",
+                        )
+                        followState = FollowState.USER_INSPECTING
+                    }
+                    followDetachedFromBottom = true
+                },
             ) {
             LazyColumn(
                 state = listState,

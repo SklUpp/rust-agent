@@ -154,4 +154,25 @@ class FollowScrollMachineTest {
         assertEquals(FollowState.USER_INSPECTING, far.followState)
         assertTrue(far.detachedFromBottom)
     }
+
+    @Test
+    fun toolToggleInspectPinSurvivesLayoutFrames() {
+        // ATT-24 wave 1.2 seam: expanding/collapsing a tool card sets
+        // USER_INSPECTING + detached BEFORE the state flip; subsequent
+        // layout frames (incl. programmatic compensation) must not
+        // yank the feed back to pinned while far from the bottom.
+        val toggled = FollowScrollMachineState(
+            followState = FollowState.USER_INSPECTING,
+            detachedFromBottom = true,
+        )
+        val afterProgrammatic = toggled.frame(
+            isScrollInProgress = false,
+            isProgrammaticScroll = true,
+        )
+        assertEquals(FollowState.USER_INSPECTING, afterProgrammatic.followState)
+
+        val afterSettled = afterProgrammatic.frame(isScrollInProgress = false)
+        assertEquals(FollowState.USER_INSPECTING, afterSettled.followState)
+        assertTrue(afterSettled.detachedFromBottom)
+    }
 }

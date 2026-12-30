@@ -522,4 +522,24 @@ class ToolMetaPillsTest {
     fun unknownToolYieldsNoMetaPills() {
         assertTrue(pills(tool("think", args = """{"thoughts":"hmm"}""")).isEmpty())
     }
+
+    @Test
+    fun astGrepAndShellDispatchLikeGrepAndBash() {
+        assertEquals(
+            listOf(MetaPillSegment("1", MetaPillIcon.File), MetaPillSegment("2", MetaPillIcon.GrepMatch)),
+            pills(tool("ast_grep", args = """{"pattern":"x"}""", detailsJson = """{"matches":2,"matchingFiles":1}""")),
+        )
+        assertEquals(
+            listOf(MetaPillSegment("42ms")),
+            pills(tool("shell", args = """{"command":"true"}""", durationMs = 42L)),
+        )
+    }
+
+    @Test
+    fun applyPatchAndAstEditDispatchLikeEdit() {
+        val details = """{"added":3,"deleted":1}"""
+        val expected = pills(tool("edit", detailsJson = details))
+        assertEquals(expected, pills(tool("apply_patch", detailsJson = details)))
+        assertEquals(expected, pills(tool("ast_edit", detailsJson = details)))
+    }
 }

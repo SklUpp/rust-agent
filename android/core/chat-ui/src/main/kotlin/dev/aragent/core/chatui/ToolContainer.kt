@@ -570,7 +570,12 @@ private fun rememberToolHeaderLayout(
             iconGapPx = gapPx,
         )
         val activityGap = if (pillWidths.isNotEmpty()) gapPx else 0f
-        pillsRowWidth += activityGap + activityWidth
+        val separatorWidthPx = if (pillWidths.isNotEmpty()) {
+            widthOf("|", MaterialTheme.typography.labelMedium) + gapPx
+        } else {
+            0f
+        }
+        pillsRowWidth += activityGap + separatorWidthPx + activityWidth
     }
     val warningWidthPx = if (warningBadge > 0) widthOf("⚠ $warningBadge", warningStyle) else 0f
     val trailingParts = buildList {
@@ -937,7 +942,7 @@ private fun ToolOutputCompartment(
                         .padding(top = spacing.xxs, end = spacing.xxs)
                         .alpha(wrapAlpha),
                 ) {
-                    ToolWrapButton(wrap = wrap, onToggle = onToggleWrap)
+                    ToolWrapButton(wrap = wrap, onToggle = onToggleWrap, enabled = wrapAlpha > 0.5f)
                 }
             },
         ) { activeWrap ->
@@ -947,7 +952,7 @@ private fun ToolOutputCompartment(
 }
 
 @Composable
-private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit) {
+private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit, enabled: Boolean = true) {
     val dimens = LocalAragentDimensTokens.current
     val shape = RoundedCornerShape(TOOL_WRAP_CORNER_RADIUS)
     val container = if (wrap) {
@@ -962,6 +967,7 @@ private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit) {
     }
     IconButton(
         onClick = onToggle,
+        enabled = enabled,
         modifier = Modifier
             .size(dimens.touchTarget)
             .clip(shape)
