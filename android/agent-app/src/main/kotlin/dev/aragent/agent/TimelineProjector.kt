@@ -19,6 +19,12 @@ import dev.aragent.core.json.stringOrNull
 
 /** Wall clock (epoch ms); the single `nowMs` seam for projection. */
 internal fun nowMs(): Long = System.currentTimeMillis()
+
+/** [ChatMessage.customType] marking an interrupted-turn cancel notice.
+ *  Classification rides this explicit marker, never the notice text:
+ *  a cancelled notice whose reason starts with "interrupted" stays
+ *  Cancelled. */
+private const val INTERRUPTED_NOTICE_TYPE = "interrupted"
 /**
  * Snapshot-to-UI projection extracted from the ViewModel and screen:
  * engine timeline rows (`TimelineItem`) map to chat timeline items
@@ -219,6 +225,7 @@ internal class TimelineProjector(
                         id = "interrupted-$turnId",
                         role = "cancel",
                         text = "interrupted turn $turnId (no turn.finished)",
+                        customType = INTERRUPTED_NOTICE_TYPE,
                         createdAt = snapshotLastEventTs ?: lastEventTs ?: nowMs(),
                     ),
                 )
@@ -281,12 +288,14 @@ internal class TimelineProjector(
             status == "interrupted" -> ChatMessage(
                 id = id,
                 role = "cancel",
-                // summarizeTurn derives Interrupted from the notice
-                // text containing "interrupt" — guarantee the marker
-                // regardless of reason wording.
+                // summarizeTurn classifies Interrupted from this explicit
+                // marker, never from the notice text: a cancelled turn
+                // whose reason happens to start with "interrupted" must
+                // stay Cancelled.
                 text = cancelText?.let {
                     if (it.startsWith("interrupted", ignoreCase = true)) it else "interrupted: $it"
                 } ?: "interrupted",
+                customType = INTERRUPTED_NOTICE_TYPE,
                 createdAt = timestamp,
             )
             !message.isNullOrBlank() -> ChatMessage(
@@ -1207,7 +1216,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                 when {
                     message.role == "status" -> hasFailed = true
                     message.role == "cancel" -> {
-                        if (message.text.startsWith("interrupted", ignoreCase = true)) {
+                        if (message.customType == INTERRUPTED_NOTICE_TYPE) {
                             hasInterrupted = true
                         } else {
                             hasCancelled = true

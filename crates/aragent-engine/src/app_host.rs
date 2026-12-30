@@ -502,18 +502,28 @@ impl AppHost {
 					kernel.dispose_all().await;
 				}
 				self.store.create(&session_id, &stored_workspace).await?;
-				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
+				let snapshot = self
+					.open_session_with_bundle(&session_id, bundle, false)
+					.await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
 			},
 			"session.open" => {
 				let params: SessionOpenParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
 				let _lifecycle = self.lifecycle_gate.lock().await;
+				// Read the live-turn signal BEFORE closing: opening the
+				// already-active running session is a live snapshot of
+				// its in-progress turn (kept `open`), while opening any
+				// inactive session is a reopen (unfinished turns stay
+				// `interrupted`).
+				let live_turn = self.active_session_running(&params.session_id).await;
 				self
 					.clear_allow_always_on_root_open(&params.session_id)
 					.await;
 				self.close_active().await;
-				let snapshot = self.open_session(&params.session_id).await?;
+				let snapshot = self
+					.open_session_with_bundle(&params.session_id, None, live_turn)
+					.await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })
 			},
 			"session.delete" => {
@@ -1217,7 +1227,27 @@ impl AppHost {
 	}
 
 	async fn open_session(&self, session_id: &str) -> Result<SessionSnapshot> {
-		self.open_session_with_bundle(session_id, None).await
+		self.open_session_with_bundle(session_id, None, false).await
+	}
+
+	/// Whether the currently active actor owns [session_id] and reports
+	/// a running turn (`ActorCommand::Status`, bounded by
+	/// `SESSION_STATUS_TIMEOUT`). Inconclusive probes read `false`, so
+	/// only an answered running actor yields the live-snapshot fold.
+	async fn active_session_running(&self, session_id: &str) -> bool {
+		let tx = {
+			let guard = self.active.lock().await;
+			guard
+				.as_ref()
+				.filter(|active| active.session_id == session_id)
+				.map(|active| active.tx.clone())
+		};
+		let Some(tx) = tx else {
+			return false;
+		};
+		status_view_with_timeout(&tx, SESSION_STATUS_TIMEOUT)
+			.await
+			.is_some_and(|status| status.running)
 	}
 
 	/// Open with an optional pre-resolved bundle (`session.create`
@@ -1233,6 +1263,7 @@ impl AppHost {
 		&self,
 		session_id: &str,
 		preset: Option<WorkspaceBundle>,
+		live_turn: bool,
 	) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
@@ -1242,6 +1273,11 @@ impl AppHost {
 		// timeline, stats, todo phases, last model/usage/compaction,
 		// and the replay watermark (pre-projection: the timeline
 		// undercounts merged/synthetic rows).
+		let fold = if live_turn {
+			crate::ports::fold_live_session(&events, header.forked_from_seq)
+		} else {
+			crate::ports::fold_open_session(&events, header.forked_from_seq)
+		};
 		let crate::ports::OpenSessionFold {
 			history: folded_history,
 			interrupted_calls,
@@ -1254,7 +1290,7 @@ impl AppHost {
 			journal_watermark: (last_seq, last_event_ts),
 			last_usage,
 			last_compaction,
-		} = crate::ports::fold_open_session(&events, header.forked_from_seq);
+		} = fold;
 		let crate::ports::HistorySnapshot { entries: history, prompt_records } = folded_history;
 		let last_usage_seq = last_usage.as_ref().map(|(_, _, seq)| *seq);
 		self.sync_model_windows_from_gateway();

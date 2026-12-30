@@ -684,8 +684,28 @@ class AgentChatViewModel(
     /** Session owing a resync after a `bridge.overflow` marker arrived while
      *  busy; cleared on successful resync, session change, or disconnect. */
     private var pendingOverflowResyncSessionId: String? = null
+
+    /** First instant the pending overflow mark was recorded; NOT refreshed
+     *  by subsequent markers/polls, so the deadline is anchored to the
+     *  first observed gap. Null = no mark outstanding. */
+    private var pendingOverflowSinceMs: Long? = null
     private var lastLivePollEventMs: Long = 0L
     private var lastOverflowProbeMs: Long = 0L
+
+    /** Mark [sessionId] as owing an overflow resync. The first pending
+     *  marker anchors [pendingOverflowSinceMs]; later markers for the same
+     *  session leave it untouched. */
+    private fun markPendingOverflow(sessionId: String) {
+        if (pendingOverflowResyncSessionId != sessionId || pendingOverflowSinceMs == null) {
+            pendingOverflowResyncSessionId = sessionId
+            pendingOverflowSinceMs = nowMs()
+        }
+    }
+
+    private fun clearPendingOverflow() {
+        pendingOverflowResyncSessionId = null
+        pendingOverflowSinceMs = null
+    }
 
     /** turn.prompt/steer/turn.cancel RPCs in flight (main-confined, like
      *  the other VM fields); the stale-running probe must not race them. */
@@ -821,7 +841,7 @@ class AgentChatViewModel(
     fun disconnect() {
         saveCurrentDraft()
         pendingPartialArgs.clear()
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -858,7 +878,7 @@ class AgentChatViewModel(
 
     override fun onCleared() {
         activeTurnStarted = false
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         currentAssistantMessageId = null
         resetReplayWatermark()
         _state.update {
@@ -1711,7 +1731,7 @@ class AgentChatViewModel(
         resetReplayWatermark(header.sessionId, replay.maxSeq)
         // A fresh open (manual switch or overflow resync) reloads the
         // timeline, superseding any pending overflow mark.
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         askCoordinator.invalidateAsk()
         // Same resolution as live events: recompute the percent from
         // used/window when the engine snapshot carries no percent, so
@@ -2024,7 +2044,7 @@ class AgentChatViewModel(
     private fun resetActiveSession() {
         saveCurrentDraft()
         pendingPartialArgs.clear()
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         activeTurnStarted = false
         currentAssistantMessageId = null
         knownToolCalls.clear()
@@ -2693,7 +2713,7 @@ class AgentChatViewModel(
         val sessionId = header.sessionId
         saveCurrentDraft()
         pendingPartialArgs.clear()
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         runtime.setLastOpenedSessionId(sessionId)
         activeTurnStarted = false
         currentAssistantMessageId = null
@@ -2808,16 +2828,49 @@ class AgentChatViewModel(
      * call mid-flight. On timeout this returns false, the fence
      * releases, and the pending-overflow resync mark stays set for
      * a later retry. */
-    private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean {
+    private suspend fun sessionStatusProbe(sessionId: String): SessionStatusResult? {
         val response =
             withTimeoutOrNull(SESSION_STATUS_PROBE_TIMEOUT_MS) {
                 sendRequest(
                     "session.status",
                     buildJsonObject { put("session_id", sessionId) },
                 )
-            } ?: return false
-        if (response.boolOrNull("ok") != true) return false
-        return sessionStatusConfirmsStale(response.resultOrNull<SessionStatusResult>())
+            } ?: return null
+        if (response.boolOrNull("ok") != true) return null
+        return response.resultOrNull<SessionStatusResult>()
+    }
+
+    private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean =
+        sessionStatusConfirmsStale(sessionStatusProbe(sessionId))
+
+    /** Pending-overflow deadline probe (PLAN 1.3). Returns true when the
+     *  mark was answered authoritatively and should be cleared. */
+    private suspend fun pendingOverflowDeadlineProbe(sessionId: String): Boolean {
+        val status = sessionStatusProbe(sessionId) ?: return false
+        if (sessionId != _state.value.sessionId) return false
+        val decision = pendingGateProbeDecision(status)
+        DiagLog.w(
+            "viewmodel",
+            "overflow_deadline_probe",
+            "poll: overflow deadline probe decision=$decision running=${status.running}" +
+                " gates=${status.pendingGates.size}",
+        )
+        return when (decision) {
+            PendingGateProbeDecision.IGNORE -> false
+            PendingGateProbeDecision.KEEP_LIVE_TURN -> {
+                // Engine answers: the turn is still live and has no
+                // pending gate. Never reset the active stream to idle;
+                // the mark is reconciled, so stop re-probing it.
+                true
+            }
+            PendingGateProbeDecision.RESTORE_GATES -> {
+                askCoordinator.reconcileFromStatus(sessionId, status) {}
+                true
+            }
+            PendingGateProbeDecision.RESYNC -> {
+                resyncSessionFromPoll(sessionId, "bridge overflow (deadline, turn ended)")
+            }
+        }
     }
 
     private fun startPolling() {
@@ -2838,7 +2891,7 @@ class AgentChatViewModel(
                 // malformed envelope/AIDL failure) must resync, not
                 // masquerade as an exhausted empty batch.
                 if (drained.transportLost && batchSessionId != null) {
-                    pendingOverflowResyncSessionId = batchSessionId
+                    markPendingOverflow(batchSessionId)
                     DiagLog.w(
                         "viewmodel",
                         "drain_transport_lost",
@@ -2889,7 +2942,7 @@ class AgentChatViewModel(
                         "poll: durable overflow, resyncing before backlog apply",
                     )
                     if (resyncSessionFromPoll(durableResyncTarget, "bridge overflow (durable)")) {
-                        pendingOverflowResyncSessionId = null
+                        clearPendingOverflow()
                         durableResyncDone = true
                     }
                 }
@@ -2933,9 +2986,7 @@ class AgentChatViewModel(
                     // event, so it does not bump liveness — the
                     // probe timestamp alone enforces the quiet
                     // window after the last marker.
-                    if (pendingOverflowResyncSessionId != overflowSessionId) {
-                        pendingOverflowResyncSessionId = overflowSessionId
-                    }
+                    markPendingOverflow(overflowSessionId)
                     lastOverflowProbeMs = nowMs()
                 }
                 val pendingOverflowSessionId = pendingOverflowResyncSessionId
@@ -2949,7 +3000,7 @@ class AgentChatViewModel(
                 if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
                     // Session changed since the marker arrived: never
                     // resync against the wrong session.
-                    pendingOverflowResyncSessionId = null
+                    clearPendingOverflow()
                 } else if (pendingResyncReady) {
                     // openSessionInternal surfaces backend failures via
                     // ok:false in state (authoritative corrupt/not-found,
@@ -2959,7 +3010,40 @@ class AgentChatViewModel(
                     // mark, and retry on a later poll. Retaining on
                     // !ok would re-open the session every poll.
                     if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow")) {
-                        pendingOverflowResyncSessionId = null
+                        clearPendingOverflow()
+                    }
+                } else if (
+                    pendingOverflowSessionId != null &&
+                    overflowDeadlineReached(nowMs(), pendingOverflowSinceMs) &&
+                    _state.value.running &&
+                    !_state.value.sessionBusy &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null &&
+                    _state.value.connected &&
+                    inFlightTurnRpcs == 0 &&
+                    overflowProbeEligible(
+                        nowMs(),
+                        lastLivePollEventMs,
+                        lastOverflowProbeMs,
+                        OVERFLOW_STALE_RUNNING_QUIET_MS,
+                    )
+                ) {
+                    // Deadline probe: the pending mark is anchored to the
+                    // FIRST marker (not refreshed by later polls). Once its
+                    // deadline elapsed, one non-destructive session.status
+                    // decides: pending_gates non-empty -> restore missing
+                    // gates (deduped by request_id); running == false ->
+                    // snapshot resync; running == true && gates empty ->
+                    // NEVER reset the live stream to idle. An inconclusive
+                    // probe keeps the mark for a later quiet window.
+                    lastOverflowProbeMs = nowMs()
+                    _state.update { it.copy(sessionBusy = true) }
+                    try {
+                        if (pendingOverflowDeadlineProbe(pendingOverflowSessionId)) {
+                            clearPendingOverflow()
+                        }
+                    } finally {
+                        _state.update { it.copy(sessionBusy = false) }
                     }
                 } else if (
                     pendingOverflowSessionId != null &&
@@ -3026,7 +3110,7 @@ class AgentChatViewModel(
                                 "poll: bridge overflow left stale running; session.status confirms no running turn",
                             )
                             if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow (stale running)")) {
-                                pendingOverflowResyncSessionId = null
+                                clearPendingOverflow()
                             }
                         }
                     } finally {
@@ -3066,7 +3150,7 @@ class AgentChatViewModel(
 
     private fun handleDisconnected() {
         pendingPartialArgs.clear()
-        pendingOverflowResyncSessionId = null
+        clearPendingOverflow()
         activeTurnStarted = false
         currentAssistantMessageId = null
         resetReplayWatermark()
@@ -3139,7 +3223,7 @@ class AgentChatViewModel(
             // lost in transport (popped then dropped). Queue a resync
             // instead of silently jumping the watermark.
             if (durableSeqGap(seq, lastReplayedSeq)) {
-                pendingOverflowResyncSessionId = sessionId
+                markPendingOverflow(sessionId)
                 DiagLog.w(
                     "viewmodel",
                     "durable_seq_gap",
@@ -4009,6 +4093,14 @@ class AgentChatViewModel(
             }
     }
 }
+
+/** Deadline for the pending-overflow `session.status` probe: four quiet
+ *  windows from the FIRST pending marker (never refreshed by later
+ *  markers or polls). */
+internal const val OVERFLOW_DEADLINE_MS = 120_000L
+
+internal fun overflowDeadlineReached(nowMs: Long, pendingOverflowSinceMs: Long?): Boolean =
+    pendingOverflowSinceMs != null && nowMs - pendingOverflowSinceMs >= OVERFLOW_DEADLINE_MS
 
 /**
  * Natural (numeric-aware) model-id ordering for the picker: digit runs

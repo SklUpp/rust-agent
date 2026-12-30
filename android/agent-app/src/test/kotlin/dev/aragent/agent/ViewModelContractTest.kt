@@ -834,4 +834,29 @@ class ViewModelContractTest {
         assertNull(event.summary)
         assertEquals(existing, applyTurnFinishedSummary(existing, event.summary))
     }
+
+    @Test
+    fun overflowDeadlineAnchorsToFirstPendingMarker() {
+        assertEquals(120_000L, OVERFLOW_DEADLINE_MS)
+        assertFalse(overflowDeadlineReached(nowMs = 1_000_000L, pendingOverflowSinceMs = null))
+        assertFalse(
+            overflowDeadlineReached(
+                nowMs = 1_000L + OVERFLOW_DEADLINE_MS - 1L,
+                pendingOverflowSinceMs = 1_000L,
+            ),
+        )
+        assertTrue(
+            overflowDeadlineReached(
+                nowMs = 1_000L + OVERFLOW_DEADLINE_MS,
+                pendingOverflowSinceMs = 1_000L,
+            ),
+        )
+        // A later poll never moves the anchor: once elapsed it stays reached.
+        assertTrue(
+            overflowDeadlineReached(
+                nowMs = 1_000L + OVERFLOW_DEADLINE_MS + 60_000L,
+                pendingOverflowSinceMs = 1_000L,
+            ),
+        )
+    }
 }

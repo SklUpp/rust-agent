@@ -130,15 +130,39 @@ fn set_fork_boundary_turn(
 	*boundary_ts = Some(ts);
 }
 
-/// Single-pass open fold. `fork_boundary` is the session header's
-/// `forked_from_seq`: at/below it, unfinished turns/calls were cut by
-/// construction, so their interrupted markers are suppressed, a
-/// boundary turn with a terminal assistant answer folds to `completed`
-/// at the boundary instant (genuinely interrupted or mid-turn cuts
-/// stay `interrupted`), and their timeline tool row folds to a finished
-/// error row (the former `_forked` variants).
+/// Reopen fold: a persisted journal read after the session (or its
+/// process) is no longer live. An unfinished user turn folds to
+/// `interrupted` (its missing `turn.finished` is a real interruption).
+/// `fork_boundary` is the session header's `forked_from_seq`: at/below
+/// it, unfinished turns/calls were cut by construction, so their
+/// interrupted markers are suppressed, a boundary turn with a terminal
+/// assistant answer folds to `completed` at the boundary instant
+/// (genuinely interrupted or mid-turn cuts stay `interrupted`), and
+/// their timeline tool row folds to a finished error row (the former
+/// `_forked` variants).
 #[must_use]
 pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) -> OpenSessionFold {
+	fold_session(events, fork_boundary, false)
+}
+
+/// Live-snapshot fold: the session's active actor still owns the turn,
+/// so the last unfinished user turn is in progress, not interrupted —
+/// its summary stays `open`, it is omitted from `interrupted_turns` /
+/// `interrupted_calls`, and its unresolved tool rows stay running
+/// (`finished: false`, no synthetic `finished_at`). Earlier unfinished
+/// turns and every rule of [`fold_open_session`] are otherwise
+/// identical; a reopen after process death uses [`fold_open_session`]
+/// and preserves the `interrupted` marker.
+#[must_use]
+pub fn fold_live_session(events: &[JournalEvent], fork_boundary: Option<u64>) -> OpenSessionFold {
+	fold_session(events, fork_boundary, true)
+}
+
+fn fold_session(
+	events: &[JournalEvent],
+	fork_boundary: Option<u64>,
+	live: bool,
+) -> OpenSessionFold {
 	let mut history = HistorySnapshot::default();
 	let mut finished_turns: HashSet<String> = HashSet::new();
 	let mut seen_user_turns: HashSet<String> = HashSet::new();
@@ -494,14 +518,27 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 
 	// End-state readouts: `finished`/`results` were pre-built sets in the
 	// former passes, so a finish/result anywhere suppresses its marker.
+	// A live snapshot (the active actor still owns the turn) keeps the
+	// in-progress turn `open`; only a reopen after process death turns
+	// its missing `turn.finished` into `interrupted`.
+	let live_active_turn: Option<&str> = if live {
+		user_turn_order
+			.last()
+			.filter(|turn_id| !finished_turns.contains(turn_id.as_str()))
+			.map(String::as_str)
+	} else {
+		None
+	};
+	let is_interrupted_turn =
+		|turn_id: &str| !finished_turns.contains(turn_id) && live_active_turn != Some(turn_id);
 	let mut interrupted_turns: Vec<String> = user_turn_order
 		.iter()
-		.filter(|turn_id| !finished_turns.contains(turn_id.as_str()))
+		.filter(|turn_id| is_interrupted_turn(turn_id.as_str()))
 		.cloned()
 		.collect();
 	let mut interrupted_pairs: Vec<(String, String)> = call_order
 		.iter()
-		.filter(|key| !result_calls.contains(*key))
+		.filter(|key| !result_calls.contains(key) && live_active_turn != Some(key.0.as_str()))
 		.cloned()
 		.collect();
 	let mut interrupted_calls: Vec<String> = interrupted_pairs
@@ -512,6 +549,7 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 		if summary.status == "open"
 			&& seen_user_turns.contains(summary.turn_id.as_str())
 			&& !finished_turns.contains(summary.turn_id.as_str())
+			&& live_active_turn != Some(summary.turn_id.as_str())
 		{
 			summary.status = "interrupted".to_string();
 		}
@@ -1294,6 +1332,57 @@ mod tests {
 			"a3",
 		]);
 		assert_eq!(fold.stats.user_messages, 1, "reminder is not a real user message");
+	}
+
+	#[test]
+	fn live_snapshot_keeps_active_turn_open_while_reopen_stays_interrupted() {
+		// t1 finished cancelled; t2 is the active turn (user prompt +
+		// in-flight tool call, no `turn.finished` yet).
+		let events = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m1", 10, &[], false),
+			event(3, 300, EventKind::TurnFinished {
+				turn_id: "t1".to_string(),
+				data:    TurnFinishedData {
+					status:  TurnStatus::Cancelled,
+					error:   None,
+					reason:  Some("user stop".to_string()),
+					summary: None,
+				},
+			}),
+			user(4, "t2"),
+			assistant(5, "t2", "m1", 20, &["c-active"], false),
+		];
+
+		// Reopen after process death: the unfinished turn is interrupted
+		// (summary, markers, and the synthetic finished_at on its call).
+		let reopen = fold_open_session(&events, None);
+		assert_eq!(reopen.turns[0].status, "cancelled");
+		assert_eq!(reopen.turns[1].status, "interrupted");
+		assert_eq!(reopen.interrupted_turns, vec!["t2".to_string()]);
+		assert_eq!(reopen.interrupted_calls, vec!["c-active".to_string()]);
+		let reopen_tool = reopen.timeline.iter().find_map(|item| match item {
+			TimelineItem::Tool { call_id, finished, finished_at, .. } if call_id == "c-active" => {
+				Some((*finished, *finished_at))
+			},
+			_ => None,
+		});
+		assert_eq!(reopen_tool, Some((false, Some(500))));
+
+		// Live snapshot of the active turn: summary stays `open`, no
+		// interrupted markers, and the in-flight tool row stays running.
+		let live = fold_live_session(&events, None);
+		assert_eq!(live.turns[0].status, "cancelled", "settled turn untouched");
+		assert_eq!(live.turns[1].status, "open");
+		assert!(live.interrupted_turns.is_empty());
+		assert!(live.interrupted_calls.is_empty());
+		let live_tool = live.timeline.iter().find_map(|item| match item {
+			TimelineItem::Tool { call_id, finished, finished_at, .. } if call_id == "c-active" => {
+				Some((*finished, *finished_at))
+			},
+			_ => None,
+		});
+		assert_eq!(live_tool, Some((false, None)));
 	}
 
 	#[test]
