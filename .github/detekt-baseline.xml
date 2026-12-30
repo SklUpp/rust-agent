@@ -1065,9 +1065,7 @@
     <ID>MaxLineLength:ToolPresentationTest.kt$ToolPresentationTest$presentation("web_search", """{"query":"q","recency":"week","limit":5,"num_search_results":9}""").factsLines</ID>
     <ID>MaxLineLength:ToolPresentationTest.kt$ToolPresentationTest$val</ID>
     <ID>MaxLineLength:ToolRendererRegistryTest.kt$ToolRendererRegistryTest$for</ID>
-    <ID>MaxLineLength:TurnDigest.kt$actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount)</ID>
     <ID>MaxLineLength:TurnDigest.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
-    <ID>MaxLineLength:TurnDigest.kt$val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)</ID>
     <ID>MaxLineLength:UiHelpersTest.kt$UiHelpersTest$val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""</ID>
     <ID>NestedBlockDepth:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
     <ID>NestedBlockDepth:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>

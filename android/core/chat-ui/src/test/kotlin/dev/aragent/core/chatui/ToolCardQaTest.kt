@@ -258,9 +258,9 @@ class ToolCardQaTest {
 
     @Test
     fun bashSlotShowsDurationAndFailureCountOnly() {
-        assertEquals("131ms", bashCardSlotText(listOf("131ms", "pty"), failed = false))
-        assertEquals("×1   131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), failed = true))
-        assertEquals(null, bashCardSlotText(listOf("exit 1"), failed = true))
+        assertEquals("131ms", bashCardSlotText(listOf("131ms", "pty"), showErrorBadge = false))
+        assertEquals("×1   131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), showErrorBadge = true))
+        assertEquals(null, bashCardSlotText(listOf("exit 1"), showErrorBadge = true))
         assertTrue(isDurationFact("2.3s"))
         assertTrue(isDurationFact("2m3s"))
         assertFalse(isDurationFact("exit 1"))
@@ -268,10 +268,10 @@ class ToolCardQaTest {
 
     @Test
     fun evalSlotHidesPythonAndPersistent() {
-        assertEquals(null, evalCardSlotText(emptyList(), failed = false))
-        assertEquals("↺", evalCardSlotText(listOf("↺"), failed = false))
-        assertEquals("js 1.5s", evalCardSlotText(listOf("js", "1.5s"), failed = false))
-        assertEquals("× 1.5s", evalCardSlotText(listOf("exit 1", "persistent", "1.5s"), failed = true))
+        assertEquals(null, evalCardSlotText(emptyList(), showErrorBadge = false))
+        assertEquals("↺", evalCardSlotText(listOf("↺"), showErrorBadge = false))
+        assertEquals("js 1.5s", evalCardSlotText(listOf("js", "1.5s"), showErrorBadge = false))
+        assertEquals("× 1.5s", evalCardSlotText(listOf("exit 1", "persistent", "1.5s"), showErrorBadge = true))
     }
 
     @Test
