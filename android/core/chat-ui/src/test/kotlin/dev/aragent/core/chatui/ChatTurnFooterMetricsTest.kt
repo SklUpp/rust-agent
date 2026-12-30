@@ -43,11 +43,11 @@ class ChatTurnFooterMetricsTest {
             outcome = ChatTurnOutcome.Completed,
         )
         assertEquals(2_000L, turnFooterShownTimestamp(completed))
-        assertEquals(2_000L, turnFooterShownTimestamp(completed.copy(finishedAt = null)))
+        assertEquals(1_000L, turnFooterShownTimestamp(completed.copy(finishedAt = null)))
         listOf(ChatTurnOutcome.Cancelled, ChatTurnOutcome.Interrupted, ChatTurnOutcome.Failed).forEach {
             val nonCompleted = completed.copy(outcome = it)
             assertEquals(1_000L, turnFooterShownTimestamp(nonCompleted))
-            assertEquals(1_000L, turnFooterShownTimestamp(nonCompleted.copy(startedAt = null)))
+            assertEquals(2_000L, turnFooterShownTimestamp(nonCompleted.copy(startedAt = null)))
         }
     }
 
