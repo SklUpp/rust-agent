@@ -678,6 +678,47 @@ async fn superseded_read_results_collapse_only_in_summarizer_input() {
 	);
 }
 
+#[test]
+fn superseded_read_walk_branches() {
+	fn read_pair(id: &str, arguments: serde_json::Value, result: &str) -> (Message, Message) {
+		(
+			Message {
+				tool_calls: vec![ToolCall {
+					id: id.to_string(),
+					name: "read".to_string(),
+					arguments,
+					thought_signature: None,
+				}],
+				..Message::assistant(String::new(), Vec::new())
+			},
+			Message::tool(id.to_string(), result.to_string()),
+		)
+	}
+	fn superseded(messages: Vec<Message>) -> std::collections::HashSet<usize> {
+		let count = messages.len();
+		let seqs: Vec<u64> = (1..=u64::try_from(count).expect("count")).collect();
+		let entries = history_entries(messages, &seqs.iter().copied().collect::<Vec<_>>());
+		crate::compaction::superseded_read_results(&entries)
+	}
+	// (a) Distinct numeric offsets are distinct slices: neither is
+	// superseded by the other.
+	let (a1, r1) = read_pair("c1", json!({"path": "a.txt", "offset": 1}), "slice one");
+	let (a2, r2) = read_pair("c2", json!({"path": "a.txt", "offset": 500}), "slice two");
+	assert!(superseded(vec![a1, r1, a2, r2]).is_empty(), "distinct offsets survive");
+	// (b) A newer failure never hides an older success.
+	let (a1, r1) = read_pair("c1", json!({"path": "a.txt"}), "good content");
+	let (a2, r2) = read_pair("c2", json!({"path": "a.txt"}), "Error (io): gone");
+	assert!(superseded(vec![a1, r1, a2, r2]).is_empty(), "older success survives newer failure");
+	// (c) A newer failure supersedes an older failure (result index 1).
+	let (a1, r1) = read_pair("c1", json!({"path": "a.txt"}), "Error (io): gone");
+	let (a2, r2) = read_pair("c2", json!({"path": "a.txt"}), "Error (io): still gone");
+	assert_eq!(superseded(vec![a1, r1, a2, r2]), std::collections::HashSet::from([1]));
+	// (d) `./a.txt` and `a.txt` normalize to the same target.
+	let (a1, r1) = read_pair("c1", json!({"path": "./a.txt"}), "old");
+	let (a2, r2) = read_pair("c2", json!({"path": "a.txt"}), "new");
+	assert_eq!(superseded(vec![a1, r1, a2, r2]), std::collections::HashSet::from([1]));
+}
+
 #[tokio::test]
 async fn manual_compact_journals_and_rejects_parallel_call() {
 	let writer_events = Arc::new(Mutex::new(Vec::new()));

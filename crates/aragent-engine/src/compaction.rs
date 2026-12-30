@@ -182,11 +182,17 @@ const SUPERSEDED_READ_MARKER: &str = "[Superseded by a newer read of this file]"
 fn read_supersede_key(arguments: &Value) -> Option<String> {
 	let path = arguments.get("path")?.as_str()?.trim();
 	let path = path.strip_prefix("./").unwrap_or(path);
-	let offset = arguments
-		.get("offset")
-		.and_then(Value::as_str)
-		.unwrap_or("");
-	let limit = arguments.get("limit").and_then(Value::as_str).unwrap_or("");
+	// offset/limit are numeric in the read schema (integral floats
+	// accepted by the tool's own parsers); parse them the same way so
+	// distinct slices never share a key.
+	let offset = crate::args::optional_i64(arguments, "offset")
+		.ok()
+		.flatten()
+		.map_or_else(String::new, |value| value.to_string());
+	let limit = crate::args::optional_usize(arguments, "limit")
+		.ok()
+		.flatten()
+		.map_or_else(String::new, |value| value.to_string());
 	let summarize = arguments
 		.get("summarize")
 		.and_then(Value::as_bool)
@@ -205,14 +211,31 @@ fn is_failed_tool_text(text: &str) -> bool {
 /// older result is superseded when a newer same-key success exists,
 /// and an older failure additionally when a newer failure exists
 /// (a newer failure alone never hides an older success).
-fn superseded_read_results(prefix: &[HistoryEntry]) -> HashSet<usize> {
-	let mut calls: HashMap<&str, Option<String>> = HashMap::new();
+pub(crate) fn superseded_read_results(prefix: &[HistoryEntry]) -> HashSet<usize> {
+	// Pair results to calls in one forward scan: call ids may repeat
+	// across turns, so a global id→key map built upfront would
+	// mis-pair an early result with a later call's key. Keys are
+	// recorded per result index at visit time instead.
+	let mut pending: HashMap<&str, Option<String>> = HashMap::new();
+	let mut result_keys: Vec<Option<String>> = Vec::with_capacity(prefix.len());
 	for entry in prefix {
-		for call in &entry.message.tool_calls {
+		let message = &entry.message;
+		for call in &message.tool_calls {
 			if call.name == "read" {
-				calls.insert(call.id.as_str(), read_supersede_key(&call.arguments));
+				pending.insert(call.id.as_str(), read_supersede_key(&call.arguments));
 			}
 		}
+		let paired = if message.role == MessageRole::Tool {
+			message
+				.tool_call_id
+				.as_deref()
+				.and_then(|call_id| pending.get(call_id))
+				.cloned()
+				.flatten()
+		} else {
+			None
+		};
+		result_keys.push(paired);
 	}
 	let mut seen_success: HashSet<&str> = HashSet::new();
 	let mut seen_failure: HashSet<&str> = HashSet::new();
@@ -222,12 +245,7 @@ fn superseded_read_results(prefix: &[HistoryEntry]) -> HashSet<usize> {
 		if message.role != MessageRole::Tool {
 			continue;
 		}
-		let Some(key) = message
-			.tool_call_id
-			.as_deref()
-			.and_then(|call_id| calls.get(call_id))
-			.and_then(Option::as_deref)
-		else {
+		let Some(key) = result_keys[index].as_deref() else {
 			continue;
 		};
 		let failed = is_failed_tool_text(&message.text);
