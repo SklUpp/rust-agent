@@ -658,6 +658,13 @@ pub fn parse_config_text(text: &str) -> Result<ParsedConfig, toml::de::Error> {
 		for (name, value) in section_table {
 			let key_name = dotted(section, name);
 			let Some(meta) = crate::config_meta::key_meta(&key_name) else {
+				if is_permissions {
+					// Unknown key inside [permissions] fails closed:
+					// a typo there must not silently keep lower layers.
+					permissions_failure = Some(PermissionsParseFailure {
+						message: format!("unknown key {key_name} in [permissions]"),
+					});
+				}
 				warnings.push(warn(
 					&key_name,
 					format!("unknown config key {key_name} ignored"),
