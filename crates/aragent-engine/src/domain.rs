@@ -710,33 +710,37 @@ pub struct JournalEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
-	pub id:               String,
-	pub created_at:       u64,
-	pub workspace:        String,
+	pub id:                String,
+	pub created_at:        u64,
+	pub workspace:         String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub title:            Option<String>,
+	pub title:             Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub last_activity_at: Option<u64>,
+	pub last_activity_at:  Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub file_size_bytes:  Option<u64>,
+	pub file_size_bytes:   Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub message_count:    Option<u64>,
+	pub message_count:     Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub model:            Option<String>,
+	pub model:             Option<String>,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub pinned:           bool,
+	pub pinned:            bool,
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub archived:         bool,
+	pub archived:          bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub fork_of:          Option<String>,
+	pub fork_of:           Option<String>,
+	/// Parent session for persisted subagent children (drill-in);
+	/// `None` for top-level and forked sessions use `fork_of`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub last_turn_status: Option<String>,
+	pub parent_session_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub last_turn_status:  Option<String>,
 	/// Header-corrupt journal: listed from filename/file metadata so the session
 	/// stays visible and deletable (OMP session-manager.ts:2948: a
 	/// missing/empty/invalid file has no usable session, but is still enumerated
 	/// by directory scan).
 	#[serde(default, skip_serializing_if = "is_false")]
-	pub corrupt:          bool,
+	pub corrupt:           bool,
 }
 
 /// Estimated Binder parcel budget for one `session.open`/`session.fork`

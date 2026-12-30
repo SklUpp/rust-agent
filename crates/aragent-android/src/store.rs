@@ -113,6 +113,7 @@ impl JsonlSessionStore {
 						pinned: meta.pinned,
 						archived: meta.archived,
 						fork_of: meta.fork_of.clone(),
+						parent_session_id: header.parent_session_id.clone(),
 						last_turn_status: meta.last_turn_status.clone(),
 						corrupt,
 					});
@@ -213,9 +214,15 @@ impl JsonlSessionStore {
 		Ok(OpenedSession { header, events, writer: Box::new(writer), corrupt: false })
 	}
 
-	fn create_sync(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
+	fn create_sync(
+		&self,
+		session_id: &str,
+		workspace: &str,
+		parent_session_id: Option<&str>,
+	) -> Result<SessionHeader> {
 		let path = self.session_path(session_id)?;
-		let header = SessionHeader::new(session_id, workspace);
+		let mut header = SessionHeader::new(session_id, workspace);
+		header.parent_session_id = parent_session_id.map(str::to_string);
 		let mut options = OpenOptions::new();
 		options.write(true).create_new(true);
 		#[cfg(unix)]
@@ -469,9 +476,26 @@ impl SessionLog for JsonlSessionStore {
 		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
 		let session_id = session_id.to_owned();
 		let workspace = workspace.to_owned();
-		tokio::task::spawn_blocking(move || store.create_sync(&session_id, &workspace))
+		tokio::task::spawn_blocking(move || store.create_sync(&session_id, &workspace, None))
 			.await
 			.map_err(blocking_error)?
+	}
+
+	async fn create_child(
+		&self,
+		session_id: &str,
+		workspace: &str,
+		parent_session_id: &str,
+	) -> Result<SessionHeader> {
+		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let session_id = session_id.to_owned();
+		let workspace = workspace.to_owned();
+		let parent_session_id = parent_session_id.to_owned();
+		tokio::task::spawn_blocking(move || {
+			store.create_sync(&session_id, &workspace, Some(&parent_session_id))
+		})
+		.await
+		.map_err(blocking_error)?
 	}
 
 	async fn delete(&self, session_id: &str) -> Result<()> {

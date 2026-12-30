@@ -324,6 +324,11 @@ pub(crate) fn corrupt_summary(
 		pinned: meta.is_some_and(|meta| meta.pinned),
 		archived: meta.is_some_and(|meta| meta.archived),
 		fork_of: meta.and_then(|meta| meta.fork_of.clone()),
+		parent_session_id: header_value
+			.as_ref()
+			.and_then(|value| value.get("parent_session_id"))
+			.and_then(serde_json::Value::as_str)
+			.map(str::to_string),
 		last_turn_status: meta.and_then(|meta| meta.last_turn_status.clone()),
 		corrupt: true,
 	}

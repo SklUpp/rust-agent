@@ -152,15 +152,18 @@ pub struct SubagentRequest {
 /// Result of one isolated child session turn returned by a spawner.
 #[derive(Debug, Clone)]
 pub struct SubagentOutcome {
-	pub status:       TurnStatus,
-	pub error:        Option<ApiError>,
+	pub status:           TurnStatus,
+	pub error:            Option<ApiError>,
 	/// Final assistant text for a completed turn.
-	pub text:         String,
+	pub text:             String,
 	/// Best-effort latest assistant text captured when the turn did not
 	/// complete (streamed deltas or the last completed assistant reply).
-	pub partial_text: String,
+	pub partial_text:     String,
 	/// Summed child model usage for the whole child turn.
-	pub usage:        Option<ModelUsage>,
+	pub usage:            Option<ModelUsage>,
+	/// Persisted child session id for drill-in; `None` for stub
+	/// spawners that run no real child journal.
+	pub child_session_id: Option<String>,
 }
 
 /// Host seam that runs one isolated child session turn and returns its
@@ -370,6 +373,7 @@ impl TaskTool {
 		};
 		let outcome = self.spawner.spawn(request).await?;
 		let usage = outcome.usage;
+		let child_session_id = outcome.child_session_id.clone();
 		let (content, truncated) = match outcome.status {
 			TurnStatus::Completed => truncate_text(&outcome.text, ctx.limits.max_output_bytes),
 			TurnStatus::Cancelled | TurnStatus::Failed => {
@@ -394,7 +398,12 @@ impl TaskTool {
 				truncate_text(&envelope, ctx.limits.max_output_bytes)
 			},
 		};
-		Ok(ToolExecution::success(content, truncated).with_usage(usage))
+		let details = child_session_id
+			.as_ref()
+			.map(|id| json!({"child_session_id": id}));
+		Ok(ToolExecution::success(content, truncated)
+			.with_usage(usage)
+			.with_details(details))
 	}
 }
 
@@ -569,11 +578,12 @@ mod tests {
 				.expect("record")
 				.push(request.parent_max_steps);
 			Ok(SubagentOutcome {
-				status:       TurnStatus::Completed,
-				error:        None,
-				text:         "done".to_string(),
-				partial_text: String::new(),
-				usage:        None,
+				status:           TurnStatus::Completed,
+				error:            None,
+				text:             "done".to_string(),
+				partial_text:     String::new(),
+				usage:            None,
+				child_session_id: None,
 			})
 		}
 	}
@@ -789,11 +799,12 @@ mod tests {
 	#[tokio::test]
 	async fn incomplete_outcome_maps_to_salvage_envelope_or_error() {
 		let partial = SubagentOutcome {
-			status:       TurnStatus::Cancelled,
-			error:        None,
-			text:         String::new(),
-			partial_text: "partial findings".to_string(),
-			usage:        None,
+			status:           TurnStatus::Cancelled,
+			error:            None,
+			text:             String::new(),
+			partial_text:     "partial findings".to_string(),
+			usage:            None,
+			child_session_id: None,
 		};
 		let tool = TaskTool::new(
 			0,
@@ -818,11 +829,12 @@ mod tests {
 			Some("[subagent incomplete: cancelled] partial findings")
 		);
 		let empty = SubagentOutcome {
-			status:       TurnStatus::Cancelled,
-			error:        None,
-			text:         String::new(),
-			partial_text: String::new(),
-			usage:        None,
+			status:           TurnStatus::Cancelled,
+			error:            None,
+			text:             String::new(),
+			partial_text:     String::new(),
+			usage:            None,
+			child_session_id: None,
 		};
 		let tool = TaskTool::new(
 			0,

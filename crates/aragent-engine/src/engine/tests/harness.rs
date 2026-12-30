@@ -67,25 +67,52 @@ impl SessionLog for MemorySessionLog {
 			.expect("sessions")
 			.values()
 			.map(|(header, _)| SessionSummary {
-				id:               header.session_id.clone(),
-				created_at:       header.created_at,
-				workspace:        header.workspace.clone(),
-				title:            None,
-				last_activity_at: None,
-				file_size_bytes:  None,
-				message_count:    None,
-				model:            None,
-				pinned:           false,
-				archived:         false,
-				fork_of:          None,
-				last_turn_status: None,
-				corrupt:          false,
+				id:                header.session_id.clone(),
+				created_at:        header.created_at,
+				workspace:         header.workspace.clone(),
+				title:             None,
+				last_activity_at:  None,
+				file_size_bytes:   None,
+				message_count:     None,
+				model:             None,
+				pinned:            false,
+				archived:          false,
+				fork_of:           None,
+				parent_session_id: header.parent_session_id.clone(),
+				last_turn_status:  None,
+				corrupt:           false,
 			})
 			.collect())
 	}
 
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
 		let header = SessionHeader::new(session_id, workspace);
+		self
+			.sessions
+			.lock()
+			.expect("sessions")
+			.insert(session_id.to_string(), (header.clone(), Arc::new(Mutex::new(Vec::new()))));
+		self
+			.created
+			.lock()
+			.expect("created")
+			.push(session_id.to_string());
+		self
+			.created_workspace
+			.lock()
+			.expect("created_workspace")
+			.insert(session_id.to_string(), workspace.to_string());
+		Ok(header)
+	}
+
+	async fn create_child(
+		&self,
+		session_id: &str,
+		workspace: &str,
+		parent_session_id: &str,
+	) -> Result<SessionHeader> {
+		let mut header = SessionHeader::new(session_id, workspace);
+		header.parent_session_id = Some(parent_session_id.to_string());
 		self
 			.sessions
 			.lock()

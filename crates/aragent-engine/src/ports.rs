@@ -155,6 +155,18 @@ pub trait SessionWriter: Send {
 pub trait SessionLog: Send + Sync {
 	async fn list(&self) -> Result<Vec<SessionSummary>>;
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader>;
+	/// Create a child session linked to `parent_session_id` so the
+	/// host UI can drill into it after the turn. Default: plain
+	/// create — stores that honor the link override this to stamp
+	/// the header.
+	async fn create_child(
+		&self,
+		session_id: &str,
+		workspace: &str,
+		_parent_session_id: &str,
+	) -> Result<SessionHeader> {
+		self.create(session_id, workspace).await
+	}
 	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession>;
 	async fn delete(&self, session_id: &str) -> Result<()>;
 	async fn fork(

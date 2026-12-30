@@ -45,6 +45,9 @@ data class SessionSummary(
     val pinned: Boolean = false,
     val archived: Boolean = false,
     @SerialName("fork_of") val forkOf: String? = null,
+    // Parent session for persisted subagent children (drill-in);
+    // `None` for top-level and forked sessions use `fork_of`.
+    @SerialName("parent_session_id") val parentSessionId: String? = null,
     @SerialName("last_turn_status") val lastTurnStatus: String? = null,
     // Header-corrupt journal: listed from filename/file metadata so the session
     // stays visible and deletable (OMP session-manager.ts:2948: a

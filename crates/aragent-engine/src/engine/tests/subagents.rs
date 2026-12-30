@@ -138,7 +138,7 @@ fn listed_session_ids(value: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn app_host_task_completed_spawn_returns_text_without_shared_store_journal() {
+async fn app_host_task_completed_spawn_persists_child_journal_in_shared_store() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let script = vec![
@@ -165,8 +165,24 @@ async fn app_host_task_completed_spawn_returns_text_without_shared_store_journal
 	assert!(result.ok, "{result:?}");
 	assert_eq!(result.content.as_deref(), Some("child report"));
 	let (created, deleted) = subagent_lifecycle(&store);
-	assert!(created.is_empty(), "child journal never enters shared store: {created:?}");
-	assert!(deleted.is_empty(), "child cleanup never touches shared store: {deleted:?}");
+	assert_eq!(created.len(), 1, "child journal persisted in shared store: {created:?}");
+	assert!(deleted.is_empty(), "child cleanup leaves journal for drill-in: {deleted:?}");
+	let child_id = created[0].clone();
+	assert_eq!(
+		result
+			.details
+			.as_ref()
+			.and_then(|details| details.get("child_session_id"))
+			.and_then(Value::as_str),
+		Some(child_id.as_str()),
+		"task details carry child_session_id: {:?}",
+		result.details
+	);
+	{
+		let sessions = store.sessions.lock().expect("sessions");
+		let (header, _) = sessions.get(&child_id).expect("child stored");
+		assert_eq!(header.parent_session_id.as_deref(), Some(session_id.as_str()));
+	}
 	let listed = host.execute("session.list", json!({})).await.expect("list");
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
 	let recorded = recorded.lock().expect("recorded");
@@ -178,7 +194,48 @@ async fn app_host_task_completed_spawn_returns_text_without_shared_store_journal
 }
 
 #[tokio::test]
-async fn app_host_task_parent_cancel_cancels_child_without_shared_store_journal() {
+async fn persisted_child_opens_by_id_and_cascades_with_parent_delete() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "gather facts"}),
+		)),
+		subagent_step(text_response("child report")),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, _recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let (created, _) = subagent_lifecycle(&store);
+	assert_eq!(created.len(), 1, "child persisted: {created:?}");
+	let child_id = created[0].clone();
+
+	// Drill-in: the child opens by id and names its parent.
+	let opened = host
+		.execute("session.open", json!({"session_id": child_id}))
+		.await
+		.expect("child opens by id");
+	assert_eq!(opened["session"]["header"]["session_id"], json!(child_id));
+	assert_eq!(opened["session"]["header"]["parent_session_id"], json!(session_id));
+
+	// Cascade: deleting the parent deletes the child too.
+	host
+		.execute("session.delete", json!({"session_id": session_id}))
+		.await
+		.expect("parent delete");
+	let sessions = store.sessions.lock().expect("sessions");
+	assert!(!sessions.contains_key(&child_id), "child cascaded with parent");
+	assert!(!sessions.contains_key(&session_id), "parent deleted");
+	drop(sessions);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_parent_cancel_cancels_child_and_persists_journal() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let script = vec![
@@ -198,12 +255,12 @@ async fn app_host_task_parent_cancel_cancels_child_without_shared_store_journal(
 	assert_eq!(listed_session_ids(&listed), vec![session_id.clone()]);
 	assert_eq!(
 		store.sessions.lock().expect("sessions").len(),
-		1,
-		"child journal lives in memory, not the shared store"
+		2,
+		"child journal persisted in the shared store while running"
 	);
 	let (created, deleted) = subagent_lifecycle(&store);
-	assert!(created.is_empty(), "child never enters shared store: {created:?}");
-	assert!(deleted.is_empty(), "child cleanup never touches shared store: {deleted:?}");
+	assert_eq!(created.len(), 1, "child entered shared store: {created:?}");
+	assert!(deleted.is_empty(), "no delete while the child is running: {deleted:?}");
 	host
 		.execute("turn.cancel", json!({"session_id": session_id}))
 		.await
@@ -264,7 +321,7 @@ async fn app_host_task_nested_spawn_at_cap_rejects_without_deadlock() {
 	);
 	drop(recorded);
 	let (created, deleted) = subagent_lifecycle(&store);
-	assert!(created.is_empty(), "child session stays out of shared store: {created:?}");
+	assert_eq!(created.len(), 1, "child session persisted in shared store: {created:?}");
 	assert!(deleted.is_empty(), "child cleanup stays out of shared store: {deleted:?}");
 	host.shutdown().await;
 }
@@ -312,7 +369,7 @@ async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
 	);
 	drop(recorded);
 	let (created_ids, deleted) = subagent_lifecycle(&store);
-	assert!(created_ids.is_empty(), "child session stays out of shared store");
+	assert_eq!(created_ids.len(), 1, "child session persisted in shared store: {created_ids:?}");
 	assert!(deleted.is_empty(), "child cleanup stays out of shared store");
 	host.shutdown().await;
 }
