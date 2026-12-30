@@ -16,7 +16,7 @@ pub(crate) mod app_host;
 pub(crate) mod args;
 pub(crate) mod compaction;
 pub(crate) mod config;
-pub(crate) mod config_meta;
+pub mod config_meta;
 pub(crate) mod context_build;
 pub(crate) mod details;
 pub(crate) mod diff;

@@ -63,18 +63,7 @@ class AgentService : Service() {
                 runCatching { GitProvisioning.provision(this@AgentService.applicationContext) }
                     .onFailure { logFailure("git_provisioning_failed", "bundled git provisioning failed", it) }
                 val result = runCatching {
-                    val totalMemMb = runCatching { deviceTotalMemMb(applicationContext) }
-                        .onFailure {
-                            DiagLog.w(
-                                "service",
-                                "device_total_mem_read_failed",
-                                "device total memory read failed",
-                                mapOf("err" to it.javaClass.simpleName, "msg" to it.message.orEmpty()),
-                                it,
-                            )
-                        }
-                        .getOrDefault(0L)
-                    AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey, totalMemMb)
+                    AgentNative.initRuntime(sessionsDir, workspaceDir, routerUrl, apiKey)
                 }.getOrElse {
                     logFailure("init_runtime_failed", "initRuntime failed", it)
                     """{"ok":false,"error":"native runtime initialization failed"}"""

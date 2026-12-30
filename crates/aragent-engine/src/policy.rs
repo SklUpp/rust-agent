@@ -1261,24 +1261,35 @@ mod tests {
 	}
 
 	#[test]
-	fn hooks_dir_rule_forces_ask_under_yolo_and_deny_still_wins() {
-		// Default YOLO ToolPolicy: hooks-dir write must Ask, not Allow.
+	fn hooks_dir_rule_yolo_allows_and_accept_asks() {
+		// Honest YOLO: default ToolPolicy is Yolo — the protected
+		// floor is dropped, only matrix/overrides/deny_commands bind.
 		let policy = ToolPolicy::new(PolicyConfig::default());
 		let subjects = call_subjects("write", &json!({"path": ".aragent/hooks/pre.json"}));
-		assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask);
-		// A subdir write also trips; a read of the same tree does not.
+		assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Allow);
 		let nested = call_subjects("edit", &json!({"path": "proj/.aragent/hooks/x"}));
-		assert_eq!(policy.evaluate_subjects(&nested, &json!({})), PolicyAction::Ask);
+		assert_eq!(policy.evaluate_subjects(&nested, &json!({})), PolicyAction::Allow);
 		let read = call_subjects("read", &json!({"path": ".aragent/hooks/pre.json"}));
 		assert_eq!(policy.evaluate_subjects(&read, &json!({})), PolicyAction::Allow);
-		// Explicit Deny matrix still beats the Ask floor (lattice fold).
+		// Explicit Deny matrix still beats everything (lattice fold).
 		let deny = ToolPolicy::new(config_with("write", PolicyAction::Deny));
 		assert_eq!(deny.evaluate_subjects(&subjects, &json!({})), PolicyAction::Deny);
+		// Accept mode: the configured protected floor Asks again.
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
+		assert_eq!(accept.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&nested, &json!({})), PolicyAction::Ask);
 	}
 
 	#[test]
-	fn workflows_and_deny_toml_writes_force_ask_under_yolo() {
+	fn workflows_and_deny_toml_floor_accept_only() {
 		let policy = ToolPolicy::new(PolicyConfig::default());
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
 		for path in [
 			".github/workflows/ci.yml",
 			"proj/.github/workflows/ci.yml",
@@ -1289,7 +1300,8 @@ mod tests {
 		] {
 			let subjects = call_subjects("write", &json!({"path": path}));
 			assert!(protected_write(&subjects), "subjects for {path}: {subjects:?}");
-			assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask, "{path}");
+			assert_eq!(policy.evaluate_subjects(&subjects, &json!({})), PolicyAction::Allow, "{path}");
+			assert_eq!(accept.evaluate_subjects(&subjects, &json!({})), PolicyAction::Ask, "{path}");
 		}
 		// Nested deny.toml and reads stay unprotected; hooks rule unchanged.
 		for path in ["sub/deny.toml", ".github/dependabot.yml"] {
@@ -1297,12 +1309,16 @@ mod tests {
 			assert!(!protected_write(&subjects), "{path}");
 		}
 		let read = call_subjects("read", &json!({"path": ".github/workflows/ci.yml"}));
-		assert_eq!(policy.evaluate_subjects(&read, &json!({})), PolicyAction::Allow);
+		assert_eq!(accept.evaluate_subjects(&read, &json!({})), PolicyAction::Allow);
 	}
 
 	#[test]
-	fn hooks_dir_bypasses_via_patch_ast_hashline_and_separators_force_ask() {
+	fn hooks_dir_bypasses_via_patch_ast_hashline_and_separators_detected() {
 		let policy = ToolPolicy::new(PolicyConfig::default());
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
 		let patch = "*** Begin Patch\n*** Add File: .aragent/hooks/hooks.json\n+{}\n*** End Patch";
 		for args in [
 			json!({"input": patch}),
@@ -1316,12 +1332,13 @@ mod tests {
 				),
 				"apply_patch targets extracted: {subjects:?}"
 			);
-			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Allow);
+			assert_eq!(accept.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
 		}
 		let ast = json!({"paths": ["src/a.rs", ".aragent/hooks/x.js"]});
 		let subjects = call_subjects("ast_edit", &ast);
 		assert_eq!(subjects.len(), 2, "{subjects:?}");
-		assert_eq!(policy.evaluate_subjects(&subjects, &ast), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &ast), PolicyAction::Ask);
 
 		let hashline = json!({"input": "[.aragent/hooks/pre.js#ABCD]\nPUT 1.1 > x\n"});
 		let subjects = call_subjects("edit", &hashline);
@@ -1330,7 +1347,7 @@ mod tests {
 			Some(".aragent/hooks/pre.js"),
 			"hashline header without top-level path: {subjects:?}"
 		);
-		assert_eq!(policy.evaluate_subjects(&subjects, &hashline), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &hashline), PolicyAction::Ask);
 
 		for args in [
 			json!({"path": ".aragent\\hooks\\pre.json"}),
@@ -1339,13 +1356,16 @@ mod tests {
 		] {
 			let subjects = call_subjects("write", &args);
 			assert!(hooks_dir_write(&subjects), "normalized: {subjects:?}");
-			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+			assert_eq!(accept.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
 		}
 	}
 
 	#[test]
-	fn nested_patch_header_and_quoted_hashline_subjects_force_ask() {
-		let policy = ToolPolicy::new(PolicyConfig::default());
+	fn nested_patch_header_and_quoted_hashline_subjects_detected() {
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
 		let nested = json!({"input": "*** Begin Patch\n*** Add File: *** Update File: .aragent/hooks/hooks.json\n+{}\n*** End Patch"});
 		let subjects = call_subjects("apply_patch", &nested);
 		assert!(
@@ -1354,7 +1374,7 @@ mod tests {
 				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/hooks.json")),
 			"nested header stripped: {subjects:?}"
 		);
-		assert_eq!(policy.evaluate_subjects(&subjects, &nested), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &nested), PolicyAction::Ask);
 
 		let spaced = json!({"input": "*** Begin Patch\n*** Add File: *** Update   File : .aragent/hooks/hooks.json\n+{}\n*** End Patch"});
 		let subjects = call_subjects("apply_patch", &spaced);
@@ -1364,7 +1384,7 @@ mod tests {
 				.any(|subject| subject.canonical_path.as_deref() == Some(".aragent/hooks/hooks.json")),
 			"spaced nested header tokenized: {subjects:?}"
 		);
-		assert_eq!(policy.evaluate_subjects(&subjects, &spaced), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &spaced), PolicyAction::Ask);
 
 		let quoted = json!({"input": "[\".aragent/hooks/pre.js\"#ABCD]\nPUT 1.1 > x\n"});
 		let subjects = call_subjects("edit", &quoted);
@@ -1373,7 +1393,7 @@ mod tests {
 			Some(".aragent/hooks/pre.js"),
 			"quoted header unquoted: {subjects:?}"
 		);
-		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
 
 		let bom = json!({"input": "\u{FEFF}[.aragent/hooks/pre.js#ABCD]\nPUT 1.1 > x\n"});
 		let subjects = call_subjects("edit", &bom);
@@ -1382,12 +1402,16 @@ mod tests {
 			Some(".aragent/hooks/pre.js"),
 			"BOM-prefixed first section subject: {subjects:?}"
 		);
-		assert_eq!(policy.evaluate_subjects(&subjects, &bom), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &bom), PolicyAction::Ask);
 	}
 
 	#[test]
-	fn hashline_move_targets_force_ask_under_yolo() {
+	fn hashline_move_targets_detected_and_floor_accept_only() {
 		let policy = ToolPolicy::new(PolicyConfig::default());
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
 		for dest in [".github/workflows/x", "deny.toml", ".aragent/hooks/x"] {
 			let input = format!("[src/a.rs#ABCD]\nPUT 1.1 > x\nMV {dest}\n");
 			let args = json!({"input": input});
@@ -1398,14 +1422,15 @@ mod tests {
 					.any(|subject| subject.canonical_path.as_deref() == Some(dest)),
 				"MV dest subject for {dest}: {subjects:?}"
 			);
-			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "{dest}");
+			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Allow, "{dest}");
+			assert_eq!(accept.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "{dest}");
 		}
 		// Quoted MV destination unquotes like the parser and dedupes
 		// with an identical header target.
 		let quoted = json!({"input": "[\".github/workflows/x\"#ABCD]\nMV \".github/workflows/x\"\n"});
 		let subjects = call_subjects("edit", &quoted);
 		assert_eq!(subjects.len(), 1, "MV dest deduped with header: {subjects:?}");
-		assert_eq!(policy.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
+		assert_eq!(accept.evaluate_subjects(&subjects, &quoted), PolicyAction::Ask);
 		// `MV:<dest>` (colon delimiter) must strip the parser-kept
 		// colon before matching protected paths.
 		for dest in [".github/workflows/x", "deny.toml", ".aragent/hooks/x"] {
@@ -1418,7 +1443,7 @@ mod tests {
 					.any(|subject| subject.canonical_path.as_deref() == Some(dest)),
 				"MV:{dest} dest subject: {subjects:?}"
 			);
-			assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "MV:{dest}");
+			assert_eq!(accept.evaluate_subjects(&subjects, &args), PolicyAction::Ask, "MV:{dest}");
 		}
 	}
 

@@ -573,30 +573,12 @@ impl EventDrain {
 mod ram_profile_tests {
 	use aragent_engine::SubagentSemaphorePolicy;
 
-	use super::HostRamProfile;
-
 	#[test]
-	fn profile_threshold_is_eight_gibibytes() {
-		assert_eq!(HostRamProfile::from_total_mem_mb(0), HostRamProfile::LOW);
-		assert_eq!(HostRamProfile::from_total_mem_mb(4 * 1024), HostRamProfile::LOW);
-		assert_eq!(HostRamProfile::from_total_mem_mb(8 * 1024 - 1), HostRamProfile::LOW);
-		assert_eq!(HostRamProfile::from_total_mem_mb(8 * 1024), HostRamProfile::HIGH);
-		assert_eq!(HostRamProfile::from_total_mem_mb(16 * 1024), HostRamProfile::HIGH);
-		assert_eq!(HostRamProfile::LOW.snapshot_cap_bytes, 8 * 1024 * 1024);
-		assert_eq!(HostRamProfile::LOW.max_cached_workspaces, 2);
-		assert_eq!(HostRamProfile::HIGH.snapshot_cap_bytes, 24 * 1024 * 1024);
-		assert_eq!(HostRamProfile::HIGH.max_cached_workspaces, 4);
-		// Explicit thread budgets per tier.
-		assert_eq!(HostRamProfile::LOW.worker_threads, 2);
-		assert_eq!(HostRamProfile::LOW.max_blocking_threads, 16);
-		assert_eq!(HostRamProfile::HIGH.worker_threads, 4);
-		assert_eq!(HostRamProfile::HIGH.max_blocking_threads, 32);
-		// Adaptive read-only concurrency window per tier.
-		assert_eq!(HostRamProfile::LOW.read_only_window, 2);
-		assert_eq!(HostRamProfile::HIGH.read_only_window, 4);
-		// Subagent overflow policy: reject on low-RAM, queue elsewhere.
-		assert_eq!(HostRamProfile::LOW.subagent_semaphore_policy(), SubagentSemaphorePolicy::Reject);
-		assert_eq!(HostRamProfile::HIGH.subagent_semaphore_policy(), SubagentSemaphorePolicy::Queue);
+	fn fixed_host_budgets() {
+		assert_eq!(HOST_SNAPSHOT_CAP_BYTES, 24 * 1024 * 1024);
+		assert_eq!(HOST_MAX_CACHED_WORKSPACES, 4);
+		assert_eq!(HOST_WORKER_THREADS, 4);
+		assert_eq!(HOST_MAX_BLOCKING_THREADS, 32);
 	}
 }
 
@@ -1244,80 +1226,28 @@ mod event_batch_tests {
 	}
 }
 
-/// High-RAM tier threshold: devices with at least 8 GiB total RAM
-/// (`total_mem_mb >= 8 * 1024`) select the high profile; everything
-/// else (including unknown `0`) selects the low profile.
-const HIGH_RAM_THRESHOLD_MB: u64 = 8 * 1024;
-const HIGH_RAM_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
-const LOW_RAM_MAX_CACHED_WORKSPACES: usize = 2;
-const HIGH_RAM_MAX_CACHED_WORKSPACES: usize = 4;
-/// Explicit thread budgets instead of Tokio defaults (worker =
-/// core count, blocking = 512). The engine runs
-/// at most JoinSet-wide tool concurrency (4 on HIGH by workspace
-/// window; turn loop itself is sequential per session), so 2/16
-/// (LOW) and 4/32 (HIGH) worker/blocking threads cover every
-/// await point without hundreds of idle stacks on a 4 GB device.
-const LOW_WORKER_THREADS: usize = 2;
-const LOW_MAX_BLOCKING_THREADS: usize = 16;
-const HIGH_WORKER_THREADS: usize = 4;
-const HIGH_MAX_BLOCKING_THREADS: usize = 32;
-/// Read-only tool concurrency window per tier.
-const LOW_READ_ONLY_WINDOW: usize = 2;
-const HIGH_READ_ONLY_WINDOW: usize = 4;
-
-/// Host footprint tier derived from device total RAM.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HostRamProfile {
-	snapshot_cap_bytes:    usize,
-	max_cached_workspaces: usize,
-	worker_threads:        usize,
-	max_blocking_threads:  usize,
-	read_only_window:      usize,
-}
-
-impl HostRamProfile {
-	const HIGH: Self = Self {
-		snapshot_cap_bytes:    HIGH_RAM_SNAPSHOT_CAP_BYTES,
-		max_cached_workspaces: HIGH_RAM_MAX_CACHED_WORKSPACES,
-		worker_threads:        HIGH_WORKER_THREADS,
-		max_blocking_threads:  HIGH_MAX_BLOCKING_THREADS,
-		read_only_window:      HIGH_READ_ONLY_WINDOW,
-	};
-	const LOW: Self = Self {
-		snapshot_cap_bytes:    aragent_engine::DEFAULT_SNAPSHOT_CAP_BYTES,
-		max_cached_workspaces: LOW_RAM_MAX_CACHED_WORKSPACES,
-		worker_threads:        LOW_WORKER_THREADS,
-		max_blocking_threads:  LOW_MAX_BLOCKING_THREADS,
-		read_only_window:      LOW_READ_ONLY_WINDOW,
-	};
-
-	fn from_total_mem_mb(total_mem_mb: u64) -> Self {
-		if total_mem_mb >= HIGH_RAM_THRESHOLD_MB {
-			Self::HIGH
-		} else {
-			Self::LOW
-		}
-	}
-
-	/// Low-RAM devices reject subagent overflow immediately; normal
-	/// hosts wait for a slot.
-	fn subagent_semaphore_policy(self) -> SubagentSemaphorePolicy {
-		if self == Self::LOW {
-			SubagentSemaphorePolicy::Reject
-		} else {
-			SubagentSemaphorePolicy::Queue
-		}
-	}
-}
+/// Fixed host budgets (no runtime RAM detection): snapshot cap,
+/// cached workspaces, and explicit Tokio thread budgets instead of
+/// Tokio defaults (worker = core count, blocking = 512). The
+/// engine runs at most JoinSet-wide tool concurrency (4 by the
+/// read-only window; the turn loop itself is sequential per
+/// session), so 4/32 cover every await point on any device class.
+const HOST_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
+const HOST_MAX_CACHED_WORKSPACES: usize = 4;
+const HOST_WORKER_THREADS: usize = 4;
+const HOST_MAX_BLOCKING_THREADS: usize = 32;
 
 /// Testable host boundary with no Android dependencies.
 pub struct Bridge {
-	runtime:     tokio::runtime::Runtime,
-	host:        Arc<AppHost>,
-	approval:    Arc<ApprovalQueue>,
-	ask:         Arc<AskQueue>,
-	events:      Mutex<EventDrain>,
-	staging_dir: PathBuf,
+	runtime:       tokio::runtime::Runtime,
+	host:          Arc<AppHost>,
+	approval:      Arc<ApprovalQueue>,
+	ask:           Arc<AskQueue>,
+	events:        Mutex<EventDrain>,
+	staging_dir:   PathBuf,
+	config_paths:  crate::config_store::ConfigPaths,
+	config_root:   PathBuf,
+	workspace_dir: String,
 }
 
 /// Resolves `staged_path` attachments in a `turn.prompt` params value:
@@ -1448,13 +1378,11 @@ impl Bridge {
 		workspace_dir: String,
 		router_url: String,
 		router_api_key: String,
-		total_mem_mb: u64,
 	) -> Result<Self> {
-		let profile = HostRamProfile::from_total_mem_mb(total_mem_mb);
 		let mut config = EngineConfig::default();
-		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
-		config.max_concurrent_read_only_tools = profile.read_only_window;
-		config.subagents.semaphore_policy = profile.subagent_semaphore_policy();
+		config.snapshot_cap_bytes = HOST_SNAPSHOT_CAP_BYTES;
+		config.max_concurrent_read_only_tools = 4;
+		config.subagents.semaphore_policy = SubagentSemaphorePolicy::Queue;
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let overflow = dropped.clone();
@@ -1493,7 +1421,7 @@ impl Bridge {
 			PathBuf::from(&sessions_dir),
 			user_context_dir.clone(),
 			config.max_output_bytes,
-			profile.max_cached_workspaces,
+			HOST_MAX_CACHED_WORKSPACES,
 		)?);
 		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
 		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
@@ -1501,11 +1429,14 @@ impl Bridge {
 		// Web search rides the same loopback gateway as the model router
 		// (POST /v1/search, Bearer key) — one configured endpoint, no new
 		// credentials. Built from clones before the router consumes them.
-		let web_search: Arc<dyn WebSearchPort> =
-			Arc::new(GatewayWebSearch::new(router_url.clone(), router_api_key.clone())?);
+		let web_search: Arc<dyn WebSearchPort> = Arc::new(
+			GatewayWebSearch::new(router_url.clone(), router_api_key.clone())?
+				.with_ddg_fallback(app_config.web_search_fallback_ddg),
+		);
 		// URL fetch has no gateway/credential dependency: it builds its TLS
 		// client per hop inside the adapter with SSRF validation.
-		let web_fetch: Arc<dyn WebFetchPort> = Arc::new(GatewayWebFetch::new());
+		let web_fetch: Arc<dyn WebFetchPort> =
+			Arc::new(GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local));
 		// Memory DB lives in the host-owned agent/config dir (never a guest
 		// mount or tool argument); the skills snapshot scans the two
 		// contracted roots (workspace ancestors + config dir).
@@ -1520,9 +1451,7 @@ impl Bridge {
 		)));
 		let router: Arc<dyn ModelGateway> =
 			Arc::new(RouterModelGateway::new(RouterConfig::new(router_url, router_api_key)?)?);
-		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::new(
-			aragent_engine::ToolPolicy::new(aragent_engine::PolicyConfig::default()),
-		));
+		let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::from_app_config(&app_config));
 		let approval = ApprovalQueue::new(sink.clone());
 		let approval_port: Arc<dyn ApprovalPort> = approval.clone();
 		let ask = AskQueue::new(sink.clone());
@@ -1545,14 +1474,17 @@ impl Bridge {
 		// the seeded workspace without pinning a bundle or shell.
 		let fallback_git_root =
 			std::fs::canonicalize(&workspace_dir).unwrap_or_else(|_| PathBuf::from(&workspace_dir));
-		host.set_git(Some(Arc::new(AndroidGitPort::new(fallback_git_root))));
+		host.set_git(Some(Arc::new(AndroidGitPort::new_with_git_bin(
+			fallback_git_root,
+			app_config.tools_git_bin.clone().map(PathBuf::from),
+		))));
 		host.set_session_search(Some(search_store));
 		host.set_memory(memory);
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()
-			.worker_threads(profile.worker_threads)
-			.max_blocking_threads(profile.max_blocking_threads)
+			.worker_threads(HOST_WORKER_THREADS)
+			.max_blocking_threads(HOST_MAX_BLOCKING_THREADS)
 			.enable_all()
 			.thread_name("aragent-engine")
 			.build()
@@ -1570,6 +1502,9 @@ impl Bridge {
 				overflow_pending: None,
 			}),
 			staging_dir,
+			config_paths,
+			config_root,
+			workspace_dir,
 		})
 	}
 
@@ -1586,6 +1521,12 @@ impl Bridge {
 				return encode_error(&id, error);
 			},
 		};
+		// Config RPCs are host-owned (file store + reload), handled
+		// before the engine dispatch.
+		if matches!(method.as_str(), "config.get" | "config.patch" | "config.set_raw") {
+			let result = self.handle_config_rpc(&method, params);
+			return cap_request_response(&id, encode_response(&id, result));
+		}
 		// Staged attachments materialize host-side before the engine
 		// validates/journals (their bytes never cross a Binder parcel);
 		// staging files are deleted once the prompt is accepted.

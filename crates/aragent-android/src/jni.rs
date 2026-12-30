@@ -100,7 +100,6 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'loc
 	workspace_dir: JString<'local>,
 	router_url: JString<'local>,
 	api_key: JString<'local>,
-	total_mem_mb: jni::sys::jlong,
 ) -> JString<'local> {
 	install_panic_hook();
 	respond(&mut env, error_json("internal panic"), |env| {
@@ -134,8 +133,7 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'loc
 			})
 			.unwrap_or_else(|| PathBuf::from("."));
 		crate::log::init(files_dir);
-		let total_mem_mb = u64::try_from(total_mem_mb).unwrap_or(0);
-		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key, total_mem_mb) {
+		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key) {
 			Ok(bridge) => {
 				*guard = Some(Arc::new(bridge));
 				ok_json()

@@ -69,6 +69,20 @@ pub struct AndroidGitPort {
 }
 
 impl AndroidGitPort {
+	/// Explicit `tools.git_bin` from the effective config (host
+	/// layer only; project files cannot set it). Falls back to env
+	/// resolution (`PI_GIT_BIN` / `ARAGENT_GIT_BIN`) when unset.
+	#[must_use]
+	pub fn new_with_git_bin(root: PathBuf, git_bin: Option<PathBuf>) -> Self {
+		let mut port = Self::new(root);
+		if let Some(bin) = git_bin
+			&& let Some(inner) = Arc::get_mut(&mut port.inner)
+		{
+			inner.git_bin = Some(bin);
+		}
+		port
+	}
+
 	pub fn new(root: PathBuf) -> Self {
 		Self {
 			inner: Arc::new(Inner {

@@ -84,6 +84,21 @@ struct Args {
 	/// creating a new one.
 	#[arg(long = "continue", conflicts_with = "resume")]
 	continue_session:         bool,
+	/// Ignore `<workspace>/.aragent/config.toml` entirely.
+	#[arg(long)]
+	untrusted:                bool,
+	/// Disable memory (no memory port, no passive index).
+	#[arg(long = "no-memory")]
+	no_memory:                bool,
+	/// Disable web search/fetch ports.
+	#[arg(long = "no-web")]
+	no_web:                   bool,
+	/// Explicit config file path (overrides the default global file).
+	#[arg(long)]
+	config:                   Option<PathBuf>,
+	/// Preset layer name: economy | balanced | unrestricted.
+	#[arg(long)]
+	preset:                   Option<String>,
 	/// Output format: text (human) or json (JSONL events on stdout).
 	#[arg(long, default_value = "text")]
 	format:                   String,
@@ -119,6 +134,9 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		.map_or_else(|| args.workspace.clone(), PathBuf::from)
 		.join(".aragent");
 	let sessions_dir = config_root.join("sessions");
+	if let Some(command) = config_subcommand(&args) {
+		return config_command(&config_root, &args, command).await;
+	}
 	if args.resume.as_deref() == Some("") {
 		return list_sessions(&sessions_dir, args.format == "json").await;
 	}
@@ -142,6 +160,8 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		RouterConfig::with_remote_api_url(router_url, api_key.clone())?
 	};
 	let mut config = EngineConfig::default();
+	config.apply_app_config(&app_config);
+	config.app_config.clone_from(&app_config);
 	config.max_steps = args.max_steps;
 	config.fast_model = args
 		.fast_model
@@ -179,15 +199,23 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let workspace_port: Arc<dyn Workspace> = initial.workspace.clone();
 	let shell: Arc<dyn Shell> = initial.shell.clone();
 	let file_search: Arc<dyn FileSearch> = initial.file_search.clone();
-	let web_search: Arc<dyn WebSearchPort> = if loopback {
-		Arc::new(GatewayWebSearch::new(args.api_url.clone(), api_key.clone())?)
+	let web_search: Arc<dyn WebSearchPort> = if args.no_web {
+		Arc::new(UnavailableWebSearchPort)
+	} else if loopback {
+		Arc::new(
+			GatewayWebSearch::new(args.api_url.clone(), api_key.clone())?
+				.with_ddg_fallback(app_config.web_search_fallback_ddg),
+		)
 	} else {
 		Arc::new(UnavailableWebSearchPort)
 	};
-	let web_fetch: Arc<dyn WebFetchPort> = Arc::new(GatewayWebFetch::new());
+	let web_fetch: Arc<dyn WebFetchPort> = if args.no_web {
+		Arc::new(aragent_engine::UnavailableWebFetchPort)
+	} else {
+		Arc::new(GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local))
+	};
 	let router: Arc<dyn ModelGateway> = Arc::new(RouterModelGateway::new(router_config)?);
-	let policy: Arc<dyn Policy> =
-		Arc::new(BashAwarePolicy::new(ToolPolicy::new(PolicyConfig::default())));
+	let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::from_app_config(&app_config));
 	let (turn_done_tx, turn_done_rx) = oneshot::channel();
 	let sink = StdoutSink::new(turn_done_tx, args.format == "json");
 	let approval: Arc<dyn ApprovalPort> = Arc::new(StdinApproval);
@@ -206,9 +234,12 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		sink,
 		config,
 	);
+	host.reload_config(app_config);
 	host.set_git(Some(initial.git.clone()));
 	host.set_session_search(Some(search_store.clone()));
-	host.set_memory(memory);
+	if !args.no_memory {
+		host.set_memory(memory);
+	}
 	host.set_skills(skills);
 	host.set_workspace_resolver(Some(manager));
 	let resume_id = if args.continue_session {

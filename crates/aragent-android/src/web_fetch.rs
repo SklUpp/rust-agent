@@ -42,12 +42,27 @@ const ACCEPT_HEADER: &str =
 	"text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8";
 
 /// Host `WebFetchPort` over the shared TLS/client configuration.
-pub struct GatewayWebFetch;
+pub struct GatewayWebFetch {
+	allow_local: bool,
+}
 
 impl GatewayWebFetch {
 	#[must_use]
 	pub const fn new() -> Self {
-		Self
+		Self { allow_local: false }
+	}
+
+	/// `web.fetch_allow_local`: when true, loopback/private targets
+	/// are allowed (global config only; project files cannot set it).
+	#[must_use]
+	pub const fn with_allow_local(mut self, allow_local: bool) -> Self {
+		self.allow_local = allow_local;
+		self
+	}
+
+	#[must_use]
+	pub const fn allow_local(&self) -> bool {
+		self.allow_local
 	}
 }
 
@@ -173,7 +188,7 @@ pub(crate) fn validate_resolved_ips(
 			format!("web_fetch could not resolve host: {host}"),
 		));
 	};
-	if resolved.iter().any(|ip| ip_is_blocked(*ip)) {
+	if !self.allow_local && resolved.iter().any(|ip| ip_is_blocked(*ip)) {
 		return Err(blocked_host_error(host));
 	}
 	Ok(first)
@@ -293,7 +308,7 @@ async fn resolve_hop(url: &Url) -> Result<Option<(String, SocketAddr)>> {
 		.ok_or_else(|| ApiError::invalid_request("web_fetch URL must include a host"))?;
 	let bare = host.trim_start_matches('[').trim_end_matches(']');
 	if let Ok(ip) = IpAddr::from_str(bare) {
-		if ip_is_blocked(ip) {
+		if !self.allow_local && ip_is_blocked(ip) {
 			return Err(blocked_host_error(host));
 		}
 		return Ok(None);

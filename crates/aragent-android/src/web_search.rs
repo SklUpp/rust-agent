@@ -45,6 +45,9 @@ pub struct GatewayWebSearch {
 	client:       reqwest::Client,
 	ddg_client:   reqwest::Client,
 	ddg_base_url: String,
+	/// `web.search_fallback_ddg`: retry via DuckDuckGo when the
+	/// gateway search exchange fails at connection/status level.
+	ddg_fallback: bool,
 }
 
 impl GatewayWebSearch {
@@ -118,7 +121,15 @@ impl GatewayWebSearch {
 			client,
 			ddg_client,
 			ddg_base_url: DUCKDUCKGO_HTML_URL.to_string(),
+			ddg_fallback: true,
 		})
+	}
+
+	/// `web.search_fallback_ddg` toggle (default on).
+	#[must_use]
+	pub const fn with_ddg_fallback(mut self, enabled: bool) -> Self {
+		self.ddg_fallback = enabled;
+		self
 	}
 
 	fn endpoint(&self) -> String {
@@ -188,10 +199,16 @@ impl WebSearchPort for GatewayWebSearch {
 			Err(error) if should_fallback_error(&error) => None,
 			Err(error) => return Err(error),
 		}) else {
-			return self.duckduckgo_search(request, cancel).await;
+			if self.ddg_fallback {
+				return self.duckduckgo_search(request, cancel).await;
+			}
+			return Err(ApiError::new(
+				ErrorCode::Unavailable,
+				"web search gateway unreachable and DuckDuckGo fallback is disabled",
+			));
 		};
 		if !status.is_success() {
-			if should_fallback_status(status) {
+			if self.ddg_fallback && should_fallback_status(status) {
 				return self.duckduckgo_search(request, cancel).await;
 			}
 			return Err(self.status_error(status, &body));
