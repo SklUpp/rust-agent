@@ -1873,7 +1873,8 @@ private fun ChatContent(
                         ),
                 )
             }
-            Box(
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = LocalAragentSpacingTokens.current.sm),
