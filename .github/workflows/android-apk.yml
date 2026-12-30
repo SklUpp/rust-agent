@@ -1381,12 +1381,120 @@ jobs:
             :core:router-ui:lintDebug \
             :core:json:lintDebug \
             :core:router-bridge:lintDebug
+  # Native Rust libs/binaries build in parallel with the other artifact
+  # producers instead of serially inside agent-apk (critical path).
+  build-native-aragent:
+    name: Build libaragent_android.so
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        id: setup-rust
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-linux-android
+          rustup-cache-suffix: android
+          cargo-cache-key: agent-android-v1
+          cache-workspace-crates: "true"
+          with-ndk-cache: "true"
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Build libaragent_android.so
+        env:
+          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          cargo build --profile android-apk --locked -p aragent-android --target aarch64-linux-android
+          BIN="target/aarch64-linux-android/android-apk/libaragent_android.so"
+          test -s "$BIN"
+          mkdir -p dist-agent
+          cp "$BIN" dist-agent/libaragent_android.so
+          "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
+          .github/scripts/check-16kb-elf.sh \
+            "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
+      - name: Upload libaragent_android.so
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-aragent-lib
+          path: dist-agent/libaragent_android.so
+          if-no-files-found: error
+
+  build-android-cli:
+    name: Build aragent-cli for Android arm64
+    needs: [changes]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        id: setup-rust
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-linux-android
+          rustup-cache-suffix: android
+          cargo-cache-key: agent-cli-android-v1
+          cache-workspace-crates: "true"
+          with-ndk-cache: "true"
+          ndk-version: ${{ env.NDK_VERSION }}
+      - name: Build aragent-cli for Android arm64 (Termux local runs)
+        env:
+          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
+          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
+        run: |
+          set -euo pipefail
+          API="$ANDROID_API"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
+          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
+          export TARGET_CC="$CC_aarch64_linux_android"
+          export TARGET_AR="$AR_aarch64_linux_android"
+          cargo build --profile android-apk --locked -p aragent-cli --target aarch64-linux-android
+          test -s target/aarch64-linux-android/android-apk/aragent-cli
+      - name: Upload aragent-cli (Android arm64)
+        uses: actions/upload-artifact@v7
+        with:
+          name: aragent-cli-android-arm64
+          path: target/aarch64-linux-android/android-apk/aragent-cli
+          if-no-files-found: error
+
   agent-apk:
     name: Build Aragent APK
     # Only artifact producers gate the APK build; test/lint jobs run
     # in parallel and still report independently (workflow stays red
     # if any of them fails).
-    needs: [changes, license-audit, router-android, build-native-python, build-native-qjs, build-native-git]
+    needs: [changes, build-native-aragent, license-audit, router-android, build-native-python, build-native-qjs, build-native-git]
     if: >-
       always() &&
       needs.changes.result == 'success' &&
@@ -1450,61 +1558,11 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-disabled: true
-      - name: Setup Rust toolchain
-        id: setup-rust
-        uses: ./.github/actions/setup-rust
+      - name: Download libaragent_android.so
+        uses: actions/download-artifact@v8
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          target: aarch64-linux-android
-          rustup-cache-suffix: android
-          cargo-cache-key: agent-android-v1
-          cache-workspace-crates: "true"
-          with-ndk-cache: "true"
-          ndk-version: ${{ env.NDK_VERSION }}
-      - name: Build libaragent_android.so
-        env:
-          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
-          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
-        run: |
-          set -euo pipefail
-          API="$ANDROID_API"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
-          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
-          export TARGET_CC="$CC_aarch64_linux_android"
-          export TARGET_AR="$AR_aarch64_linux_android"
-          cargo build --profile android-apk --locked -p aragent-android --target aarch64-linux-android
-          BIN="target/aarch64-linux-android/android-apk/libaragent_android.so"
-          test -s "$BIN"
-          mkdir -p dist-agent
-          cp "$BIN" dist-agent/libaragent_android.so
-          "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
-          .github/scripts/check-16kb-elf.sh \
-            "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
-      - name: Build aragent-cli for Android arm64 (Termux local runs)
-        env:
-          NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
-          RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
-        run: |
-          set -euo pipefail
-          API="$ANDROID_API"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$TOOLCHAIN/aarch64-linux-android${API}-clang"
-          export AR_aarch64_linux_android="$TOOLCHAIN/llvm-ar"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
-          export TARGET_CC="$CC_aarch64_linux_android"
-          export TARGET_AR="$AR_aarch64_linux_android"
-          cargo build --profile android-apk --locked -p aragent-cli --target aarch64-linux-android
-          test -s target/aarch64-linux-android/android-apk/aragent-cli
-      - name: Upload aragent-cli (Android arm64)
-        uses: actions/upload-artifact@v7
-        with:
-          name: aragent-cli-android-arm64
-          path: target/aarch64-linux-android/android-apk/aragent-cli
-          if-no-files-found: error
+          name: android-aragent-lib
+          path: dist-agent
       - name: Download librouter.so
         uses: actions/download-artifact@v8
         with:
