@@ -50,13 +50,41 @@ pub fn is_sensitive_key(name: &str) -> bool {
 			"password",
 			"passwd",
 			"privatekey",
+			"bearer",
+			"secretkey",
 		]
 		.contains(&normalized.as_str())
 			|| normalized.ends_with("apikey")
 			|| normalized.ends_with("secret")
+			|| normalized.ends_with("secretkey")
 			|| normalized.ends_with("token")
 			|| normalized.ends_with("password")
 			|| normalized.ends_with("passwd"))
+}
+
+/// Structural redaction for JSON-shaped payloads (session export):
+/// values under sensitive keys collapse wholesale, other strings take
+/// the shape scanner. The result stays valid JSON.
+#[must_use]
+pub fn redact_json_value(value: serde_json::Value) -> serde_json::Value {
+	match value {
+		serde_json::Value::String(text) => serde_json::Value::String(redact_secrets(&text)),
+		serde_json::Value::Array(items) => {
+			serde_json::Value::Array(items.into_iter().map(redact_json_value).collect())
+		},
+		serde_json::Value::Object(map) => serde_json::Value::Object(
+			map.into_iter()
+				.map(|(key, item)| {
+					if is_sensitive_key(&key) {
+						(key, serde_json::Value::String(REDACTED.to_string()))
+					} else {
+						(key, redact_json_value(item))
+					}
+				})
+				.collect(),
+		),
+		other => other,
+	}
 }
 
 /// Redact secrets from `text` in one unified pass order: sensitive
@@ -371,39 +399,9 @@ fn consume_secret_value(text: &str, start: usize, header_key: bool) -> usize {
 	word_end.max(start)
 }
 
-fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
+fn sensitive_value_span(text: &str, key_end: usize, header_key: bool) -> Option<(usize, usize)> {
 	let bytes = text.as_bytes();
-	// Listed keys first (exact spellings incl. dotted ones).
-	let listed = SENSITIVE_KEYS.iter().find_map(|key| {
-		let key_len = key.len();
-		(start + key_len <= text.len()
-			&& bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()))
-		.then_some(key_len)
-	});
-	let (key_len, header_key) = match listed {
-		Some(key_len) => {
-			let key = &text[start..start + key_len];
-			let header_key = key.eq_ignore_ascii_case("authorization")
-				|| key.eq_ignore_ascii_case("http.extraheader");
-			(key_len, header_key)
-		},
-		None => {
-			// Bare keys (`my_token`, `user.api_key`, `client-secret`):
-			// scan the identifier run and apply the shared classifier.
-			let mut end = start;
-			while end < text.len()
-				&& (bytes[end].is_ascii_alphanumeric()
-					|| matches!(bytes[end], b'_' | b'-' | b'.' | b'*'))
-			{
-				end += 1;
-			}
-			if !is_sensitive_key(&text[start..end]) {
-				return None;
-			}
-			(end - start, false)
-		},
-	};
-	let mut sep = start + key_len;
+	let mut sep = key_end;
 	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
 		sep += 1;
 	}
@@ -417,16 +415,76 @@ fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
 	Some((sep, consume_secret_value(text, sep, header_key)))
 }
 
+fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
+	let bytes = text.as_bytes();
+	// Listed keys first (exact spellings incl. dotted ones).
+	let listed = SENSITIVE_KEYS.iter().find_map(|key| {
+		let key_len = key.len();
+		(start + key_len <= text.len()
+			&& bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()))
+		.then_some(key_len)
+	});
+	if let Some(key_len) = listed {
+		let key = &text[start..start + key_len];
+		let header_key =
+			key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("http.extraheader");
+		if let Some(span) = sensitive_value_span(text, start + key_len, header_key) {
+			return Some(span);
+		}
+		// Listed prefix but no delimiter (`secret_key:`, `token_secret:`):
+		// fall through to the bare classifier on the full identifier run.
+	}
+	let mut end = start;
+	while end < text.len()
+		&& (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-' | b'.' | b'*'))
+	{
+		end += 1;
+	}
+	if !is_sensitive_key(&text[start..end]) {
+		return None;
+	}
+	sensitive_value_span(text, end, false)
+}
+
+fn consume_container(text: &str, start: usize) -> usize {
+	let bytes = text.as_bytes();
+	let mut depth = 0usize;
+	let mut index = start;
+	while index < text.len() {
+		match bytes[index] {
+			b'"' | b'\'' => {
+				index = consume_quoted(text, index, bytes[index]);
+			},
+			b'{' | b'[' => {
+				depth += 1;
+				index += 1;
+			},
+			b'}' | b']' => {
+				depth = depth.saturating_sub(1);
+				index += 1;
+				if depth == 0 {
+					return index;
+				}
+			},
+			_ => index += 1,
+		}
+	}
+	// Unterminated container: redact to the end of text.
+	text.len()
+}
+
 fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)> {
+	let bytes = text.as_bytes();
 	let key_end = consume_quoted(text, start, b'"');
-	if key_end < start + 2 || key_end > text.len() {
+	// Require a real closing quote: an unterminated key must never be
+	// sliced at `key_end - 1` (may split a multi-byte char at EOF).
+	if key_end < start + 2 || key_end > text.len() || bytes[key_end - 1] != b'"' {
 		return None;
 	}
 	let key = &text[start + 1..key_end - 1];
 	if key.contains('\\') || !is_sensitive_key(key) {
 		return None;
 	}
-	let bytes = text.as_bytes();
 	let mut sep = key_end;
 	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
 		sep += 1;
@@ -446,7 +504,15 @@ fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)
 		if value_end > text.len() || value_end < sep + 2 {
 			return None;
 		}
+		if bytes[value_end - 1] != b'"' {
+			// Unterminated string: redact everything to the end.
+			return Some((sep + 1, text.len()));
+		}
 		return Some((sep + 1, value_end - 1));
+	}
+	if matches!(bytes[sep], b'{' | b'[') {
+		// Container value: redact the whole balanced span.
+		return Some((sep, consume_container(text, sep)));
 	}
 	// Non-string scalar (`{"password": 12345678}`, booleans, null):
 	// redact the token itself.
@@ -633,5 +699,38 @@ mod tests {
 		assert!(!numeric.contains("12345678"), "numeric password leaked: {numeric}");
 		let boolean = redact_secrets("{\"api_key\": true}");
 		assert!(!boolean.contains("true"), "boolean api_key kept: {boolean}");
+	}
+
+	#[test]
+	fn unterminated_quoted_json_never_panics() {
+		assert_eq!(redact_secrets("\"é"), "\"é");
+		let value = redact_secrets("{\"password\":\"abcé");
+		assert!(!value.contains("abcé"), "unterminated password leaked: {value}");
+		let tail = redact_secrets("{\"password\":\"x\"}é");
+		assert!(tail.contains("<redacted>"), "terminated password kept: {tail}");
+		assert!(tail.ends_with('é'), "tail char lost: {tail}");
+	}
+
+	#[test]
+	fn compound_sensitive_keys_and_json_containers_redact() {
+		for text in [
+			"secret_key=abcdefghij",
+			"token_secret: abcdefghij",
+			"authorization_token=abcdefghij",
+			"api_key_secret: abcdefghij",
+		] {
+			let redacted = redact_secrets(text);
+			assert!(!redacted.contains("abcdefghij"), "leaked: {text} -> {redacted}");
+		}
+		let bearer = redact_secrets("{\"bearer\":\"xyz12345678\"}");
+		assert!(!bearer.contains("xyz12345678"), "bearer leaked: {bearer}");
+		for text in ["{\"api_key\":[\"s1secret99\",\"s2\"]}", "{\"token\":{\"v\":\"xsecret99\"}}"] {
+			let redacted = redact_secrets(text);
+			assert!(redacted.contains("<redacted>"), "container not redacted: {redacted}");
+			assert!(
+				!redacted.contains("s1secret99") && !redacted.contains("xsecret99"),
+				"container leaked: {redacted}"
+			);
+		}
 	}
 }

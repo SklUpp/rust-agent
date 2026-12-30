@@ -1777,6 +1777,18 @@ mod tests {
 	}
 
 	#[test]
+	fn loopback_optional_key_allows_empty_on_loopback_only() {
+		assert!(RouterConfig::with_loopback_optional_key("http://127.0.0.1:8317", "").is_ok());
+		assert!(RouterConfig::with_loopback_optional_key("http://localhost:8317", "").is_ok());
+		assert!(RouterConfig::with_loopback_optional_key("http://10.0.0.5:8317", "").is_err());
+		assert!(
+			RouterConfig::with_loopback_optional_key("http://127.0.0.1:8317", "bad\nkey").is_err()
+		);
+		assert!(RouterConfig::with_remote_api_url("https://api.example.com", "").is_err());
+		assert!(RouterConfig::new("http://127.0.0.1:8317", "").is_err());
+	}
+
+	#[test]
 	fn rejects_non_loopback_https_and_accepts_loopback_variants() {
 		assert!(RouterConfig::new("https://127.0.0.1:8317", "key").is_ok());
 		assert!(RouterConfig::new("https://localhost:8317", "key").is_ok());
