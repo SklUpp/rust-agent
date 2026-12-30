@@ -1701,7 +1701,7 @@ impl EventSink for SubagentBridgeSink {
 					.state
 					.lock()
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
-				crate::ports::add_usage(&mut state.usage, usage);
+				crate::ports::add_usage(&mut state.usage, &usage);
 			},
 			_ => {},
 		}
