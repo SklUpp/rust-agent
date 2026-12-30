@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::domain::{
-	AgentEvent, ApiError, Attachment, ErrorCode, ModelInfo, Result, RewindMode, SessionSnapshot,
-	SessionSummary,
+	AgentEvent, ApiError, Attachment, ErrorCode, ModelInfo, PendingGateView, Result, RewindMode,
+	SessionSnapshot, SessionSummary,
 };
 
 /// Hard cap for the `session.rewind_preview` diff text (64 KiB).
@@ -361,11 +361,16 @@ pub struct SessionRewindPreviewResult {
 /// (answered idle actor), `Some(Some(id))` while running.
 #[derive(Debug, Serialize)]
 pub struct SessionStatusResult {
-	pub running: bool,
+	pub running:       bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub turn_id: Option<Option<String>>,
-	pub active:  bool,
-	pub matched: bool,
+	pub turn_id:       Option<Option<String>>,
+	pub active:        bool,
+	pub matched:       bool,
+	/// Outstanding approval/ask gates for this session, sorted by
+	/// `request_id`. Omitted when empty so existing status shapes
+	/// stay byte-identical.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub pending_gates: Vec<PendingGateView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -875,10 +880,11 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running: false,
-					turn_id: None,
-					active:  false,
-					matched: false,
+					running:       false,
+					turn_id:       None,
+					active:        false,
+					matched:       false,
+					pending_gates: Vec::new(),
 				})
 				.expect("status no-active")
 			),
@@ -887,10 +893,11 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running: false,
-					turn_id: Some(None),
-					active:  true,
-					matched: true,
+					running:       false,
+					turn_id:       Some(None),
+					active:        true,
+					matched:       true,
+					pending_gates: Vec::new(),
 				})
 				.expect("status idle")
 			),
@@ -899,10 +906,11 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running: true,
-					turn_id: Some(Some("t1".to_string())),
-					active:  true,
-					matched: true,
+					running:       true,
+					turn_id:       Some(Some("t1".to_string())),
+					active:        true,
+					matched:       true,
+					pending_gates: Vec::new(),
 				})
 				.expect("status running")
 			),
@@ -911,10 +919,11 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running: false,
-					turn_id: None,
-					active:  false,
-					matched: true,
+					running:       false,
+					turn_id:       None,
+					active:        false,
+					matched:       true,
+					pending_gates: Vec::new(),
 				})
 				.expect("status unanswered")
 			),
@@ -964,6 +973,76 @@ mod tests {
 			),
 			r#"{"models":[{"id":"m1"}]}"#
 		);
+	}
+
+	#[test]
+	fn pending_gate_view_serializes_typed_payloads() {
+		use crate::domain::{ApprovalPrompt, ApprovalTier, AskOption, AskPrompt, AskQuestion};
+
+		let approval = PendingGateView {
+			request_id: "appr-1".to_string(),
+			kind:       "approval".to_string(),
+			approval:   Some(ApprovalPrompt {
+				session_id:      "s1".to_string(),
+				call_id:         "c1".to_string(),
+				tool:            "write".to_string(),
+				summary:         "write a".to_string(),
+				arguments:       serde_json::json!({"path": "a"}),
+				always_patterns: vec!["write:a".to_string()],
+				origin:          None,
+				tier:            ApprovalTier::Routine,
+			}),
+			ask:        None,
+		};
+		let ask = PendingGateView {
+			request_id: "ask-1".to_string(),
+			kind:       "ask".to_string(),
+			approval:   None,
+			ask:        Some(AskPrompt {
+				session_id: "s1".to_string(),
+				call_id:    "c2".to_string(),
+				questions:  vec![AskQuestion {
+					id:          "q1".to_string(),
+					question:    "Pick".to_string(),
+					header:      None,
+					hint:        None,
+					options:     vec![AskOption {
+						label:       "A".to_string(),
+						description: None,
+						preview:     None,
+					}],
+					multi:       false,
+					recommended: None,
+				}],
+			}),
+		};
+		let encoded = serde_json::to_value(
+			result_value(SessionStatusResult {
+				running:       true,
+				turn_id:       Some(Some("t1".to_string())),
+				active:        true,
+				matched:       true,
+				pending_gates: vec![approval, ask],
+			})
+			.expect("status with gates"),
+		)
+		.expect("encode status");
+
+		let gates = encoded["pending_gates"]
+			.as_array()
+			.expect("pending_gates array");
+		assert_eq!(gates.len(), 2);
+		assert_eq!(gates[0]["request_id"], "appr-1");
+		assert_eq!(gates[0]["kind"], "approval");
+		assert_eq!(gates[0]["approval"]["session_id"], "s1");
+		assert_eq!(gates[0]["approval"]["call_id"], "c1");
+		assert_eq!(gates[0]["approval"]["tier"], "routine");
+		assert!(gates[0].get("ask").is_none());
+		assert_eq!(gates[1]["request_id"], "ask-1");
+		assert_eq!(gates[1]["kind"], "ask");
+		assert_eq!(gates[1]["ask"]["session_id"], "s1");
+		assert_eq!(gates[1]["ask"]["questions"][0]["id"], "q1");
+		assert!(gates[1].get("approval").is_none());
 	}
 
 	#[test]

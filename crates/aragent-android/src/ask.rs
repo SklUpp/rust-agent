@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use aragent_engine::{
-	AgentEvent, AskAnswer, AskOutcome, AskPort, AskPrompt, CancelSignal, EventSink, Result, now_ms,
+	AgentEvent, AskAnswer, AskOutcome, AskPort, AskPrompt, CancelSignal, EventSink, PendingAsk,
+	Result, now_ms,
 };
 use async_trait::async_trait;
 
@@ -66,6 +67,19 @@ impl AskPort for AskQueue {
 
 	fn set_foreground(&self, active: bool) {
 		self.gate.set_foreground(active);
+	}
+
+	fn pending_ask(&self) -> Option<PendingAsk> {
+		self
+			.gate
+			.pending_prompts()
+			.into_iter()
+			.find_map(|event| match event {
+				AgentEvent::AskRequested { request_id, session_id, call_id, questions, .. } => {
+					Some(PendingAsk { request_id, prompt: AskPrompt { session_id, call_id, questions } })
+				},
+				_ => None,
+			})
 	}
 }
 
@@ -156,6 +170,38 @@ mod tests {
 				custom_input:     None,
 			}])
 		);
+	}
+
+	#[tokio::test]
+	async fn pending_ask_snapshot_and_second_respond_is_not_found() {
+		let queue = AskQueue::new(Arc::new(RecordingSink { events: Mutex::new(Vec::new()) }));
+		let (_tx, cancel) = cancel_pair();
+		let ask_queue = queue.clone();
+		let task = tokio::spawn(async move { ask_queue.ask(prompt(), cancel).await });
+		for _ in 0..100 {
+			if queue.pending_ask().is_some() {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(1)).await;
+		}
+		let pending = queue
+			.pending_ask()
+			.expect("queued ask is visible to snapshots");
+		assert_eq!(pending.prompt.session_id, "s-1");
+		assert_eq!(pending.prompt.call_id, "c-1");
+		assert_eq!(pending.prompt.questions.len(), 1);
+		let request_id = pending.request_id;
+		assert!(!request_id.is_empty());
+
+		queue
+			.respond(&request_id, Vec::new(), true)
+			.expect("first respond answers");
+		assert!(queue.pending_ask().is_none());
+		let error = queue
+			.respond(&request_id, Vec::new(), false)
+			.expect_err("second respond must not double-answer");
+		assert_eq!(error.code, aragent_engine::ErrorCode::NotFound);
+		assert_eq!(task.await.expect("ask task"), AskOutcome::Cancelled);
 	}
 
 	#[tokio::test]

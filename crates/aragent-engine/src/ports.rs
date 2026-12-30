@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, ApprovalTier, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
+	ApiError, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
 	ModelResponse, ModelUsage, Result, SessionHeader, SessionSummary,
 };
+pub use crate::domain::{ApprovalPrompt, AskPrompt};
 #[cfg(test)]
 use crate::domain::{Message, TimelineItem};
 
@@ -2115,20 +2116,12 @@ pub trait ModelGateway: Send + Sync {
 	}
 }
 
+/// Snapshot of one pending approval gate: the wire `request_id` plus
+/// the prompt payload the host retained when the gate was registered.
 #[derive(Debug, Clone)]
-pub struct ApprovalPrompt {
-	pub session_id:      String,
-	pub call_id:         String,
-	pub tool:            String,
-	pub summary:         String,
-	pub arguments:       Value,
-	/// Subject-derived patterns an `AllowAlways` decision would
-	/// remember (empty = one-shot only).
-	pub always_patterns: Vec<String>,
-	/// Short subagent session id for prompts raised inside a
-	/// subagent turn; `None` at the top level.
-	pub origin:          Option<String>,
-	pub tier:            ApprovalTier,
+pub struct PendingApproval {
+	pub request_id: String,
+	pub prompt:     ApprovalPrompt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2151,18 +2144,20 @@ pub trait ApprovalPort: Send + Sync {
 	async fn request(&self, prompt: ApprovalPrompt, cancel: CancelSignal) -> ApprovalDecision;
 	fn respond(&self, request_id: &str, decision: ApprovalDecision) -> Result<()>;
 	fn set_foreground(&self, active: bool);
+
+	/// Pending approvals currently queued by the host gate (empty when
+	/// the host has no queryable gate).
+	fn pending_approvals(&self) -> Vec<PendingApproval> {
+		Vec::new()
+	}
 }
 
-/// Interactive `ask` prompt handed to the host surface (OMP TS
-/// `src/tools/ask.ts` exclusive dialog; legacy `AskChannel`,
-/// crates/pi-agent/src/tools/ask.rs:103-106). Carries the normalized
-/// questions; the host emits `AgentEvent::AskRequested` and waits for
-/// `ask.respond`, exactly like the approval round-trip.
+/// Snapshot of one pending ask gate: the wire `request_id` plus the
+/// prompt payload retained when the gate was registered.
 #[derive(Debug, Clone)]
-pub struct AskPrompt {
-	pub session_id: String,
-	pub call_id:    String,
-	pub questions:  Vec<crate::domain::AskQuestion>,
+pub struct PendingAsk {
+	pub request_id: String,
+	pub prompt:     AskPrompt,
 }
 
 /// Outcome of one `ask` round-trip. `Cancelled` covers user dismissal,
@@ -2183,6 +2178,12 @@ pub trait AskPort: Send + Sync {
 		cancelled: bool,
 	) -> Result<()>;
 	fn set_foreground(&self, active: bool);
+
+	/// Pending `ask` gate, if any (the port is exclusive by design;
+	/// hosts without a queryable gate return `None`).
+	fn pending_ask(&self) -> Option<PendingAsk> {
+		None
+	}
 }
 
 /// Default `AskPort` for hosts with no interactive surface: always

@@ -11,7 +11,7 @@ use std::{
 
 use aragent_engine::{
 	AgentEvent, ApiError, ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, ErrorCode,
-	EventSink, Result, now_ms, unique_id, wait_cancelled,
+	EventSink, PendingApproval, Result, now_ms, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -177,6 +177,16 @@ impl<T> PendingGate<T> {
 		let _ = self.lock_pending().remove(request_id);
 	}
 
+	/// Retained prompts of every pending entry (entry order is
+	/// unspecified; callers that expose them sort by request id).
+	pub(crate) fn pending_prompts(&self) -> Vec<AgentEvent> {
+		self
+			.lock_pending()
+			.values()
+			.filter_map(|entry| entry.prompt.clone())
+			.collect()
+	}
+
 	#[cfg(test)]
 	pub(crate) fn pending_ids(&self) -> Vec<String> {
 		self.lock_pending().keys().cloned().collect()
@@ -237,6 +247,41 @@ impl ApprovalPort for ApprovalQueue {
 
 	fn set_foreground(&self, active: bool) {
 		self.gate.set_foreground(active);
+	}
+
+	fn pending_approvals(&self) -> Vec<PendingApproval> {
+		self
+			.gate
+			.pending_prompts()
+			.into_iter()
+			.filter_map(|event| match event {
+				AgentEvent::ApprovalRequested {
+					request_id,
+					session_id,
+					call_id,
+					tool,
+					summary,
+					arguments,
+					always_patterns,
+					origin,
+					tier,
+					..
+				} => Some(PendingApproval {
+					request_id,
+					prompt: ApprovalPrompt {
+						session_id,
+						call_id,
+						tool,
+						summary,
+						arguments,
+						always_patterns,
+						origin,
+						tier,
+					},
+				}),
+				_ => None,
+			})
+			.collect()
 	}
 }
 
@@ -369,6 +414,38 @@ mod tests {
 			.expect("background respond");
 		assert_eq!(rx.await.expect("decision"), ApprovalDecision::Allow);
 		assert!(queue.gate.pending_ids().is_empty());
+	}
+
+	#[tokio::test]
+	async fn pending_approvals_snapshot_and_second_respond_is_not_found() {
+		let queue = ApprovalQueue::new(Arc::new(NoopSink));
+		queue.set_foreground(false);
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		let queue_clone = queue.clone();
+		let handle = tokio::spawn(async move { queue_clone.request(prompt(), rx).await });
+		for _ in 0..100 {
+			if !queue.pending_approvals().is_empty() {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(1)).await;
+		}
+		let pending = queue.pending_approvals();
+		assert_eq!(pending.len(), 1, "queued approval is visible to snapshots");
+		assert_eq!(pending[0].prompt.session_id, "s");
+		assert_eq!(pending[0].prompt.call_id, "c");
+		assert_eq!(pending[0].prompt.tool, "write");
+		let request_id = pending[0].request_id.clone();
+		assert!(!request_id.is_empty());
+
+		queue
+			.respond(&request_id, ApprovalDecision::Allow)
+			.expect("first respond answers");
+		assert!(queue.pending_approvals().is_empty());
+		let error = queue
+			.respond(&request_id, ApprovalDecision::Deny)
+			.expect_err("second respond must not double-answer");
+		assert_eq!(error.code, ErrorCode::NotFound);
+		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
 	/// Sink whose `emit` blocks until released, simulating a producer

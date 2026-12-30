@@ -677,6 +677,49 @@ pub struct AskAnswer {
 	pub custom_input:     Option<String>,
 }
 
+/// Interactive approval prompt handed to the host surface (also used
+/// as a `PendingGateView` payload on the wire).
+#[derive(Debug, Clone, Serialize)]
+pub struct ApprovalPrompt {
+	pub session_id:      String,
+	pub call_id:         String,
+	pub tool:            String,
+	pub summary:         String,
+	pub arguments:       Value,
+	/// Subject-derived patterns an `AllowAlways` decision would
+	/// remember (empty = one-shot only).
+	pub always_patterns: Vec<String>,
+	/// Short subagent session id for prompts raised inside a
+	/// subagent turn; `None` at the top level.
+	pub origin:          Option<String>,
+	pub tier:            ApprovalTier,
+}
+
+/// Interactive `ask` prompt handed to the host surface (OMP TS
+/// `src/tools/ask.ts` exclusive dialog; legacy `AskChannel`,
+/// crates/pi-agent/src/tools/ask.rs:103-106). Carries the normalized
+/// questions; the host emits `AgentEvent::AskRequested` and waits for
+/// `ask.respond`, exactly like the approval round-trip.
+#[derive(Debug, Clone, Serialize)]
+pub struct AskPrompt {
+	pub session_id: String,
+	pub call_id:    String,
+	pub questions:  Vec<AskQuestion>,
+}
+
+/// One outstanding host gate in a `session.status` result. `kind` is
+/// `"approval"` or `"ask"` and selects which existing prompt payload
+/// is present; the other stays absent on the wire.
+#[derive(Debug, Clone, Serialize)]
+pub struct PendingGateView {
+	pub request_id: String,
+	pub kind:       String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub approval:   Option<ApprovalPrompt>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ask:        Option<AskPrompt>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnFinishedData {
 	pub status:  TurnStatus,

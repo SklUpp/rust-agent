@@ -10,9 +10,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
 	domain::{
-		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, JournalEvent, ModelUsage, Result,
-		RewindMode, SessionHeader, SessionSnapshot, SessionSummary, TurnStatus,
-		estimate_tools_tokens, now_ms, unique_id, validate_session_id,
+		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, JournalEvent, ModelUsage,
+		PendingGateView, Result, RewindMode, SessionHeader, SessionSnapshot, SessionSummary,
+		TurnStatus, estimate_tools_tokens, now_ms, unique_id, validate_session_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, SESSION_STATUS_TIMEOUT, SessionActor, clean_title,
@@ -425,6 +425,35 @@ impl AppHost {
 			.clone()
 	}
 
+	/// Outstanding approval/ask gates for `session_id`, sorted by
+	/// request_id for deterministic wire output.
+	fn pending_gate_views(&self, session_id: &str) -> Vec<PendingGateView> {
+		let mut gates: Vec<PendingGateView> = self
+			.approval
+			.pending_approvals()
+			.into_iter()
+			.filter(|pending| pending.prompt.session_id == session_id)
+			.map(|pending| PendingGateView {
+				request_id: pending.request_id,
+				kind:       "approval".to_string(),
+				approval:   Some(pending.prompt),
+				ask:        None,
+			})
+			.collect();
+		if let Some(pending) = self.ask.pending_ask()
+			&& pending.prompt.session_id == session_id
+		{
+			gates.push(PendingGateView {
+				request_id: pending.request_id,
+				kind:       "ask".to_string(),
+				approval:   None,
+				ask:        Some(pending.prompt),
+			});
+		}
+		gates.sort_by(|left, right| left.request_id.cmp(&right.request_id));
+		gates
+	}
+
 	pub async fn execute(&self, method: &str, params: Value) -> Result<Value> {
 		match method {
 			"session.list" => {
@@ -614,6 +643,7 @@ impl AppHost {
 			"session.status" => {
 				let params: SessionStatusParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
+				let pending_gates = self.pending_gate_views(&params.session_id);
 				// Read-only probe: never closes/opens the actor and never
 				// takes lifecycle_gate (which would block behind, e.g., a
 				// fork closing this session). The result distinguishes
@@ -638,22 +668,25 @@ impl AppHost {
 					return result_value(SessionStatusResult {
 						running: false,
 						turn_id: None,
-						active:  false,
+						active: false,
 						matched: false,
+						pending_gates,
 					});
 				};
 				match status_view_with_timeout(&tx, SESSION_STATUS_TIMEOUT).await {
 					Some(status) => result_value(SessionStatusResult {
 						running: status.running,
 						turn_id: Some(status.turn_id),
-						active:  true,
+						active: true,
 						matched: true,
+						pending_gates,
 					}),
 					None => result_value(SessionStatusResult {
 						running: false,
 						turn_id: None,
-						active:  false,
+						active: false,
 						matched: true,
+						pending_gates,
 					}),
 				}
 			},

@@ -938,6 +938,216 @@ async fn session_status_reports_idle_running_and_finished() {
 }
 
 #[tokio::test]
+async fn session_status_includes_sorted_pending_gates_and_double_respond_is_not_found() {
+	use crate::{
+		domain::{ApprovalTier, AskOption, AskPrompt, AskQuestion},
+		ports::{PendingApproval, PendingAsk, UnavailableWebFetchPort, UnavailableWebSearchPort},
+	};
+
+	struct PendingApprovals {
+		pending: Mutex<Vec<PendingApproval>>,
+	}
+
+	#[async_trait::async_trait]
+	impl ApprovalPort for PendingApprovals {
+		async fn request(&self, _prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+			ApprovalDecision::Deny
+		}
+
+		fn respond(&self, request_id: &str, _decision: ApprovalDecision) -> Result<()> {
+			let mut pending = self.pending.lock().expect("pending approvals");
+			let before = pending.len();
+			pending.retain(|entry| entry.request_id != request_id);
+			if pending.len() == before {
+				return Err(ApiError::new(ErrorCode::NotFound, "approval request not found"));
+			}
+			Ok(())
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+
+		fn pending_approvals(&self) -> Vec<PendingApproval> {
+			self.pending.lock().expect("pending approvals").clone()
+		}
+	}
+
+	struct PendingAsks {
+		pending: Mutex<Option<PendingAsk>>,
+	}
+
+	#[async_trait::async_trait]
+	impl AskPort for PendingAsks {
+		async fn ask(&self, _prompt: AskPrompt, _cancel: CancelSignal) -> AskOutcome {
+			AskOutcome::Cancelled
+		}
+
+		fn respond(
+			&self,
+			request_id: &str,
+			_answers: Vec<AskAnswer>,
+			_cancelled: bool,
+		) -> Result<()> {
+			let mut pending = self.pending.lock().expect("pending ask");
+			if pending
+				.as_ref()
+				.is_some_and(|entry| entry.request_id == request_id)
+			{
+				pending.take();
+				Ok(())
+			} else {
+				Err(ApiError::new(ErrorCode::NotFound, "ask request not found"))
+			}
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+
+		fn pending_ask(&self) -> Option<PendingAsk> {
+			self.pending.lock().expect("pending ask").clone()
+		}
+	}
+
+	let approval = Arc::new(PendingApprovals { pending: Mutex::new(Vec::new()) });
+	let ask = Arc::new(PendingAsks { pending: Mutex::new(None) });
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new_with_extra(
+		store,
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(std::collections::VecDeque::new()),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		approval.clone(),
+		ask.clone(),
+		Arc::new(UnavailableWebSearchPort),
+		Arc::new(UnavailableWebFetchPort),
+		Arc::new(RecordingSink { events: sink_events }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+
+	let approval_prompt = |call_id: &str, tool: &str, session: &str| ApprovalPrompt {
+		session_id:      session.to_string(),
+		call_id:         call_id.to_string(),
+		tool:            tool.to_string(),
+		summary:         format!("run {tool}"),
+		arguments:       json!({"path": "a"}),
+		always_patterns: Vec::new(),
+		origin:          None,
+		tier:            ApprovalTier::Routine,
+	};
+	approval.pending.lock().expect("pending approvals").extend([
+		PendingApproval {
+			request_id: "appr-b".to_string(),
+			prompt:     approval_prompt("call-b", "write", &session_id),
+		},
+		PendingApproval {
+			request_id: "appr-a".to_string(),
+			prompt:     approval_prompt("call-a", "read", &session_id),
+		},
+		PendingApproval {
+			request_id: "appr-other".to_string(),
+			prompt:     approval_prompt("call-other", "bash", "s-other"),
+		},
+	]);
+	*ask.pending.lock().expect("pending ask") = Some(PendingAsk {
+		request_id: "ask-m".to_string(),
+		prompt:     AskPrompt {
+			session_id: session_id.clone(),
+			call_id:    "call-m".to_string(),
+			questions:  vec![AskQuestion {
+				id:          "q1".to_string(),
+				question:    "Pick one".to_string(),
+				header:      None,
+				hint:        None,
+				options:     vec![AskOption {
+					label:       "A".to_string(),
+					description: None,
+					preview:     None,
+				}],
+				multi:       false,
+				recommended: None,
+			}],
+		},
+	});
+
+	let status = host
+		.execute("session.status", json!({"session_id": session_id}))
+		.await
+		.expect("status with pending gates");
+	let gates = status["pending_gates"]
+		.as_array()
+		.expect("pending_gates array");
+	let ids: Vec<&str> = gates
+		.iter()
+		.map(|gate| gate["request_id"].as_str().expect("request_id"))
+		.collect();
+	assert_eq!(ids, vec!["appr-a", "appr-b", "ask-m"], "sorted and filtered: {status}");
+	assert_eq!(gates[0]["kind"], "approval");
+	assert_eq!(gates[0]["approval"]["call_id"], "call-a");
+	assert_eq!(gates[0]["approval"]["tool"], "read");
+	assert!(gates[0].get("ask").is_none());
+	assert_eq!(gates[2]["kind"], "ask");
+	assert_eq!(gates[2]["ask"]["questions"][0]["id"], "q1");
+	assert!(gates[2].get("approval").is_none());
+
+	host
+		.execute("approval.respond", json!({"request_id": "appr-a", "allow": true}))
+		.await
+		.expect("first approval respond");
+	let error = host
+		.execute("approval.respond", json!({"request_id": "appr-a", "allow": false}))
+		.await
+		.expect_err("second approval respond must be NotFound");
+	assert_eq!(error.code, ErrorCode::NotFound);
+
+	host
+		.execute("ask.respond", json!({"request_id": "ask-m", "cancelled": true}))
+		.await
+		.expect("first ask respond");
+	let error = host
+		.execute("ask.respond", json!({"request_id": "ask-m", "cancelled": true}))
+		.await
+		.expect_err("second ask respond must be NotFound");
+	assert_eq!(error.code, ErrorCode::NotFound);
+
+	let status = host
+		.execute("session.status", json!({"session_id": session_id}))
+		.await
+		.expect("status after responses");
+	let ids: Vec<&str> = status["pending_gates"]
+		.as_array()
+		.expect("pending_gates array")
+		.iter()
+		.map(|gate| gate["request_id"].as_str().expect("request_id"))
+		.collect();
+	assert_eq!(ids, vec!["appr-b"], "responded gates disappear: {status}");
+
+	host
+		.execute("approval.respond", json!({"request_id": "appr-b", "allow": true}))
+		.await
+		.expect("last gate respond");
+	let status = host
+		.execute("session.status", json!({"session_id": session_id}))
+		.await
+		.expect("status without pending gates");
+	assert!(status.get("pending_gates").is_none(), "empty gates omitted: {status}");
+	host.shutdown().await;
+}
+
+#[tokio::test]
 async fn status_view_with_timeout_bounds_wedged_actor_and_passes_reply() {
 	// Wedged actor: receives the command, holds the reply sender,
 	// and never replies. The bounded probe must return None

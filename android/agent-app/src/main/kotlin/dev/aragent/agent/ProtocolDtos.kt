@@ -195,6 +195,55 @@ data class SessionStats(
 )
 
 @Serializable
+data class PendingGateView(
+    @SerialName("request_id") val requestId: String,
+    val kind: String,
+    val approval: ApprovalPrompt? = null,
+    val ask: AskPrompt? = null
+)
+
+@Serializable
+data class ApprovalPrompt(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("call_id") val callId: String,
+    val tool: String,
+    val summary: String,
+    val arguments: JsonElement,
+    // Subject-derived patterns an `AllowAlways` decision would
+    // remember (empty = one-shot only).
+    @SerialName("always_patterns") val alwaysPatterns: List<String>,
+    // Short subagent session id for prompts raised inside a
+    // subagent turn; `None` at the top level.
+    val origin: String? = null,
+    val tier: ApprovalTier
+)
+
+@Serializable
+data class AskPrompt(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("call_id") val callId: String,
+    val questions: List<AskQuestion>
+)
+
+@Serializable
+data class AskQuestion(
+    val id: String,
+    val question: String,
+    val header: String? = null,
+    val hint: String? = null,
+    val options: List<AskOption>,
+    val multi: Boolean = false,
+    val recommended: Long? = null
+)
+
+@Serializable
+data class AskOption(
+    val label: String,
+    val description: String? = null,
+    val preview: String? = null
+)
+
+@Serializable
 data class ModelInfo(
     val id: String,
     @SerialName("context_window") val contextWindow: Long? = null,
@@ -254,24 +303,6 @@ data class ApiError(
     // mapping): the loop raises its exponential backoff to this when
     // larger instead of burning the retry budget while rate-limited.
     @SerialName("retry_after_ms") val retryAfterMs: Long? = null
-)
-
-@Serializable
-data class AskQuestion(
-    val id: String,
-    val question: String,
-    val header: String? = null,
-    val hint: String? = null,
-    val options: List<AskOption>,
-    val multi: Boolean = false,
-    val recommended: Long? = null
-)
-
-@Serializable
-data class AskOption(
-    val label: String,
-    val description: String? = null,
-    val preview: String? = null
 )
 
 @Serializable
@@ -541,6 +572,14 @@ enum class RewindMode {
 }
 
 @Serializable
+enum class ApprovalTier {
+    @SerialName("routine")
+    Routine,
+    @SerialName("action_required")
+    ActionRequired
+}
+
+@Serializable
 enum class ErrorCode {
     InvalidRequest,
     NotFound,
@@ -559,14 +598,6 @@ enum class ErrorCode {
     UnsupportedCapability,
     MaxSteps,
     ContextOverflow
-}
-
-@Serializable
-enum class ApprovalTier {
-    @SerialName("routine")
-    Routine,
-    @SerialName("action_required")
-    ActionRequired
 }
 
 @Serializable
@@ -733,7 +764,11 @@ data class SessionStatusResult(
     @Serializable(with = StrictWireBooleanSerializer::class) val running: Boolean,
     @SerialName("turn_id") val turnId: String? = null,
     @Serializable(with = StrictWireBooleanSerializer::class) val active: Boolean,
-    @Serializable(with = StrictWireBooleanSerializer::class) val matched: Boolean
+    @Serializable(with = StrictWireBooleanSerializer::class) val matched: Boolean,
+    // Outstanding approval/ask gates for this session, sorted by
+    // `request_id`. Omitted when empty so existing status shapes
+    // stay byte-identical.
+    @SerialName("pending_gates") val pendingGates: List<PendingGateView> = emptyList()
 )
 
 @Serializable
