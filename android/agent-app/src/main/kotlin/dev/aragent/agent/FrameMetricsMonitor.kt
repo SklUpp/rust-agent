@@ -16,6 +16,13 @@ private const val JANK_BUDGET_MULTIPLIER = 2.0
 private const val JANK_LOG_INTERVAL_MS = 500L
 private const val ROLLUP_WINDOW_MS = 5_000L
 private const val NANOS_PER_MILLI = 1_000_000.0
+internal const val MAX_VALID_FRAME_DURATION_NS = 60_000_000_000L
+
+/** A frame duration is plausible only when positive, below the 60s cap, and not a sentinel. */
+internal fun isValidFrameDurationNs(durationNs: Long): Boolean =
+    durationNs > 0L &&
+        durationNs != Long.MAX_VALUE &&
+        durationNs <= MAX_VALID_FRAME_DURATION_NS
 
 /**
  * Per-frame jank telemetry on the activity window (API 24+).
@@ -107,6 +114,7 @@ private class FrameJankTracker(private val budgetMs: Double) {
     private var windowMaxMs = 0.0
 
     fun onFrame(totalDurationNanos: Long, nowMs: Long) {
+        if (!isValidFrameDurationNs(totalDurationNanos)) return
         val durationMs = totalDurationNanos / NANOS_PER_MILLI
         if (windowStartMs == 0L) windowStartMs = nowMs
         rollupIfWindowElapsed(nowMs)

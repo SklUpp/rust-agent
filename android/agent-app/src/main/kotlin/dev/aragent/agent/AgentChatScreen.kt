@@ -129,7 +129,6 @@ import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.ui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.AragentAlertDialog
@@ -719,18 +718,20 @@ private fun ChatContent(
         snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { imeVisible = it }
     }
     val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
-    val stickEnterPx = remember(density) { with(density) { 160.dp.toPx() } }
+    val bottomHysteresisPx = remember(density) {
+        with(density) { FOLLOW_BOTTOM_HYSTERESIS_DP.dp.toPx() }
+    }
     val fabThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     // Explicit auto-follow state machine (design doc §2): PINNED_FOLLOW
     // tracks the newest end through content growth and viewport resizes;
     // only real user intent leaves it (upward drag in nestedScroll below).
-    // Send, FAB tap, session open, stick-enter, and reaching the end
-    // re-pin it. Content growth and structural revisions never unpin.
+    // The state settles once when scrolling stops: back to pinned within
+    // the bottom hysteresis band or at the end, otherwise to inspection.
+    // Send, FAB tap, and session open pin explicitly. Content growth and
+    // structural revisions never unpin.
     var followState by rememberSaveable(state.sessionId) { mutableStateOf(FollowState.PINNED_FOLLOW) }
-    var previousFollowState by rememberSaveable(state.sessionId) {
-        mutableStateOf(FollowState.PINNED_FOLLOW)
-    }
+    var followDetachedFromBottom by rememberSaveable(state.sessionId) { mutableStateOf(false) }
     fun logFollowTransition(from: FollowState, to: FollowState, reason: String) {
         if (from == to) return
         val info = listState.layoutInfo
@@ -759,7 +760,6 @@ private fun ChatContent(
         FrameMetricsMonitor.currentPhase = framePhase
         onDispose { FrameMetricsMonitor.currentPhase = "idle" }
     }
-    val isListDragged by listState.interactionSource.collectIsDraggedAsState()
     var showJumpToLatest by remember(state.sessionId) { mutableStateOf(false) }
     val hapticFeedback = LocalHapticFeedback.current
     var workingSinceMs by remember(state.sessionId) { mutableStateOf<Long?>(null) }
@@ -780,9 +780,9 @@ private fun ChatContent(
     // finisher runs first while the other scroll is still in flight
     // (RevScrollVmA pass-2 blocker).
     val programmaticScrollGuard = remember { ProgrammaticScrollGuard() }
-    // Real user drag toward history (positive nested-scroll delta) is
-    // the only event that leaves PINNED_FOLLOW; content growth and
-    // viewport resizes never reach nestedScroll.
+    // Real user drag toward history (positive nested-scroll delta) records
+    // detachment without changing state; content growth and viewport
+    // resizes never reach nestedScroll.
     val followNestedScrollConnection = remember(listState, state.sessionId) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -791,15 +791,10 @@ private fun ChatContent(
                     available.y > 0f &&
                     !programmaticScrollGuard.isProgrammatic
                 ) {
-                    val next = resolveFollowState(
-                        current = followState,
-                        gestureUp = true,
-                        previous = previousFollowState,
-                    )
-                    if (next != followState) {
-                        logFollowTransition(followState, next, "gesture_up")
-                        followState = next
-                    }
+                    followDetachedFromBottom = FollowScrollMachineState(
+                        followState = followState,
+                        detachedFromBottom = followDetachedFromBottom,
+                    ).onGestureUp().detachedFromBottom
                 }
                 return Offset.Zero
             }
@@ -842,7 +837,6 @@ private fun ChatContent(
     // collector would keep writing the OLD state instances while the
     // UI reads the new ones.
     LaunchedEffect(listState, state.sessionId) {
-        var wasDragging = false
         snapshotFlow {
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()
@@ -874,39 +868,25 @@ private fun ChatContent(
                 isScrollInProgress = listState.isScrollInProgress,
                 atContentEnd = info.totalItemsCount > 0 && !listState.canScrollForward,
                 isProgrammaticScroll = programmaticScrollGuard.isProgrammatic,
-                isDragged = isListDragged,
             )
         }.collect { snapshot ->
-            var stickEnter = false
-            if (snapshot.isDragged) {
-                wasDragging = true
-            } else if (wasDragging && !snapshot.isScrollInProgress) {
-                wasDragging = false
-                // Stick-enter: a drag settling within 160dp of the
-                // newest end re-pins; exact-end only would strand
-                // near-end readers unpinned while the turn streams.
-                stickEnter = !snapshot.isProgrammaticScroll &&
-                    (snapshot.atContentEnd || snapshot.distanceFromEndPx <= stickEnterPx)
-            }
-            val interacting = snapshot.isScrollInProgress && !snapshot.isProgrammaticScroll
-            val nextFollowState = resolveFollowState(
-                current = followState,
-                atEnd = snapshot.atContentEnd,
-                interacting = interacting,
-                stickEnter = stickEnter,
-                previous = previousFollowState,
+            val machine = FollowScrollMachineState(
+                followState = followState,
+                detachedFromBottom = followDetachedFromBottom,
+            ).onLayoutFrame(
+                isScrollInProgress = snapshot.isScrollInProgress,
+                isProgrammaticScroll = snapshot.isProgrammaticScroll,
+                atContentEnd = snapshot.atContentEnd,
+                distanceFromEndPx = snapshot.distanceFromEndPx,
+                bottomHysteresisPx = bottomHysteresisPx,
             )
-            if (
-                followState != FollowState.USER_INTERACTING &&
-                nextFollowState == FollowState.USER_INTERACTING
-            ) {
-                previousFollowState = followState
-            }
+            followDetachedFromBottom = machine.detachedFromBottom
+            val nextFollowState = machine.followState
             if (nextFollowState != followState) {
                 val reason = when {
                     nextFollowState == FollowState.USER_INTERACTING -> "scroll_interact"
-                    nextFollowState == FollowState.PINNED_FOLLOW && stickEnter -> "stick_enter"
                     nextFollowState == FollowState.PINNED_FOLLOW && snapshot.atContentEnd -> "at_end"
+                    nextFollowState == FollowState.PINNED_FOLLOW -> "stick_enter"
                     else -> "scroll"
                 }
                 logFollowTransition(followState, nextFollowState, reason)
@@ -935,7 +915,7 @@ private fun ChatContent(
         val pinned = resolveFollowState(followState, explicitPin = true)
         if (pinned != followState) logFollowTransition(followState, pinned, "session_open")
         followState = pinned
-        previousFollowState = FollowState.PINNED_FOLLOW
+        followDetachedFromBottom = false
         val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
         programmaticScrollGuard.withProgrammaticScroll {
             listState.scrollToItem(lastIndex, Int.MAX_VALUE)
@@ -1414,7 +1394,7 @@ private fun ChatContent(
                         val pinned = resolveFollowState(followState, explicitPin = true)
                         if (pinned != followState) logFollowTransition(followState, pinned, "jump_to_latest")
                         followState = pinned
-                        previousFollowState = FollowState.PINNED_FOLLOW
+                        followDetachedFromBottom = false
                         if (displayedRows.isNotEmpty()) {
                             val lastIndex = displayedRows.lastIndex
                             attachScope.launch {
@@ -1663,7 +1643,7 @@ private fun ChatContent(
                     val pinned = resolveFollowState(followState, explicitPin = true)
                     if (pinned != followState) logFollowTransition(followState, pinned, "send")
                     followState = pinned
-                    previousFollowState = FollowState.PINNED_FOLLOW
+                    followDetachedFromBottom = false
                     viewModel.updateInput(text)
                     viewModel.sendMessage()
                 }

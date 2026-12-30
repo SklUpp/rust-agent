@@ -1,0 +1,99 @@
+package dev.aragent.agent
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private const val HYSTERESIS_PX = 24f
+private const val FAR_FROM_BOTTOM_PX = 480f
+
+private fun FollowScrollMachineState.frame(
+    isScrollInProgress: Boolean,
+    atContentEnd: Boolean = false,
+    distanceFromEndPx: Float = FAR_FROM_BOTTOM_PX,
+    isProgrammaticScroll: Boolean = false,
+): FollowScrollMachineState = onLayoutFrame(
+    isScrollInProgress = isScrollInProgress,
+    isProgrammaticScroll = isProgrammaticScroll,
+    atContentEnd = atContentEnd,
+    distanceFromEndPx = distanceFromEndPx,
+    bottomHysteresisPx = HYSTERESIS_PX,
+)
+
+class FollowScrollMachineTest {
+
+    @Test
+    fun thirtyFrameSwipeTransitionsExactlyTwice() {
+        var machine = FollowScrollMachineState()
+        var transitions = 0
+        fun apply(next: FollowScrollMachineState) {
+            if (next.followState != machine.followState) transitions++
+            machine = next
+        }
+
+        apply(machine.onGestureUp())
+        assertEquals(FollowState.PINNED_FOLLOW, machine.followState)
+        assertTrue(machine.detachedFromBottom)
+        assertEquals(0, transitions)
+
+        repeat(30) { apply(machine.frame(isScrollInProgress = true)) }
+        assertEquals(FollowState.USER_INTERACTING, machine.followState)
+        assertEquals(1, transitions)
+
+        apply(machine.frame(isScrollInProgress = false))
+        assertEquals(FollowState.USER_INSPECTING, machine.followState)
+        assertEquals(2, transitions)
+
+        repeat(5) { apply(machine.frame(isScrollInProgress = false)) }
+        assertEquals(2, transitions)
+    }
+
+    @Test
+    fun stopWithinBottomHysteresisRepinsAndBeyondDetaches() {
+        val nearBottom = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true)
+            .frame(isScrollInProgress = false, distanceFromEndPx = HYSTERESIS_PX)
+        assertEquals(FollowState.PINNED_FOLLOW, nearBottom.followState)
+        assertFalse(nearBottom.detachedFromBottom)
+
+        val beyondBand = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true)
+            .frame(isScrollInProgress = false, distanceFromEndPx = HYSTERESIS_PX + 1f)
+        assertEquals(FollowState.USER_INSPECTING, beyondBand.followState)
+        assertTrue(beyondBand.detachedFromBottom)
+
+        val atContentEnd = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true)
+            .frame(isScrollInProgress = false, atContentEnd = true)
+        assertEquals(FollowState.PINNED_FOLLOW, atContentEnd.followState)
+        assertFalse(atContentEnd.detachedFromBottom)
+    }
+
+    @Test
+    fun inspectingScrollNearBottomRepins() {
+        val inspecting = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true)
+            .frame(isScrollInProgress = false)
+        assertEquals(FollowState.USER_INSPECTING, inspecting.followState)
+
+        val repinned = inspecting
+            .frame(isScrollInProgress = true)
+            .frame(isScrollInProgress = false, distanceFromEndPx = HYSTERESIS_PX / 2f)
+        assertEquals(FollowState.PINNED_FOLLOW, repinned.followState)
+        assertFalse(repinned.detachedFromBottom)
+    }
+
+    @Test
+    fun programmaticScrollDoesNotEnterInteracting() {
+        val state = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true, isProgrammaticScroll = true)
+        assertEquals(FollowState.PINNED_FOLLOW, state.followState)
+        assertTrue(state.detachedFromBottom)
+    }
+}
