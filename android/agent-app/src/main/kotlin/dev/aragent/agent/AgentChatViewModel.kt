@@ -82,7 +82,19 @@ data class UiApproval(
     val args: String = "",
     /** Receipt wall-clock ms; 0 = unknown (waiting-age tag hidden). */
     val requestedAtMs: Long = 0L,
+    /** Subject-derived patterns an "allow always" decision remembers. */
+    val alwaysPatterns: List<String> = emptyList(),
+    /** Short subagent session id when raised inside a subagent; null at top level. */
+    val origin: String? = null,
+    val tier: ApprovalTier = ApprovalTier.Routine,
 )
+
+/** User choice on an approval card, mapped to `approval.respond` params. */
+enum class ApprovalChoice {
+    ALLOW,
+    ALLOW_ALWAYS,
+    DENY,
+}
 
 /** One selectable option in an `ask` question (engine `ask.requested`). */
 data class UiAskOption(
@@ -2228,7 +2240,12 @@ class AgentChatViewModel(
         }
     }
 
-    fun respondApproval(allow: Boolean) = askCoordinator.respondApproval(allow)
+    fun respondApproval(choice: ApprovalChoice, denyReason: String?) =
+        askCoordinator.respondApproval(choice, denyReason)
+
+    fun dismissApproval() = askCoordinator.dismissApproval()
+
+    fun stopApprovals() = askCoordinator.stopApprovals()
 
     /** Show [approval] as the sent receipt for ~1.2s; the queue head
      *  has already advanced underneath. A newer receipt replaces this

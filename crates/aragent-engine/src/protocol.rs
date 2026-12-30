@@ -225,7 +225,6 @@ pub struct QueueDropParams {
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRespondParams {
 	pub request_id:      String,
-	#[serde(default)]
 	pub allow:           bool,
 	/// When non-empty (with `allow`), remember these patterns.
 	#[serde(default)]

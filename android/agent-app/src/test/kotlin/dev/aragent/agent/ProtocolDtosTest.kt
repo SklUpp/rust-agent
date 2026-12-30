@@ -69,6 +69,18 @@ class ProtocolDtosTest {
             Json.parseToJsonElement("""{"request_id":"r1","allow":false}""").jsonObject,
             Json.encodeToJsonElement(ApprovalRespondParams(requestId = "r1", allow = false)).jsonObject,
         )
+        assertEquals(
+            Json.parseToJsonElement("""{"request_id":"r1","allow":true,"always_patterns":["bash:ls"]}""").jsonObject,
+            Json.encodeToJsonElement(
+                ApprovalRespondParams(requestId = "r1", allow = true, alwaysPatterns = listOf("bash:ls")),
+            ).jsonObject,
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"request_id":"r1","allow":false,"deny_reason":"nope"}""").jsonObject,
+            Json.encodeToJsonElement(
+                ApprovalRespondParams(requestId = "r1", allow = false, denyReason = "nope"),
+            ).jsonObject,
+        )
     }
 
     @Test

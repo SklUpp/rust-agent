@@ -403,27 +403,38 @@ internal fun ApprovalCard(
     approval: UiApproval,
     error: String?,
     submitting: Boolean,
-    onRespond: (Boolean) -> Unit,
+    onRespond: (ApprovalChoice, String?) -> Unit,
     queuePosition: Int = 1,
     queueTotal: Int = 1,
     receiptMode: Boolean = false,
+    onDismiss: () -> Unit = {},
+    onStopAll: () -> Unit = {},
 ) {
     val statusColors = LocalStatusColors.current
     val fontWeightAdjustment = systemFontWeightAdjustment()
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
     var minimized by rememberSaveable(approval.requestId) { mutableStateOf(false) }
+    var denyReason by rememberSaveable(approval.requestId) { mutableStateOf("") }
+    val accent =
+        if (receiptMode) {
+            statusColors.success
+        } else if (approval.tier == ApprovalTier.ActionRequired) {
+            statusColors.error
+        } else {
+            statusColors.warning
+        }
     val compactTitle = approval.tool.ifBlank { stringResource(R.string.approval_required) }
     if (minimized && !receiptMode) {
         CollapsedPromptStrip(
             icon = AragentIcons.Outlined.Security,
-            iconTint = statusColors.warning,
+            iconTint = accent,
             title = compactTitle,
             onExpand = { minimized = false },
         )
         return
     }
     PromptCardShell(
-        stripeColor = if (receiptMode) statusColors.success else statusColors.warning,
+        stripeColor = accent,
     ) {
         // Scrollable body (capped); Deny/Allow row below stays pinned.
         Column(
@@ -449,7 +460,7 @@ internal fun ApprovalCard(
                 Icon(
                     imageVector = if (receiptMode) Icons.Outlined.Check else AragentIcons.Outlined.Security,
                     contentDescription = null,
-                    tint = if (receiptMode) statusColors.success else statusColors.warning,
+                    tint = accent,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                 )
                 Text(
@@ -467,6 +478,15 @@ internal fun ApprovalCard(
                     )
                 }
                 if (!receiptMode) WaitingAgeTag(approval.requestedAtMs)
+                if (!receiptMode) {
+                    IconButton(onClick = onDismiss, enabled = !submitting) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.approval_dismiss),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                        )
+                    }
+                }
                 if (submitting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
@@ -479,6 +499,37 @@ internal fun ApprovalCard(
                     text = approval.summary,
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (approval.origin != null) {
+                Text(
+                    text = stringResource(R.string.approval_origin_subagent, approval.origin),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (approval.tier == ApprovalTier.ActionRequired && !receiptMode) {
+                Text(
+                    text = stringResource(R.string.approval_action_required),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = statusColors.error,
+                    maxLines = 1,
+                )
+            }
+            if (approval.alwaysPatterns.isNotEmpty() && !receiptMode) {
+                Text(
+                    text = stringResource(R.string.approval_always_scope),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = approval.alwaysPatterns.joinToString(", "),
+                    style = AragentMono.labelStyle(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -557,27 +608,54 @@ internal fun ApprovalCard(
                     )
                 }
             } else {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                 ) {
-                    OutlinedButton(
-                        onClick = { onRespond(false) },
+                    OutlinedTextField(
+                        value = denyReason,
+                        onValueChange = { denyReason = it },
+                        label = { Text(stringResource(R.string.approval_deny_reason_hint)) },
+                        singleLine = true,
                         enabled = !submitting,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
-                        Text(stringResource(R.string.approval_deny))
+                        OutlinedButton(
+                            onClick = { onRespond(ApprovalChoice.DENY, denyReason) },
+                            enabled = !submitting,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.approval_deny))
+                        }
+                        if (approval.alwaysPatterns.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { onRespond(ApprovalChoice.ALLOW_ALWAYS, null) },
+                                enabled = !submitting,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.approval_allow_always))
+                            }
+                        }
+                        Button(
+                            onClick = { onRespond(ApprovalChoice.ALLOW, null) },
+                            enabled = !submitting,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                        ) {
+                            Text(stringResource(R.string.approval_allow))
+                        }
                     }
-                    Button(
-                        onClick = { onRespond(true) },
-                        enabled = !submitting,
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.approval_allow))
+                    if (queueTotal > 1) {
+                        TextButton(onClick = onStopAll, enabled = !submitting) {
+                            Text(stringResource(R.string.approval_stop_all))
+                        }
                     }
                 }
             }
@@ -1263,7 +1341,7 @@ internal fun groupSessionsForSheet(
 private fun InlineApprovalRow(
     approval: UiApproval,
     submitting: Boolean,
-    onRespond: (Boolean) -> Unit,
+    onRespond: (ApprovalChoice, String?) -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1284,14 +1362,14 @@ private fun InlineApprovalRow(
             modifier = Modifier.weight(1f),
         )
         OutlinedButton(
-            onClick = { onRespond(false) },
+            onClick = { onRespond(ApprovalChoice.DENY, null) },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
         ) {
             Text(stringResource(R.string.approval_deny))
         }
         FilledTonalButton(
-            onClick = { onRespond(true) },
+            onClick = { onRespond(ApprovalChoice.ALLOW, null) },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
         ) {

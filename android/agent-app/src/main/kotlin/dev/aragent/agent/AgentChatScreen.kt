@@ -1507,7 +1507,7 @@ private fun ChatContent(
                 approval = approvalReceipt,
                 error = null,
                 submitting = false,
-                onRespond = {},
+                onRespond = { _, _ -> },
                 queuePosition = 1,
                 queueTotal = pendingApprovals.size + 1,
                 receiptMode = true,
@@ -1521,6 +1521,8 @@ private fun ChatContent(
                     onRespond = viewModel::respondApproval,
                     queuePosition = 1,
                     queueTotal = pendingApprovals.size,
+                    onDismiss = viewModel::dismissApproval,
+                    onStopAll = viewModel::stopApprovals,
                 )
             } else {
                 FoldedApprovalRow(

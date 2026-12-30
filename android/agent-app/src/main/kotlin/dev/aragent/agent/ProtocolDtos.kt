@@ -624,7 +624,7 @@ data class QueueDropParams(
 @Serializable
 data class ApprovalRespondParams(
     @SerialName("request_id") val requestId: String,
-    val allow: Boolean = false,
+    val allow: Boolean,
     // When non-empty (with `allow`), remember these patterns.
     @SerialName("always_patterns") val alwaysPatterns: List<String> = emptyList(),
     // When present, deny with this feedback for the model/user.

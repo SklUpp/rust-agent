@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -70,6 +71,106 @@ class AskCoordinatorTest {
 
         assertSame(queue, removeApprovalsForCall(queue, ""))
         assertSame(queue, removeApprovalsForCall(queue, "   "))
+    }
+
+    private fun approvalEvent(
+        requestId: String,
+        alwaysPatterns: List<String> = emptyList(),
+    ): AgentEvent.ApprovalRequested =
+        AgentEvent.ApprovalRequested(
+            requestId = requestId,
+            sessionId = "s1",
+            callId = "c-$requestId",
+            tool = "bash",
+            summary = "run $requestId",
+            alwaysPatterns = alwaysPatterns,
+        )
+
+    private fun okResponse() = JsonObject(mapOf("ok" to JsonPrimitive(true)))
+
+    private fun TestScope.approvalCoordinator(
+        state: MutableStateFlow<AgentChatUiState>,
+        sent: MutableList<JsonObject>,
+    ) = AskCoordinator(
+        state = state,
+        scope = backgroundScope,
+        sendRequest = { _, params ->
+            sent += params
+            okResponse()
+        },
+        responseError = { "err" },
+        responseErrorCode = { null },
+        toolArgs = { "" },
+    )
+
+    @Test
+    fun onApprovalRequestedMapsTierOriginAndPatterns() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val coordinator = approvalCoordinator(state, mutableListOf())
+        coordinator.onApprovalRequested(
+            AgentEvent.ApprovalRequested(
+                requestId = "r9",
+                sessionId = "s-sub-abcdef123456",
+                callId = "c9",
+                tool = "bash",
+                summary = "run",
+                alwaysPatterns = listOf("bash"),
+                origin = "abcdef12",
+                tier = ApprovalTier.ActionRequired,
+            ),
+        )
+        val shown = state.value.pendingApprovals.single()
+        assertEquals(listOf("bash"), shown.alwaysPatterns)
+        assertEquals("abcdef12", shown.origin)
+        assertEquals(ApprovalTier.ActionRequired, shown.tier)
+    }
+
+    @Test
+    fun dismissApprovalDeniesHeadOnly() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<JsonObject>()
+        val coordinator = approvalCoordinator(state, sent)
+        coordinator.onApprovalRequested(approvalEvent("a1"))
+        coordinator.onApprovalRequested(approvalEvent("a2"))
+        coordinator.dismissApproval()
+        runCurrent()
+        assertEquals(1, sent.size)
+        assertEquals(JsonPrimitive("a1"), sent[0]["request_id"])
+        assertEquals(JsonPrimitive(false), sent[0]["allow"])
+        assertEquals(listOf("a2"), state.value.pendingApprovals.map { it.requestId })
+        assertEquals("a2", state.value.approval?.requestId)
+    }
+
+    @Test
+    fun stopApprovalsDeniesWholeQueue() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<JsonObject>()
+        val coordinator = approvalCoordinator(state, sent)
+        coordinator.onApprovalRequested(approvalEvent("a1"))
+        coordinator.onApprovalRequested(approvalEvent("a2"))
+        coordinator.stopApprovals()
+        runCurrent()
+        assertEquals(
+            listOf("a1", "a2"),
+            sent.map { (it["request_id"] as? JsonPrimitive)?.content },
+        )
+        assertTrue(state.value.pendingApprovals.isEmpty())
+        assertNull(state.value.approval)
+    }
+
+    @Test
+    fun allowAlwaysSendsRememberedPatterns() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<JsonObject>()
+        val coordinator = approvalCoordinator(state, sent)
+        coordinator.onApprovalRequested(approvalEvent("a1", alwaysPatterns = listOf("bash:ls")))
+        coordinator.respondApproval(ApprovalChoice.ALLOW_ALWAYS)
+        runCurrent()
+        assertEquals(JsonPrimitive(true), sent.single()["allow"])
+        assertEquals(
+            JsonPrimitive("bash:ls"),
+            (sent.single()["always_patterns"] as? kotlinx.serialization.json.JsonArray)?.single(),
+        )
     }
 
     private fun askEvent(requestId: String): AgentEvent.AskRequested =

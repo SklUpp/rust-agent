@@ -159,6 +159,13 @@
     <string name="approval_copy_args">Copy arguments</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
+    <string name="approval_allow_always">Allow always</string>
+    <string name="approval_deny_reason_hint">Deny reason (optional)</string>
+    <string name="approval_always_scope">Will remember:</string>
+    <string name="approval_origin_subagent">from subagent %1$s</string>
+    <string name="approval_action_required">Action required</string>
+    <string name="approval_dismiss">Dismiss request</string>
+    <string name="approval_stop_all">Stop all</string>
     <string name="approval_sent">Sent</string>
     <string name="approval_waiting_seconds">waiting %1$ds</string>
     <string name="approval_waiting_minutes">waiting %1$dm</string>

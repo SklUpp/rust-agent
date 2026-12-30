@@ -31,7 +31,7 @@ class ProtocolEventDecoderTest {
             AgentEvent.ToolStarted("s1", "c1", "bash"),
             AgentEvent.ToolUpdate("s1", "c1", "chunk"),
             AgentEvent.ToolArgumentsDelta("s1", "t1", argumentsDelta = """{"a":"""),
-            AgentEvent.ApprovalRequested("r1", "s1", "c1", "bash", "run"),
+            AgentEvent.ApprovalRequested("r1", "s1", "c1", "bash", "run", tier = ApprovalTier.Routine),
             AgentEvent.AskRequested("r2", "s1", "c2", emptyList()),
             AgentEvent.SessionRenamed("s1", 11, 220, "New"),
             AgentEvent.TtsrInjection("s1", 13, 240, "t1", listOf("probe-check")),
@@ -98,7 +98,7 @@ class ProtocolEventDecoderTest {
             """{"type":"tool.update","session_id":"s1","call_id":"c1","text":"chunk"}""" to AgentEvent.ToolUpdate::class,
             """{"type":"tool.arguments_delta","session_id":"s1","turn_id":"t1","arguments_delta":"{\"cmd\":"}""" to AgentEvent.ToolArgumentsDelta::class,
             """{"type":"tool.result","session_id":"s1","seq":9,"ts":200,"call_id":"c1","ok":true}""" to AgentEvent.ToolResult::class,
-            """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1","tool":"bash","summary":"run"}""" to AgentEvent.ApprovalRequested::class,
+            """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1","tool":"bash","summary":"run","tier":"routine"}""" to AgentEvent.ApprovalRequested::class,
             """{"type":"ask.requested","request_id":"r2","session_id":"s1","call_id":"c2","questions":[]}""" to AgentEvent.AskRequested::class,
             """{"type":"turn.finished","session_id":"s1","seq":10,"ts":210,"turn_id":"t1","status":"completed"}""" to AgentEvent.TurnFinished::class,
             """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,
@@ -500,7 +500,7 @@ class ProtocolEventDecoderTest {
             listOf(
                 obj(
                     """{"type":"approval.requested","request_id":"r1","session_id":"s1","call_id":"c1",""" +
-                        """"tool":"bash","summary":"run"}""",
+                        """"tool":"bash","summary":"run","tier":"routine"}""",
                 ),
             ),
             batchEpoch = 0,

@@ -49,6 +49,9 @@ internal class AskCoordinator(
             callId = callId,
             args = args,
             requestedAtMs = event.ts ?: System.currentTimeMillis(),
+            alwaysPatterns = event.alwaysPatterns,
+            origin = event.origin,
+            tier = event.tier,
         )
         state.update { current ->
             // Engine holds up to MAX_PENDING_APPROVALS concurrently
@@ -195,7 +198,7 @@ internal class AskCoordinator(
         )
     }
 
-    fun respondApproval(allow: Boolean) {
+    fun respondApproval(choice: ApprovalChoice, denyReason: String? = null) {
         val snapshot = state.value
         val approval = snapshot.approval ?: return
         if (snapshot.approvalSubmitting) return
@@ -203,7 +206,7 @@ internal class AskCoordinator(
         scope.launch {
             val response = sendRequest(
                 "approval.respond",
-                Json.encodeToJsonElement(ApprovalRespondParams(requestId = approval.requestId, allow = allow)).jsonObject,
+                Json.encodeToJsonElement(approvalRespondParams(approval, choice, denyReason)).jsonObject,
             )
             val resolved = response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound"
             if (resolved) {
@@ -220,6 +223,33 @@ internal class AskCoordinator(
             } else {
                 state.update {
                     it.copy(approvalSubmitting = false, error = responseError(response))
+                }
+            }
+        }
+    }
+
+    /** Dismiss = deny the queue head only; the rest stays queued. */
+    fun dismissApproval() = respondApproval(ApprovalChoice.DENY)
+
+    /** Stop = deny every pending approval in the queue. */
+    fun stopApprovals() {
+        val pending = state.value.pendingApprovals.ifEmpty { listOfNotNull(state.value.approval) }
+        for (queued in pending) {
+            scope.launch {
+                val response = sendRequest(
+                    "approval.respond",
+                    Json.encodeToJsonElement(
+                        ApprovalRespondParams(requestId = queued.requestId, allow = false),
+                    ).jsonObject,
+                )
+                if (response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound") {
+                    state.update { current ->
+                        val remaining = dequeueApproval(current.pendingApprovals, queued.requestId)
+                        current.copy(
+                            pendingApprovals = remaining,
+                            approval = remaining.firstOrNull(),
+                        )
+                    }
                 }
             }
         }
@@ -315,6 +345,23 @@ internal class AskCoordinator(
         DiagLog.w("ask", "ask_warning", message)
     }
 }
+
+/** Map a card choice to `approval.respond` params (back-compat `allow`). */
+internal fun approvalRespondParams(
+    approval: UiApproval,
+    choice: ApprovalChoice,
+    denyReason: String?,
+): ApprovalRespondParams =
+    ApprovalRespondParams(
+        requestId = approval.requestId,
+        allow = choice != ApprovalChoice.DENY,
+        alwaysPatterns = if (choice == ApprovalChoice.ALLOW_ALWAYS) approval.alwaysPatterns else emptyList(),
+        denyReason = if (choice == ApprovalChoice.DENY) {
+            denyReason?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        },
+    )
 
 /** Append [approval] unless its requestId is already queued (receipt order). */
 internal fun enqueueApproval(queue: List<UiApproval>, approval: UiApproval): List<UiApproval> =
