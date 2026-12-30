@@ -28,9 +28,12 @@ async fn bash_cwd_passed_typed_to_shell_and_pty_async_rejected() {
 		.await
 		.expect("bash no cwd");
 	let recorded = commands.lock().expect("commands").clone();
-	assert_eq!(recorded[0], ("pwd".to_string(), Some("sub".to_string()), None));
-	assert_eq!(recorded[1], ("pwd".to_string(), Some("/abs/dir".to_string()), None));
-	assert_eq!(recorded[2], ("pwd".to_string(), None, None), "absent cwd stays absent");
+	// Absent `timeout` resolves to the configured shell default
+	// (300s); `cwd` stays exactly as sent.
+	let default_timeout = Some(std::time::Duration::from_secs(300));
+	assert_eq!(recorded[0], ("pwd".to_string(), Some("sub".to_string()), default_timeout));
+	assert_eq!(recorded[1], ("pwd".to_string(), Some("/abs/dir".to_string()), default_timeout));
+	assert_eq!(recorded[2], ("pwd".to_string(), None, default_timeout), "absent cwd stays absent");
 	for key in ["pty", "async"] {
 		let err = actor
 			.execute_tool_inner("bash", &json!({"command": "pwd", key: true}), &cancel, "")

@@ -611,8 +611,9 @@ mod tests {
 	#[test]
 	fn accept_prompt_rails_ask_instead_of_deny() {
 		let policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Accept));
-		// Forbidden-tier commands Ask (user decides); deny_commands
-		// patterns still hard-Deny in every mode.
+		// `rm -rf /` is a default deny_commands pattern, so it
+		// hard-Denies in every mode; other Forbidden-tier commands
+		// Ask (user decides).
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Deny);
 		assert_eq!(
 			policy.evaluate("bash", &json!({ "command": "rm -rf /home/user" })),
