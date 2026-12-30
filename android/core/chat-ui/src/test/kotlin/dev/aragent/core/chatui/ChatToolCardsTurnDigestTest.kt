@@ -491,6 +491,38 @@ class ChatToolCardsTurnDigestTest {
     }
 
     @Test
+    fun digestSummaryOverflowCountsHiddenCallsNotCategories() {
+        val runs = mutableListOf<ToolRun>()
+        repeat(2) { i -> runs += tool(id = "b$i", name = "bash", args = """{"command":"ls"}""") }
+        runs += tool(id = "r", name = "read", args = """{"path":"a.kt"}""")
+        repeat(5) { i ->
+            runs += tool(id = "g$i", name = "grep", args = """{"pattern":"TODO"}""", output = "a.kt:1: TODO")
+        }
+        repeat(3) { i -> runs += tool(id = "t$i", name = "todo", args = """{"op":"view"}""") }
+        val selection = selectDigestSummary(digestSummaryEntries(summarizeTurnDigest(runs)))
+        assertEquals(
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Commands, 2),
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+            ),
+            selection.visible,
+        )
+        // 5 hidden searches + 3 hidden others = 8 hidden calls, not 2 categories.
+        assertEquals(8, selection.overflow)
+    }
+
+    @Test
+    fun digestSummaryChangesCountsDistinctFiles() {
+        val runs = listOf(
+            tool(id = "1", name = "edit", args = """{"path":"b.kt","oldText":"x","newText":"y"}"""),
+            tool(id = "2", name = "edit", args = """{"path":"b.kt","oldText":"p","newText":"q"}"""),
+            tool(id = "3", name = "edit", args = """{"path":"c.kt","oldText":"m","newText":"n"}"""),
+        )
+        val entries = digestSummaryEntries(summarizeTurnDigest(runs))
+        assertEquals(listOf(DigestSummaryEntry(DigestSummaryKind.Changes, 2)), entries)
+    }
+
+    @Test
     fun digestErrorBadgeCountsOnlyRealFailures() {
         val denied = tool(id = "d", name = "bash", isError = true, errorCode = "Denied")
         val cancelled = tool(id = "c", name = "bash", isError = true, errorCode = "Cancelled")

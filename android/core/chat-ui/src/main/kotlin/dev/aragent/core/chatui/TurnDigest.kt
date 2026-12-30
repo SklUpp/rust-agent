@@ -124,13 +124,16 @@ internal fun digestSummaryEntries(digest: TurnDigest): List<DigestSummaryEntry> 
     return entries
 }
 
-/** First [maxCategories] semantic categories plus the overflow count. */
+/** First [maxCategories] semantic categories plus the hidden-call
+ *  overflow: the badge counts calls the collapsed header hides, not
+ *  hidden categories, so "+K" matches what expansion reveals. */
 internal fun selectDigestSummary(
     entries: List<DigestSummaryEntry>,
     maxCategories: Int = DIGEST_SUMMARY_MAX_CATEGORIES,
 ): DigestSummarySelection {
     val visible = entries.take(maxCategories)
-    return DigestSummarySelection(visible = visible, overflow = entries.size - visible.size)
+    val overflow = entries.drop(visible.size).sumOf { it.count }
+    return DigestSummarySelection(visible = visible, overflow = overflow)
 }
 
 // Changed/read/grep/eval/shell classification and the failure-key

@@ -2934,7 +2934,7 @@ fun ToolExecutionCard(
             headerSpinner = tool.running,
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
-            factsText = if (showErrorBadge) null else factsText,
+            factsText = factsText,
             factsIcon = if (canonicalToolName == "grep" || canonicalToolName == "ast_grep") {
                 AragentIcons.Outlined.MatchRing
             } else {
