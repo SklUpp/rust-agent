@@ -412,6 +412,7 @@ internal fun ApprovalCard(
 ) {
     val statusColors = LocalStatusColors.current
     val fontWeightAdjustment = systemFontWeightAdjustment()
+    val haptic = LocalHapticFeedback.current
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
     var minimized by rememberSaveable(approval.requestId) { mutableStateOf(false) }
     var denyReason by rememberSaveable(approval.requestId) { mutableStateOf("") }
@@ -629,14 +630,20 @@ internal fun ApprovalCard(
                         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         OutlinedButton(
-                            onClick = { onRespond(ApprovalChoice.DENY, denyReason) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onRespond(ApprovalChoice.DENY, denyReason)
+                            },
                             enabled = !submitting,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(stringResource(R.string.approval_deny))
                         }
                         Button(
-                            onClick = { onRespond(ApprovalChoice.ALLOW, null) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onRespond(ApprovalChoice.ALLOW, null)
+                            },
                             enabled = !submitting,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(
@@ -649,7 +656,10 @@ internal fun ApprovalCard(
                     }
                     if (approval.alwaysPatterns.isNotEmpty()) {
                         OutlinedButton(
-                            onClick = { onRespond(ApprovalChoice.ALLOW_ALWAYS, null) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onRespond(ApprovalChoice.ALLOW_ALWAYS, null)
+                            },
                             enabled = !submitting,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -657,7 +667,13 @@ internal fun ApprovalCard(
                         }
                     }
                     if (queueTotal > 1) {
-                        TextButton(onClick = onStopAll, enabled = !submitting) {
+                        TextButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                onStopAll()
+                            },
+                            enabled = !submitting,
+                        ) {
                             Text(stringResource(R.string.approval_stop_all))
                         }
                     }
@@ -1347,6 +1363,7 @@ private fun InlineApprovalRow(
     submitting: Boolean,
     onRespond: (ApprovalChoice, String?) -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1366,14 +1383,20 @@ private fun InlineApprovalRow(
             modifier = Modifier.weight(1f),
         )
         OutlinedButton(
-            onClick = { onRespond(ApprovalChoice.DENY, null) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onRespond(ApprovalChoice.DENY, null)
+            },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
         ) {
             Text(stringResource(R.string.approval_deny))
         }
         FilledTonalButton(
-            onClick = { onRespond(ApprovalChoice.ALLOW, null) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onRespond(ApprovalChoice.ALLOW, null)
+            },
             enabled = !submitting,
             modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
         ) {

@@ -136,6 +136,7 @@ fun UserMessageBubble(
     message: ChatMessage,
     onContextRequest: (ChatMessage) -> Unit = {},
     menuActions: MessageMenuActions? = null,
+    isActionTargeted: Boolean = false,
 ) {
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
@@ -152,6 +153,13 @@ fun UserMessageBubble(
         bottomEnd = 3.dp,
         bottomStart = 12.dp,
     )
+    // Targeted message (contextual action bar open): lift the surface one
+    // tonal step so the selection is visible in both palettes.
+    val userBubbleColor = if (isActionTargeted) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
         Box(
@@ -160,7 +168,7 @@ fun UserMessageBubble(
                 .widthIn(max = maxBubbleWidth)
                 .heightIn(min = 48.dp)
                 .clip(userBubbleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
+                .background(userBubbleColor, userBubbleShape)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
@@ -227,6 +235,7 @@ fun AssistantMessageCard(
      *  with a merged group pass `parts.any { streaming }` via the merged
      *  message's streaming flag (default derivation here). */
     thinkingActive: Boolean = message.streaming,
+    isActionTargeted: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
     // Assistant text and error bodies are always fully expanded (variant A);
@@ -265,6 +274,15 @@ fun AssistantMessageCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (isActionTargeted) {
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {

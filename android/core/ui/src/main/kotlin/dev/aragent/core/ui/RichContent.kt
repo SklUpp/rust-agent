@@ -2,8 +2,8 @@
 
 package dev.aragent.core.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -13,10 +13,8 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,10 +23,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,17 +42,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -1159,21 +1156,14 @@ internal fun isFilePathCodeHint(hint: String): Boolean =
 
 private val CODE_HINT_EXTENSION = Regex("""^[^\s/\\]+\.[A-Za-z0-9]{1,8}$""")
 
-/** Code-block header action target: compact 34dp square with a centered
- *  icon-only glyph; the description carries the control's meaning. */
-private const val CODE_HEADER_ACTION_MIN_SIZE_DP = 34
+/** Background luminance above which the active palette is light; used to
+ *  pick the header/body tonal steps without reading system dark mode. */
+private const val LIGHT_BACKGROUND_LUMINANCE_THRESHOLD = 0.5f
 
-private fun Modifier.codeHeaderAction(
-    description: String,
-    onClick: () -> Unit,
-): Modifier = this
-    .defaultMinSize(
-        minWidth = CODE_HEADER_ACTION_MIN_SIZE_DP.dp,
-        minHeight = CODE_HEADER_ACTION_MIN_SIZE_DP.dp,
-    )
-    .clip(RoundedCornerShape(6.dp))
-    .clickable(role = Role.Button, onClick = onClick)
-    .semantics { contentDescription = description }
+/** Alpha tints matching the tool-body syntax palette so code fences also
+ *  render four monochrome theme-derived shades. */
+private const val CODE_SYNTAX_NUMBER_ALPHA = 0.55f
+private const val CODE_SYNTAX_COMMENT_ALPHA = 0.72f
 
 @Composable
 fun CodeBlockCard(
@@ -1182,8 +1172,10 @@ fun CodeBlockCard(
     modifier: Modifier = Modifier,
     selectable: Boolean = true,
 ) {
-    // Compact language label sits left; icon-only Wrap + Copy stay right.
+    // Compact language/path label sits left when present; icon-only Wrap +
+    // Copy actions stay right (overlaying the body when unlabeled).
     val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
     val colorScheme = MaterialTheme.colorScheme
     val stripeColors = LocalAragentStripeColors.current
     val highlightPalette = remember(colorScheme, stripeColors) {
@@ -1191,9 +1183,9 @@ fun CodeBlockCard(
             // Package 9 (owner): chat code monochrome; diff colours mirror
             // DiffLinesView via LocalAragentStripeColors.
             keyword = colorScheme.onSurface,
-            string = colorScheme.onSurface,
-            comment = colorScheme.onSurfaceVariant,
-            number = colorScheme.onSurface,
+            string = colorScheme.onSurfaceVariant,
+            comment = colorScheme.onSurfaceVariant.copy(alpha = CODE_SYNTAX_COMMENT_ALPHA),
+            number = colorScheme.onSurface.copy(alpha = CODE_SYNTAX_NUMBER_ALPHA),
             diffAdded = stripeColors.diffAdded,
             diffRemoved = stripeColors.diffRemoved,
         )
@@ -1214,97 +1206,114 @@ fun CodeBlockCard(
     val wrapLabel = stringResource(R.string.code_wrap)
     val copyLabel = stringResource(R.string.copy_code)
     val copiedLabel = stringResource(R.string.copied)
-    val iconSize = LocalAragentDimensTokens.current.iconMd
-    val fileIconSize = LocalAragentDimensTokens.current.iconSm
+    val iconSize = dimens.iconMd
+    val fileIconSize = dimens.iconSm
+    val outline = colorScheme.outlineVariant
+    // Tonal order keeps the container between the chat canvas and the
+    // code body in both themes: dark canvas < header (Lowest) < body (Low);
+    // light canvas > header (Low) > body (High).
+    val isLightBackground = colorScheme.background.luminance() > LIGHT_BACKGROUND_LUMINANCE_THRESHOLD
+    val headerColor = if (isLightBackground) {
+        colorScheme.surfaceContainerLow
+    } else {
+        colorScheme.surfaceContainerLowest
+    }
+    val bodyColor = if (isLightBackground) {
+        colorScheme.surfaceContainerHigh
+    } else {
+        colorScheme.surfaceContainerLow
+    }
+    val actions: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                onClick = { wrapped = !wrapped },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(dimens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.WrapText,
+                    contentDescription = wrapLabel,
+                    tint = if (wrapped) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            IconButton(
+                onClick = {
+                    copyText(code) { copiedState.markCopied() }
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                },
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(dimens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = if (copiedState.copied) {
+                        AragentIcons.Outlined.Check
+                    } else {
+                        AragentIcons.Outlined.ContentCopy
+                    },
+                    contentDescription = if (copiedState.copied) copiedLabel else copyLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+        }
+    }
     Surface(
-        // Output sits lighter than the header but darker than the chat
-        // canvas; header is surfaceContainerLowest, body surfaceContainerLow.
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = bodyColor,
         shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, outline),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Unified special-container header: file icon + start-truncated
-            // path (or language label) left, Wrap/Copy icon actions right.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = CODE_HEADER_ACTION_MIN_SIZE_DP.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .padding(start = spacing.sm, end = spacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (filePathLabel != null) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.FileSheet,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(fileIconSize),
-                    )
-                    Text(
-                        text = filePathLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = AragentMono.label.fontFamily,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.StartEllipsis,
-                        modifier = Modifier.weight(1f).padding(start = spacing.xs),
-                    )
-                } else if (languageLabel != null) {
-                    Text(
-                        text = languageLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = AragentMono.label.fontFamily,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-                Box(
-                    modifier = Modifier.codeHeaderAction(
-                        description = wrapLabel,
-                        onClick = { wrapped = !wrapped },
-                    ),
-                    contentAlignment = Alignment.Center,
+            if (languageLabel != null) {
+                // Unified special-container header: file icon + start-
+                // truncated path (or language label) left, Wrap/Copy right.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(headerColor)
+                        .padding(start = spacing.sm, end = spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.WrapText,
-                        contentDescription = null,
-                        tint = if (wrapped) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(iconSize),
-                    )
+                    if (filePathLabel != null) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.FileSheet,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(fileIconSize),
+                        )
+                        Text(
+                            text = filePathLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = AragentMono.label.fontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.StartEllipsis,
+                            modifier = Modifier.weight(1f).padding(start = spacing.xs),
+                        )
+                    } else {
+                        Text(
+                            text = languageLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = AragentMono.label.fontFamily,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    actions()
                 }
-                Box(
-                    modifier = Modifier.codeHeaderAction(
-                        description = if (copiedState.copied) copiedLabel else copyLabel,
-                        onClick = {
-                            copyText(code) { copiedState.markCopied() }
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                        },
-                    ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (copiedState.copied) {
-                            AragentIcons.Outlined.Check
-                        } else {
-                            AragentIcons.Outlined.ContentCopy
-                        },
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(iconSize),
-                    )
-                }
+                HorizontalDivider(color = outline)
             }
             Box(modifier = Modifier.fillMaxWidth()) {
                 MaybeSelectableContainer(selectable = selectable) {
@@ -1326,6 +1335,17 @@ fun CodeBlockCard(
                             color = MaterialTheme.colorScheme.onSurface,
                             softWrap = wrapped,
                         )
+                    }
+                }
+                if (languageLabel == null) {
+                    // Unlabeled blocks render no empty header strip: the
+                    // actions float over the top-end corner of the body.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = spacing.xs, end = spacing.xs),
+                    ) {
+                        actions()
                     }
                 }
             }

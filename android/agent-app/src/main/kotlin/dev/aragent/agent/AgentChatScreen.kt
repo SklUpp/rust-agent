@@ -1760,6 +1760,7 @@ private fun ChatContent(
                                 menuActions = menuActions,
                                 onLongPress = { actionBarState = actionBarState.show(it) },
                                 thinkingParts = row.thinkingParts,
+                                isActionTargeted = actionBarMessage?.id == entry.message.id,
                             )
                             is ChatTimelineItem.Tool -> StandaloneToolCard(
                                 tool = entry.tool,
@@ -2444,18 +2445,21 @@ private fun TimelineMessage(
     menuActions: MessageMenuActions,
     onLongPress: (ChatMessage) -> Unit,
     thinkingParts: List<String> = emptyList(),
+    isActionTargeted: Boolean = false,
 ) {
     when (message.role) {
         "user" -> UserMessageBubble(
             message = message,
             onContextRequest = onLongPress,
             menuActions = menuActions,
+            isActionTargeted = isActionTargeted,
         )
         "assistant" -> AssistantMessageCard(
             message = message,
             onContextRequest = onLongPress,
             menuActions = menuActions,
             thinkingParts = thinkingParts.ifEmpty { null },
+            isActionTargeted = isActionTargeted,
         )
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
@@ -2463,6 +2467,7 @@ private fun TimelineMessage(
             onContextRequest = onLongPress,
             menuActions = menuActions,
             thinkingParts = thinkingParts.ifEmpty { null },
+            isActionTargeted = isActionTargeted,
         )
     }
 }

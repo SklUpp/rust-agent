@@ -166,6 +166,11 @@ private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
 /** Length of the ` in ` joiner (space + word + space) in header input. */
 private const val TOOL_HEADER_IN_JOINER_LEN = 4
 
+/** Alpha tints that round the syntax palette out to four monochrome
+ *  theme-derived shades (keyword/string stay full-strength roles). */
+private const val SYNTAX_NUMBER_ALPHA = 0.55f
+private const val SYNTAX_COMMENT_ALPHA = 0.72f
+
 /**
  * Host hook invoked immediately BEFORE a manual tool-card expand/collapse
  * flips state. The feed host must park its FollowScrollMachine in
@@ -182,6 +187,7 @@ val LocalToolInspectOnToggle = compositionLocalOf<(() -> Unit)?> { null }
 @Immutable
 internal data class ToolHeaderLayoutDecision(
     val showExpandArrow: Boolean,
+    val headerOverflow: Boolean,
     val inputOverflows: Boolean,
     val inputAvailablePx: Float,
     val relocateInputToCompartment: Boolean,
@@ -224,12 +230,14 @@ internal fun computeToolHeaderLayout(
     val availableNoArrow = (totalWidthPx - baseFixed).coerceAtLeast(0f)
     val overflowNoArrow = hasInput && inputIntrinsicWidthPx > availableNoArrow
     val explicitOverflow = outputOverflows || truncated || tabCount > 1
-    val showArrow = hasExpandAction && (overflowNoArrow || explicitOverflow)
+    val headerOverflow = overflowNoArrow || explicitOverflow
+    val showArrow = hasExpandAction && headerOverflow
     val arrowExtra = if (showArrow) arrowWidthPx + gapPx else 0f
     val available = (availableNoArrow - arrowExtra).coerceAtLeast(0f)
     val inputOverflows = hasInput && inputIntrinsicWidthPx > available
     return ToolHeaderLayoutDecision(
         showExpandArrow = showArrow,
+        headerOverflow = headerOverflow,
         inputOverflows = inputOverflows,
         inputAvailablePx = available,
         relocateInputToCompartment = expanded && hasInput && inputOverflows,
@@ -388,6 +396,7 @@ internal fun ToolContainer(
     titleItalic: Boolean = false,
     metaPills: List<MetaPillSegment> = emptyList(),
     headerInputText: String? = null,
+    headerInputLanguage: String? = null,
     headerInputIsPath: Boolean = false,
     headerInputItalicJoiner: Boolean = false,
     onLongClick: (() -> Unit)? = null,
@@ -451,6 +460,7 @@ internal fun ToolContainer(
                 onToggle = onToggle,
                 onLongClick = onLongClick,
                 inputText = headerInputText,
+                inputLanguage = headerInputLanguage,
                 inputIsPath = headerInputIsPath,
                 inputItalicJoiner = headerInputItalicJoiner,
                 metaPills = metaPills,
@@ -469,8 +479,15 @@ internal fun ToolContainer(
                         if (inputContent != null) {
                             inputContent()
                         } else if (headerInputText != null) {
+                            val input = headerInputText
+                            val language = headerInputLanguage
+                            val annotated: AnnotatedString = if (language != null) {
+                                rememberHighlightedInputText(input, language)
+                            } else {
+                                AnnotatedString(input)
+                            }
                             Text(
-                                text = headerInputText,
+                                text = annotated,
                                 style = AragentMono.label,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 softWrap = true,
@@ -629,6 +646,7 @@ private fun ToolHeader(
     onToggle: () -> Unit,
     onLongClick: (() -> Unit)?,
     inputText: String?,
+    inputLanguage: String?,
     inputIsPath: Boolean,
     inputItalicJoiner: Boolean,
     metaPills: List<MetaPillSegment>,
@@ -663,6 +681,7 @@ private fun ToolHeader(
     val showHeaderInput = inputText != null &&
         !layout.relocateInputToCompartment &&
         layout.inputAvailablePx > 0f
+    val showDrill = onDrillClick != null && layout.headerOverflow
     val displayedInput = remember(
         inputText,
         inputIsPath,
@@ -718,9 +737,11 @@ private fun ToolHeader(
             modifier = Modifier.widthIn(max = titleMaxWidth),
         )
         if (showHeaderInput && displayedInput != null) {
-            val annotated = remember(displayedInput, inputItalicJoiner) {
-                headerInputAnnotated(displayedInput, inputItalicJoiner)
-            }
+            val annotated = rememberHeaderInputText(
+                text = displayedInput,
+                language = inputLanguage,
+                italicInJoiner = inputItalicJoiner,
+            )
             Text(
                 text = annotated,
                 style = AragentMono.label,
@@ -733,7 +754,7 @@ private fun ToolHeader(
         } else {
             Spacer(modifier = Modifier.weight(1f))
         }
-        val hasTrailing = warningBadge > 0 || onDrillClick != null ||
+        val hasTrailing = warningBadge > 0 || showDrill ||
             metaPills.isNotEmpty() || taskCurrentTool != null
         if (hasTrailing) {
             Row(
@@ -749,9 +770,9 @@ private fun ToolHeader(
                         maxLines = 1,
                     )
                 }
-                if (onDrillClick != null) {
+                if (showDrill) {
                     IconButton(
-                        onClick = onDrillClick,
+                        onClick = { onDrillClick?.invoke() },
                         modifier = Modifier.size(dimens.touchTarget),
                     ) {
                         Icon(
@@ -804,6 +825,32 @@ private fun headerInputAnnotated(text: String, italicInJoiner: Boolean): Annotat
         }
         append(text.substring(inIndex + TOOL_HEADER_IN_JOINER_LEN))
     }
+}
+
+/** Header input text: highlighted asynchronously only when the card
+ *  declares a syntax language; every other tool keeps the plain/italic
+ *  header annotation path. */
+@Composable
+private fun rememberHeaderInputText(
+    text: String,
+    language: String?,
+    italicInJoiner: Boolean,
+): AnnotatedString = if (language == null) {
+    remember(text, italicInJoiner) { headerInputAnnotated(text, italicInJoiner) }
+} else {
+    rememberHighlightedInputText(text, language)
+}
+
+/** Single-string async highlight for tool input (Bash/Eval): plain first
+ *  frame, tokenization on Dispatchers.Default. */
+@Composable
+private fun rememberHighlightedInputText(text: String, language: String): AnnotatedString {
+    val palette = rememberSyntaxPalette()
+    return key(text, language, palette) {
+        produceState<AnnotatedString>(initialValue = AnnotatedString(text)) {
+            value = SyntaxHighlighter.highlight(text, language, palette)
+        }
+    }.value
 }
 
 @Composable
@@ -1156,8 +1203,10 @@ private fun rememberScrollbarFade(
 
 /** Theme-resolved monochrome foreground palette for tool-body and diff
  *  syntax highlighting (mirrors the CodeBlockCard / markdown wiring):
- *  keyword/string/number onSurface, comment onSurfaceVariant, diff colours
- *  from the stripe tokens. No background spans are ever emitted. */
+ *  four theme-derived shades — keyword onSurface, string onSurfaceVariant,
+ *  comment a dimmed onSurfaceVariant and number an alpha-tinted onSurface;
+ *  diff colours come from the stripe tokens. No background spans are ever
+ *  emitted. */
 @Composable
 internal fun rememberSyntaxPalette(): SyntaxPalette {
     val colorScheme = MaterialTheme.colorScheme
@@ -1165,9 +1214,9 @@ internal fun rememberSyntaxPalette(): SyntaxPalette {
     return remember(colorScheme, stripeColors) {
         SyntaxPalette(
             keyword = colorScheme.onSurface,
-            string = colorScheme.onSurface,
-            comment = colorScheme.onSurfaceVariant,
-            number = colorScheme.onSurface,
+            string = colorScheme.onSurfaceVariant,
+            comment = colorScheme.onSurfaceVariant.copy(alpha = SYNTAX_COMMENT_ALPHA),
+            number = colorScheme.onSurface.copy(alpha = SYNTAX_NUMBER_ALPHA),
             diffAdded = stripeColors.diffAdded,
             diffRemoved = stripeColors.diffRemoved,
         )

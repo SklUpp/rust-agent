@@ -2244,6 +2244,11 @@ fun ToolExecutionCard(
             titleItalic = spec.titleItalic,
             metaPills = metaPills,
             headerInputText = headerInputText,
+            headerInputLanguage = when (canonicalToolName) {
+                "bash", "shell" -> "Bash"
+                "eval" -> "Python"
+                else -> null
+            },
             headerInputIsPath = headerInputIsPath,
             headerInputItalicJoiner = previewUsesItalicInJoiner(canonicalToolName),
             onLongClick = {
