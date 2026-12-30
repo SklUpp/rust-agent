@@ -532,7 +532,7 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   паттерны memory_store/log + ~20 форм: PEM, `://user:pass@`, Slack/Discord
   webhooks, GCP SA `private_key`; атрибуция gitleaks subset, MIT);
   перевести router/memory_store/log; редакция строго на export-пути
-  (JSONL verbatim); тесты.
+  (JSONL и Markdown; журнал verbatim); тесты.
 - **2.2** `feat(edit): warn-only omission placeholder detector for write
   and edit`: компактный детектор (`// ... rest of ...` и т.п.), только
   code-расширения; warn в `warnings` write (перезапись)/edit; FP-тесты
@@ -545,7 +545,7 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   diff-preview, and TTY AskPort`: JSONL через `protocol::encode_event`;
   `--continue`; `--resume` без аргумента = таблица сессий (без TUI);
   diff-превью апрувов (кап ~120 строк, через `redact_secrets`);
-  `StdinAskPort` при TTY (non-TTY — Unavailable); пустой `--api-key`
+  `StdinAskPort` при TTY (non-TTY — Cancelled); пустой `--api-key`
   на loopback разрешён.
 
 ### Волна 3 — Approval Scope, feedback, origin
@@ -555,11 +555,15 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   origin, tier Routine|ActionRequired }`;
   `ApprovalDecision::{Allow, AllowAlways{patterns}, Deny,
   DenyWithFeedback{reason}, Cancelled}`; in-memory кэш AllowAlways
-  (не обходит Deny/protected_write); причина DenyWithFeedback — в
-  ToolResult; UI/CLI: превью скоупа, ввод причины, бейдж origin,
-  различие tier; AskCoordinator: Dismiss/Esc — текущий запрос, Stop —
-  вся очередь (+тесты); атрибуции opencode permission.tsx (MIT),
-  codex approval_overlay.rs (Apache-2.0).
+  (запоминаются только паттерны, предложенные промптом; protected-
+  записи паттерны не предлагают; не обходит Deny/protected_write);
+  причина DenyWithFeedback — в ToolResult; UI/CLI: превью скоупа,
+  ввод причины, бейдж origin, различие tier; AskCoordinator:
+  Dismiss/Esc — текущий запрос, Stop — вся очередь (submitting
+  снимается по последней отправке) (+тесты); реализация по этой
+  спецификации (паттерны permission.tsx/approval-подходов доноров
+  opencode/codex адаптированы, код не портировался — запись в
+  THIRD-PARTY-NOTICES не требуется).
 
 ### Волна 4 — Subagent drill-in
 
