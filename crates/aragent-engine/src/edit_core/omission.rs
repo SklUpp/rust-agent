@@ -67,7 +67,14 @@ fn is_omission_line(line: &str) -> bool {
 		match ch {
 			'"' if !in_single => in_double = !in_double,
 			'\'' if !in_double && !in_single => {
-				if trimmed[index + 1..].contains('\'') {
+				// Open only when the closing quote precedes any
+				// double quote (a lifetime followed by an apostrophe
+				// inside a later string must not pair with it).
+				let rest = &trimmed[index + 1..];
+				let opens = rest
+					.find('\'')
+					.is_some_and(|close| rest.find('"').is_none_or(|open| close < open));
+				if opens {
 					in_single = true;
 				}
 			},
@@ -167,6 +174,10 @@ fn a() {
 		assert_eq!(findings.len(), 1, "{findings:?}");
 		// A double quote inside a char literal must not hide it either.
 		let findings = find("src/a.rs", "let q = '\"'; // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		// Lifetime + apostrophe inside a later string must not pair.
+		let findings =
+			find("src/a.rs", "fn f(x: &'a str) { let s = \"it's\"; } // ... rest of file ...\n");
 		assert_eq!(findings.len(), 1, "{findings:?}");
 	}
 

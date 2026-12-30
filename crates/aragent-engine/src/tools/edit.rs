@@ -926,7 +926,9 @@ mod tests {
 		assert!(result.ok, "error: {:?}", result.error);
 		let content = result.content.expect("content");
 		assert!(!content.contains("omission placeholder"), "{content}");
-		assert_eq!(file_text(&workspace, "src/empty.rs"), "// ... existing code ...\n");
+		// PUT on the phantom sole line of an empty file yields no
+		// trailing newline (the original had none to restore).
+		assert_eq!(file_text(&workspace, "src/empty.rs"), "// ... existing code ...");
 	}
 
 	#[tokio::test]
@@ -936,11 +938,11 @@ mod tests {
 		let (ctx, workspace, _tx) = test_ctx(&[]);
 		let ctx = hashline_ctx(&ctx, false);
 		let input = format!("[src/new.rs#{}]\nPUT 1.=1:\n+// ... existing code ...\n", tag_of(""));
-		let result = EditTool
+		let error = EditTool
 			.execute(&ctx, json!({"input": input}))
 			.await
-			.expect("edit executes");
-		assert!(!result.ok, "hashline must reject absent files: {result:?}");
+			.expect_err("hashline must reject absent files");
+		assert_eq!(error.code, ErrorCode::NotFound);
 		assert_eq!(file_text(&workspace, "src/new.rs"), "");
 	}
 
