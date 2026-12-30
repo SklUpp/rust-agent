@@ -215,7 +215,12 @@ impl Tool for SessionExportTool {
 				.await?;
 			// Redaction lives strictly on the export path: the
 			// working journal stays verbatim (KV/replay parity).
-			let rendered = crate::secrets::redact_secrets(&rendered);
+			// JSONL was redacted structurally by the port (each line
+			// stays valid JSON); Markdown takes the whole-text pass.
+			let rendered = match format {
+				SessionExportFormat::Markdown => crate::secrets::redact_secrets(&rendered),
+				SessionExportFormat::Jsonl => rendered,
+			};
 			let (content, truncated) = crate::output_sink::bound_output(
 				&rendered,
 				&crate::output_sink::OutputLimits::from_budget(ctx.limits.max_output_bytes),

@@ -222,6 +222,25 @@ fn render_markdown_event(out: &mut String, value: &Value) {
 	}
 }
 
+fn redact_export_value(value: Value) -> Value {
+	match value {
+		Value::String(text) => Value::String(aragent_engine::secrets::redact_secrets(&text)),
+		Value::Array(items) => Value::Array(items.into_iter().map(redact_export_value).collect()),
+		Value::Object(map) => Value::Object(
+			map.into_iter()
+				.map(|(key, item)| {
+					if aragent_engine::secrets::is_sensitive_key(&key) {
+						(key, Value::String("<redacted>".to_string()))
+					} else {
+						(key, redact_export_value(item))
+					}
+				})
+				.collect(),
+		),
+		other => other,
+	}
+}
+
 fn export_sync(
 	dir: PathBuf,
 	session_id: String,
@@ -253,11 +272,13 @@ fn export_sync(
 		lines += 1;
 		match format {
 			SessionExportFormat::Jsonl => {
-				if serde_json::from_slice::<Value>(&line).is_err() {
-					continue;
+				if let Ok(value) = serde_json::from_slice::<Value>(&line) {
+					// Structural redaction keeps every line valid JSON:
+					// sensitive-keyed values collapse wholesale, other
+					// strings take the shared shape scanner.
+					out.push_str(&redact_export_value(value).to_string());
+					out.push('\n');
 				}
-				out.push_str(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
-				out.push('\n');
 			},
 			SessionExportFormat::Markdown => {
 				if let Ok(value) = serde_json::from_slice::<Value>(&line) {
@@ -349,6 +370,7 @@ mod tests {
 		write_journal(&dir, "s1", &[
 			r#"{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{"text":"hello there"}}"#,
 			r#"{"seq":2,"event_id":"e2","ts":11,"type":"assistant.message","turn_id":"t1","data":{"text":"general kenobi","tool_calls":[{"name":"read"}]}}"#,
+			r#"{"seq":3,"event_id":"e3","ts":12,"type":"user.message","turn_id":"t1","data":{"text":"key is sk-abcdefghijklmnopqr","api_key":"supersecretvalue123"}}"#,
 			"not json at all",
 		]);
 		let (_tx, rx) = tokio::sync::watch::channel(false);
@@ -361,7 +383,13 @@ mod tests {
 		assert!(markdown.contains("Tools: read"));
 		let jsonl = export_sync(dir.clone(), "s1".to_string(), SessionExportFormat::Jsonl, rx)
 			.expect("jsonl export");
-		assert_eq!(jsonl.lines().count(), 2, "header and bad lines excluded: {jsonl}");
+		assert_eq!(jsonl.lines().count(), 3, "header and bad lines excluded: {jsonl}");
+		for line in jsonl.lines() {
+			serde_json::from_str::<Value>(line).expect("exported JSONL line stays valid JSON");
+		}
+		assert!(jsonl.contains("<redacted>"), "secrets redacted on export: {jsonl}");
+		assert!(!jsonl.contains("supersecretvalue123"), "raw api_key leaked: {jsonl}");
+		assert!(!jsonl.contains("sk-abcdefghijklmnopqr"), "raw token shape leaked: {jsonl}");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

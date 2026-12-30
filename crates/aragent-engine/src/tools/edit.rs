@@ -483,10 +483,24 @@ async fn execute_hashline(
 	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
 	engine.set_hashline_registers(ctx.hashline_registers.clone());
 	engine.set_snapshot_store(ctx.snapshots.clone());
-	let prepared = engine
+	let mut prepared = engine
 		.prepare_hashline(&sections)
 		.await
 		.map_err(|failure| failure.error)?;
+	// Omission placeholders in the staged after-content warn like the
+	// other paths (success details carry them per file).
+	for file in &mut prepared {
+		if file.kind != "delete" && !file.after.is_empty() {
+			let path = file.path.clone();
+			let mut extra: Vec<String> = crate::edit_core::omission::find(&path, &file.after)
+				.into_iter()
+				.map(|(line, excerpt)| {
+					format!("{path}:{line}: omission placeholder detected: {excerpt}")
+				})
+				.collect();
+			file.warnings.append(&mut extra);
+		}
+	}
 	match engine.commit().await {
 		Ok(_report) => {
 			publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);

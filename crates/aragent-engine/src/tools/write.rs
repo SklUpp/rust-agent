@@ -195,6 +195,9 @@ impl WriteTool {
 						.then_some(text);
 				(pre_write, true)
 			},
+			// Existing but too large to diff: the omission check on
+			// overwrite still applies, the diff just stays absent.
+			Ok(BoundedFile::TooLarge { .. }) => (None, true),
 			_ => (None, false),
 		};
 		ctx.workspace
