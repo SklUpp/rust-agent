@@ -42,10 +42,10 @@ private fun JsonElement.toToolJsonValue(): JsonValue = when (this) {
     is JsonPrimitive -> if (isString) JsonValue.Str(content) else JsonValue.Scalar(content)
 }
 
-internal enum class DiffKind { Added, Removed, Context }
+enum class DiffKind { Added, Removed, Context }
 
 @Immutable
-internal data class DiffLine(val text: String, val kind: DiffKind, val number: String? = null)
+data class DiffLine(val text: String, val kind: DiffKind, val number: String? = null)
 
 /** Added/removed line counts of a diff, counted over the rendered lines
  *  (the engine `details` carries no counters; OMP counts the same way). */

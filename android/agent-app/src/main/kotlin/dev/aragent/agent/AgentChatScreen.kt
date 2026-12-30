@@ -111,7 +111,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Date
@@ -131,6 +130,11 @@ import dev.aragent.core.chatui.ContextUsedBreakdown
 import dev.aragent.core.chatui.ContextUsedPopup
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ComposerPanel
+import dev.aragent.core.chatui.ComposerQueuedPrompt
+import dev.aragent.core.chatui.DiffKind
+import dev.aragent.core.chatui.DiffLine
+import dev.aragent.core.chatui.DiffLinesView
+import dev.aragent.core.chatui.SteerMiniBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalOpenChildSession
@@ -192,6 +196,66 @@ private val RewindModeChoices = listOf(
     RewindModeChoice(RewindMode.ChatOnly, R.string.rewind_mode_chat_only),
     RewindModeChoice(RewindMode.FilesOnly, R.string.rewind_mode_files_only),
 )
+
+/** Added/removed line counts parsed from a `session.rewind_preview` diff. */
+internal data class RewindDiffStats(val added: Int, val removed: Int)
+
+private fun isUnifiedDiffFileHeader(line: String): Boolean =
+    line == "---" || line == "+++" || line.startsWith("--- ") || line.startsWith("+++ ")
+
+/** Parse the preview diff into [DiffLinesView] rows: `+++`/`---` file
+ *  headers and hunk headers stay context/meta; content rows drop their
+ *  leading sign because the view renders it. Blank diff -> no rows. */
+internal fun rewindDiffLines(diff: String): List<DiffLine> {
+    if (diff.isBlank()) return emptyList()
+    return diff.lineSequence().map { raw ->
+        val line = raw.trimEnd('\r')
+        when {
+            isUnifiedDiffFileHeader(line) || line.startsWith("@@") ->
+                DiffLine(text = line, kind = DiffKind.Context)
+            line.startsWith("+") -> DiffLine(text = line.substring(1), kind = DiffKind.Added)
+            line.startsWith("-") -> DiffLine(text = line.substring(1), kind = DiffKind.Removed)
+            line.startsWith(" ") -> DiffLine(text = line.substring(1), kind = DiffKind.Context)
+            else -> DiffLine(text = line, kind = DiffKind.Context)
+        }
+    }.toList()
+}
+
+/** Parse +/- stats from the preview diff, excluding `+++`/`---` file
+ *  headers (git-diff headers would otherwise count as one added and one
+ *  removed line each). */
+internal fun rewindDiffStats(diff: String): RewindDiffStats {
+    var added = 0
+    var removed = 0
+    for (raw in diff.lineSequence()) {
+        val line = raw.trimEnd('\r')
+        if (isUnifiedDiffFileHeader(line)) continue
+        when {
+            line.startsWith("+") -> added++
+            line.startsWith("-") -> removed++
+        }
+    }
+    return RewindDiffStats(added, removed)
+}
+
+/** Header label (`+12/-3`) for the preview stats; `≈` marks a truncated
+ *  preview, null when there is nothing to show. */
+internal fun rewindDiffStatsLabel(stats: RewindDiffStats, truncated: Boolean): String? {
+    val parts = ArrayList<String>(2)
+    if (stats.added > 0) parts += "+${stats.added}"
+    if (stats.removed > 0) parts += "-${stats.removed}"
+    val statsText = parts.joinToString("/")
+    return when {
+        statsText.isNotEmpty() && truncated -> "$statsText ≈"
+        statsText.isNotEmpty() -> statsText
+        truncated -> "≈"
+        else -> null
+    }
+}
+
+/** Both/FilesOnly require a non-blank preview diff; ChatOnly always works. */
+internal fun rewindFilesModeEnabled(mode: RewindMode, diffBlank: Boolean): Boolean =
+    mode == RewindMode.ChatOnly || !diffBlank
 
 /** TopBar ctx pill thresholds (owner): amber at 65%, error red at 85%. */
 private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
@@ -265,7 +329,8 @@ fun AgentChatScreen(
         val target = rewindTarget
         if (target == null) return@LaunchedEffect
         if (rewindMode == RewindMode.ChatOnly) {
-            rewindPreview = null
+            // Keep any loaded preview: a blank diff forces ChatOnly and
+            // still must keep Both/FilesOnly disabled.
             rewindPreviewLoading = false
             rewindPreviewFailed = false
             return@LaunchedEffect
@@ -280,6 +345,9 @@ fun AgentChatScreen(
         rewindPreview = preview
         rewindPreviewLoading = false
         rewindPreviewFailed = preview == null
+        if (preview != null && preview.diff.isBlank() && rewindMode != RewindMode.ChatOnly) {
+            rewindMode = RewindMode.ChatOnly
+        }
     }
     val menuActions = remember(
         scope,
@@ -315,6 +383,7 @@ fun AgentChatScreen(
         )
     }
     rewindTarget?.let { target ->
+        val rewindDiffBlank = rewindPreview?.diff?.isBlank() == true
         AlertDialog(
             onDismissRequest = { rewindTarget = null },
             title = { Text(stringResource(R.string.message_rewind_title)) },
@@ -343,6 +412,7 @@ fun AgentChatScreen(
                                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                                 .selectable(
                                     selected = selected,
+                                    enabled = rewindFilesModeEnabled(option.mode, rewindDiffBlank),
                                     role = Role.RadioButton,
                                     onClick = { rewindMode = option.mode },
                                 ),
@@ -396,11 +466,15 @@ fun AgentChatScreen(
                             )
                             rewindPreview != null -> {
                                 val preview = rewindPreview!!
+                                val stats = remember(preview.diff) {
+                                    rewindDiffStats(preview.diff)
+                                }
+                                val statsLabel = rewindDiffStatsLabel(stats, preview.truncated)
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    if (preview.truncated) {
+                                    if (statsLabel != null) {
                                         Text(
-                                            text = stringResource(R.string.rewind_preview_truncated),
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = statsLabel,
+                                            style = MaterialTheme.typography.labelMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
@@ -410,16 +484,20 @@ fun AgentChatScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                     } else {
-                                        Text(
-                                            text = preview.diff,
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = FontFamily.Monospace,
-                                            ),
+                                        val diffLines = remember(preview.diff) {
+                                            rewindDiffLines(preview.diff)
+                                        }
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(max = 180.dp)
                                                 .verticalScroll(rememberScrollState()),
-                                        )
+                                        ) {
+                                            DiffLinesView(
+                                                lines = diffLines,
+                                                foldContext = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -430,7 +508,7 @@ fun AgentChatScreen(
             confirmButton = {
                 IconButton(
                     enabled = !state.sessionBusy &&
-                        !(rewindMode != RewindMode.ChatOnly && rewindPreviewLoading),
+                        !(rewindMode != RewindMode.ChatOnly && (rewindPreviewLoading || rewindDiffBlank)),
                     onClick = {
                         val mode = rewindMode
                         rewindTarget = null
@@ -2199,7 +2277,6 @@ private fun ChatContent(
                     onRespond = viewModel::respondApproval,
                     queuePosition = 1,
                     queueTotal = pendingApprovals.size,
-                    onDismiss = viewModel::dismissApproval,
                     onStopAll = viewModel::stopApprovals,
                 )
             } else {
@@ -2259,6 +2336,16 @@ private fun ChatContent(
         ComposerPanel(
             applyImePadding = false,
             statusRow = statusBar,
+            queuedRow = {
+                SteerMiniBar(
+                    prompts = state.queuedPrompts.map {
+                        ComposerQueuedPrompt(promptId = it.promptId, text = it.text)
+                    },
+                    onDrop = { promptId ->
+                        viewModel.dropQueuedPrompt(promptId, restoreToDraft = false)
+                    },
+                )
+            },
         ) {
             ChatComposerCore(
                 draft = state.input,
@@ -2289,10 +2376,6 @@ private fun ChatContent(
                         viewModel.sendMessage()
                     }
                     accepted
-                },
-                queuedPrompts = state.queuedPrompts.map { it.text },
-                onDropQueued = { index ->
-                    state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
                 },
                 // Stop haptic lives in ChatComposerCore at the button site.
                 onAbort = viewModel::cancelTurn,

@@ -185,4 +185,7 @@
     <string name="thinking_thought_label">Мысль</string>
     <string name="thinking_streaming_label">Размышление …</string>
     <string name="tool_copy_error">Копировать ошибку</string>
+    <string name="turn_digest_badge_failed">Ошибки: %1$d</string>
+    <string name="turn_digest_badge_warning">Предупреждения: %1$d</string>
+    <string name="turn_digest_badge_skipped">Пропущено: %1$d</string>
 </resources>

@@ -3063,7 +3063,7 @@ private fun rememberDiffHighlightedLines(
 }
 
 @Composable
-private fun DiffLinesView(
+fun DiffLinesView(
     lines: List<DiffLine>,
     modifier: Modifier = Modifier,
     foldContext: Boolean = true,

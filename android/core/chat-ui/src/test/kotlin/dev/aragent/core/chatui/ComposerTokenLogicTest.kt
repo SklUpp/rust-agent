@@ -135,6 +135,42 @@ class ComposerTokenLogicTest {
     }
 
     @Test
+    fun steerVisualModeActivatesOnlyWhileRunningWithNonEmptyDraft() {
+        assertTrue(composerSteerActive(streaming = true, draft = "follow up"))
+        assertFalse(composerSteerActive(streaming = true, draft = "  "))
+        assertFalse(composerSteerActive(streaming = false, draft = "hi"))
+    }
+
+    @Test
+    fun steerPlaceholderCarriesLeadingMarkerOnlyWhileRunning() {
+        assertEquals("» Follow up", composerSteerPlaceholder("Follow up", streaming = true))
+        assertEquals("Message", composerSteerPlaceholder("Message", streaming = false))
+        assertEquals("", composerSteerPlaceholder("", streaming = true))
+    }
+
+    @Test
+    fun steerSendUsesPrimaryContainerOnlyForRunningSend() {
+        assertTrue(
+            composerSendUsesPrimaryContainer(
+                streaming = true,
+                action = composerAction(streaming = true, aborting = false, draft = "hi", hasAttachments = false),
+            ),
+        )
+        assertFalse(
+            composerSendUsesPrimaryContainer(
+                streaming = true,
+                action = composerAction(streaming = true, aborting = false, draft = "", hasAttachments = false),
+            ),
+        )
+        assertFalse(
+            composerSendUsesPrimaryContainer(
+                streaming = false,
+                action = composerAction(streaming = false, aborting = false, draft = "hi", hasAttachments = false),
+            ),
+        )
+    }
+
+    @Test
     fun composerCanSendRequiresEnabledAndContent() {
         assertTrue(composerCanSend(enabled = true, sendEnabled = true, draft = "hi", hasAttachments = false))
         assertTrue(composerCanSend(enabled = true, sendEnabled = true, draft = "", hasAttachments = true))

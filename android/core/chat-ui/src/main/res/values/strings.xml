@@ -186,4 +186,7 @@
     <string name="thinking_thought_label">Thought</string>
     <string name="thinking_streaming_label">Thinking …</string>
     <string name="tool_copy_error">Copy error</string>
+    <string name="turn_digest_badge_failed">Failed: %1$d</string>
+    <string name="turn_digest_badge_warning">Warnings: %1$d</string>
+    <string name="turn_digest_badge_skipped">Skipped: %1$d</string>
 </resources>

@@ -104,6 +104,57 @@ data class RewindPreviewData(
     val truncated: Boolean,
 )
 
+/** Settles every still-running tool row as a benign cancelled skip, so a
+ *  live disconnect matches the reopened snapshot (which maps unfinished
+ *  tool rows to `Cancelled`). */
+internal fun settleRunningTools(timeline: List<ChatTimelineItem>): List<ChatTimelineItem> =
+    timeline.map { entry ->
+        if (entry is ChatTimelineItem.Tool && entry.tool.running) {
+            val tool = entry.tool
+            ChatTimelineItem.Tool(
+                tool.copy(
+                    running = false,
+                    isError = true,
+                    errorCode = "Cancelled",
+                    partialOutput = "",
+                    argsPreview = "",
+                    finishedAt = tool.finishedAt ?: tool.startedAt,
+                ),
+            )
+        } else {
+            entry
+        }
+    }
+
+/** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
+private fun effectiveAsksOf(state: AgentChatUiState): List<UiAsk> =
+    state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
+
+/** Applies a `queue.drop` success for [promptId]: the chip always leaves
+ *  the queue; `restoreToDraft=true` returns its text/attachments to the
+ *  composer (abort-reconcile keeps that), while mini-bar X passes false
+ *  so dropping does not edit the draft. */
+internal fun stateAfterQueuedPromptDropped(
+    state: AgentChatUiState,
+    promptId: String,
+    restoreToDraft: Boolean,
+): AgentChatUiState {
+    val chip = state.queuedPrompts.firstOrNull { it.promptId == promptId } ?: return state
+    val remaining = state.queuedPrompts.filterNot { it.promptId == promptId }
+    if (!restoreToDraft) return state.copy(queuedPrompts = remaining)
+    val restoredAttachments = chip.attachments + state.pendingAttachments
+    return state.copy(
+        queuedPrompts = remaining,
+        input = restoredDraft(state.input, listOf(chip.text)),
+        pendingAttachments = restoredAttachments.take(AttachmentLimitState.maxAttachments),
+        error = if (chip.attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
+            "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
+        } else {
+            state.error
+        },
+    )
+}
+
 /** Drill context for opening [childId] from [parentId]; null when the
  *  parent is blank or already the child (no-op cases). Pure. */
 internal fun drillContext(parentId: String?, childId: String, roleLabel: String): DrillInContext? =
@@ -386,6 +437,8 @@ data class AgentChatUiState(
      *  head waits underneath; cleared ~1.2s after it is set. */
     val approvalReceipt: UiApproval? = null,
     val ask: UiAsk? = null,
+    /** All pending asks in receipt order; [ask] is the head. */
+    val pendingAsks: List<UiAsk> = emptyList(),
     val askSubmitting: Boolean = false,
     val sessions: List<UiSession> = emptyList(),
     val sessionsLoading: Boolean = false,
@@ -412,7 +465,8 @@ data class AgentChatUiState(
  * Error paths clear `connected`) > Ready.
  */
 internal fun chatStatusKindFor(state: AgentChatUiState): ChatStatusKind = when {
-    state.approval != null || state.pendingApprovals.isNotEmpty() || state.ask != null ->
+    state.approval != null || state.pendingApprovals.isNotEmpty() ||
+        state.ask != null || state.pendingAsks.isNotEmpty() ->
         ChatStatusKind.Paused
     state.running || state.connecting -> ChatStatusKind.Working
     state.userStopped && !state.connected -> ChatStatusKind.Stopped
@@ -749,7 +803,17 @@ class AgentChatViewModel(
             pollWake.trySend(Unit)
         } else if (!active) {
             askCoordinator.invalidateAsk()
-            _state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalReceipt = null, approvalSubmitting = false, ask = null, askSubmitting = false) }
+            _state.update {
+                it.copy(
+                    approval = null,
+                    pendingApprovals = emptyList(),
+                    approvalReceipt = null,
+                    approvalSubmitting = false,
+                    ask = null,
+                    pendingAsks = emptyList(),
+                    askSubmitting = false,
+                )
+            }
         }
         viewModelScope.launch { runtime.setForeground(active) }
     }
@@ -771,11 +835,19 @@ class AgentChatViewModel(
                 connecting = false,
                 userStopped = true,
                 cancelling = false,
+                approval = null,
+                pendingApprovals = emptyList(),
+                approvalReceipt = null,
+                approvalSubmitting = false,
+                ask = null,
+                pendingAsks = emptyList(),
+                askSubmitting = false,
                 sessionInfo = it.sessionInfo.copy(
                     lastSeq = -1L,
                     interruptedCalls = 0,
                     interruptedTurns = 0,
                 ),
+                timeline = finishStreaming(settleRunningTools(it.timeline)),
             )
         }
         pollJob?.cancel()
@@ -1659,6 +1731,7 @@ class AgentChatViewModel(
                 approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
+                pendingAsks = emptyList(),
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
@@ -1968,6 +2041,7 @@ class AgentChatViewModel(
                 approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
+                pendingAsks = emptyList(),
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
@@ -2096,6 +2170,7 @@ class AgentChatViewModel(
                     pendingApprovals = emptyList(),
                     approvalReceipt = null,
                     ask = null,
+                    pendingAsks = emptyList(),
                     askSubmitting = false,
                     error = null,
                     rateLimitRetryAfterMs = null,
@@ -2292,13 +2367,15 @@ class AgentChatViewModel(
 
 
 
-    /** Remove one queued prompt (chip X): asks the engine to drop it via
-     * `queue.drop`. Only a `dropped: true` ack removes the chip and
-     * restores its text to the draft — `dropped: false` means the prompt
-     * already journaled (its live `user.message` removes the chip) or was
-     * abort-dropped (the cancelled-finish reconciliation settles it), so
-     * restoring here would duplicate a journaled message. */
-    fun dropQueuedPrompt(promptId: String) {
+    /** Remove one queued prompt (mini-bar ×): asks the engine to drop it via
+     * `queue.drop`. Only a `dropped: true` ack removes the chip; with
+     * [restoreToDraft] true its text returns to the draft (abort-reconcile
+     * semantics), while mini-bar × passes false so dropping never edits the
+     * composer. `dropped: false` means the prompt already journaled (its
+     * live `user.message` removes the chip) or was abort-dropped (the
+     * cancelled-finish reconciliation settles it), so restoring here would
+     * duplicate a journaled message. */
+    fun dropQueuedPrompt(promptId: String, restoreToDraft: Boolean = true) {
         val snapshot = _state.value
         val chip = snapshot.queuedPrompts.firstOrNull { it.promptId == promptId } ?: return
         val sessionId = snapshot.sessionId ?: return
@@ -2338,19 +2415,7 @@ class AgentChatViewModel(
                         ) {
                             state
                         } else {
-                            state.copy(
-                                queuedPrompts = state.queuedPrompts.filterNot {
-                                    it.promptId == promptId
-                                },
-                                input = restoredDraft(state.input, listOf(chip.text)),
-                                pendingAttachments = (chip.attachments + state.pendingAttachments)
-                                    .take(AttachmentLimitState.maxAttachments),
-                                error = if (chip.attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
-                                    "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
-                                } else {
-                                    state.error
-                                },
-                            )
+                            stateAfterQueuedPromptDropped(state, promptId, restoreToDraft)
                         }
                     }
                 } else if (messageSeqById.containsKey("user-$promptId")) {
@@ -2446,8 +2511,6 @@ class AgentChatViewModel(
     fun respondApproval(choice: ApprovalChoice, denyReason: String?) =
         askCoordinator.respondApproval(choice, denyReason)
 
-    fun dismissApproval() = askCoordinator.dismissApproval()
-
     fun stopApprovals() = askCoordinator.stopApprovals()
 
     /** Show [approval] as the sent receipt for ~1.2s; the queue head
@@ -2497,6 +2560,7 @@ class AgentChatViewModel(
                 approvalSubmitting = false,
                 approvalReceipt = null,
                 ask = null,
+                pendingAsks = emptyList(),
                 askSubmitting = false,
                 sessionInfo = UiSessionInfo(),
                 phase = UiPhase.Connecting,
@@ -2647,6 +2711,7 @@ class AgentChatViewModel(
                 approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
+                pendingAsks = emptyList(),
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
@@ -3017,6 +3082,7 @@ class AgentChatViewModel(
                 approvalReceipt = null,
                 approvalSubmitting = false,
                 ask = null,
+                pendingAsks = emptyList(),
                 askSubmitting = false,
                 sessionsLoading = false,
                 compactionFeedback = null,
@@ -3028,7 +3094,7 @@ class AgentChatViewModel(
                 ),
                 phase = UiPhase.Disconnected,
                 error = "server connection lost",
-                timeline = finishStreaming(it.timeline),
+                timeline = finishStreaming(settleRunningTools(it.timeline)),
             ).dismissSessionsDestination()
         }
     }
@@ -3627,13 +3693,22 @@ class AgentChatViewModel(
                     val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
                     val remainingApprovals = removeApprovalsForCall(effectiveApprovals, callId)
                     val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId
+                    val effectiveAsks = state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
+                    val remainingAsks = if (callId.isBlank()) {
+                        effectiveAsks
+                    } else {
+                        removeAsksForCall(effectiveAsks, callId)
+                    }
+                    val askHeadRemoved =
+                        remainingAsks.firstOrNull()?.requestId != effectiveAsks.firstOrNull()?.requestId
                     state.copy(
                         timeline = upsertTool(state.timeline, tool),
                         pendingApprovals = remainingApprovals,
                         approval = remainingApprovals.firstOrNull(),
                         approvalSubmitting = if (headRemoved) false else state.approvalSubmitting,
-                        ask = if (state.ask?.callId == callId) null else state.ask,
-                        askSubmitting = if (state.ask?.callId == callId) false else state.askSubmitting,
+                        pendingAsks = remainingAsks,
+                        ask = remainingAsks.firstOrNull(),
+                        askSubmitting = if (askHeadRemoved) false else state.askSubmitting,
                     )
                 }
             }
@@ -3721,6 +3796,13 @@ class AgentChatViewModel(
                         } else {
                             null
                         },
+                        pendingAsks = if (turnStatus == TurnStatus.Cancelled) {
+                            effectiveAsksOf(state).mapIndexed { index, ask ->
+                                if (index == 0) ask.copy(cancelled = true) else ask
+                            }
+                        } else {
+                            emptyList()
+                        },
                         askSubmitting = false,
                         timeline = nextTimeline,
                         turnSummaries = applyTurnFinishedSummary(
@@ -3789,6 +3871,7 @@ class AgentChatViewModel(
                         approvalReceipt = null,
                         approvalSubmitting = false,
                         ask = null,
+                        pendingAsks = emptyList(),
                         askSubmitting = false,
                         phase = UiPhase.Ready,
                     )

@@ -4,6 +4,7 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.chatui.isBenignSkip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -150,6 +151,63 @@ class ChatStateReducerTest {
         val emptied = withModelOptions(state, emptyList())
         assertEquals("", emptied.model)
         assertEquals(NO_MODELS_ERROR, emptied.error)
+    }
+
+    @Test
+    fun settleRunningToolsCancelsOnlyUnfinishedRowsAndClearsPartial() {
+        val running = ToolRun(
+            id = "t1",
+            name = "bash",
+            args = """{"command":"sleep 60"}""",
+            running = true,
+            partialOutput = "partial",
+            argsPreview = "preview",
+            startedAt = 123L,
+        )
+        val done = ToolRun(id = "t2", name = "read", args = "{}", running = false)
+        val timeline = listOf(ChatTimelineItem.Tool(running), ChatTimelineItem.Tool(done), msg("m", text = "ok"))
+
+        val settled = settleRunningTools(timeline)
+        val settledRunning = (settled[0] as ChatTimelineItem.Tool).tool
+        assertFalse(settledRunning.running)
+        assertTrue(settledRunning.isError)
+        assertEquals("Cancelled", settledRunning.errorCode)
+        assertEquals("", settledRunning.partialOutput)
+        assertEquals("", settledRunning.argsPreview)
+        assertEquals(123L, settledRunning.finishedAt)
+        assertTrue(settledRunning.isBenignSkip())
+
+        val settledDone = (settled[1] as ChatTimelineItem.Tool).tool
+        assertEquals(done, settledDone)
+        assertEquals(timeline[2], settled[2])
+    }
+
+    @Test
+    fun droppedQueuedPromptRestoresOnlyWhenRequested() {
+        val chip = UiQueuedPrompt(
+            promptId = "p1",
+            text = "hello",
+            attachments = listOf(UiAttachment(kind = "image", mime = "image/png")),
+        )
+        val keep = UiQueuedPrompt(promptId = "p2", text = "stay")
+        val state = AgentChatUiState(
+            queuedPrompts = listOf(chip, keep),
+            input = "draft",
+            pendingAttachments = listOf(UiAttachment(kind = "file", mime = "text/plain")),
+        )
+
+        val silent = stateAfterQueuedPromptDropped(state, "p1", restoreToDraft = false)
+        assertEquals(listOf(keep), silent.queuedPrompts)
+        assertEquals("draft", silent.input)
+        assertEquals(1, silent.pendingAttachments.size)
+
+        val restored = stateAfterQueuedPromptDropped(state, "p1", restoreToDraft = true)
+        assertEquals(listOf(keep), restored.queuedPrompts)
+        assertEquals("hello\n\ndraft", restored.input)
+        assertEquals(2, restored.pendingAttachments.size)
+
+        val unknown = stateAfterQueuedPromptDropped(state, "missing", restoreToDraft = true)
+        assertEquals(state, unknown)
     }
 
     @Test

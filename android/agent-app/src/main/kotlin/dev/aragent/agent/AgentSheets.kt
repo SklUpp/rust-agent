@@ -407,7 +407,6 @@ internal fun ApprovalCard(
     queuePosition: Int = 1,
     queueTotal: Int = 1,
     receiptMode: Boolean = false,
-    onDismiss: () -> Unit = {},
     onStopAll: () -> Unit = {},
 ) {
     val statusColors = LocalStatusColors.current
@@ -424,13 +423,14 @@ internal fun ApprovalCard(
         } else {
             statusColors.warning
         }
-    val compactTitle = approval.tool.ifBlank { stringResource(R.string.approval_required) }
     if (minimized && !receiptMode) {
-        CollapsedPromptStrip(
-            icon = AragentIcons.Outlined.Security,
-            iconTint = accent,
-            title = compactTitle,
-            onExpand = { minimized = false },
+        // (X) and swipe both fold the card to the same row; never deny
+        // the request implicitly.
+        FoldedApprovalRow(
+            approval = approval,
+            queuePosition = queuePosition,
+            queueTotal = queueTotal,
+            onClick = { minimized = false },
         )
         return
     }
@@ -480,7 +480,7 @@ internal fun ApprovalCard(
                 }
                 if (!receiptMode) WaitingAgeTag(approval.requestedAtMs)
                 if (!receiptMode) {
-                    IconButton(onClick = onDismiss, enabled = !submitting) {
+                    IconButton(onClick = { minimized = true }, enabled = !submitting) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = stringResource(R.string.approval_dismiss),

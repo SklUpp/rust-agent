@@ -158,16 +158,28 @@ internal class AskCoordinator(
             )
         }
         if (questions.isNotEmpty()) {
-            askGeneration++
-            state.update {
-                it.copy(
-                    ask = UiAsk(
-                        requestId = requestId,
-                        callId = callId,
-                        questions = questions,
-                        requestedAtMs = event.ts ?: System.currentTimeMillis(),
-                    ),
-                    askSubmitting = false,
+            val incoming = UiAsk(
+                requestId = requestId,
+                callId = callId,
+                questions = questions,
+                requestedAtMs = event.ts ?: System.currentTimeMillis(),
+            )
+            val snapshot = state.value
+            val effective = effectiveAsks(snapshot)
+            if (effective.any { it.requestId == requestId }) return
+            // Concurrent asks queue FIFO (mirrors pendingApprovals): a
+            // newly arrived ask never overwrites the active one. The
+            // generation only advances when the head changes so an
+            // in-flight response for the active ask stays current while
+            // another ask waits behind it.
+            val head = snapshot.ask
+            if (head == null) askGeneration++
+            val queued = enqueueAsk(effective, incoming)
+            state.update { current ->
+                current.copy(
+                    pendingAsks = queued,
+                    ask = queued.firstOrNull(),
+                    askSubmitting = if (head == null) false else current.askSubmitting,
                 )
             }
         } else {
@@ -188,14 +200,16 @@ internal class AskCoordinator(
     }
 
     private fun cancelAskWithoutCard(requestId: String) {
+        // No card exists for this request: never touch state (a valid
+        // active ask/queue must survive), only cancel this request id.
         launchAskResponse(
             requestId,
             emptyList(),
             cancelled = true,
-            generation = askGeneration,
+            generation = -1L,
             sessionId = state.value.sessionId,
             captureSession = true,
-            suppressOutcome = state.value.ask != null || inFlightAskRequestId != null,
+            suppressOutcome = true,
         )
     }
 
@@ -228,9 +242,6 @@ internal class AskCoordinator(
             }
         }
     }
-
-    /** Dismiss = deny the queue head only; the rest stays queued. */
-    fun dismissApproval() = respondApproval(ApprovalChoice.DENY)
 
     /** Stop = deny every pending approval in the queue. */
     fun stopApprovals() {
@@ -283,10 +294,15 @@ internal class AskCoordinator(
         // whether the async outcome may still touch state when it lands.
         val generation = askGeneration
         val sessionId = snapshot.sessionId
+        val remaining = dequeueAsk(effectiveAsks(snapshot), ask.requestId)
+        val nextHead = remaining.firstOrNull()
         optimisticClearGeneration = generation
         inFlightAskRequestId = ask.requestId
         inFlightAskCallId = ask.callId.takeIf { it.isNotBlank() }
-        state.update { it.copy(ask = null, askSubmitting = false) }
+        // Promoting the next queued ask supersedes the answered head's
+        // outcome: bump so a late failure cannot clobber the new head.
+        if (nextHead != null) askGeneration++
+        state.update { it.copy(pendingAsks = remaining, ask = nextHead, askSubmitting = false) }
         launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)
     }
 
@@ -329,22 +345,31 @@ internal class AskCoordinator(
                 }
                 if (ok || responseErrorCode(response) == "NotFound") {
                     state.update { state ->
+                        val remaining = dequeueAsk(effectiveAsks(state), requestId)
                         if (state.ask?.requestId == requestId) {
-                            state.copy(ask = null, askSubmitting = false)
+                            state.copy(
+                                pendingAsks = remaining,
+                                ask = remaining.firstOrNull(),
+                                askSubmitting = false,
+                            )
                         } else {
-                            state.copy(askSubmitting = false)
+                            // Never clobber a different active ask; only
+                            // drop this request id if it was queued.
+                            state.copy(pendingAsks = remaining)
                         }
                     }
                 } else {
                     state.update {
                         when {
-                            restoreOnError != null && it.ask == null ->
-                                it.copy(ask = restoreOnError, askSubmitting = false, error = responseError(response))
-                            // Malformed auto-cancel outcome (no restore
-                            // payload) landing while a valid ask owns the
-                            // state: stay silent instead of clobbering its
-                            // error/submitting state.
-                            restoreOnError == null && it.ask != null -> it
+                            restoreOnError != null && it.ask == null -> it.copy(
+                                pendingAsks = enqueueAsk(effectiveAsks(it), restoreOnError),
+                                ask = restoreOnError,
+                                askSubmitting = false,
+                                error = responseError(response),
+                            )
+                            // A valid ask owns the state: never overwrite
+                            // its error/submitting state with ours.
+                            it.ask != null -> it
                             else -> it.copy(askSubmitting = false, error = responseError(response))
                         }
                     }
@@ -390,6 +415,22 @@ internal fun dequeueApproval(queue: List<UiApproval>, requestId: String): List<U
 
 /** Drop entries bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
 internal fun removeApprovalsForCall(queue: List<UiApproval>, callId: String): List<UiApproval> =
+    if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
+
+/** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
+private fun effectiveAsks(state: AgentChatUiState): List<UiAsk> =
+    state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
+
+/** Append [ask] unless its requestId is already queued (receipt order). */
+internal fun enqueueAsk(queue: List<UiAsk>, ask: UiAsk): List<UiAsk> =
+    if (queue.any { it.requestId == ask.requestId }) queue else queue + ask
+
+/** Drop the ask entry for [requestId]; unknown ids leave the queue unchanged. */
+internal fun dequeueAsk(queue: List<UiAsk>, requestId: String): List<UiAsk> =
+    queue.filterNot { it.requestId == requestId }
+
+/** Drop asks bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
+internal fun removeAsksForCall(queue: List<UiAsk>, callId: String): List<UiAsk> =
     if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
 
 /**

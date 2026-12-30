@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -134,6 +134,21 @@ internal fun composerAction(
     else -> ComposerAction.Send
 }
 
+/** Steer mode is visually distinct only while a turn runs and the draft
+ *  is non-empty (soft accent border on the input). */
+internal fun composerSteerActive(streaming: Boolean, draft: String): Boolean =
+    streaming && draft.isNotBlank()
+
+/** Leading `»` marks the placeholder as steer input while a turn runs. */
+internal fun composerSteerPlaceholder(placeholder: String, streaming: Boolean): String =
+    if (streaming && placeholder.isNotBlank()) "» $placeholder" else placeholder
+
+/** Send uses `primaryContainer` while steering a running turn. */
+internal fun composerSendUsesPrimaryContainer(
+    streaming: Boolean,
+    action: ComposerAction,
+): Boolean = streaming && action == ComposerAction.Send
+
 /** Reduce Motion: system animator scale 0 disables all durations (§4). */
 private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching {
     Settings.Global.getFloat(
@@ -156,8 +171,6 @@ fun ChatComposerCore(
     onAbort: () -> Unit,
     modifier: Modifier = Modifier,
     aborting: Boolean = false,
-    queuedPrompts: List<String> = emptyList(),
-    onDropQueued: ((Int) -> Unit)? = null,
     onAttachClick: (() -> Unit)? = null,
     /** File-document import callback; null hides the menu item. */
     onAttachFileClick: (() -> Unit)? = null,
@@ -193,6 +206,7 @@ fun ChatComposerCore(
         onAbort()
     }
     val action = composerAction(streaming, aborting, draft, hasAttachments)
+    val steerSend = composerSendUsesPrimaryContainer(streaming, action)
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
     // The editor keeps a local TextFieldValue so selection ties to the
     // field; the VM draft stays the source of truth for the text. Local
@@ -207,6 +221,7 @@ fun ChatComposerCore(
             fieldValue = syncComposerFieldValue(fieldValue, draft)
         }
     }
+    val steerActive = composerSteerActive(streaming, fieldValue.text)
     // Phantom-cursor reset: when the IME hides, park the selection at the
     // end of the text so reopening the keyboard never restores a stale
     // cursor offset into the old draft.
@@ -315,28 +330,6 @@ fun ChatComposerCore(
                     },
                 )
             }
-            AnimatedVisibility(
-                visible = queuedPrompts.isNotEmpty(),
-                enter = stripEnter,
-                exit = stripExit,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = LocalAragentSpacingTokens.current.sm,
-                            vertical = LocalAragentSpacingTokens.current.xs,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                ) {
-                    queuedPrompts.forEachIndexed { index, queued ->
-                        QueuedPromptChip(
-                            text = queued,
-                            onRemove = onDropQueued?.let { drop -> { drop(index) } },
-                        )
-                    }
-                }
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -406,13 +399,26 @@ fun ChatComposerCore(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                    .then(
+                                        if (steerActive) {
+                                            Modifier
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                                    shape = MaterialTheme.shapes.small,
+                                                )
+                                                .padding(horizontal = LocalAragentSpacingTokens.current.xs)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
                                 verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
                                         Text(
-                                            text = placeholder,
+                                            text = composerSteerPlaceholder(placeholder, streaming),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -450,8 +456,16 @@ fun ChatComposerCore(
                         // never a solid onSurface white pill; semantics
                         // stay on the icon (send/steer/stop/cancelling).
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            containerColor = if (steerSend) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            contentColor = if (steerSend) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             disabledContentColor = LocalAragentColors.current.disabled,
                         ),
@@ -792,53 +806,6 @@ private fun AtFileAutocompleteBar(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** One queued prompt above the composer with a per-item remove ×. */
-@Composable
-private fun QueuedPromptChip(
-    text: String,
-    onRemove: (() -> Unit)?,
-) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(
-                start = LocalAragentSpacingTokens.current.md,
-                end = if (onRemove != null) {
-                    LocalAragentSpacingTokens.current.xs
-                } else {
-                    LocalAragentSpacingTokens.current.md
-                },
-            ),
-        ) {
-            Text(
-                text = stringResource(R.string.queued_prompt_label, text),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (onRemove != null) {
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    // 12dp remove glyph (design standard §6 slot-3 icon size).
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.queued_prompt_remove),
-                        modifier = Modifier.size(12.dp),
                     )
                 }
             }

@@ -127,13 +127,17 @@ class AskCoordinatorTest {
     }
 
     @Test
-    fun dismissApprovalDeniesHeadOnly() = runTest {
+    fun explicitDenyRespondsHeadOnlyAndNothingIsSentBeforeExplicitRespond() = runTest {
         val state = MutableStateFlow(AgentChatUiState())
         val sent = mutableListOf<JsonObject>()
         val coordinator = approvalCoordinator(state, sent)
         coordinator.onApprovalRequested(approvalEvent("a1"))
         coordinator.onApprovalRequested(approvalEvent("a2"))
-        coordinator.dismissApproval()
+        // (X)/swipe collapse is presentation-only: no approval.respond
+        // (especially not DENY) is sent until an explicit respond.
+        assertTrue(sent.isEmpty())
+        assertEquals("a1", state.value.approval?.requestId)
+        coordinator.respondApproval(ApprovalChoice.DENY)
         runCurrent()
         assertEquals(1, sent.size)
         assertEquals(JsonPrimitive("a1"), sent[0]["request_id"])
@@ -214,6 +218,67 @@ class AskCoordinatorTest {
         )
 
     private fun errorResponse() = JsonObject(mapOf("ok" to JsonPrimitive(false), "error" to JsonPrimitive("boom")))
+
+    @Test
+    fun concurrentAsksQueueFifoWithoutOverwritingActive() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, params ->
+                sent += params
+                okResponse()
+            },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("a"))
+        coordinator.onAskRequested(askEvent("b"))
+        assertEquals(listOf("a", "b"), state.value.pendingAsks.map { it.requestId })
+        assertEquals("a", state.value.ask?.requestId)
+
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        runCurrent()
+        assertEquals("b", state.value.ask?.requestId)
+        assertEquals(listOf("b"), state.value.pendingAsks.map { it.requestId })
+        assertEquals("a", (sent.single()["request_id"] as? JsonPrimitive)?.content)
+
+        coordinator.respondAsk(listOf(UiAskAnswer(id = "q1", selectedOptions = listOf("x"))), cancelled = false)
+        runCurrent()
+        assertNull(state.value.ask)
+        assertTrue(state.value.pendingAsks.isEmpty())
+        assertEquals(listOf("a", "b"), sent.map { (it["request_id"] as? JsonPrimitive)?.content })
+    }
+
+    @Test
+    fun cancelAskWithoutCardCancelsOnlyItsOwnRequestIdAndKeepsActiveAsk() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val sent = mutableListOf<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, params ->
+                sent += params
+                okResponse()
+            },
+            responseError = { "boom" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onAskRequested(askEvent("active"))
+        state.update { it.copy(askSubmitting = true) }
+        coordinator.onMalformedAskRequested("malformed")
+        runCurrent()
+        val cancel = sent.single()
+        assertEquals("malformed", (cancel["request_id"] as? JsonPrimitive)?.content)
+        assertEquals("true", cancel["cancelled"]?.toString())
+        assertEquals("active", state.value.ask?.requestId)
+        assertEquals(listOf("active"), state.value.pendingAsks.map { it.requestId })
+        assertTrue(state.value.askSubmitting)
+        assertNull(state.value.error)
+    }
 
     @Test
     fun staleFailureDoesNotClobberNewerAsk() = runTest {

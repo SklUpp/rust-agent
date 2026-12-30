@@ -2,16 +2,37 @@ package dev.aragent.core.chatui
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 
 /** Four-state indicator mapping from the chat status kind. */
@@ -36,6 +57,140 @@ internal fun permissionModeShortLabel(mode: String): String = when (permissionMo
     else -> mode
 }
 
+/** One queued steer prompt shown by [SteerMiniBar]. */
+data class ComposerQueuedPrompt(
+    val promptId: String,
+    val text: String,
+)
+
+/**
+ * Steer queue mini-bar for the composer's queued slot: collapsed to one
+ * ≥48dp row (`»` + first prompt preview + `+N` + chevron), expanding to
+ * the full [QueuedPromptChip] list with a per-chip remove ×. Remove only
+ * drops the chip; it never edits the draft.
+ */
+@Composable
+@Suppress("FunctionNaming")
+fun SteerMiniBar(
+    prompts: List<ComposerQueuedPrompt>,
+    onDrop: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (prompts.isEmpty()) return
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val first = prompts.first()
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = spacing.sm,
+                vertical = spacing.xs,
+            ),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = dimens.touchTarget)
+                .clip(MaterialTheme.shapes.small)
+                .clickable { expanded = !expanded }
+                .padding(horizontal = spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            Text(
+                text = "»",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                softWrap = false,
+            )
+            Text(
+                text = first.text,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (prompts.size > 1) {
+                Text(
+                    text = "+${prompts.size - 1}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = false,
+                )
+            }
+            Icon(
+                imageVector = if (expanded) {
+                    AragentIcons.Outlined.ExpandLess
+                } else {
+                    AragentIcons.Outlined.ExpandMore
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(dimens.iconMd),
+            )
+        }
+        if (expanded) {
+            prompts.forEach { prompt ->
+                QueuedPromptChip(
+                    text = prompt.text,
+                    onRemove = { onDrop(prompt.promptId) },
+                )
+            }
+        }
+    }
+}
+
+/** One queued prompt above the composer with a per-item remove ×. */
+@Composable
+private fun QueuedPromptChip(
+    text: String,
+    onRemove: (() -> Unit)?,
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(
+                start = LocalAragentSpacingTokens.current.md,
+                end = if (onRemove != null) {
+                    LocalAragentSpacingTokens.current.xs
+                } else {
+                    LocalAragentSpacingTokens.current.md
+                },
+            ),
+        ) {
+            Text(
+                text = stringResource(R.string.queued_prompt_label, text),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onRemove != null) {
+                IconButton(
+                    onClick = onRemove,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                ) {
+                    // 12dp remove glyph (design standard §6 slot-3 icon size).
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.queued_prompt_remove),
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /**
  * Unified two-row composer window: the editor row ([ChatComposerCore])
  * above the status row ([ChatStatusBar]) inside one outlined frame.
@@ -43,6 +198,7 @@ internal fun permissionModeShortLabel(mode: String): String = when (permissionMo
  * The frame owns the fill, border, and IME inset for both rows, and
  * animates the window height so inline growth (up to 280dp) and the
  * fullscreen toggle transition without replacing the text field.
+ * [queuedRow] is the optional steer/queued-prompts slot above the editor.
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -50,6 +206,7 @@ fun ComposerPanel(
     modifier: Modifier = Modifier,
     applyImePadding: Boolean = true,
     statusRow: @Composable () -> Unit,
+    queuedRow: @Composable () -> Unit = {},
     editorRow: @Composable () -> Unit,
 ) {
     Surface(
@@ -69,6 +226,7 @@ fun ComposerPanel(
                 .fillMaxWidth()
                 .animateContentSize(),
         ) {
+            queuedRow()
             editorRow()
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             statusRow()

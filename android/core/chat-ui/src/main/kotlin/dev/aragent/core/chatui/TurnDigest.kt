@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -41,7 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.normalizedFontWeight
@@ -84,6 +89,12 @@ internal data class TurnDigest(
     /** Operation count per semantic group category (all recognized calls
      *  including aliases, wave 2.2); zero-count categories are absent. */
     val groupOps: Map<DigestGroupKind, Int> = emptyMap(),
+    /** Red failed badge count (non-benign failures only). */
+    val failedCount: Int = 0,
+    /** Yellow warning badge count: settled tools' warning badge sums. */
+    val warningCount: Int = 0,
+    /** Neutral skipped badge count: benign skips and policy denials. */
+    val skippedCount: Int = 0,
 )
 
 /** Semantic group categories of the digest header (PLAN.md Supplement 7
@@ -305,6 +316,8 @@ internal fun summarizeTurnDigestWithPresentations(
     val presentations = LinkedHashMap<String, ToolPresentation>()
     var durationSumMs = 0L
     var hasToolDuration = false
+    var warningCount = 0
+    var skippedCount = 0
     for (tool in tools) {
         val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
         val name = identity.canonicalName
@@ -331,6 +344,10 @@ internal fun summarizeTurnDigestWithPresentations(
             )
         } else {
             null
+        }
+        if (benignSkip || denied) skippedCount++
+        if (!tool.running && presentation != null) {
+            warningCount += presentation.warnings.badgeCount
         }
         if (presentation != null && tool.id.isNotEmpty()) {
             presentations[tool.id] = presentation
@@ -418,6 +435,11 @@ internal fun summarizeTurnDigestWithPresentations(
                     identity.xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(tool.name)
                 }.orEmpty(),
             groupOps = groupOps,
+            failedCount = tools.count {
+                toolStatusKind(it) == ToolStatusKind.Failed && !it.isBenignSkip()
+            },
+            warningCount = warningCount,
+            skippedCount = skippedCount,
         ),
         presentations = presentations,
     )
@@ -574,7 +596,16 @@ fun TurnDigestHeaderRow(
     } else {
         ""
     }
-    val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
+    val failedBadgeDescription = stringResource(
+        R.string.turn_digest_badge_failed, digest.failedCount,
+    )
+    val warningBadgeDescription = stringResource(
+        R.string.turn_digest_badge_warning, digest.warningCount,
+    )
+    val skippedBadgeDescription = stringResource(
+        R.string.turn_digest_badge_skipped, digest.skippedCount,
+    )
+    val statusColors = LocalStatusColors.current
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
     val measurer = rememberTextMeasurer()
@@ -631,8 +662,34 @@ fun TurnDigestHeaderRow(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (failedLabel != null) {
-                SoftErrorBadge(text = failedLabel)
+            if (digest.failedCount > 0) {
+                DigestCountBadge(
+                    symbol = "⊘",
+                    count = digest.failedCount,
+                    textColor = MaterialTheme.colorScheme.onErrorContainer,
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(
+                        alpha = AragentAlpha.alpha75,
+                    ),
+                    description = failedBadgeDescription,
+                )
+            }
+            if (digest.warningCount > 0) {
+                DigestCountBadge(
+                    symbol = "⚠",
+                    count = digest.warningCount,
+                    textColor = statusColors.warning,
+                    containerColor = statusColors.warning.copy(alpha = AragentAlpha.alpha45),
+                    description = warningBadgeDescription,
+                )
+            }
+            if (digest.skippedCount > 0) {
+                DigestCountBadge(
+                    symbol = "»",
+                    count = digest.skippedCount,
+                    textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    description = skippedBadgeDescription,
+                )
             }
             // Group chevron reads at onSurface brightness; nested card
             // chevrons keep onSurfaceVariant, so they read dimmer.
@@ -645,6 +702,30 @@ fun TurnDigestHeaderRow(
             }
         }
     }
+}
+
+/** Unweighted count badge sibling in the digest header (`⊘`/`⚠`/`»`). */
+@Composable
+private fun DigestCountBadge(
+    symbol: String,
+    count: Int,
+    textColor: Color,
+    containerColor: Color,
+    description: String,
+) {
+    if (count <= 0) return
+    val spacing = LocalAragentSpacingTokens.current
+    Text(
+        text = "$symbol $count",
+        style = MaterialTheme.typography.labelSmall,
+        color = textColor,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .semantics { contentDescription = description }
+            .background(color = containerColor, shape = RoundedCornerShape(spacing.xs))
+            .padding(horizontal = spacing.dense, vertical = spacing.xxs),
+    )
 }
 
 private const val DIGEST_GROUP_SEPARATOR = " · "

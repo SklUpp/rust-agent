@@ -559,6 +559,31 @@ class ChatToolCardsTurnDigestTest {
     }
 
     @Test
+    fun digestGroupBadgeCountersTrackFailedWarningSkipped() {
+        val readSettled = tool(
+            id = "r1",
+            name = "read",
+            args = """{"path":"a.kt"}""",
+            detailsJson = """{"warnings":["w1","w2"],"notes":["note"]}""",
+        )
+        val readRunning = readSettled.copy(id = "r2", running = true)
+        val skipped = tool(id = "s1", name = "bash", isError = true, errorCode = "Cancelled")
+        val denied = tool(id = "d1", name = "bash", isError = true, errorCode = "Denied")
+        val failed = tool(id = "f1", name = "bash", isError = true, errorCode = "CommandFailed")
+        val ok = tool(id = "o1", name = "bash")
+
+        val digest = summarizeTurnDigest(listOf(readSettled, readRunning, skipped, denied, failed, ok))
+        assertEquals(1, digest.failedCount)
+        assertEquals(2, digest.warningCount)
+        assertEquals(2, digest.skippedCount)
+
+        val quiet = summarizeTurnDigest(listOf(ok))
+        assertEquals(0, quiet.failedCount)
+        assertEquals(0, quiet.warningCount)
+        assertEquals(0, quiet.skippedCount)
+    }
+
+    @Test
     fun errorExcerptTakesFirstThreeNonBlankLines() {
         assertEquals(
             listOf("boom", "line two", "line three"),
