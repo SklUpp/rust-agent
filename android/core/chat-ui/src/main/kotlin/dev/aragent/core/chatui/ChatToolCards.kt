@@ -842,6 +842,11 @@ internal fun UnifiedBlockCard(
     val hasExpandable = collapsedInput != null || expandedInput != null || expandedOutput != null
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
+    val haptic = LocalHapticFeedback.current
+    val toggleWithHaptic: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        onToggle()
+    }
     val expandDescription = expandStateDescription
         ?: stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
     // Expanded input folds (instant height + 100ms alpha fade via
@@ -862,7 +867,7 @@ internal fun UnifiedBlockCard(
                 .then(
                     if (hasExpandable) {
                         Modifier.combinedClickable(
-                            onClick = onToggle,
+                            onClick = toggleWithHaptic,
                             onLongClick = onLongClick,
                             role = Role.Button,
                         )
@@ -968,7 +973,7 @@ internal fun UnifiedBlockCard(
                 // header row itself only carries stateDescription,
                 // so assistive tech does not hear the action twice.
                 IconButton(
-                    onClick = onToggle,
+                    onClick = toggleWithHaptic,
                     modifier = Modifier
                         .size(if (compactHeader) spacing.xxl else dimens.touchTarget)
                         .semantics { contentDescription = expandDescription },

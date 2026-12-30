@@ -107,7 +107,7 @@ class UiHelpersTest {
     }
 
     @Test
-    fun inlineMarkdownCodePillUsesSoftAlphaAndRelativeMonoSize() {
+    fun inlineMarkdownCodePillUsesRelativeMonoSizeAndRangeAnnotation() {
         val codeBg = androidx.compose.ui.graphics.Color(0xFF445566)
         val codeFg = androidx.compose.ui.graphics.Color(0xFFEEEEEE)
         val rendered = renderInlineMarkdown(
@@ -123,16 +123,64 @@ class UiHelpersTest {
         codeSpans.forEach { span ->
             assertEquals(0.88f.em, span.item.fontSize)
             assertEquals(codeFg, span.item.color)
-            val background = span.item.background
-            assertTrue(background.alpha in 0.45f..0.55f)
-            assertEquals(codeBg.red, background.red, 0.001f)
-            assertEquals(codeBg.green, background.green, 0.001f)
-            assertEquals(codeBg.blue, background.blue, 0.001f)
+            // Pill fill is drawn behind the glyphs, never via SpanStyle.
+            assertEquals(androidx.compose.ui.graphics.Color.Unspecified, span.item.background)
         }
-        assertEquals(
-            "\u2009glob\u2009",
-            rendered.text.substring(codeSpans[0].start, codeSpans[0].end),
+        val ranges = rendered.getStringAnnotations(
+            INLINE_CODE_ANNOTATION_TAG,
+            0,
+            rendered.length,
         )
+        assertEquals(2, ranges.size)
+        assertEquals("\u2009glob\u2009", rendered.text.substring(ranges[0].start, ranges[0].end))
+        assertEquals(
+            "\u2009path/to/file.kt\u2009",
+            rendered.text.substring(ranges[1].start, ranges[1].end),
+        )
+        assertEquals(codeSpans[0].start, ranges[0].start)
+        assertEquals(codeSpans[0].end, ranges[0].end)
+        assertEquals(codeSpans[1].start, ranges[1].start)
+        assertEquals(codeSpans[1].end, ranges[1].end)
+    }
+
+    @Test
+    fun splitRangeByVisualLinesSplitsAcrossWrappedLines() {
+        val slices = splitRangeByVisualLines(
+            start = 2,
+            endExclusive = 12,
+            lineStarts = listOf(0, 5, 10),
+            lineEndsExclusive = listOf(5, 10, 15),
+        )
+        assertEquals(
+            listOf(
+                VisualLineSlice(0, 2, 5),
+                VisualLineSlice(1, 5, 10),
+                VisualLineSlice(2, 10, 12),
+            ),
+            slices,
+        )
+    }
+
+    @Test
+    fun splitRangeByVisualLinesSkipsEmptyAndDisjointLines() {
+        assertTrue(splitRangeByVisualLines(4, 4, listOf(0), listOf(10)).isEmpty())
+        val slices = splitRangeByVisualLines(
+            start = 7,
+            endExclusive = 9,
+            lineStarts = listOf(0, 5, 8),
+            lineEndsExclusive = listOf(5, 8, 12),
+        )
+        assertEquals(listOf(VisualLineSlice(2, 8, 9)), slices)
+    }
+
+    @Test
+    fun filePathCodeHintDetectsPathsButNotLanguageAliases() {
+        assertTrue(isFilePathCodeHint("src/main/App.kt"))
+        assertTrue(isFilePathCodeHint(".../dir/file.py"))
+        assertTrue(isFilePathCodeHint("file.py"))
+        assertTrue(!isFilePathCodeHint("python"))
+        assertTrue(!isFilePathCodeHint("c++"))
+        assertTrue(!isFilePathCodeHint("objective-c"))
     }
 
     @Test

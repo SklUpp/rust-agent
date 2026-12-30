@@ -44,19 +44,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -164,7 +171,7 @@ fun MarkdownText(
                             top = if (index > 0) LocalAragentSpacingTokens.current.sm else 0.dp,
                         ),
                     ) {
-                        Text(
+                        InlineMarkdownText(
                             text = rememberInlineMarkdown(
                                 block.text,
                                 inlineCodeBg,
@@ -172,13 +179,20 @@ fun MarkdownText(
                                 fontWeightAdjustment,
                                 linkColor,
                             ),
+                            codeBg = inlineCodeBg,
                             style = style,
                         )
                     }
                 }
                 is MarkdownBlock.Bullet -> {
+                    val isLastInList = visibleBlocks.getOrNull(index + 1) !is MarkdownBlock.Bullet
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = LocalAragentSpacingTokens.current.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = LocalAragentSpacingTokens.current.sm,
+                                bottom = listBottomPadding(isLastInList, LocalAragentSpacingTokens.current),
+                            ),
                         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
                     ) {
                         Text(
@@ -188,7 +202,7 @@ fun MarkdownText(
                             fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
                         )
                         MaybeSelectableContainer(selectable = selectable, modifier = Modifier.weight(1f)) {
-                            Text(
+                            InlineMarkdownText(
                                 text = rememberInlineMarkdown(
                                     block.text,
                                     inlineCodeBg,
@@ -196,6 +210,7 @@ fun MarkdownText(
                                     fontWeightAdjustment,
                                     linkColor,
                                 ),
+                                codeBg = inlineCodeBg,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -203,7 +218,7 @@ fun MarkdownText(
                 }
                 is MarkdownBlock.Paragraph -> {
                     MaybeSelectableContainer(selectable = selectable) {
-                        Text(
+                        InlineMarkdownText(
                             text = rememberInlineMarkdown(
                                 block.text,
                                 inlineCodeBg,
@@ -211,6 +226,7 @@ fun MarkdownText(
                                 fontWeightAdjustment,
                                 linkColor,
                             ),
+                            codeBg = inlineCodeBg,
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -237,7 +253,7 @@ fun MarkdownText(
                                 rounded = false,
                             )
                             MaybeSelectableContainer(selectable = selectable) {
-                                Text(
+                                InlineMarkdownText(
                                     text = rememberInlineMarkdown(
                                         block.text,
                                         inlineCodeBg,
@@ -245,8 +261,10 @@ fun MarkdownText(
                                         fontWeightAdjustment,
                                         linkColor,
                                     ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    codeBg = inlineCodeBg,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
                                     modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
                                 )
                             }
@@ -427,7 +445,14 @@ private fun MarkdownTableRow(
                     .width(widths.getOrElse(index) { 120.dp })
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
             ) {
-                Text(
+                val cellStyle = if (isHeader) {
+                    MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
+                    )
+                } else {
+                    MaterialTheme.typography.bodySmall
+                }
+                InlineMarkdownText(
                     text = rememberInlineMarkdown(
                         cell.ifBlank { " " },
                         inlineCodeBg,
@@ -435,16 +460,115 @@ private fun MarkdownTableRow(
                         fontWeightAdjustment,
                         linkColor,
                     ),
-                    style = if (isHeader) {
-                        MaterialTheme.typography.labelMedium
-                    } else {
-                        MaterialTheme.typography.bodySmall
-                    },
-                    fontWeight = if (isHeader) normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment) else null,
+                    codeBg = inlineCodeBg,
+                    style = cellStyle,
                 )
             }
         }
     }
+}
+
+private fun listBottomPadding(isLastInList: Boolean, spacing: AragentSpacing): Dp =
+    if (isLastInList) spacing.sm else 0.dp
+
+/** Text with inline-code pills drawn behind the glyphs: one rounded
+ *  rect (r4) per visual-line fragment, derived from the cached
+ *  [TextLayoutResult] and the inline-code range annotations. The
+ *  [AnnotatedString] itself carries no SpanStyle background. */
+@Suppress("FunctionNaming")
+@Composable
+private fun InlineMarkdownText(
+    text: AnnotatedString,
+    codeBg: Color,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    var layout by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
+    val pillRects = remember(layout, text) { inlinePillRects(layout, text) }
+    val pillColor = if (codeBg == Color.Unspecified) {
+        Color.Unspecified
+    } else {
+        codeBg.copy(alpha = INLINE_CODE_BG_ALPHA)
+    }
+    Text(
+        text = text,
+        modifier = modifier.drawBehind {
+            if (pillColor == Color.Unspecified) return@drawBehind
+            val radius = INLINE_CODE_PILL_RADIUS.toPx()
+            val corner = CornerRadius(radius, radius)
+            pillRects.forEach { rect ->
+                drawRoundRect(
+                    color = pillColor,
+                    topLeft = rect.topLeft,
+                    size = rect.size,
+                    cornerRadius = corner,
+                )
+            }
+        },
+        style = style,
+        onTextLayout = { layout = it },
+    )
+}
+
+/** One visual-line fragment of an inline-code range, in character offsets. */
+internal data class VisualLineSlice(
+    val lineIndex: Int,
+    val start: Int,
+    val endExclusive: Int,
+)
+
+/** Splits the half-open range `[start, endExclusive)` across visual lines
+ *  with the given half-open bounds; empty and untouched lines are skipped. */
+internal fun splitRangeByVisualLines(
+    start: Int,
+    endExclusive: Int,
+    lineStarts: List<Int>,
+    lineEndsExclusive: List<Int>,
+): List<VisualLineSlice> {
+    if (start >= endExclusive) return emptyList()
+    val slices = ArrayList<VisualLineSlice>()
+    for (line in lineStarts.indices) {
+        val lineStart = lineStarts[line]
+        val lineEnd = lineEndsExclusive.getOrElse(line) { lineStart }
+        val sliceStart = maxOf(start, lineStart)
+        val sliceEnd = minOf(endExclusive, lineEnd)
+        if (sliceStart < sliceEnd) {
+            slices += VisualLineSlice(line, sliceStart, sliceEnd)
+        }
+    }
+    return slices
+}
+
+private fun inlinePillRects(
+    layout: TextLayoutResult?,
+    text: AnnotatedString,
+): List<Rect> {
+    val rects = ArrayList<Rect>()
+    if (layout == null) return rects
+    val ranges = text.getStringAnnotations(INLINE_CODE_ANNOTATION_TAG, 0, text.length)
+    val lineStarts = List(layout.lineCount) { layout.getLineStart(it) }
+    val lineEnds = List(layout.lineCount) { line ->
+        var end = layout.getLineEnd(line)
+        while (end > lineStarts[line] && text.text[end - 1] == '\n') end--
+        end
+    }
+    ranges.forEach { range ->
+        splitRangeByVisualLines(range.start, range.end, lineStarts, lineEnds).forEach { slice ->
+            val firstBox = layout.getBoundingBox(slice.start)
+            val lastBox = layout.getBoundingBox(slice.endExclusive - 1)
+            val left = minOf(firstBox.left, lastBox.left)
+            val right = maxOf(firstBox.right, lastBox.right)
+            if (right > left) {
+                rects += Rect(
+                    left = left,
+                    top = layout.getLineTop(slice.lineIndex),
+                    right = right,
+                    bottom = layout.getLineBottom(slice.lineIndex),
+                )
+            }
+        }
+    }
+    return rects
 }
 
 @Composable
@@ -912,6 +1036,8 @@ private fun appendInlineText(nodes: MutableList<InlineNode>, value: String) {
 private const val MAX_INLINE_NESTING = 64
 private const val INLINE_CODE_FONT_SCALE = 0.88f
 private const val INLINE_CODE_BG_ALPHA = 0.5f
+private val INLINE_CODE_PILL_RADIUS = 4.dp
+internal const val INLINE_CODE_ANNOTATION_TAG = "aragent:inline-code"
 
 private fun AnnotatedString.Builder.appendInlineNodes(
     nodes: List<InlineNode>,
@@ -962,34 +1088,35 @@ private fun inlineEmphasisSpan(
     InlineEmphasis.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
 }
 
-/** Inline-code pill: 0.88em JetBrains Mono over a soft 50%-alpha container
- *  fill (variant B). The AnnotatedString is shared by every markdown Text
- *  site, so variant A (per-range drawBehind rectangles from onTextLayout)
- *  would need layout-rect plumbing at each of those sites; the SpanStyle
- *  fill keeps the pill at this single builder site. */
+/** Inline-code glyph style: 0.88em JetBrains Mono in onSurface, with no
+ *  SpanStyle background. The rounded pill is drawn behind the text by
+ *  [InlineMarkdownText] from the range annotation added here, split per
+ *  visual line from the cached TextLayoutResult. */
 private fun AnnotatedString.Builder.appendInlineCodePill(
     content: String,
     style: InlineMarkdownStyle,
 ) {
-    val background = if (style.codeBg == Color.Unspecified) {
-        Color.Unspecified
-    } else {
-        style.codeBg.copy(alpha = INLINE_CODE_BG_ALPHA)
-    }
+    val start = length
     withStyle(
         SpanStyle(
             fontFamily = AragentMono.label.fontFamily,
             fontSize = INLINE_CODE_FONT_SCALE.em,
-            background = background,
             color = style.codeFg,
         ),
     ) {
-        // Narrow spaces inside the span give the pill its horizontal
-        // padding without widening gaps before punctuation (SpanStyle
-        // backgrounds have no padding/rounding).
+        // Narrow spaces inside the span keep the pre-drawBehind horizontal
+        // padding so source spacing and glyph metrics stay unchanged.
         append('\u2009')
         append(content)
         append('\u2009')
+    }
+    if (style.codeBg != Color.Unspecified) {
+        addStringAnnotation(
+            tag = INLINE_CODE_ANNOTATION_TAG,
+            annotation = "",
+            start = start,
+            end = length,
+        )
     }
 }
 
@@ -1025,6 +1152,12 @@ private fun AnnotatedString.Builder.appendInlineLink(
         appendInlineNodes(labelNodes, style, depth + 1)
     }
 }
+
+/** Fence info that names a file path rather than a bare language alias. */
+internal fun isFilePathCodeHint(hint: String): Boolean =
+    hint.contains('/') || hint.contains('\\') || CODE_HINT_EXTENSION.matches(hint)
+
+private val CODE_HINT_EXTENSION = Regex("""^[^\s/\\]+\.[A-Za-z0-9]{1,8}$""")
 
 /** Code-block header action target: compact 34dp square with a centered
  *  icon-only glyph; the description carries the control's meaning. */
@@ -1073,30 +1206,53 @@ fun CodeBlockCard(
         }
     }.value
     val languageLabel = language.trim().takeIf { it.isNotEmpty() }
+    val filePathLabel = languageLabel?.takeIf(::isFilePathCodeHint)
     var wrapped by rememberSaveable { mutableStateOf(false) }
     val copiedState = rememberCopiedState(code)
     val copyText = rememberClipboardCopy()
+    val haptic = LocalHapticFeedback.current
     val wrapLabel = stringResource(R.string.code_wrap)
     val copyLabel = stringResource(R.string.copy_code)
     val copiedLabel = stringResource(R.string.copied)
     val iconSize = LocalAragentDimensTokens.current.iconMd
+    val fileIconSize = LocalAragentDimensTokens.current.iconSm
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        // Output sits lighter than the header but darker than the chat
+        // canvas; header is surfaceContainerLowest, body surfaceContainerLow.
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(6.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Package 8 (mockup): L2 header strip — language left,
-            // Wrap/Copy icon actions right; body below on L1.
+            // Unified special-container header: file icon + start-truncated
+            // path (or language label) left, Wrap/Copy icon actions right.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = CODE_HEADER_ACTION_MIN_SIZE_DP.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .padding(start = spacing.sm, end = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (languageLabel != null) {
+                if (filePathLabel != null) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.FileSheet,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(fileIconSize),
+                    )
+                    Text(
+                        text = filePathLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = AragentMono.label.fontFamily,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.StartEllipsis,
+                        modifier = Modifier.weight(1f).padding(start = spacing.xs),
+                    )
+                } else if (languageLabel != null) {
                     Text(
                         text = languageLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -1104,6 +1260,7 @@ fun CodeBlockCard(
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -1130,7 +1287,10 @@ fun CodeBlockCard(
                 Box(
                     modifier = Modifier.codeHeaderAction(
                         description = if (copiedState.copied) copiedLabel else copyLabel,
-                        onClick = { copyText(code) { copiedState.markCopied() } },
+                        onClick = {
+                            copyText(code) { copiedState.markCopied() }
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        },
                     ),
                     contentAlignment = Alignment.Center,
                 ) {
