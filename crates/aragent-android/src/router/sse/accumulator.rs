@@ -382,7 +382,11 @@ impl StreamAccumulator {
 	}
 
 	pub(crate) fn usage_snapshot(&self) -> Option<ModelUsage> {
-		self.usage.clone()
+		let mut usage = self.usage.clone();
+		if let Some(generation_ms) = self.native_generation_ms {
+			usage.get_or_insert_with(ModelUsage::default).generation_ms = Some(generation_ms);
+		}
+		usage
 	}
 
 	/// Fold one parsed chunk into the accumulated response.
@@ -515,7 +519,10 @@ impl StreamAccumulator {
 			}
 		}
 		match deferred_error {
-			Some(error) => Err(attach_usage_to_error(error, self.usage.as_ref())),
+			Some(error) => {
+				let usage = self.usage_snapshot();
+				Err(attach_usage_to_error(error, usage.as_ref()))
+			},
 			None => Ok(()),
 		}
 	}
