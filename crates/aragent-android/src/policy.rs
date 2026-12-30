@@ -538,6 +538,10 @@ mod tests {
 		// the configured deny list does (token boundaries).
 		let yolo_policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
 		assert_eq!(
+			yolo_policy.evaluate("bash", &json!({ "command": "rm -rf ~" })),
+			PolicyAction::Allow
+		);
+		assert_eq!(
 			yolo_policy.evaluate("bash", &json!({ "command": "shutdown -h now" })),
 			PolicyAction::Deny
 		);
