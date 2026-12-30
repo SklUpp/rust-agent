@@ -87,6 +87,8 @@
     <string name="message_rewind_failed">Could not rewind session</string>
     <string name="message_rewind_title">Rewind conversation?</string>
     <string name="message_rewind_message">This message and everything after it will be removed from this session. This cannot be undone. The message text will be restored to the composer.</string>
+    <string name="message_rewind_chat_only_message">This message and everything after it will be removed from this session. This cannot be undone. Files on disk will not be changed. The message text will be restored to the composer.</string>
+    <string name="message_rewind_files_only_message">Files will be restored to how they were before this message. The conversation will not change, and the message text will not be restored to the composer.</string>
     <string name="message_rewind_confirm">Rewind</string>
     <string name="rewind_mode_both">Chat and files</string>
     <string name="rewind_mode_chat_only">Chat only</string>

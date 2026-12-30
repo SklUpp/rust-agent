@@ -278,7 +278,13 @@ fun AgentChatScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = stringResource(R.string.message_rewind_message),
+                        text = stringResource(
+                            when (rewindMode) {
+                                RewindMode.Both -> R.string.message_rewind_message
+                                RewindMode.ChatOnly -> R.string.message_rewind_chat_only_message
+                                RewindMode.FilesOnly -> R.string.message_rewind_files_only_message
+                            },
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     RewindModeChoices.forEach { option ->

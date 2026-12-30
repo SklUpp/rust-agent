@@ -33,8 +33,17 @@ impl GitRepo {
 	pub fn diff_text(&self, options: &DiffOptions) -> Result<String> {
 		let repo = self.gix()?;
 		let changes = collect_changes(&repo, options)?;
-		render_changes(&repo, &changes, options.context.unwrap_or(3), options.binary)
-			.map(|rendered| rendered.into_iter().map(|item| item.text).collect())
+		match options.max_output_bytes {
+			Some(budget) => render_changes_bounded(
+				&repo,
+				&changes,
+				options.context.unwrap_or(3),
+				options.binary,
+				budget,
+			),
+			None => render_changes(&repo, &changes, options.context.unwrap_or(3), options.binary)
+				.map(|rendered| rendered.into_iter().map(|item| item.text).collect()),
+		}
 	}
 
 	/// Return changed paths, using the destination path for renames.
@@ -511,12 +520,7 @@ fn worktree_changes(repo: &gix::Repository, files: &[String]) -> Result<Vec<File
 	Ok(out)
 }
 
-fn render_changes(
-	repo: &gix::Repository,
-	changes: &[FileChange],
-	context: u32,
-	binary_patch: bool,
-) -> Result<Vec<Rendered>> {
+fn diff_cache(repo: &gix::Repository, changes: &[FileChange]) -> Result<gix::diff::blob::Platform> {
 	let roots = if changes.iter().any(|change| change.worktree_new) {
 		gix::diff::blob::pipeline::WorktreeRoots {
 			old_root: None,
@@ -525,13 +529,56 @@ fn render_changes(
 	} else {
 		Default::default()
 	};
-	let mut cache = repo
+	repo
 		.diff_resource_cache(gix::diff::blob::pipeline::Mode::ToGit, roots)
-		.map_err(|err| Error::backend("git diff", err))?;
+		.map_err(|err| Error::backend("git diff", err))
+}
+
+fn render_changes(
+	repo: &gix::Repository,
+	changes: &[FileChange],
+	context: u32,
+	binary_patch: bool,
+) -> Result<Vec<Rendered>> {
+	let mut cache = diff_cache(repo, changes)?;
 	let mut out = Vec::with_capacity(changes.len());
 	for change in changes {
 		out.push(render_change(repo, &mut cache, change, context, binary_patch)?);
 		cache.clear_resource_cache_keep_allocation();
+	}
+	Ok(out)
+}
+
+/// Like [`render_changes`] joined into one patch, but stops appending
+/// (and rendering further files) once [budget] bytes are produced, so a
+/// huge workspace diff is never fully materialized. The final file that
+/// crosses the budget is truncated at a char boundary.
+fn render_changes_bounded(
+	repo: &gix::Repository,
+	changes: &[FileChange],
+	context: u32,
+	binary_patch: bool,
+	budget: usize,
+) -> Result<String> {
+	let mut cache = diff_cache(repo, changes)?;
+	let mut out = String::new();
+	for change in changes {
+		if out.len() >= budget {
+			break;
+		}
+		let rendered = render_change(repo, &mut cache, change, context, binary_patch)?;
+		cache.clear_resource_cache_keep_allocation();
+		let room = budget.saturating_sub(out.len());
+		if rendered.text.len() <= room {
+			out.push_str(&rendered.text);
+		} else {
+			let mut end = room;
+			while end > 0 && !rendered.text.is_char_boundary(end) {
+				end -= 1;
+			}
+			out.push_str(&rendered.text[..end]);
+			break;
+		}
 	}
 	Ok(out)
 }

@@ -140,18 +140,21 @@ pub struct NumstatEntry {
 #[derive(Debug, Clone, Default)]
 pub struct DiffOptions {
 	/// Diff the index against HEAD instead of the worktree against the index.
-	pub cached:  bool,
+	pub cached:           bool,
 	/// Base revision; with `head` produces a two-rev diff.
-	pub base:    Option<String>,
+	pub base:             Option<String>,
 	/// Head revision (requires `base`).
-	pub head:    Option<String>,
+	pub head:             Option<String>,
 	/// Restrict to these worktree-relative paths.
-	pub files:   Vec<String>,
+	pub files:            Vec<String>,
 	/// Unified context lines (default 3).
-	pub context: Option<u32>,
+	pub context:          Option<u32>,
 	/// Include binary patch blocks (`GIT binary patch`) instead of the
 	/// "Binary files differ" placeholder.
-	pub binary:  bool,
+	pub binary:           bool,
+	/// Stop rendering once the patch exceeds this many bytes; the
+	/// returned patch is truncated at a char boundary within the bound.
+	pub max_output_bytes: Option<usize>,
 }
 
 /// Untracked-file reporting mode for status queries.

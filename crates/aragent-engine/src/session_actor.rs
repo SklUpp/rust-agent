@@ -702,8 +702,11 @@ impl SessionActor {
 				.validate(seq)?;
 			None
 		};
+		// Staging is conversational state tied to the journal tail: a
+		// staged batch from the discarded tail must not stay resolvable
+		// after chat_only truncation any more than after a file restore.
+		self.staging_store.clear();
 		if mode.restores_files() {
-			self.staging_store.clear();
 			self
 				.hashline_registers
 				.lock()
@@ -973,6 +976,18 @@ impl SessionActor {
 							};
 							if let Err(error) = validation {
 								let _ = reply.send(Err(error));
+								continue;
+							}
+							if mode == RewindMode::FilesOnly {
+								// files_only never truncates, so cancelling
+								// mid-turn would strand the aborted turn in
+								// history/queue while files revert beneath
+								// it; reject instead (journal modes erase
+								// the turn cleanly via truncation).
+								let _ = reply.send(Err(ApiError::new(
+									ErrorCode::Unavailable,
+									"session.rewind files_only rejected: turn in progress",
+								)));
 								continue;
 							}
 							signal_cancel(&cancel_slot);

@@ -319,7 +319,7 @@ async fn inactive_rewind_modes_touch_only_their_half() {
 async fn rewind_preview_uses_checkpoint_diff_and_caps_at_64k() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
-	let host = test_host(store, Arc::clone(&sink_events), &[]);
+	let host = test_host(store, Arc::clone(&sink_events), &["done"]);
 	let recording = RecordingGit::new();
 	*recording.diff_text.lock().expect("diff text") =
 		"x".repeat(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 128);
@@ -333,6 +333,20 @@ async fn rewind_preview_uses_checkpoint_diff_and_caps_at_64k() {
 		.as_str()
 		.expect("id")
 		.to_string();
+	// Seed a user message at seq 1 and close the session: preview
+	// validates the target against the inactive journal.
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create second closes first");
 
 	let preview = host
 		.execute("session.rewind_preview", json!({"session_id": session_id, "seq": 1}))
@@ -352,6 +366,11 @@ async fn rewind_preview_uses_checkpoint_diff_and_caps_at_64k() {
 		assert_eq!(requests[0].base.as_deref(), Some(expected_ref.as_str()));
 		assert!(requests[0].head.is_none());
 		assert!(!requests[0].staged);
+		assert_eq!(
+			requests[0].max_output_bytes,
+			Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 1),
+			"preview bounds materialization at the port with a one-byte probe"
+		);
 	}
 
 	*git.diff_text.lock().expect("diff text") = "diff --git a/a b/a\n".to_string();

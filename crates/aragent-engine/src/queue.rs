@@ -159,6 +159,10 @@ pub(crate) struct ActiveSession {
 	pub(crate) tx:          mpsc::Sender<ActorCommand>,
 	pub(crate) join:        tokio::task::JoinHandle<()>,
 	pub(crate) cancel_slot: CancelSlot,
+	/// The actor's own git port, so non-activating lookups (rewind
+	/// preview) diff against the session workspace even when the
+	/// resolver bundle was evicted.
+	pub(crate) git:         std::sync::Arc<dyn crate::ports::GitPort>,
 }
 
 /// Journal-seq tracking for rewind validation, behind a shared

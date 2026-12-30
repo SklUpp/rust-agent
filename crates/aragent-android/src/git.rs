@@ -203,12 +203,13 @@ impl AndroidGitPort {
 			validate_repo_path(path)?;
 		}
 		let options = DiffOptions {
-			cached:  request.staged,
-			base:    request.base.clone(),
-			head:    request.head.clone(),
-			files:   request.paths.clone(),
-			context: request.context,
-			binary:  false,
+			cached:           request.staged,
+			base:             request.base.clone(),
+			head:             request.head.clone(),
+			files:            request.paths.clone(),
+			context:          request.context,
+			binary:           false,
+			max_output_bytes: request.max_output_bytes,
 		};
 		repo.diff_text(&options).map_err(map_vcs_error)
 	}

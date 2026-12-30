@@ -148,6 +148,7 @@ class Variant:
     name: str
     wire: str
     fields: list[Field] = field(default_factory=list)
+    is_default: bool = False
 
 
 @dataclass
@@ -206,6 +207,7 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
             )
             pending_attrs = []
             variant_attrs: list[str] = []
+            variant_default = False
             current: Variant | None = None
             field_attrs: list[str] = []
             i += 1
@@ -215,6 +217,7 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
                     if s in ("},", "}"):
                         current = None
                         variant_attrs = []
+                        variant_default = False
                     elif s.startswith("#[serde"):
                         field_attrs.append(s)
                     else:
@@ -232,7 +235,9 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
                     continue
                 if s == "}":
                     break
-                if s.startswith("#[serde"):
+                if s == "#[default]":
+                    variant_default = True
+                elif s.startswith("#[serde"):
                     variant_attrs.append(s)
                 elif s.startswith("///") or s.startswith("//"):
                     pass
@@ -242,7 +247,7 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
                     if vm:
                         rename_m = re.search(r'rename\s*=\s*"([^"]+)"', " ".join(variant_attrs))
                         wire = rename_m.group(1) if rename_m else vm.group(1)
-                        variant = Variant(name=vm.group(1), wire=wire)
+                        variant = Variant(name=vm.group(1), wire=wire, is_default=variant_default)
                         if s.rstrip().endswith("},") or s.rstrip().endswith("}"):
                             inner = s[s.index("{") + 1 : s.rindex("}")]
                             variant.fields = _parse_inline_fields(inner)
@@ -250,6 +255,7 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
                             current = variant
                         ed.variants.append(variant)
                         variant_attrs = []
+                        variant_default = False
                     elif um:
                         rename_m = re.search(r'rename\s*=\s*"([^"]+)"', " ".join(variant_attrs))
                         wire = (
@@ -257,8 +263,11 @@ def parse_enums(text: str, names: set[str]) -> dict[str, EnumDef]:
                             if rename_m
                             else rename_all_transform(ed.rename_all, um.group(1))
                         )
-                        ed.variants.append(Variant(name=um.group(1), wire=wire))
+                        ed.variants.append(
+                            Variant(name=um.group(1), wire=wire, is_default=variant_default)
+                        )
                         variant_attrs = []
+                        variant_default = False
                 i += 1
             enums[ed.name] = ed
             pending_attrs = []
@@ -452,11 +461,12 @@ def default_for(
         return "emptyList()"
     if mapped.kotlin_type.startswith("Map<"):
         return "emptyMap()"
-    # A serde-defaulted unit enum takes its first declared variant
-    # (Rust `#[default]` convention for the whitelisted enums).
+    # A serde-defaulted unit enum takes its Rust `#[default]` variant
+    # (first declared variant when none is marked).
     ed = enum_defs.get(mapped.kotlin_type)
     if ed is not None and not ed.tag and ed.variants:
-        return f"{mapped.kotlin_type}.{ed.variants[0].name}"
+        chosen = next((v for v in ed.variants if v.is_default), ed.variants[0])
+        return f"{mapped.kotlin_type}.{chosen.name}"
     return DEFAULTS.get(mapped.kotlin_type)
 
 

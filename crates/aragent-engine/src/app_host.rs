@@ -899,14 +899,32 @@ impl AppHost {
 		session_id: &str,
 		seq: u64,
 	) -> Result<SessionRewindPreviewResult> {
+		// Validate against the journal for inactive sessions so a stale
+		// or rewound-away seq fails with the rewind contract instead of
+		// diffing an orphaned checkpoint ref. Active sessions own their
+		// writer lock; their seq is validated again at rewind time.
+		let is_active = {
+			let guard = self.active.lock().await;
+			guard
+				.as_ref()
+				.map(|active| active.session_id == session_id)
+				.unwrap_or(false)
+		};
+		if !is_active {
+			let opened = self.store.open_writer(session_id).await?;
+			crate::ports::rewind_target(&opened.events, seq)?;
+		}
 		let git = self.session_git_port(session_id).await?;
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
 		let request = GitDiffRequest {
-			base:    Some(checkpoint.ref_name()),
-			head:    None,
-			staged:  false,
-			paths:   Vec::new(),
-			context: None,
+			base:             Some(checkpoint.ref_name()),
+			head:             None,
+			staged:           false,
+			paths:            Vec::new(),
+			context:          None,
+			// Probe one byte past the cap so the engine-side truncation
+			// flag stays exact while the port stops rendering early.
+			max_output_bytes: Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 1),
 		};
 		let raw = git.diff(&request).await?;
 		let (diff, truncated) = truncate_rewind_preview(&raw);
@@ -917,6 +935,17 @@ impl AppHost {
 	/// resolve via the workspace resolver's non-activating peek, falling
 	/// back to the singleton git port.
 	async fn session_git_port(&self, session_id: &str) -> Result<Arc<dyn GitPort>> {
+		// An active actor's own git port wins: resolver bundles can be
+		// evicted while the actor still holds the session workspace.
+		{
+			let guard = self.active.lock().await;
+			if let Some(active) = guard
+				.as_ref()
+				.filter(|active| active.session_id == session_id)
+			{
+				return Ok(active.git.clone());
+			}
+		}
 		let summary = self
 			.store
 			.list()
@@ -1301,7 +1330,7 @@ impl AppHost {
 			artifact_store,
 			internal_urls,
 			eval_kernel,
-			git,
+			git: git.clone(),
 			session_search: self.session_search_port(),
 			hooks: self.hooks_snapshot(),
 		};
@@ -1335,7 +1364,7 @@ impl AppHost {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
 		let join = tokio::spawn(actor.run(rx));
-		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot };
+		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot, git };
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)
 	}

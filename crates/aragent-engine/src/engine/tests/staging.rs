@@ -314,6 +314,15 @@ async fn rewind_chat_only_truncates_journal_without_restoring_files_or_bumping_e
 		.snapshots
 		.record("a.txt", "foo", None)
 		.expect("snapshot recorded");
+	actor
+		.staging_store
+		.stage("label".to_string(), vec![crate::tools::ByteEdit {
+			path:         "a.txt".to_string(),
+			base_hash:    crate::ports::stable_text_hash("foo"),
+			before:       "foo".to_string(),
+			after:        "bar".to_string(),
+			replacements: 1,
+		}]);
 	let epoch_before = actor.mutation_epoch();
 	let text = actor
 		.apply_rewind(2, RewindMode::ChatOnly)
@@ -331,6 +340,10 @@ async fn rewind_chat_only_truncates_journal_without_restoring_files_or_bumping_e
 		"chat_only mutates no files, so the mutation epoch stays put"
 	);
 	assert!(actor.snapshots.head("a.txt").is_some(), "chat_only leaves file caches untouched");
+	assert!(
+		actor.staging_store.is_empty(),
+		"chat_only clears conversational staging from the discarded tail"
+	);
 }
 
 #[tokio::test]

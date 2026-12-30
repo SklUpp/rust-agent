@@ -1630,11 +1630,14 @@ pub struct RepoStatus {
 /// scope, and whether staged (index vs HEAD) changes are requested.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GitDiffRequest {
-	pub base:    Option<String>,
-	pub head:    Option<String>,
-	pub staged:  bool,
-	pub paths:   Vec<String>,
-	pub context: Option<u32>,
+	pub base:             Option<String>,
+	pub head:             Option<String>,
+	pub staged:           bool,
+	pub paths:            Vec<String>,
+	pub context:          Option<u32>,
+	/// Stop rendering once the patch exceeds this many bytes. Bounds
+	/// materialization at the port, not just the caller's copy.
+	pub max_output_bytes: Option<usize>,
 }
 
 /// Request for [`GitPort::log`].

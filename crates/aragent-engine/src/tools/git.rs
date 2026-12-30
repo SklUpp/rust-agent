@@ -372,6 +372,7 @@ async fn execute_diff(
 		staged,
 		paths: paths.clone(),
 		context,
+		max_output_bytes: None,
 	};
 	let text = ctx.git.diff(&request).await?;
 	let byte_count = text.len();
