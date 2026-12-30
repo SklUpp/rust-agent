@@ -191,11 +191,27 @@ fun AnnotatedString.splitLines(): List<AnnotatedString> {
     while (start < length) {
         val newline = indexOf('\n', start)
         val end = if (newline < 0) length else newline
-        lines += subSequence(start, end)
+        lines += sliceLine(start, end)
         start = if (newline < 0) length else newline + 1
         if (newline >= 0 && start == length) break
     }
     return lines
+}
+
+/** One line `[start, end)` with spans clipped to the line and rebased;
+ *  zero-width intersections (empty lines) carry no spans. */
+private fun AnnotatedString.sliceLine(start: Int, end: Int): AnnotatedString {
+    if (start == end) return AnnotatedString("")
+    return buildAnnotatedString {
+        append(substring(start, end))
+        for (range in spanStyles) {
+            val clippedStart = maxOf(range.start, start) - start
+            val clippedEnd = minOf(range.end, end) - start
+            if (clippedStart < clippedEnd) {
+                addStyle(range.item, clippedStart, clippedEnd)
+            }
+        }
+    }
 }
 
 internal class SyntaxTokenCache(private val maxEntries: Int) {

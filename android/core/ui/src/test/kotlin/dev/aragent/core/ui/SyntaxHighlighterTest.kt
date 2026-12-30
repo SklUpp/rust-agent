@@ -280,8 +280,8 @@ class SyntaxHighlighterTest {
         }
         val lines = annotated.splitLines()
         assertEquals(listOf("ab", "", "cd"), lines.map { it.text })
-        val line0 = lines[0].spanStyles.map { Triple(it.start, it.end, it.item.color) }
-        assertEquals(listOf(Triple(0, 1, red)), line0)
+        val line0 = lines[0].spanStyles.map { Triple(it.start, it.end, it.item.color) }.toSet()
+        assertEquals(setOf(Triple(0, 1, red), Triple(1, 2, green)), line0)
         assertTrue(lines[1].spanStyles.isEmpty())
         val line2 = lines[2].spanStyles.map { Triple(it.start, it.end, it.item.color) }.toSet()
         assertEquals(setOf(Triple(0, 1, green), Triple(0, 2, blue)), line2)

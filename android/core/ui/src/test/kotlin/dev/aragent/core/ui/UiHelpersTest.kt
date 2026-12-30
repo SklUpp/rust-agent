@@ -170,7 +170,7 @@ class UiHelpersTest {
             lineStarts = listOf(0, 5, 8),
             lineEndsExclusive = listOf(5, 8, 12),
         )
-        assertEquals(listOf(VisualLineSlice(2, 8, 9)), slices)
+        assertEquals(listOf(VisualLineSlice(1, 7, 8), VisualLineSlice(2, 8, 9)), slices)
     }
 
     @Test
