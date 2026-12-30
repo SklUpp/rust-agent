@@ -38,4 +38,17 @@ class FrameMetricsMonitorTest {
         assertEquals(1, tracker.windowJankCount)
         assertEquals(1_000L, tracker.windowStartMs)
     }
+
+    @Test
+    fun invalidFrameAfterWindowElapsedDoesNotRollUpWindow() {
+        // Rejection must precede rollup too: an invalid frame arriving
+        // after the 5s window elapsed must not reset the window.
+        val tracker = FrameJankTracker(budgetMs = 11.1)
+        tracker.onFrame(100_000_000L, nowMs = 1_000L)
+        assertEquals(1, tracker.windowJankCount)
+
+        tracker.onFrame(Long.MAX_VALUE, nowMs = 7_000L)
+        assertEquals(1, tracker.windowJankCount)
+        assertEquals(1_000L, tracker.windowStartMs)
+    }
 }

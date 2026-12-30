@@ -1121,7 +1121,14 @@ private fun ChatContent(
             showJumpToLatest = shouldShowJumpToLatest(
                 followState = nextFollowState,
                 distanceFromEndPx = snapshot.distanceFromEndPx,
-                thresholdPx = fabThresholdPx,
+                // An inspecting settle anywhere beyond the repin band
+                // must surface the pill, or static content strands the
+                // user with no way back except a manual fling to end.
+                thresholdPx = if (nextFollowState == FollowState.USER_INSPECTING) {
+                    bottomHysteresisPx
+                } else {
+                    fabThresholdPx
+                },
                 totalItemsCount = snapshot.totalItemsCount,
                 isScrollInProgress = snapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,

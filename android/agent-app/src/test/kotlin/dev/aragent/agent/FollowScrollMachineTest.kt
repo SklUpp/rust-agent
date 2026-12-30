@@ -50,6 +50,32 @@ class FollowScrollMachineTest {
     }
 
     @Test
+    fun pinnedUndetachedStoppedFarFrameStaysPinned() {
+        // Growth alone never unpins: a pinned, never-detached machine
+        // fed stopped far-from-bottom frames (content grew) stays pinned.
+        val settled = FollowScrollMachineState()
+            .frame(isScrollInProgress = false)
+            .frame(isScrollInProgress = false)
+        assertEquals(FollowState.PINNED_FOLLOW, settled.followState)
+        assertFalse(settled.detachedFromBottom)
+    }
+
+    @Test
+    fun interactingProgrammaticFramesDoNotSettle() {
+        val interacting = FollowScrollMachineState()
+            .onGestureUp()
+            .frame(isScrollInProgress = true)
+        assertEquals(FollowState.USER_INTERACTING, interacting.followState)
+
+        val stillInteracting = interacting
+            .frame(isScrollInProgress = false, isProgrammaticScroll = true)
+        assertEquals(FollowState.USER_INTERACTING, stillInteracting.followState)
+
+        val settled = stillInteracting.frame(isScrollInProgress = false)
+        assertEquals(FollowState.USER_INSPECTING, settled.followState)
+    }
+
+    @Test
     fun stopWithinBottomHysteresisRepinsAndBeyondDetaches() {
         val nearBottom = FollowScrollMachineState()
             .onGestureUp()
