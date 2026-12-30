@@ -71,7 +71,7 @@ class AskCoordinatorFenceTest {
 
     @Test
     fun approvalTimeoutReconcilesViaStatusProbeWhenGateGone() = runTest {
-        val state = MutableStateFlow(AgentChatUiState())
+        val state = MutableStateFlow(AgentChatUiState(sessionId = "s1"))
         val gate = CompletableDeferred<JsonObject>()
         val resolved = mutableListOf<UiApproval>()
         val coordinator = AskCoordinator(
@@ -140,7 +140,7 @@ class AskCoordinatorFenceTest {
 
     @Test
     fun askTimeoutReconcileDropsRestoredPromptWhenProbeShowsGateGone() = runTest {
-        val state = MutableStateFlow(AgentChatUiState())
+        val state = MutableStateFlow(AgentChatUiState(sessionId = "s1"))
         val gate = CompletableDeferred<JsonObject>()
         val coordinator = AskCoordinator(
             state = state,

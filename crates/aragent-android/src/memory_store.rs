@@ -1562,6 +1562,8 @@ pub fn memory_index(agent_dir: &Path, cwd: &Path) -> Option<String> {
 mod tests {
 	use std::sync::atomic::{AtomicU32, Ordering};
 
+	use aragent_engine::unique_id;
+
 	use super::*;
 
 	static COUNTER: AtomicU32 = AtomicU32::new(0);
