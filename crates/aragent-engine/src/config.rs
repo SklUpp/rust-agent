@@ -86,10 +86,6 @@ fn default_permission_mode() -> PermissionMode {
 	PermissionMode::Yolo
 }
 
-fn dflt<T>(default: T) -> T {
-	default
-}
-
 /// The effective flat configuration. Every field has a registry
 /// row in `config_meta` (enforced by test) and a usable default,
 /// so a missing/empty `config.toml` yields sane behavior.
@@ -419,8 +415,8 @@ pub struct ConfigReloadReport {
 	pub changed_keys:      Vec<String>,
 	pub live_keys:         Vec<String>,
 	pub next_session_keys: Vec<String>,
-	/// Keys the user edited that differ from the previous
-	/// effective config (subset of `changed_keys`).
+	/// Keys present in the edited layers (file/env/cli) whose
+	/// effective values are in `changed_keys` (subset).
 	pub edited_keys:       Vec<String>,
 }
 
@@ -433,6 +429,7 @@ pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 		next_session_keys: Vec::new(),
 		edited_keys:       Vec::new(),
 	};
+	// filled by callers via `mark_edited` when they know the layer keys
 	for key in new.diff_keys(old) {
 		report.changed_keys.push(key.to_string());
 		match crate::config_meta::key_meta(key).map(|meta| meta.scope) {
@@ -960,8 +957,11 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 }
 
 /// Union the `AddOnly` lists of a sanitized project patch over
-/// the global config values (append-only, order-stable).
-pub fn union_add_only_lists(global: &mut AppConfig, project: &AppConfigPatch) {
+/// the global config values (append-only, order-stable). The
+/// three fields are `take()`n from the patch so a later
+/// `apply_patch` can never replace the global lists with the
+/// project's short ones — AddOnly becomes structurally enforced.
+pub fn union_add_only_lists(global: &mut AppConfig, project: &mut AppConfigPatch) {
 	fn union(target: &mut Vec<String>, extra: &[String]) {
 		for item in extra {
 			if !target.contains(item) {
@@ -969,15 +969,26 @@ pub fn union_add_only_lists(global: &mut AppConfig, project: &AppConfigPatch) {
 			}
 		}
 	}
-	if let Some(extra) = &project.permissions_deny_commands {
-		union(&mut global.permissions_deny_commands, extra);
+	if let Some(extra) = project.permissions_deny_commands.take() {
+		union(&mut global.permissions_deny_commands, &extra);
 	}
-	if let Some(extra) = &project.permissions_protected_paths {
-		union(&mut global.permissions_protected_paths, extra);
+	if let Some(extra) = project.permissions_protected_paths.take() {
+		union(&mut global.permissions_protected_paths, &extra);
 	}
-	if let Some(extra) = &project.tools_disabled {
-		union(&mut global.tools_disabled, extra);
+	if let Some(extra) = project.tools_disabled.take() {
+		union(&mut global.tools_disabled, &extra);
 	}
+}
+
+/// Mark report keys that came from an edited layer (file/env/cli
+/// key sets from `ParsedConfig::keys`).
+pub fn mark_edited(report: &mut ConfigReloadReport, layer_keys: &[String]) {
+	report.edited_keys = report
+		.changed_keys
+		.iter()
+		.filter(|key| layer_keys.iter().any(|k| k == *key))
+		.cloned()
+		.collect();
 }
 
 /// Render a fully commented template: every key present but
@@ -1062,6 +1073,15 @@ mod tests {
 	}
 
 	#[test]
+	fn unknown_permissions_key_fails_closed() {
+		let text = "[permissions]\nmodee = \"readonly\"\n[execution]\nmax_steps = 7\n";
+		let parsed = parse_config_text(text).expect("parse");
+		assert!(parsed.permissions_failure.is_some(), "{parsed:?}");
+		assert_eq!(parsed.patch.permissions_mode, Some(PermissionMode::Yolo));
+		assert_eq!(parsed.patch.execution_max_steps, Some(7));
+	}
+
+	#[test]
 	fn permissions_failure_fails_closed() {
 		let text = "[permissions]\nmode = \"bogus\"\n[execution]\nmax_steps = 7\n";
 		let parsed = parse_config_text(text).expect("parse");
@@ -1081,7 +1101,7 @@ mod tests {
 		assert!(parsed.patch.permissions_mode.is_none());
 		assert!(parsed.patch.tools_git_bin.is_none());
 		let mut global = AppConfig::default();
-		union_add_only_lists(&mut global, &parsed.patch);
+		union_add_only_lists(&mut global, &mut parsed.patch);
 		assert!(
 			global
 				.permissions_deny_commands
@@ -1089,6 +1109,10 @@ mod tests {
 				.any(|c| c == "rm -rf /tmp/x")
 		);
 		assert!(global.tools_disabled.contains(&"eval".to_string()));
+		// The patch fields were taken: a later apply_patch cannot
+		// replace the global lists with the project ones.
+		assert!(parsed.patch.permissions_deny_commands.is_none());
+		assert!(parsed.patch.tools_disabled.is_none());
 	}
 
 	#[test]

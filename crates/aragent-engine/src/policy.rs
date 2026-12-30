@@ -490,6 +490,51 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 	}
 }
 
+/// Match one normalized path against one protected glob pattern
+/// (`**` crosses segments, `*` stays within a segment).
+fn glob_matches(pattern: &str, path: &str) -> bool {
+	fn segment_matches(pattern: &str, text: &str) -> bool {
+		if pattern == "*" {
+			return true;
+		}
+		let Some(star) = pattern.find('*') else {
+			return pattern == text;
+		};
+		let (head, tail) = pattern.split_at(star);
+		text.starts_with(head) && segment_matches(&tail[1..], &text[head.len()..])
+	}
+	fn go(patterns: &[&str], parts: &[&str]) -> bool {
+		if patterns.is_empty() {
+			return parts.is_empty();
+		}
+		if patterns[0] == "**" {
+			// `**` matches zero or more segments.
+			return (0..=parts.len()).any(|skip| go(&patterns[1..], &parts[skip..]));
+		}
+		if parts.is_empty() {
+			return false;
+		}
+		segment_matches(patterns[0], parts[0]) && go(&patterns[1..], &parts[1..])
+	}
+	let patterns: Vec<&str> = pattern.split('/').collect();
+	let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+	go(&patterns, &parts)
+}
+
+/// True when `path` matches any configured protected glob
+/// (`permissions.protected_paths`). Falls back to the built-in
+/// defaults when the list is empty.
+#[must_use]
+pub fn is_configured_protected_path(path: &str, globs: &[String]) -> bool {
+	let normalized = normalize_subject_path(path);
+	let effective: &[String] = if globs.is_empty() {
+		&crate::config::default_protected_paths()
+	} else {
+		globs
+	};
+	effective.iter().any(|glob| glob_matches(glob, &normalized))
+}
+
 /// Single source of truth for the protected-path rail: a write to
 /// `.aragent/hooks/**`, `.github/workflows/**`, or root `deny.toml`
 /// (the cargo-deny supply-chain policy CI enforces) always requires

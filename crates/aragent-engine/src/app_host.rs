@@ -325,11 +325,20 @@ impl AppHost {
 	/// Engine config for a newly opened actor: the host's base
 	/// config with the CURRENT effective AppConfig overlaid and
 	/// the shared live Arc rewired, so latched (Class-K) values
-	/// snapshot the config as of open.
+	/// snapshot the config as of open. The overlay is
+	/// patch-based, not blanket-defaults: only keys whose
+	/// effective value differs from the base `app_config` snapshot
+	/// (seeded from the untouched `AppConfig::default()` when no
+	/// file was loaded) get applied, so host-tuned `EngineConfig`
+	/// fields (CLI flags, RAM profile) survive until a real
+	/// config reload changes them. Hosts that loaded a file seed
+	/// `live_config` from the merged result.
 	fn actor_engine_config(&self) -> EngineConfig {
 		let mut config = self.config.clone();
 		let app = self.app_config();
-		config.apply_app_config(&app);
+		if app != config.app_config {
+			config.apply_app_config(&app);
+		}
 		config.live_config = Arc::clone(&self.live_config);
 		config
 	}
@@ -1974,7 +1983,9 @@ impl SubagentSpawner for AppHostSpawner {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.clone();
 		let mut config = self.config.clone();
-		config.apply_app_config(&effective);
+		if effective != config.app_config {
+			config.apply_app_config(&effective);
+		}
 		config.live_config = Arc::clone(&self.live_config);
 		config.system_prompt = role.system_prompt().to_string();
 		if let Some((soft_cap, hard_cap)) = config

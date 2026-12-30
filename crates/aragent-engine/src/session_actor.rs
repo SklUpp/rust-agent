@@ -1787,6 +1787,12 @@ impl SessionActor {
 			return;
 		}
 		if !self.config.live_app_config().memory_enabled {
+			// Disabled mid-session: clear the latched band so the
+			// memory index leaves the prompt on the next turn.
+			if let Some(latched) = self.latched_bands.as_mut() {
+				Arc::make_mut(latched).set.dynamic.clear();
+				Arc::make_mut(latched).dynamic_hash = 0;
+			}
 			return;
 		}
 		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
