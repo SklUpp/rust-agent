@@ -566,6 +566,30 @@ object AragentIcons {
             }
         }
 
+        /** Server stack: three rounded blocks with a status dot and
+         *  drive slot each (top-bar compact action). Geometry in the
+         *  24x24 viewport: blocks x=4..20, y bands 3.5..8 / 9.75..14.25 /
+         *  16..20.5 (h=4.5, gap=1.75, margins 3.5 top and bottom),
+         *  corner radius 1.5; dot center (7, band center) r=1.0. */
+        val ServerStack: ImageVector by lazy {
+            aragentStrokeIcon(
+                "Outlined.ServerStack",
+                strokeWidth = THIN_STROKE_WIDTH,
+            ) {
+                for (index in 0 until SERVER_BLOCKS) {
+                    val top = SERVER_FIRST_TOP + index * SERVER_PITCH
+                    roundRectPath(4.0f, top, 16.0f, 4.5f, 1.5f)
+                    val centerY = top + 4.5f / 2
+                    moveTo(6.0f, centerY)
+                    arcTo(1.0f, 1.0f, 0.0f, false, true, 8.0f, centerY)
+                    arcTo(1.0f, 1.0f, 0.0f, false, true, 6.0f, centerY)
+                    close()
+                    moveTo(10.0f, centerY)
+                    lineTo(17.5f, centerY)
+                }
+            }
+        }
+
 
         val Check: ImageVector by lazy {
             aragentIcon("Outlined.Check") {
@@ -2079,6 +2103,30 @@ private inline fun aragentIcon(
 
 /** Hairline stroke for the custom diagnostic glyph family. */
 private const val THIN_STROKE_WIDTH = 1.5f
+
+/** ServerStack first block top in the 24x24 viewport. */
+private const val SERVER_FIRST_TOP = 3.5f
+
+/** ServerStack block pitch (block height 4.5 + gap 1.75). */
+private const val SERVER_PITCH = 6.25f
+
+/** ServerStack block count. */
+private const val SERVER_BLOCKS = 3
+
+/** Rounded-rect contour (top-left corner, size, corner radius) for
+ *  stroke icons; starts a new subpath at the top edge. */
+private fun PathBuilder.roundRectPath(x: Float, y: Float, w: Float, h: Float, r: Float) {
+    moveTo(x + r, y)
+    lineTo(x + w - r, y)
+    quadraticBezierTo(x + w, y, x + w, y + r)
+    lineTo(x + w, y + h - r)
+    quadraticBezierTo(x + w, y + h, x + w - r, y + h)
+    lineTo(x + r, y + h)
+    quadraticBezierTo(x, y + h, x, y + h - r)
+    lineTo(x, y + r)
+    quadraticBezierTo(x, y, x + r, y)
+    close()
+}
 
 private inline fun aragentStrokeIcon(
     name: String,

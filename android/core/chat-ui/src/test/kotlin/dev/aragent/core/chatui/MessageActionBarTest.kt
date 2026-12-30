@@ -35,6 +35,7 @@ class MessageActionBarTest {
                 MessageAction.Back,
                 MessageAction.CopyMarkdown,
                 MessageAction.Select,
+                MessageAction.More,
             ),
             messageActionSet("assistant"),
         )
@@ -100,6 +101,15 @@ class MessageActionBarTest {
         assertTrue(quoted.startsWith("> "))
         assertTrue(quoted.endsWith("…"))
         assertEquals(2000, quoted.removePrefix("> ").length)
+    }
+
+    @Test
+    fun plainTextStripsMarkdownButKeepsFencedCodeVerbatim() {
+        val markdown = "# Title\n\n- **bold** and `code` [link](https://example.com)\n" +
+            "- snake_case stays\n\n```kotlin\nval **not bold** = 1\n```\n> quoted\n1) numbered"
+        val expected = "Title\n\nbold and code link\nsnake_case stays\n\n" +
+            "val **not bold** = 1\nquoted\n1. numbered"
+        assertEquals(expected, markdownToPlainText(markdown))
     }
 
     @Test

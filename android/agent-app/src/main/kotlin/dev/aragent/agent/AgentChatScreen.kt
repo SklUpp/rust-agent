@@ -1426,7 +1426,7 @@ private fun ChatContent(
                             )
                         } else {
                             Icon(
-                                imageVector = AragentIcons.Outlined.History,
+                                imageVector = AragentIcons.Outlined.ServerStack,
                                 contentDescription = compactDescription,
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             )
@@ -2001,7 +2001,7 @@ private fun ChatContent(
                             )
                         } else {
                             Icon(
-                                imageVector = AragentIcons.Outlined.History,
+                                imageVector = AragentIcons.Outlined.ServerStack,
                                 contentDescription = compactDescription,
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             )

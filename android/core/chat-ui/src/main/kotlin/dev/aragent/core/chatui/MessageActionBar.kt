@@ -2,6 +2,7 @@ package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +15,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -23,10 +27,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import dev.aragent.core.ui.AragentIcons
@@ -45,11 +57,10 @@ internal enum class MessageAction {
     Select,
     Fork,
     Rewind,
+    More,
 }
 
-/** Plan action set for a user message: back, copy, select, fork, rewind.
- *  The plan text carries Fork literally unresolved ("??Ответвить");
- *  it stays wired to the existing fork path pending an owner ruling. */
+/** Plan action set for a user message: back, copy, select, fork, rewind. */
 internal val userMessageActions: List<MessageAction> = listOf(
     MessageAction.Back,
     MessageAction.Copy,
@@ -58,13 +69,13 @@ internal val userMessageActions: List<MessageAction> = listOf(
     MessageAction.Rewind,
 )
 
-/** Plan action set for an assistant message: back, copy markdown, select.
- *  The plan's overflow glyph contents are unspecified, so no overflow
- *  action is offered until they are defined (no dead button). */
+/** Plan action set for an assistant message: back, copy markdown, select,
+ *  overflow (copy as plain text, fork from here). */
 internal val assistantMessageActions: List<MessageAction> = listOf(
     MessageAction.Back,
     MessageAction.CopyMarkdown,
     MessageAction.Select,
+    MessageAction.More,
 )
 
 /** Role-based action set; every non-user message uses the assistant set. */
@@ -160,6 +171,7 @@ private fun messageActionIcon(action: MessageAction): ImageVector = when (action
     MessageAction.Select -> AragentIcons.Outlined.EditNote
     MessageAction.Fork -> AragentIcons.Outlined.CallSplit
     MessageAction.Rewind -> AragentIcons.Outlined.Undo
+    MessageAction.More -> Icons.Outlined.MoreVert
 }
 
 private fun messageActionLabelRes(action: MessageAction): Int = when (action) {
@@ -169,6 +181,64 @@ private fun messageActionLabelRes(action: MessageAction): Int = when (action) {
     MessageAction.Select -> R.string.message_action_select
     MessageAction.Fork -> R.string.message_branch_here
     MessageAction.Rewind -> R.string.message_rewind_here
+    MessageAction.More -> R.string.message_action_more
+}
+
+/** Overflow button with its two-item menu: copy as plain text and
+ *  fork from here. */
+@Suppress("FunctionNaming", "LongParameterList")
+@Composable
+private fun MessageOverflowMenu(
+    icon: ImageVector,
+    description: String,
+    message: ChatMessage,
+    menuActions: MessageMenuActions,
+    onDismiss: () -> Unit,
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    Box {
+        MessageActionBarIconButton(
+            icon = icon,
+            description = description,
+            onClick = { menuExpanded = true },
+        )
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.message_copy_plain_text)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.ContentCopy,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    clipboard.setText(AnnotatedString(markdownToPlainText(message.text)))
+                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                    onDismiss()
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.message_branch_here)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.CallSplit,
+                        contentDescription = null,
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    menuActions.onFork(message)
+                    onDismiss()
+                },
+            )
+        }
+    }
 }
 
 @Suppress("FunctionNaming", "LongParameterList")
@@ -182,6 +252,16 @@ private fun MessageActionBarButton(
 ) {
     val icon = messageActionIcon(action)
     val description = stringResource(messageActionLabelRes(action))
+    if (action == MessageAction.More) {
+        MessageOverflowMenu(
+            icon = icon,
+            description = description,
+            message = message,
+            menuActions = menuActions,
+            onDismiss = onDismiss,
+        )
+        return
+    }
     val onClick: () -> Unit = when (action) {
         MessageAction.Back -> onDismiss
         MessageAction.Copy, MessageAction.CopyMarkdown -> {
@@ -204,6 +284,7 @@ private fun MessageActionBarButton(
                 onDismiss()
             }
         }
+        MessageAction.More -> onDismiss
     }
     MessageActionBarIconButton(
         icon = icon,

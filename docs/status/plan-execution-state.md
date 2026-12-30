@@ -156,9 +156,10 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   (design-system §§6/8/9/12, chat-containers, minimal-agent) —
   по отдельному поручению владельца вне объёма волны 5, в силе.
   Отклонения/интерпретации плана (факт по коду):
-  - `⋮` у ассистента отсутствует (содержимое планом не раскрыто) —
-    решение владельца pending; `??Ответвить` — `Fork` подключён к
-    существующему пути fork, пометка `??` не снята.
+  - `⋮` у ассистента: меню «Копировать как текст» (strip-markdown
+    в буфер обмена) + «Ответвить отсюда» (fork) — по решению
+    владельца 2026-12-30; `??Ответвить` снят, `Fork` привязан к
+    существующему ресурсу `message_branch_here`.
   - `MessageActionBar` — верхний бар в слоте TopBar (заменяет его на
     время выбора сообщения), кнопки только иконками с текстовым
     `contentDescription`; выделение — модальный лист
@@ -167,8 +168,9 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
     (`scrollFabThresholdPx`, `ChatScrollPolicy.kt`).
   - TopBar: ctx-бар доли `context_window` с мин. видимым риском 2dp;
     деление cache/fresh оценочное (последний
-    `cacheReadTokens/usedTokens`); кнопка сжатия — иконка `History`,
-    не стек серверов; scrim — hairline + 10dp fade
+    `cacheReadTokens/usedTokens`); кнопка сжатия — контурный
+    `AragentIcons.Outlined.ServerStack` (стек серверных блоков,
+    по решению владельца); scrim — hairline + 10dp fade
     (`TOPBAR_SCROLL_SCRIM_HEIGHT`) при `canScrollBackward`.
   - `SyntaxHighlighter`: палитра фактически 2 оттенка (`onSurface`
     для keyword/string/number, `onSurfaceVariant` для comment) при

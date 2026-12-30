@@ -134,6 +134,7 @@ import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.SyntaxHighlighter
 import dev.aragent.core.ui.AragentCopyButton
 
 import dev.aragent.core.ui.FullScreenDialog
@@ -1702,15 +1703,41 @@ fun ToolExecutionCard(
             )
         })
         expandedText.isNotBlank() -> ({
-            Text(
-                text = expandedText,
-                style = AragentMono.label.copy(
-                    fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
-                softWrap = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            val inputLanguage = when (canonicalToolName) {
+                "bash" -> "Bash"
+                "eval" -> "Python"
+                else -> null
+            }
+            if (inputLanguage != null) {
+                val palette = rememberSyntaxPalette()
+                val highlightedInput by produceState(
+                    initialValue = AnnotatedString(expandedText),
+                    expandedText,
+                    inputLanguage,
+                    palette,
+                ) {
+                    value = SyntaxHighlighter.highlight(expandedText, inputLanguage, palette)
+                }
+                Text(
+                    text = highlightedInput,
+                    style = AragentMono.label.copy(
+                        fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    text = expandedText,
+                    style = AragentMono.label.copy(
+                        fontStyle = if (spec.titleItalic) FontStyle.Italic else FontStyle.Normal,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         })
         else -> null
     }

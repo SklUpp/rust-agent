@@ -523,6 +523,39 @@ private fun ThinkingBlock(
     }
 }
 
+/** Markdown source reduced to plain text for the overflow copy action:
+ *  fence markers, heading/list/block-quote markers and inline emphasis
+ *  or link syntax removed; fenced code content kept verbatim.
+ *  Single underscores survive (identifiers), single asterisks do not. */
+internal fun markdownToPlainText(markdown: String): String {
+    val out = StringBuilder()
+    var inFence = false
+    for (rawLine in markdown.lineSequence()) {
+        if (rawLine.trimStart().startsWith("```")) {
+            inFence = !inFence
+            continue
+        }
+        val line = if (inFence) {
+            rawLine
+        } else {
+            var stripped = Regex("!\\[([^]]*)]\\([^)]*\\)").replace(rawLine, "$1")
+            stripped = Regex("\\[([^]]*)]\\([^)]*\\)").replace(stripped, "$1")
+            stripped = stripped.replace("`", "").replace("**", "").replace("~~", "")
+            stripped = stripped.replace("*", "")
+            stripped = when {
+                stripped.startsWith("#") -> stripped.trimStart('#').trimStart()
+                stripped.startsWith("> ") -> stripped.drop(2)
+                stripped == ">" -> ""
+                else -> stripped
+            }
+            stripped = stripped.replace(Regex("^(-|\\*|\\+)\\s+"), "")
+            stripped.replace(Regex("^(\\d+)[.)]\\s+"), "$1. ")
+        }
+        out.append(line).append('\n')
+    }
+    return out.toString().trimEnd()
+}
+
 /** Prompt segment value shared with the turn footer (OMP usage-row):
  *  cache writes are folded into `tokens_in` upstream, so the prompt
  *  segment is the reported input count clamped at zero; cache reads
