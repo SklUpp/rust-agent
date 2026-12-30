@@ -231,11 +231,11 @@ impl BashTool {
 			execution.ok = false;
 			execution.error =
 				Some(ApiError::new(ErrorCode::CommandFailed, "Command failed: missing exit status"));
-		} else if output.exit_code != Some(0) {
+		} else if let Some(code) = output.exit_code.filter(|code| *code != 0) {
 			execution.ok = false;
 			execution.error = Some(ApiError::new(
 				ErrorCode::CommandFailed,
-				format!("command exited with {:?}", output.exit_code),
+				format!("command exited with code {code}"),
 			));
 		}
 		Ok(execution)
@@ -394,6 +394,19 @@ mod tests {
 		);
 		let details = execution.details.expect("details");
 		assert_eq!(details["exitCode"], 3);
+	}
+
+	#[tokio::test]
+	async fn nonzero_exit_error_message_uses_plain_code_text() {
+		let execution =
+			run(shell_output("boom\n", Some(128), false), json!({"command": "false"})).await;
+		assert!(!execution.ok);
+		let error = execution.error.expect("error");
+		assert_eq!(error.code, ErrorCode::CommandFailed);
+		assert_eq!(error.message, "command exited with code 128");
+		assert!(!error.message.contains("Some("), "{}", error.message);
+		let details = execution.details.expect("details");
+		assert_eq!(details["exitCode"], 128);
 	}
 
 	#[tokio::test]
