@@ -120,7 +120,8 @@ UI следует прототипу как ориентиру, но не
 > header+input+output, шапка без иконки тула с мета-пилюлями, динамическая
 > `↗` только в шапке, горизонтальный скролл output при `wrap=false`,
 > `FullViewSheet` вместо `FullTextDialog`. Актуальная норма —
-> `PLAN.md` Supplement 6 (волны 1.2–1.3) и
+> `PLAN.md` Supplement 7 (Supplement 6 — производный план
+> исполнения; волны 1.2–1.3) и
 > `docs/specs/chat-ui-design-system.md` §§6,9,12; §§1.1–1.2 ниже —
 > история решений до ATT-24.
 

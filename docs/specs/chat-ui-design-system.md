@@ -195,7 +195,7 @@ Supplement 6 — производный план исполнения), реал
   ≥65% (warning) / ≥85% (error) и попап `Context used` по тапу
   (`ContextUsedPopup.kt`, волна 3.2 — приземлено). Композер — единый
   2-рядный `ComposerPanel.kt` в окне с рамкой (`surfaceContainerLow` +
-  hairline `outline`): редактор `ChatComposerCore` + нижний ряд
+  hairline `outlineVariant`): редактор `ChatComposerCore` + нижний ряд
   `ChatStatusBar` (4-state индикатор, модель+thinking; волна 3.1 —
   приземлено).
 - `TodoFloatingBar` (волна 3.1 — приземлено): плоская полноширинная
@@ -215,7 +215,7 @@ Supplement 6 — производный план исполнения), реал
   `Свернуть (N)` внизу.
 - FAB `[↓]` (волна 3.1 — приземлено): низ по центру над доком,
   `SmallFloatingActionButton` 36dp (alpha 0.85, невидимая зона касания
-  ≥48dp); показ при отрыве больше `min(240dp, высота viewport ленты)`
+  ≥48dp); показ при отрыве больше `min(240dp, высота экрана)`
   (`JUMP_TO_LATEST_THRESHOLD_DP = 240`, `scrollFabThresholdPx`).
 - Turn Footer (волна 2.1 — приземлено): один сжатый `ChatTurnFooter`
   под каждым осевшим ходом; слева только время `HH:mm:ss` (у
