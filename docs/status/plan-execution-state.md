@@ -75,13 +75,15 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   перезапуск прогона — после зелёного CI на новом HEAD. x86_64-артефакт
   `aragent-cli-linux` — для Linux-хоста; живой smoke в CI —
   gated-шаг при секретах `ARAGENT_E3_*` (секретов в репозитории нет).
-- Фаза 3: по согласованию, строго по одной задаче — не начата.
-  Бэклог: (1) CLI `--json` + `--continue` + превью аргументов;
-  (2) `ModelInfo.input_limit` + адаптивный порог компактизации;
-  (3) единый `secrets.rs` в engine + редакция на экспорте;
-  (4) warn-only omission-детектор; (5) `observe_exact_cycle`/
-  `finish_exact_cycle` capped ≤2; (6) pre-pass компакции option (b)
-  только после замеров `tool_result`.
+- Фаза 3 (бэклог 3.1–3.6): закрыта составом ATT-21 Волн 1–2
+  (Дополнение 4): (1) CLI `--json`/`--continue` + approval-превью —
+  Волна 2.4; (2) `ModelInfo.input_limit` + резерв — Волна 1.2;
+  (3) единый `secrets.rs` + редакция на экспорте — Волна 2.1;
+  (4) warn-only omission-детектор — Волна 2.2; (5) exact-cycle
+  capped ≤2 — Волна 1.4; (6) pre-pass компакции — Волна 1.3
+  (projection-only схлопывание superseded read внутри
+  `compact_history`; замеров `tool_result` не потребовалось —
+  объём ограничен маркером, журнал не мутируется).
 
 ## Отложенные модули
 
