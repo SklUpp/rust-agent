@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1668,8 +1669,10 @@ private fun SessionRow(
     // session-info block opened from the row menu (`onInfo`).
     val subtitle = workspaceDisplayName(workspace)
         .ifBlank { stringResource(R.string.sessions_workspace_unknown) }
-    val age = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
-        ?: stringResource(R.string.sessions_unknown_time)
+    val age = formatRelativeAge(
+        LocalContext.current.resources,
+        session.lastActivityAt ?: session.createdAt,
+    ) ?: stringResource(R.string.sessions_unknown_time)
     val size = session.fileSizeBytes?.let { formatSessionSize(it) }
     val rawModel = session.model.trim().ifBlank {
         if (isCurrent) currentModel.trim() else ""

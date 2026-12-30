@@ -126,6 +126,7 @@ import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.formatRelativeAge
+import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.stripeAwareShape
 import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.scrollBy
@@ -1146,6 +1147,7 @@ private fun ChatContent(
             ) {
                 if (turnRows.isEmpty()) {
                     item(key = "empty-state", contentType = "empty") {
+                        val resources = LocalContext.current.resources
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1178,10 +1180,18 @@ private fun ChatContent(
                                 )
                             }
                             recentSessions.forEach { session ->
+                                val workspace = session.workspace.trim()
                                 val recentTitle = session.title.trim().ifBlank {
-                                    session.workspace.substringAfterLast('/').ifBlank { session.id.take(8) }
+                                    workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
                                 }
-                                val recentAge = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
+                                val recentMeta = listOfNotNull(
+                                    workspaceDisplayName(workspace).takeIf { it.isNotBlank() },
+                                    modelDisplayName(session.model.trim()).takeIf { it.isNotBlank() },
+                                    formatRelativeAge(
+                                        resources,
+                                        session.lastActivityAt ?: session.createdAt,
+                                    ),
+                                ).joinToString(" · ")
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1195,13 +1205,24 @@ private fun ChatContent(
                                         ),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = listOfNotNull(recentTitle, recentAge).joinToString(" | "),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = recentTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (recentMeta.isNotBlank()) {
+                                            Text(
+                                                text = recentMeta,
+                                                style = MaterialTheme.typography.labelSmall.tnum,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                     Icon(
                                         imageVector = AragentIcons.Outlined.ChevronRight,
                                         contentDescription = null,

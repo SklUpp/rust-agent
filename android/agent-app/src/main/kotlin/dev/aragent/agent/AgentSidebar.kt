@@ -22,6 +22,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -134,7 +136,8 @@ internal fun AgentSidebar(
                         .padding(
                             horizontal = LocalAragentSpacingTokens.current.lg,
                             vertical = LocalAragentSpacingTokens.current.xs,
-                        ),
+                        )
+                        .clip(MaterialTheme.shapes.medium),
                 ) {
                     Column {
                         recentSessions.forEach { session ->
@@ -157,7 +160,7 @@ internal fun AgentSidebar(
             )
             ActionRow(
                 label = stringResource(R.string.diagnostics_title),
-                icon = AragentIcons.Outlined.Info,
+                icon = AragentIcons.Outlined.Diagnostics,
                 enabled = true,
                 onClick = onDiagnostics,
             )
@@ -166,57 +169,15 @@ internal fun AgentSidebar(
                 modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
             )
-            // Two-mode theme switch pinned to the bottom: the icon shows
-            // the active mode, tapping flips to the other one.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = LocalAragentSpacingTokens.current.lg,
-                        vertical = LocalAragentSpacingTokens.current.xs,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.md),
-            ) {
-                val light = themeMode == "light"
-                IconButton(
-                    onClick = { onThemeModeChange(if (light) "dark" else "light") },
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = if (light) {
-                            AragentIcons.Outlined.LightMode
-                        } else {
-                            AragentIcons.Outlined.DarkMode
-                        },
-                        contentDescription = stringResource(
-                            if (light) R.string.theme_dark else R.string.theme_light,
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                    )
-                }
-                Text(
-                    text = stringResource(if (light) R.string.theme_light else R.string.theme_dark),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                // TODO(ponytail): mock settings entry at the bottom-right
-                // corner — visual placeholder only, intentionally not
-                // wired to anything until a real settings destination exists.
-                IconButton(
-                    onClick = {},
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Tune,
-                        contentDescription = stringResource(R.string.menu_settings),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                    )
-                }
-            }
+            // Two-mode theme switch pinned to the bottom: one clickable
+            // menu row sharing the ActionRow icon/text axis; the icon
+            // shows the active mode and tapping flips to the other one.
+            val light = themeMode == "light"
+            ActionRow(
+                label = stringResource(if (light) R.string.theme_light else R.string.theme_dark),
+                icon = if (light) AragentIcons.Outlined.LightMode else AragentIcons.Outlined.DarkMode,
+                onClick = { onThemeModeChange(if (light) "dark" else "light") },
+            )
         }
     }
 }
@@ -239,7 +200,10 @@ private fun RecentSessionRow(
     }
     ListRowItem(
         title = title,
-        meta = formatRelativeAge(session.lastActivityAt ?: session.createdAt),
+        meta = formatRelativeAge(
+            LocalContext.current.resources,
+            session.lastActivityAt ?: session.createdAt,
+        ),
         selected = isCurrent,
         enabled = enabled,
         onClick = onClick,
@@ -251,7 +215,7 @@ private fun RecentSessionRow(
                 Icon(
                     imageVector = Icons.Outlined.Info,
                     contentDescription = stringResource(R.string.session_info_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha55),
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                 )
             }

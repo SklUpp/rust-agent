@@ -16,4 +16,9 @@
     <string name="error_title_disconnected">Service disconnected</string>
     <string name="error_title_router_failed">Router failed to start</string>
     <string name="error_title_generic">Error</string>
+    <string name="relative_age_now">now</string>
+    <string name="relative_age_minutes">%1$d min</string>
+    <string name="relative_age_hours">%1$d h</string>
+    <string name="relative_age_days">%1$d d</string>
+    <string name="relative_age_weeks">%1$d w</string>
 </resources>

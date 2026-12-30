@@ -1,5 +1,6 @@
 package dev.aragent.core.ui
 
+import android.content.res.Resources
 import java.util.Locale
 
 /** Compact token counts shared by chat stats and session summaries. */
@@ -146,9 +147,14 @@ fun formatSessionSize(bytes: Long?): String? {
     return String.format(Locale.getDefault(), "%.1f %s", value, units[unitIndex])
 }
 
-/** Compact relative age in the OMP resume-list style: now, 2m, 1h, 5d, 1w;
- *  older falls back to [formatSessionTime]. */
-fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentTimeMillis()): String? {
+/** Compact relative age in the OMP resume-list style: now, 2 min, 1 h,
+ *  5 d, 1 w; localized through [resources] and older falls back to
+ *  [formatSessionTime]. */
+fun formatRelativeAge(
+    resources: Resources,
+    timestampMs: Long?,
+    nowMs: Long = System.currentTimeMillis(),
+): String? {
     if (timestampMs == null || timestampMs <= 0L) return null
     val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
     val minutes = diffMs / 60_000L
@@ -156,11 +162,12 @@ fun formatRelativeAge(timestampMs: Long?, nowMs: Long = System.currentTimeMillis
     val days = hours / 24L
     val weeks = days / 7L
     return when {
-        minutes < 1L -> "now"
-        minutes < 60L -> "${minutes}m"
-        hours < 24L -> "${hours}h"
-        days < 7L -> "${days}d"
-        weeks < 10L -> "${weeks}w"
-        else -> formatSessionTime(timestampMs) ?: "${days}d"
+        minutes < 1L -> resources.getString(R.string.relative_age_now)
+        minutes < 60L -> resources.getString(R.string.relative_age_minutes, minutes)
+        hours < 24L -> resources.getString(R.string.relative_age_hours, hours)
+        days < 7L -> resources.getString(R.string.relative_age_days, days)
+        weeks < 10L -> resources.getString(R.string.relative_age_weeks, weeks)
+        else -> formatSessionTime(timestampMs)
+            ?: resources.getString(R.string.relative_age_days, days)
     }
 }

@@ -49,12 +49,12 @@
     <string name="chat_stats_updated">Обновлено</string>
     <string name="chat_interrupted_banner">Восстановлена прерванная работа: %1$d незавершённых вызовов инструментов, %2$d прерванных ходов.</string>
     <string name="chat_corrupt_readonly">Журнал сессии повреждён: только чтение — новые сообщения невозможны</string>
+    <string name="chat_subagent_turn_running">Нельзя открыть сессию субагента, пока идёт ход</string>
     <string name="chat_interrupted_dismiss">Скрыть</string>
     <string name="model_none">нет</string>
     <string name="model_pill_description">Модель: %1$s</string>
     <string name="menu_sessions">Сессии</string>
     <string name="menu_new_session">Новая сессия</string>
-    <string name="menu_settings">Настройки</string>
     <string name="menu_session_info">Информация о сессии</string>
     <string name="menu_refresh_models">Обновить модели</string>
     <string name="connecting_content_description">Подключение к роутеру и серверу</string>

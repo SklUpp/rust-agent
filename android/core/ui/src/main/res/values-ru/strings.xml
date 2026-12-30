@@ -16,4 +16,9 @@
     <string name="error_title_disconnected">Сервис отключён</string>
     <string name="error_title_router_failed">Роутер не запустился</string>
     <string name="error_title_generic">Ошибка</string>
+    <string name="relative_age_now">сейчас</string>
+    <string name="relative_age_minutes">%1$d мин</string>
+    <string name="relative_age_hours">%1$d ч</string>
+    <string name="relative_age_days">%1$d д</string>
+    <string name="relative_age_weeks">%1$d нед</string>
 </resources>

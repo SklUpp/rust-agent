@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private val viewModel: AgentChatViewModel by lazy {
         val runtime = (application as AragentApplication).runtime
-        ViewModelProvider(this, AgentChatViewModel.factory(runtime))[
+        ViewModelProvider(this, AgentChatViewModel.factory(runtime, application.resources))[
             AgentChatViewModel::class.java
         ]
     }

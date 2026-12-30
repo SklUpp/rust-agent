@@ -1,5 +1,6 @@
 package dev.aragent.agent
 
+import android.content.res.Resources
 import android.util.Base64
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -547,6 +548,7 @@ internal fun isTextLikeBytes(bytes: ByteArray, allowTruncatedTail: Boolean = fal
 
 class AgentChatViewModel(
     private val runtime: AgentRuntime,
+    private val resources: Resources,
 ) : ViewModel() {
     private val _state = MutableStateFlow(AgentChatUiState())
     val state: StateFlow<AgentChatUiState> = _state.asStateFlow()
@@ -1447,7 +1449,7 @@ class AgentChatViewModel(
         if (!snapshot.connected || snapshot.sessionBusy) return
         if (snapshot.running) {
             _state.update {
-                it.copy(error = "Cannot open a subagent session while a turn is running")
+                it.copy(error = resources.getString(R.string.chat_subagent_turn_running))
             }
             return
         }
@@ -3776,11 +3778,11 @@ class AgentChatViewModel(
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
 
-        fun factory(runtime: AgentRuntime): ViewModelProvider.Factory =
+        fun factory(runtime: AgentRuntime, resources: Resources): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return AgentChatViewModel(runtime) as T
+                    return AgentChatViewModel(runtime, resources) as T
                 }
             }
     }

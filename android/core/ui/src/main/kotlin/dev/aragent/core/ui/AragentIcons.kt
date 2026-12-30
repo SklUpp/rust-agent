@@ -1236,6 +1236,19 @@ object AragentIcons {
             }
         }
 
+        /** Pulse glyph for the Diagnostics destination: 24x24 stroke
+         *  family, clean 1.5dp hairline. */
+        val Diagnostics: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Diagnostics", strokeWidth = THIN_STROKE_WIDTH) {
+                moveTo(3.0f, 12.0f)
+                horizontalLineTo(7.0f)
+                lineTo(10.0f, 4.0f)
+                lineTo(14.0f, 20.0f)
+                lineTo(17.0f, 12.0f)
+                horizontalLineTo(21.0f)
+            }
+        }
+
         val Image: ImageVector by lazy {
             aragentIcon("Outlined.Image") {
                 moveTo(19.0f, 5.0f)
@@ -1912,59 +1925,6 @@ object AragentIcons {
             }
         }
 
-        val Tune: ImageVector by lazy {
-            aragentIcon("Outlined.Tune") {
-                moveTo(3.0f, 17.0f)
-                verticalLineToRelative(2.0f)
-                horizontalLineToRelative(6.0f)
-                verticalLineToRelative(-2.0f)
-                lineTo(3.0f, 17.0f)
-                close()
-                moveTo(3.0f, 5.0f)
-                verticalLineToRelative(2.0f)
-                horizontalLineToRelative(10.0f)
-                lineTo(13.0f, 5.0f)
-                lineTo(3.0f, 5.0f)
-                close()
-                moveTo(13.0f, 21.0f)
-                verticalLineToRelative(-2.0f)
-                horizontalLineToRelative(8.0f)
-                verticalLineToRelative(-2.0f)
-                horizontalLineToRelative(-8.0f)
-                verticalLineToRelative(-2.0f)
-                horizontalLineToRelative(-2.0f)
-                verticalLineToRelative(6.0f)
-                horizontalLineToRelative(2.0f)
-                close()
-                moveTo(7.0f, 9.0f)
-                verticalLineToRelative(2.0f)
-                lineTo(3.0f, 11.0f)
-                verticalLineToRelative(2.0f)
-                horizontalLineToRelative(4.0f)
-                verticalLineToRelative(2.0f)
-                horizontalLineToRelative(2.0f)
-                lineTo(9.0f, 9.0f)
-                lineTo(7.0f, 9.0f)
-                close()
-                moveTo(21.0f, 13.0f)
-                verticalLineToRelative(-2.0f)
-                lineTo(11.0f, 11.0f)
-                verticalLineToRelative(2.0f)
-                horizontalLineToRelative(10.0f)
-                close()
-                moveTo(15.0f, 9.0f)
-                horizontalLineToRelative(2.0f)
-                lineTo(17.0f, 7.0f)
-                horizontalLineToRelative(4.0f)
-                lineTo(21.0f, 5.0f)
-                horizontalLineToRelative(-4.0f)
-                lineTo(17.0f, 3.0f)
-                horizontalLineToRelative(-2.0f)
-                verticalLineToRelative(6.0f)
-                close()
-            }
-        }
-
         val Warning: ImageVector by lazy {
             aragentIcon("Outlined.Warning") {
                 moveTo(1.0f, 21.0f)
@@ -2004,9 +1964,13 @@ private inline fun aragentIcon(
     path(fill = SolidColor(Color.Black)) { pathBuilder() }
 }.build()
 
+/** Hairline stroke for the custom diagnostic glyph family. */
+private const val THIN_STROKE_WIDTH = 1.5f
+
 private inline fun aragentStrokeIcon(
     name: String,
     autoMirror: Boolean = false,
+    strokeWidth: Float = 2f,
     pathBuilder: PathBuilder.() -> Unit,
 ): ImageVector = ImageVector.Builder(
     name = name,
@@ -2019,7 +1983,7 @@ private inline fun aragentStrokeIcon(
     path(
         fill = null,
         stroke = SolidColor(Color.Black),
-        strokeLineWidth = 2f,
+        strokeLineWidth = strokeWidth,
         strokeLineCap = StrokeCap.Round,
         strokeLineJoin = StrokeJoin.Round,
     ) { pathBuilder() }
