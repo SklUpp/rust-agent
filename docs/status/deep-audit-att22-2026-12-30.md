@@ -89,7 +89,9 @@ Take Now (мобильный ROI, 392dp):
 Measure First: B9 preview-скан O(n) на каждую дельту в
 `projectFeed` (мемоизация split); B10 live SessionStats инкременты
 (самоисцеляются снимком); B11 CLI: один непарсибельный токен в
-multi-select ask отменяет все вопросы (`main.rs:730-745`).
+multi-select ask отменяет все вопросы (`main.rs:730-745`);
+B12 live cancelled-ask: после `TurnFinished(Cancelled)` карточка ask
+остаётся с `cancelled=true`, при reopen её нет (ScoutB a5).
 
 Не переносить с desktop/TUI: keyboard-first approval shortcuts,
 `$`-стоимость в футерах (осознанно убрана), блокирующий stdin
@@ -125,7 +127,9 @@ detekt-baseline ~1190 подавлений как магнит долга; се�
 
 P3: pi-ast android-грамматики узкие (12+Java/Kotlin, задокументировано);
 parse-cache без прод-вызывателей; `stored_bytes()` O(store) на put;
-fork vs open разная деградация на битом журнале.
+fork vs open разная деградация на битом журнале; `[H]` memory recall
+потолок (FTS5 bm25 без embeddings, `recent_index` капы 64 строки/4 KiB);
+`next_ids` в artifact store чистится только на dispose.
 
 Гипотезы [H]: workspace-эвикшн диспоузит только eval-ядра; env-мутации
 eval-сессии персистят между ячейками; bridge-overflow resync за idle-
@@ -183,7 +187,8 @@ LAN allow-исключения, буквальный MarkdownBuffer. Остал�
 10. D3 edit mode в prepare; H3 empty-stop reset.
 
 После замеров: H1 thinking-наследование (уточнить намерение), H2
-salvage usage тест, B9 O(n) split мемоизация, depth=1 low-RAM,
+salvage usage тест, B9 O(n) split мемоизация, B12 cancelled-ask
+live/reopen reconcile, depth=1 low-RAM,
 C-гипотезы (eval env-изоляция, overflow-resync bound).
 
 Осознанно не делать: desktop-паттерны из раздела 3(c); per-turn prune;
@@ -235,3 +240,41 @@ device smoke 90Hz/PSS/SAF/Binder из 5.6 — не выполнен);
   AllowAlways clear-гонки (F12), jump-pill band (F13), mod-3 gate
   round 2 (F21), digest callCount + slot cross (F31), TailFollow
   shrink-clamp (F32), blank Copy (F33), rewind compile P1 (F52).
+
+## 9. Покрытие скаутов (проверка полноты)
+
+Аудит собран из шести скаутов; ниже — где каждый представлен.
+Сжатие осознанное: сырые таблицы скаутов не воспроизводятся,
+но находки с IDs и ключевые условия возврата сохранены.
+
+- **PlanScout** (покрытие Supplement 5): per-slice done/missing —
+  разделы 1, 7 (5.4/5.6), 8 (doc drift, variant B correction).
+  Дополнительно из PlanScout: icon-only partial включает текстовые
+  кнопки Ask sheet и Stop-иконку 4.1 вместо буквальной текстовой
+  пилюли; 1.4 cold-models реализован Kotlin-side (Go-патч без теста,
+  PSS без in-repo замера); 5.1 «FlowRow» по факту two-tier `Row`;
+  5.5 на audit HEAD: single-line outline skip уже был, salvage
+  usage / fd lazy / artifacts scan в
+  `restore_inactive_rewind_checkpoint` оставались без кодовых
+  якорей (в этом аудите salvage — H2, outline multi-line — D4;
+  fd/artifacts-scan остаются PlanScout P3).
+- **ScoutBase** (HEAD + доноры): раздел 1 (снапшот, доступность
+  доноров). Детальные SHA/license по research-v3, инвентарь
+  предыдущих аудитов и module map сжаты до классов доступности
+  доноров и рисков по модулям в разделах 2/4.
+- **ScoutA** (ядро/хост/CLI): D1–D4, H1–H3 — раздел 2; checked-clean
+  зоны — абзац «Чистые зоны» раздела 2; непроверенные donor-зоны —
+  раздел 7.
+- **ScoutB** (UI/UX): a1–a4 → B1–B4; b1–b5 → B5–B9 (diff gaps —
+  B8, O(n) preview — B9); a6 → B10; a7 → B11; a5 → B12.
+  Do-not-port из (c) — разделы 3/6; checked-clean UI-инварианты
+  сжаты в разделы 1–3.
+- **ScoutC** (blind spots): P1 → C1–C3, P2/P3 — раздел 4;
+  гипотезы `[H]` — раздел 4; checked-clean — раздел 4;
+  `evict_to_budget` caller не верифицирован — раздел 7.
+- **ScoutD** (отложенное/отвергнутое): deferred modules — абзац 1
+  раздела 5; rejected ideas — абзац 2 раздела 5, включая open
+  justification (wire-change) и depth=1 low-RAM (нужен замер).
+- Родительская проверка (раздел 8) выборочная, не исчерпывающая:
+  перепроверены D1, D2, C1, C2, B2, B3 и ошибка PlanScout по 2.2;
+  остальные утверждения скаутов приняты по их `file:line`.
