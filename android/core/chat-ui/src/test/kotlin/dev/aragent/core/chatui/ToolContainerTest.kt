@@ -1,0 +1,316 @@
+package dev.aragent.core.chatui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolContainerTest {
+    // ---- header layout decision (real measured widths) ----
+
+    @Test
+    fun headerLayoutFitsWithoutArrow() {
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = 600f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 100f,
+            hasInput = true,
+            outputOverflows = false,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        assertFalse(decision.showExpandArrow)
+        assertFalse(decision.inputOverflows)
+        assertFalse(decision.relocateInputToCompartment)
+    }
+
+    @Test
+    fun headerLayoutShowsArrowForOutputOverflowTruncationAndTabs() {
+        fun decide(output: Boolean, truncated: Boolean, tabs: Int) = computeToolHeaderLayout(
+            totalWidthPx = 600f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 100f,
+            hasInput = true,
+            outputOverflows = output,
+            truncated = truncated,
+            tabCount = tabs,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        assertTrue(decide(output = true, truncated = false, tabs = 1).showExpandArrow)
+        assertTrue(decide(output = false, truncated = true, tabs = 1).showExpandArrow)
+        assertTrue(decide(output = false, truncated = false, tabs = 2).showExpandArrow)
+        assertFalse(decide(output = false, truncated = false, tabs = 1).showExpandArrow)
+    }
+
+    @Test
+    fun headerLayoutHidesArrowWithoutExpandAction() {
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = 300f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 14f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 400f,
+            hasInput = true,
+            outputOverflows = true,
+            truncated = true,
+            tabCount = 3,
+            hasExpandAction = false,
+            expanded = false,
+        )
+        assertFalse(decision.showExpandArrow)
+        assertTrue(decision.inputOverflows)
+    }
+
+    @Test
+    fun headerLayoutRelocatesInputWhenExpandedItOverflows() {
+        val collapsed = computeToolHeaderLayout(
+            totalWidthPx = 320f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 100f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 500f,
+            hasInput = true,
+            outputOverflows = false,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        val expanded = computeToolHeaderLayout(
+            totalWidthPx = 320f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 100f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 500f,
+            hasInput = true,
+            outputOverflows = false,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = true,
+        )
+        assertTrue(collapsed.inputOverflows)
+        assertTrue(collapsed.showExpandArrow)
+        assertFalse(collapsed.relocateInputToCompartment)
+        assertTrue(expanded.relocateInputToCompartment)
+    }
+
+    @Test
+    fun headerLayoutKeepsFittingExpandedInputInHeader() {
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = 600f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 100f,
+            hasInput = true,
+            outputOverflows = true,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = true,
+        )
+        assertTrue(decision.showExpandArrow)
+        assertFalse(decision.inputOverflows)
+        assertFalse(decision.relocateInputToCompartment)
+    }
+
+    @Test
+    fun headerLayoutDeductsArrowWidthBeforeFinalOverflowVerdict() {
+        val withoutArrow = computeToolHeaderLayout(
+            totalWidthPx = 300f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 100f,
+            hasInput = true,
+            outputOverflows = true,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        // base = 60 + 80 + 48 + 3 gaps (12) = 200 -> 100 slot; arrow adds 52
+        // so the remaining slot is 48 and the 100px input overflows.
+        assertTrue(withoutArrow.showExpandArrow)
+        assertEquals(48f, withoutArrow.inputAvailablePx, 0.01f)
+        assertTrue(withoutArrow.inputOverflows)
+    }
+
+    @Test
+    fun headerLayoutWithoutInputDoesNotOverflow() {
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = 300f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 0f,
+            hasInput = false,
+            outputOverflows = false,
+            truncated = false,
+            tabCount = 1,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        assertFalse(decision.inputOverflows)
+        assertFalse(decision.showExpandArrow)
+    }
+
+    // ---- nested scroll consume/yield decision ----
+
+    @Test
+    fun nestedScrollYieldsWhenBodyCannotScroll() {
+        // maxValue == 0: short block never intercepts the feed gesture.
+        assertEquals(0f, nestedScrollConsumeY(availableY = 30f, scrollValue = 0, scrollMaxValue = 0), 0f)
+        assertEquals(0f, nestedScrollConsumeY(availableY = -30f, scrollValue = 0, scrollMaxValue = 0), 0f)
+    }
+
+    @Test
+    fun nestedScrollYieldsAtScrollBoundaries() {
+        // Positive y = finger down = scroll toward offset 0; at top it yields.
+        assertEquals(0f, nestedScrollConsumeY(availableY = 20f, scrollValue = 0, scrollMaxValue = 100), 0f)
+        // Negative y = finger up = scroll toward max; at bottom it yields.
+        assertEquals(0f, nestedScrollConsumeY(availableY = -20f, scrollValue = 100, scrollMaxValue = 100), 0f)
+    }
+
+    @Test
+    fun nestedScrollConsumesWhenBodyCanMoveTowardGesture() {
+        assertEquals(20f, nestedScrollConsumeY(availableY = 20f, scrollValue = 40, scrollMaxValue = 100), 0f)
+        assertEquals(-20f, nestedScrollConsumeY(availableY = -20f, scrollValue = 40, scrollMaxValue = 100), 0f)
+        // Partial remaining range is still consumed only in that direction.
+        assertEquals(20f, nestedScrollConsumeY(availableY = 20f, scrollValue = 1, scrollMaxValue = 100), 0f)
+    }
+
+    // ---- expand toggle ordering (USER_INSPECTING before flip) ----
+
+    @Test
+    fun expandToggleFiresInspectHookBeforeStateChange() {
+        val events = ArrayList<String>()
+        var seenDuringHook = true
+        var expanded = false
+        var followState = "PINNED_FOLLOW"
+        val next = runToolExpandToggle(
+            current = expanded,
+            onBeforeStateChange = {
+                events += "inspect:expanded=$expanded"
+                seenDuringHook = expanded
+                followState = "USER_INSPECTING"
+            },
+            onStateChange = {
+                events += "state:$it:follow=$followState"
+                expanded = it
+            },
+        )
+        assertFalse(seenDuringHook)
+        assertTrue(next)
+        assertTrue(expanded)
+        assertEquals(
+            listOf("inspect:expanded=false", "state:true:follow=USER_INSPECTING"),
+            events,
+        )
+    }
+
+    @Test
+    fun expandToggleCollapseAlsoRunsInspectHookFirst() {
+        val events = ArrayList<String>()
+        val next = runToolExpandToggle(
+            current = true,
+            onBeforeStateChange = { events += "inspect" },
+            onStateChange = { events += "state:$it" },
+        )
+        assertFalse(next)
+        assertEquals(listOf("inspect", "state:false"), events)
+    }
+
+    // ---- output overflow estimate + meta pill width ----
+
+    @Test
+    fun outputOverflowEstimateUsesLinesAndCeiling() {
+        assertTrue(toolOutputOverflowsEstimate(lineCount = 20, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
+        assertFalse(toolOutputOverflowsEstimate(lineCount = 5, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
+        assertTrue(toolOutputOverflowsEstimate(lineCount = 1, lineHeightDp = 18f, maxHeightDp = 232f, truncated = true))
+        assertFalse(toolOutputOverflowsEstimate(lineCount = 0, lineHeightDp = 18f, maxHeightDp = 232f, truncated = false))
+    }
+
+    @Test
+    fun metaPillWidthIncludesPaddingIconAndGap() {
+        assertEquals(30f, metaPillWidthPx(10f, hasIcon = false, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
+        assertEquals(47f, metaPillWidthPx(10f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
+        assertEquals(33f, metaPillWidthPx(0f, hasIcon = true, horizontalPaddingPx = 10f, iconSizePx = 13f, iconGapPx = 4f), 0f)
+    }
+
+    // ---- read rows: path + range seam ----
+
+    @Test
+    fun readTargetSplitPathAndRange() {
+        assertEquals("10-55", toolReadTargetRange("src/App.kt:10-55"))
+        assertNull(toolReadTargetRange("src/App.kt"))
+        assertEquals("src/App.kt", toolReadTargetPath("src/App.kt:10-55"))
+        assertEquals("src/App.kt", toolReadTargetPath("src/App.kt"))
+        assertEquals(10, toolReadStartLine("10-55"))
+        assertEquals(1, toolReadStartLine(null))
+        assertEquals(1, toolReadStartLine("-3"))
+    }
+
+    @Test
+    fun readFullViewTabIndexMatchesFileOrBasePath() {
+        val sections = listOf(
+            "src/A.kt:1-10" to listOf("a"),
+            "src/B.kt:10-55" to listOf("b"),
+            null to listOf("note"),
+        )
+        assertEquals(0, readFullViewTabIndex(sections, "src/A.kt:1-10"))
+        assertEquals(1, readFullViewTabIndex(sections, "src/B.kt:10-55"))
+        assertEquals(1, readFullViewTabIndex(sections, "src/B.kt"))
+        assertEquals(0, readFullViewTabIndex(sections, "src/Unknown.kt"))
+        assertEquals(0, readFullViewTabIndex(emptyList(), "src/A.kt"))
+    }
+
+    // ---- task live current tool pill ----
+
+    @Test
+    fun taskCurrentToolParsesLastProgressLine() {
+        val progress = """
+            [child-1] read src/App.kt
+            [child-1] grep TODO
+            [child-1] bash cargo test
+        """.trimIndent()
+        assertEquals("bash", taskCurrentToolFromProgress(progress))
+        assertEquals("grep", taskCurrentToolFromProgress("[child-1] grep TODO"))
+        assertEquals("bash", taskCurrentToolFromProgress("bash ls"))
+        assertNull(taskCurrentToolFromProgress("   \n  "))
+        assertNull(taskCurrentToolFromProgress(""))
+    }
+}

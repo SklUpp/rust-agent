@@ -257,21 +257,10 @@ class ToolCardQaTest {
     // ---- §6 per-tool slot 3 + §9 helpers ----
 
     @Test
-    fun bashSlotShowsDurationAndFailureCountOnly() {
-        assertEquals("131ms", bashCardSlotText(listOf("131ms", "pty"), showErrorBadge = false))
-        assertEquals("×1   131ms", bashCardSlotText(listOf("exit 1", "timed out", "131ms"), showErrorBadge = true))
-        assertEquals(null, bashCardSlotText(listOf("exit 1"), showErrorBadge = true))
+    fun durationFactRecognizesDurationTokens() {
         assertTrue(isDurationFact("2.3s"))
         assertTrue(isDurationFact("2m3s"))
         assertFalse(isDurationFact("exit 1"))
-    }
-
-    @Test
-    fun evalSlotHidesPythonAndPersistent() {
-        assertEquals(null, evalCardSlotText(emptyList(), showErrorBadge = false))
-        assertEquals("↺", evalCardSlotText(listOf("↺"), showErrorBadge = false))
-        assertEquals("js 1.5s", evalCardSlotText(listOf("js", "1.5s"), showErrorBadge = false))
-        assertEquals("× 1.5s", evalCardSlotText(listOf("exit 1", "persistent", "1.5s"), showErrorBadge = true))
     }
 
     @Test

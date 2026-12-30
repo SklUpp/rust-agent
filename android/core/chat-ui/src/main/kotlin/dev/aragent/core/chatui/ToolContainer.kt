@@ -1,0 +1,1164 @@
+@file:Suppress("FunctionNaming", "TooManyFunctions")
+
+package dev.aragent.core.chatui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.LocalToolSyntaxColors
+import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.rememberReduceMotion
+import dev.aragent.core.ui.systemFontWeightAdjustment
+import dev.aragent.core.ui.tnum
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
+
+/** Height ceiling for the expanded input compartment (~120dp): long
+ *  commands/args scroll inside it and hand the gesture back to the feed
+ *  at the boundaries. */
+internal val TOOL_INPUT_MAX_HEIGHT: Dp = 120.dp
+
+/** Height ceiling for the expanded output compartment (~220-240dp). */
+internal val TOOL_OUTPUT_MAX_HEIGHT: Dp = 232.dp
+
+internal val TOOL_CONTAINER_CORNER: Dp = 8.dp
+
+/** Scrollbar fade delay after the last scroll movement (~800ms). */
+internal const val TOOL_SCROLLBAR_FADE_MS = 800L
+
+/** Scrollbar alpha fade duration once the hold delay elapses. */
+private const val TOOL_SCROLLBAR_FADE_TWEEN_MS = 300
+
+private val TOOL_SCROLLBAR_WIDTH: Dp = 2.dp
+
+/** Wrap toggle fade duration while scrolling. */
+private const val TOOL_WRAP_SCROLL_FADE_MS = 200
+
+/** Task current-tool sample cadence: updates are throttled to 250-300ms. */
+internal const val TASK_TOOL_THROTTLE_MS = 280L
+
+private const val TASK_PILL_FADE_MS = 150
+
+private val TASK_PILL_CORNER_RADIUS: Dp = 6.dp
+
+private val TOOL_WRAP_CORNER_RADIUS: Dp = 6.dp
+
+private val TOOL_SPINNER_STROKE_WIDTH: Dp = 1.5.dp
+
+private const val TASK_ACTIVITY_PULSE_MS = 700
+
+private const val TASK_ACTIVITY_MIN_ALPHA = 0.35f
+
+private const val TASK_ACTIVITY_STATIC_ALPHA = 0.85f
+
+private const val TOOL_SCROLLBAR_TRACK_ALPHA = 0.55f
+
+/** 10dp activity indicator segment inside the live task pill. */
+private val TASK_ACTIVITY_INDICATOR_SIZE: Dp = 10.dp
+
+/** Translucent floating-button backdrop alpha (Wrap button). */
+private const val TOOL_FLOATING_BACKDROP_ALPHA = 0.78f
+
+/** Maximum share of the header width the tool name may occupy before
+ *  ellipsizing; keeps room for input and meta pills on 360dp. */
+private const val TOOL_HEADER_TITLE_MAX_FRACTION = 0.45f
+
+private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
+
+/**
+ * Host hook invoked immediately BEFORE a manual tool-card expand/collapse
+ * flips state. The feed host must park its FollowScrollMachine in
+ * USER_INSPECTING (and block programmatic re-scroll) inside this callback
+ * so the layout change never yanks the viewport. Null outside a host
+ * (previews/tests); the host provides it once around the chat feed.
+ */
+val LocalToolInspectOnToggle = compositionLocalOf<(() -> Unit)?> { null }
+
+/** Result of the one-pass header layout measurement: whether the dynamic
+ *  FullView arrow shows, whether the header input overflows its real
+ *  measured slot, the exact slot width, and whether an expanded input
+ *  must move into the top input compartment. */
+@Immutable
+internal data class ToolHeaderLayoutDecision(
+    val showExpandArrow: Boolean,
+    val inputOverflows: Boolean,
+    val inputAvailablePx: Float,
+    val relocateInputToCompartment: Boolean,
+)
+
+/**
+ * Pure header layout decision over REAL measured widths (TextMeasurer):
+ * title, spinner, trailing pills/badges/drill action, chevron, arrow and
+ * the gap rhythm. The dynamic FullView arrow shows only when the input
+ * overflows its slot or the caller reports output overflow, truncation or
+ * multiple tabs; its own width is deducted before the final overflow
+ * verdict. When expanded and the input still does not fit one line, the
+ * whole input relocates to the top input compartment instead of being
+ * clipped in the header.
+ */
+@Suppress("LongParameterList")
+internal fun computeToolHeaderLayout(
+    totalWidthPx: Float,
+    titleWidthPx: Float,
+    spinnerWidthPx: Float,
+    trailingWidthPx: Float,
+    chevronWidthPx: Float,
+    arrowWidthPx: Float,
+    gapPx: Float,
+    inputIntrinsicWidthPx: Float,
+    hasInput: Boolean,
+    outputOverflows: Boolean,
+    truncated: Boolean,
+    tabCount: Int,
+    hasExpandAction: Boolean,
+    expanded: Boolean,
+): ToolHeaderLayoutDecision {
+    val leftCount = 1 + if (spinnerWidthPx > 0f) 1 else 0
+    val rightCount = 1 + if (trailingWidthPx > 0f) 1 else 0
+    // The input slot (or its zero-width spacer) is always one child, so
+    // the gap rhythm stays stable between collapsed and expanded states.
+    val baseChildren = leftCount + TOOL_HEADER_GAP_COUNT_FALLBACK + rightCount
+    val baseGaps = (baseChildren - 1).coerceAtLeast(0) * gapPx
+    val baseFixed = titleWidthPx + spinnerWidthPx + trailingWidthPx + chevronWidthPx + baseGaps
+    val availableNoArrow = (totalWidthPx - baseFixed).coerceAtLeast(0f)
+    val overflowNoArrow = hasInput && inputIntrinsicWidthPx > availableNoArrow
+    val explicitOverflow = outputOverflows || truncated || tabCount > 1
+    val showArrow = hasExpandAction && (overflowNoArrow || explicitOverflow)
+    val arrowExtra = if (showArrow) arrowWidthPx + gapPx else 0f
+    val available = (availableNoArrow - arrowExtra).coerceAtLeast(0f)
+    val inputOverflows = hasInput && inputIntrinsicWidthPx > available
+    return ToolHeaderLayoutDecision(
+        showExpandArrow = showArrow,
+        inputOverflows = inputOverflows,
+        inputAvailablePx = available,
+        relocateInputToCompartment = expanded && hasInput && inputOverflows,
+    )
+}
+
+/** Width of one meta pill from REAL measured text width plus the pill's
+ *  own padding/icon geometry (matches [ToolMetaPill]). Pure/testable. */
+internal fun metaPillWidthPx(
+    textWidthPx: Float,
+    hasIcon: Boolean,
+    horizontalPaddingPx: Float,
+    iconSizePx: Float,
+    iconGapPx: Float,
+): Float {
+    val iconPart = if (hasIcon) {
+        iconSizePx + if (textWidthPx > 0f) iconGapPx else 0f
+    } else {
+        0f
+    }
+    return horizontalPaddingPx * 2f + iconPart + textWidthPx
+}
+
+/**
+ * Pure bounded-scroll consume/yield decision for the nested-scroll
+ * connection: a vertical gesture is consumed only when the body can
+ * actually scroll (maxValue > 0) in the gesture's direction; otherwise
+ * the delta yields to the outer feed LazyColumn so short blocks never
+ * intercept.
+ */
+internal fun nestedScrollConsumeY(
+    availableY: Float,
+    scrollValue: Int,
+    scrollMaxValue: Int,
+): Float = when {
+    scrollMaxValue <= 0 -> 0f
+    availableY > 0f && scrollValue > 0 -> availableY
+    availableY < 0f && scrollValue < scrollMaxValue -> availableY
+    else -> 0f
+}
+
+/** Whether a completed output is predicted to overflow the output
+ *  ceiling from its real line count and line height (collapsed header
+ *  arrow; expanded bodies measure their actual scroll range). */
+internal fun toolOutputOverflowsEstimate(
+    lineCount: Int,
+    lineHeightDp: Float,
+    maxHeightDp: Float,
+    truncated: Boolean,
+): Boolean {
+    if (truncated) return true
+    if (lineCount <= 0 || lineHeightDp <= 0f || maxHeightDp <= 0f) return false
+    return lineCount.toFloat() * lineHeightDp > maxHeightDp
+}
+
+/**
+ * Runs a manual expand/collapse toggle in the mandatory order: the
+ * pre-change hook fires while the old [current] value is still in effect
+ * (the host parks the follow machine in USER_INSPECTING), then
+ * [onStateChange] receives the flipped value. Pure ordering seam pinned
+ * by unit tests.
+ */
+internal fun runToolExpandToggle(
+    current: Boolean,
+    onBeforeStateChange: () -> Unit,
+    onStateChange: (Boolean) -> Unit,
+): Boolean {
+    val next = !current
+    onBeforeStateChange()
+    onStateChange(next)
+    return next
+}
+
+/** Range suffix of one formatted read target (`path:10-55` -> `10-55`;
+ *  null when the target carries no selector). Pure/testable. */
+internal fun toolReadTargetRange(target: String): String? {
+    val trimmed = target.trim()
+    val colon = trimmed.lastIndexOf(':')
+    if (colon <= 0) return null
+    val suffix = trimmed.substring(colon + 1)
+    if (suffix.isEmpty() || !(suffix[0].isDigit() || suffix[0] == '-')) return null
+    return suffix
+}
+
+/** Path part of one formatted read target (drops a numeric selector). */
+internal fun toolReadTargetPath(target: String): String {
+    val trimmed = target.trim()
+    val colon = trimmed.lastIndexOf(':')
+    if (colon <= 0) return trimmed
+    val suffix = trimmed.substring(colon + 1)
+    return if (suffix.isNotEmpty() && (suffix[0].isDigit() || suffix[0] == '-')) {
+        trimmed.substring(0, colon)
+    } else {
+        trimmed
+    }
+}
+
+/** First line number of a read range (`10-55` -> 10, default 1). */
+internal fun toolReadStartLine(range: String?): Int {
+    val head = range?.substringBefore('-')?.takeWhile { it.isDigit() }.orEmpty()
+    return head.toIntOrNull()?.takeIf { it > 0 } ?: 1
+}
+
+/**
+ * Tab index seam for the multi-file Read full view: the index of the
+ * titled section/tab that corresponds to tapped [target], or 0 when
+ * unmatched. Wave 1.3's FullViewSheet consumes the same index as its
+ * initial tab; until then the existing FullTextDialog takes it as
+ * `initialTab`.
+ */
+internal fun readFullViewTabIndex(
+    sections: List<Pair<String?, List<String>>>,
+    target: String,
+): Int {
+    val titled = sections.filter { it.first != null }
+    if (titled.isEmpty()) return 0
+    val base = toolReadTargetPath(target)
+    val exact = titled.indexOfFirst { (title, _) ->
+        title == target || (title != null && toolReadTargetPath(title) == base)
+    }
+    return exact.coerceAtLeast(0)
+}
+
+/** Current subagent tool token from the parent Task call's live progress
+ *  tail: progress lines are `[<short-id>] <summary>` where the summary
+ *  starts with the child tool name. Returns the first token of the last
+ *  non-blank line (null when no progress yet). Pure/testable. */
+internal fun taskCurrentToolFromProgress(partialOutput: String): String? {
+    val line = partialOutput.lineSequence()
+        .map { it.trim() }
+        .lastOrNull { it.isNotEmpty() }
+        ?: return null
+    val withoutPrefix = if (line.startsWith("[")) {
+        line.substringAfter("] ", missingDelimiterValue = line).trim()
+    } else {
+        line
+    }
+    return withoutPrefix.substringBefore(' ').trim().takeIf { it.isNotEmpty() }
+}
+
+/**
+ * Unified tool container (PLAN.md Supplement 6 wave 1.2):
+ * - one outlineVariant border, radius 8dp, around header + input + output;
+ * - unified header (no tool icon, dim bold tool name, normal-brightness
+ *   input, meta pills right, dynamic header-only FullView arrow, chevron);
+ * - input compartment: no own fill, always wraps, ~120dp ceiling;
+ * - output compartment: tonal fill, muted text, ~232dp ceiling, floating
+ *   Wrap toggle, fading scrollbars, real nested scroll;
+ * - the same 1dp border divides input and output (no black gap).
+ */
+@Composable
+@Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
+internal fun ToolContainer(
+    toolKey: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    title: String,
+    titleItalic: Boolean = false,
+    metaPills: List<MetaPillSegment> = emptyList(),
+    headerInputText: String? = null,
+    headerInputIsPath: Boolean = false,
+    headerInputItalicJoiner: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    running: Boolean = false,
+    warningBadge: Int = 0,
+    drillContentDescription: String? = null,
+    onDrillClick: (() -> Unit)? = null,
+    taskProgress: String? = null,
+    taskRunning: Boolean = false,
+    outputOverflows: Boolean = false,
+    truncated: Boolean = false,
+    outputTabCount: Int = 1,
+    hasHeaderExpandAction: Boolean = false,
+    onHeaderExpand: (() -> Unit)? = null,
+    inputContent: (@Composable () -> Unit)? = null,
+    outputContent: @Composable (Boolean) -> Unit = { _ -> },
+    initialOutputWrap: Boolean = true,
+    onOutputOverflowChange: (Boolean) -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    var measuredOutputOverflow by remember(toolKey) { mutableStateOf(false) }
+    var outputWrap by rememberSaveable(toolKey) { mutableStateOf(initialOutputWrap) }
+    val taskRawTool by rememberThrottledTaskTool(progress = taskProgress, running = taskRunning)
+    val taskToolLabel = if (taskRunning) taskRawTool?.let(::toolDisplayName) else null
+    val effectiveOutputOverflow = outputOverflows || (expanded && measuredOutputOverflow)
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val startPaddingPx = with(density) { spacing.md.toPx() }
+        val contentWidthPx = with(density) { maxWidth.toPx() } - startPaddingPx
+        val layout = rememberToolHeaderLayout(
+            totalWidthPx = contentWidthPx.coerceAtLeast(0f),
+            title = title,
+            titleItalic = titleItalic,
+            running = running,
+            inputText = headerInputText,
+            metaPills = metaPills,
+            taskCurrentTool = taskToolLabel,
+            warningBadge = warningBadge,
+            hasDrill = onDrillClick != null,
+            outputOverflows = effectiveOutputOverflow,
+            truncated = truncated,
+            tabCount = outputTabCount,
+            hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
+            expanded = expanded,
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .border(1.dp, outline, shape),
+        ) {
+            ToolHeader(
+                layout = layout.decision,
+                titleMaxWidth = layout.titleMaxWidth,
+                title = title,
+                titleItalic = titleItalic,
+                expanded = expanded,
+                onToggle = onToggle,
+                onLongClick = onLongClick,
+                inputText = headerInputText,
+                inputIsPath = headerInputIsPath,
+                inputItalicJoiner = headerInputItalicJoiner,
+                metaPills = metaPills,
+                taskCurrentTool = taskToolLabel,
+                warningBadge = warningBadge,
+                drillContentDescription = drillContentDescription,
+                onDrillClick = onDrillClick,
+                hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
+                onHeaderExpand = onHeaderExpand,
+                running = running,
+            )
+            if (expanded) {
+                val relocated = layout.decision.relocateInputToCompartment
+                if (relocated) {
+                    ToolInputCompartment {
+                        if (inputContent != null) {
+                            inputContent()
+                        } else if (headerInputText != null) {
+                            Text(
+                                text = headerInputText,
+                                style = AragentMono.label,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                softWrap = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = outline, thickness = 1.dp)
+                ToolOutputCompartment(
+                    wrap = outputWrap,
+                    onToggleWrap = { outputWrap = !outputWrap },
+                    onOverflowChange = { overflow ->
+                        if (overflow != measuredOutputOverflow) {
+                            measuredOutputOverflow = overflow
+                            onOutputOverflowChange(overflow)
+                        }
+                    },
+                    content = outputContent,
+                )
+            }
+        }
+    }
+}
+
+private data class ToolHeaderLayout(
+    val decision: ToolHeaderLayoutDecision,
+    val titleMaxWidth: Dp,
+)
+
+@Composable
+@Suppress("CyclomaticComplexMethod", "LongParameterList", "LongMethod")
+private fun rememberToolHeaderLayout(
+    totalWidthPx: Float,
+    title: String,
+    titleItalic: Boolean,
+    running: Boolean,
+    inputText: String?,
+    metaPills: List<MetaPillSegment>,
+    taskCurrentTool: String?,
+    warningBadge: Int,
+    hasDrill: Boolean,
+    outputOverflows: Boolean,
+    truncated: Boolean,
+    tabCount: Int,
+    hasExpandAction: Boolean,
+    expanded: Boolean,
+): ToolHeaderLayout {
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val adjustment = systemFontWeightAdjustment()
+    val titleStyle = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = normalizedFontWeight(
+            if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
+            adjustment,
+        ),
+        fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
+    )
+    val pillStyle = AragentMono.label.tnum
+    val warningStyle = MaterialTheme.typography.labelMedium
+    val titleMaxWidthPx = totalWidthPx * TOOL_HEADER_TITLE_MAX_FRACTION
+    val gapPx = with(density) { spacing.xs.toPx() }
+    val densePx = with(density) { spacing.dense.toPx() }
+    val pillIconPx = with(density) { META_PILL_ICON_SIZE.toPx() }
+    val activityIndicatorPx = with(density) { TASK_ACTIVITY_INDICATOR_SIZE.toPx() }
+    val touchPx = with(density) { dimens.touchTarget.toPx() }
+    val spinnerPx = if (running) with(density) { dimens.iconSm.toPx() } else 0f
+    fun widthOf(text: String, style: TextStyle, maxWidthPx: Float? = null): Float {
+        if (text.isEmpty()) return 0f
+        val constraints = if (maxWidthPx != null && maxWidthPx.isFinite()) {
+            Constraints(maxWidth = maxWidthPx.roundToInt().coerceAtLeast(0))
+        } else {
+            Constraints()
+        }
+        return measurer.measure(
+            text = AnnotatedString(text),
+            style = style,
+            overflow = TextOverflow.Clip,
+            softWrap = false,
+            maxLines = 1,
+            constraints = constraints,
+        ).size.width.toFloat()
+    }
+    val titleWidthPx = widthOf(title, titleStyle, titleMaxWidthPx)
+    val pillWidths = metaPills.map { pill ->
+        val text = metaPillTruncate(pill.text, META_PILL_MAX_CHARS)
+        val icon = pill.icon
+        metaPillWidthPx(
+            textWidthPx = widthOf(text, pillStyle),
+            hasIcon = icon != null && metaPillIconVector(icon) != null,
+            horizontalPaddingPx = densePx,
+            iconSizePx = pillIconPx,
+            iconGapPx = gapPx,
+        )
+    }
+    var pillsRowWidth = pillWidths.sum() + gapPx * (pillWidths.size - 1).coerceAtLeast(0)
+    if (taskCurrentTool != null) {
+        val activityWidth = metaPillWidthPx(
+            textWidthPx = widthOf(taskCurrentTool, pillStyle),
+            hasIcon = true,
+            horizontalPaddingPx = densePx,
+            iconSizePx = activityIndicatorPx,
+            iconGapPx = gapPx,
+        )
+        val activityGap = if (pillWidths.isNotEmpty()) gapPx else 0f
+        pillsRowWidth += activityGap + activityWidth
+    }
+    val warningWidthPx = if (warningBadge > 0) widthOf("⚠ $warningBadge", warningStyle) else 0f
+    val trailingParts = buildList {
+        if (warningWidthPx > 0f) add(warningWidthPx)
+        if (hasDrill) add(touchPx)
+        if (pillsRowWidth > 0f) add(pillsRowWidth)
+    }
+    val trailingWidthPx = trailingParts.sum() + gapPx * (trailingParts.size - 1).coerceAtLeast(0)
+    val inputWidthPx = when {
+        inputText == null -> 0f
+        inputText.contains('\n') -> Float.POSITIVE_INFINITY
+        else -> widthOf(inputText, AragentMono.label)
+    }
+    val decision = computeToolHeaderLayout(
+        totalWidthPx = totalWidthPx,
+        titleWidthPx = titleWidthPx,
+        spinnerWidthPx = spinnerPx,
+        trailingWidthPx = trailingWidthPx,
+        chevronWidthPx = touchPx,
+        arrowWidthPx = touchPx,
+        gapPx = gapPx,
+        inputIntrinsicWidthPx = inputWidthPx,
+        hasInput = inputText != null,
+        outputOverflows = outputOverflows,
+        truncated = truncated,
+        tabCount = tabCount,
+        hasExpandAction = hasExpandAction,
+        expanded = expanded,
+    )
+    val titleMaxWidthDp = with(density) { titleMaxWidthPx.coerceAtLeast(0f).toDp() }
+    return ToolHeaderLayout(decision = decision, titleMaxWidth = titleMaxWidthDp)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+@Suppress("CyclomaticComplexMethod", "FunctionNaming", "LongMethod", "LongParameterList")
+private fun ToolHeader(
+    layout: ToolHeaderLayoutDecision,
+    titleMaxWidth: Dp,
+    title: String,
+    titleItalic: Boolean,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    inputText: String?,
+    inputIsPath: Boolean,
+    inputItalicJoiner: Boolean,
+    metaPills: List<MetaPillSegment>,
+    taskCurrentTool: String?,
+    warningBadge: Int,
+    drillContentDescription: String?,
+    onDrillClick: (() -> Unit)?,
+    hasExpandAction: Boolean,
+    onHeaderExpand: (() -> Unit)?,
+    running: Boolean,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val titleStyle = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = normalizedFontWeight(
+            if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
+            systemFontWeightAdjustment(),
+        ),
+        fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val expandDescription = stringResource(
+        if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
+    )
+    val showHeaderInput = inputText != null &&
+        !layout.relocateInputToCompartment &&
+        layout.inputAvailablePx > 0f
+    val displayedInput = remember(inputText, inputIsPath, layout.inputOverflows, layout.inputAvailablePx, measurer, density) {
+        val raw = inputText ?: return@remember null
+        if (!inputIsPath || !layout.inputOverflows) {
+            raw
+        } else {
+            val maxPx = layout.inputAvailablePx
+            segmentStartTruncateKeepingExtension(raw) { candidate ->
+                measurer.measure(
+                    text = AnnotatedString(candidate),
+                    style = AragentMono.label,
+                    overflow = TextOverflow.Clip,
+                    softWrap = false,
+                    maxLines = 1,
+                    constraints = Constraints(),
+                ).size.width <= maxPx
+            }
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = dimens.touchTarget)
+            .combinedClickable(
+                onClick = onToggle,
+                onLongClick = onLongClick,
+                role = Role.Button,
+            )
+            .semantics { stateDescription = expandDescription }
+            .padding(start = spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        if (running) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(dimens.iconSm),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                strokeWidth = TOOL_SPINNER_STROKE_WIDTH,
+            )
+        }
+        Text(
+            text = title,
+            style = titleStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = titleMaxWidth),
+        )
+        if (showHeaderInput && displayedInput != null) {
+            val annotated = remember(displayedInput, inputItalicJoiner) {
+                headerInputAnnotated(displayedInput, inputItalicJoiner)
+            }
+            Text(
+                text = annotated,
+                style = AragentMono.label,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        val hasTrailing = warningBadge > 0 || onDrillClick != null ||
+            metaPills.isNotEmpty() || taskCurrentTool != null
+        if (hasTrailing) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                if (warningBadge > 0) {
+                    Text(
+                        text = "⚠ $warningBadge",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                }
+                if (onDrillClick != null) {
+                    IconButton(
+                        onClick = onDrillClick,
+                        modifier = Modifier.size(dimens.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = drillContentDescription,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(dimens.iconSm),
+                        )
+                    }
+                }
+                if (metaPills.isNotEmpty() || taskCurrentTool != null) {
+                    ToolMetaPillRow(
+                        pills = metaPills,
+                        taskCurrentTool = taskCurrentTool,
+                    )
+                }
+            }
+        }
+        if (layout.showExpandArrow && hasExpandAction && onHeaderExpand != null) {
+            IconButton(
+                onClick = onHeaderExpand,
+                modifier = Modifier.size(dimens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = stringResource(R.string.tool_open_full_view),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(dimens.iconSm),
+                )
+            }
+        }
+        IconButton(
+            onClick = onToggle,
+            modifier = Modifier
+                .size(dimens.touchTarget)
+                .semantics { contentDescription = expandDescription },
+        ) {
+            ChevronGlyph(expanded = expanded)
+        }
+    }
+}
+
+private fun headerInputAnnotated(text: String, italicInJoiner: Boolean): AnnotatedString {
+    if (!italicInJoiner) return AnnotatedString(text)
+    val inIndex = text.indexOf(" in ")
+    if (inIndex < 0) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text.substring(0, inIndex + 1))
+        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+            append("in")
+        }
+        append(text.substring(inIndex + 4))
+    }
+}
+
+@Composable
+private fun ToolMetaPillRow(
+    pills: List<MetaPillSegment>,
+    taskCurrentTool: String?,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        pills.forEach { pill -> ToolMetaPill(spec = pill) }
+        if (taskCurrentTool != null) {
+            if (pills.isNotEmpty()) {
+                Text(
+                    text = "|",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    softWrap = false,
+                    maxLines = 1,
+                )
+            }
+            TaskActivityPill(currentTool = taskCurrentTool)
+        }
+    }
+}
+
+@Composable
+private fun TaskActivityPill(currentTool: String) {
+    val spacing = LocalAragentSpacingTokens.current
+    val shape = RoundedCornerShape(TASK_PILL_CORNER_RADIUS)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, shape)
+            .padding(horizontal = spacing.dense, vertical = spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        TaskActivityIndicator(modifier = Modifier.size(TASK_ACTIVITY_INDICATOR_SIZE))
+        AnimatedContent(
+            targetState = currentTool,
+            transitionSpec = {
+                fadeIn(tween(TASK_PILL_FADE_MS)) togetherWith fadeOut(tween(TASK_PILL_FADE_MS))
+            },
+            label = "taskCurrentTool",
+        ) { tool ->
+            Text(
+                text = tool,
+                style = AragentMono.label.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TaskActivityIndicator(modifier: Modifier = Modifier) {
+    val reduceMotion = rememberReduceMotion()
+    val pulse: Float = if (reduceMotion) {
+        TASK_ACTIVITY_STATIC_ALPHA
+    } else {
+        val transition = rememberInfiniteTransition(label = "taskActivity")
+        val animated by transition.animateFloat(
+            initialValue = TASK_ACTIVITY_MIN_ALPHA,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = TASK_ACTIVITY_PULSE_MS),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "taskActivityPulse",
+        )
+        animated
+    }
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    Canvas(modifier = modifier) {
+        drawCircle(color = color.copy(alpha = color.alpha * pulse))
+    }
+}
+
+@Composable
+private fun rememberThrottledTaskTool(
+    progress: String?,
+    running: Boolean,
+): State<String?> {
+    val latestProgress = rememberUpdatedState(progress)
+    return produceState<String?>(
+        initialValue = if (running) taskCurrentToolFromProgress(progress.orEmpty()) else null,
+        running,
+    ) {
+        if (!running) {
+            value = null
+            return@produceState
+        }
+        value = taskCurrentToolFromProgress(latestProgress.value.orEmpty())
+        while (true) {
+            delay(TASK_TOOL_THROTTLE_MS)
+            val next = taskCurrentToolFromProgress(latestProgress.value.orEmpty())
+            if (next != value) value = next
+        }
+    }
+}
+
+@Composable
+private fun ToolInputCompartment(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    ToolScrollableContent(
+        maxHeight = TOOL_INPUT_MAX_HEIGHT,
+        wrap = true,
+        contentPadding = PaddingValues(
+            horizontal = spacing.md,
+            vertical = spacing.sm,
+        ),
+        content = content,
+    )
+}
+
+@Composable
+private fun ToolOutputCompartment(
+    wrap: Boolean,
+    onToggleWrap: () -> Unit,
+    onOverflowChange: (Boolean) -> Unit,
+    content: @Composable (Boolean) -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val reduceMotion = rememberReduceMotion()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+    ) {
+        ToolScrollableContent(
+            maxHeight = TOOL_OUTPUT_MAX_HEIGHT,
+            wrap = wrap,
+            contentPadding = PaddingValues(
+                horizontal = spacing.md,
+                vertical = spacing.sm,
+            ),
+            onOverflowChange = onOverflowChange,
+            overlay = { scrolling ->
+                val wrapAlpha by animateFloatAsState(
+                    targetValue = if (scrolling) 0f else 1f,
+                    animationSpec = tween(if (reduceMotion) 0 else TOOL_WRAP_SCROLL_FADE_MS),
+                    label = "toolWrapFade",
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = spacing.xxs, end = spacing.xxs)
+                        .alpha(wrapAlpha),
+                ) {
+                    ToolWrapButton(wrap = wrap, onToggle = onToggleWrap)
+                }
+            },
+        ) { activeWrap ->
+            content(activeWrap)
+        }
+    }
+}
+
+@Composable
+private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit) {
+    val dimens = LocalAragentDimensTokens.current
+    val shape = RoundedCornerShape(TOOL_WRAP_CORNER_RADIUS)
+    val container = if (wrap) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = TOOL_FLOATING_BACKDROP_ALPHA)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = TOOL_FLOATING_BACKDROP_ALPHA)
+    }
+    val tint = if (wrap) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    IconButton(
+        onClick = onToggle,
+        modifier = Modifier
+            .size(dimens.touchTarget)
+            .clip(shape)
+            .background(container, shape),
+    ) {
+        Icon(
+            imageVector = AragentIcons.Outlined.WrapText,
+            contentDescription = stringResource(R.string.diff_wrap_toggle),
+            tint = tint,
+            modifier = Modifier.size(dimens.iconSmMd),
+        )
+    }
+}
+
+@Composable
+@Suppress("CyclomaticComplexMethod", "LongMethod", "LongParameterList")
+private fun ToolScrollableContent(
+    maxHeight: Dp,
+    wrap: Boolean,
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    onOverflowChange: ((Boolean) -> Unit)? = null,
+    overlay: @Composable BoxScope.(Boolean) -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val verticalState = rememberScrollState()
+    val horizontalState = rememberScrollState()
+    val connection = remember(verticalState) { ToolBoundedScrollConnection(verticalState) }
+    val fade = rememberScrollbarFade(verticalState, horizontalState)
+    val barColor = MaterialTheme.colorScheme.onSurfaceVariant
+    LaunchedEffect(verticalState.maxValue, horizontalState.maxValue) {
+        onOverflowChange?.invoke(verticalState.maxValue > 0 || horizontalState.maxValue > 0)
+    }
+    val scrolling = verticalState.isScrollInProgress || horizontalState.isScrollInProgress
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val alpha = fade.value
+                if (alpha <= 0f) return@drawWithContent
+                val barPx = TOOL_SCROLLBAR_WIDTH.toPx()
+                val insetPx = 2.dp.toPx()
+                val trackColor = barColor.copy(alpha = barColor.alpha * alpha * TOOL_SCROLLBAR_TRACK_ALPHA)
+                val radius = CornerRadius(barPx / 2f, barPx / 2f)
+                val maxV = verticalState.maxValue
+                if (maxV > 0 && size.height > 0f) {
+                    val viewport = size.height
+                    val total = maxV + viewport
+                    val thumb = (viewport * viewport / total)
+                        .coerceIn(barPx * 2f, viewport)
+                    val fraction = (verticalState.value.toFloat() / maxV).coerceIn(0f, 1f)
+                    val top = (viewport - thumb) * fraction
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(size.width - barPx - insetPx, top),
+                        size = Size(barPx, thumb),
+                        cornerRadius = radius,
+                    )
+                }
+                val maxH = horizontalState.maxValue
+                if (maxH > 0 && size.width > 0f) {
+                    val viewport = size.width
+                    val total = maxH + viewport
+                    val thumb = (viewport * viewport / total)
+                        .coerceIn(barPx * 2f, viewport)
+                    val fraction = (horizontalState.value.toFloat() / maxH).coerceIn(0f, 1f)
+                    val left = (viewport - thumb) * fraction
+                    drawRoundRect(
+                        color = trackColor,
+                        topLeft = Offset(left, size.height - barPx - insetPx),
+                        size = Size(thumb, barPx),
+                        cornerRadius = radius,
+                    )
+                }
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .nestedScroll(connection)
+                .verticalScroll(verticalState),
+        ) {
+            if (wrap) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(contentPadding),
+                    content = content,
+                )
+            } else {
+                Box(modifier = Modifier.horizontalScroll(horizontalState)) {
+                    Column(
+                        modifier = Modifier.padding(contentPadding),
+                        content = content,
+                    )
+                }
+            }
+        }
+        overlay.invoke(this, scrolling)
+    }
+}
+
+private class ToolBoundedScrollConnection(
+    private val scrollState: ScrollState,
+) : NestedScrollConnection {
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset = if (source == NestedScrollSource.UserInput) {
+        Offset(
+            0f,
+            nestedScrollConsumeY(
+                availableY = available.y,
+                scrollValue = scrollState.value,
+                scrollMaxValue = scrollState.maxValue,
+            ),
+        )
+    } else {
+        Offset.Zero
+    }
+}
+
+@Composable
+private fun rememberScrollbarFade(
+    verticalState: ScrollState,
+    horizontalState: ScrollState,
+): Animatable<Float, AnimationVector1D> {
+    val reduceMotion = rememberReduceMotion()
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(verticalState, horizontalState, reduceMotion) {
+        var lastVertical = verticalState.value
+        var lastHorizontal = horizontalState.value
+        snapshotFlow {
+            listOf(
+                verticalState.value,
+                verticalState.isScrollInProgress,
+                horizontalState.value,
+                horizontalState.isScrollInProgress,
+            )
+        }.map { snapshot ->
+            val vertical = snapshot[0]
+            val verticalMoving = snapshot[1]
+            val horizontal = snapshot[2]
+            val horizontalMoving = snapshot[3]
+            val active = vertical != lastVertical || horizontal != lastHorizontal ||
+                verticalMoving || horizontalMoving
+            lastVertical = vertical
+            lastHorizontal = horizontal
+            active
+        }.filter { it }
+            .collectLatest {
+                alpha.snapTo(1f)
+                delay(TOOL_SCROLLBAR_FADE_MS)
+                alpha.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = if (reduceMotion) 0 else TOOL_SCROLLBAR_FADE_TWEEN_MS,
+                    ),
+                )
+            }
+    }
+    return alpha
+}
+
+/** One numbered code line with the compact dynamic gutter shared by
+ *  Read/Write outputs (Edit diffs use DiffLinesView's gutter). */
+@Composable
+@Suppress("LongParameterList")
+internal fun ToolGutterLine(
+    number: String,
+    text: String,
+    gutterWidth: Dp,
+    wrap: Boolean,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val syntax = LocalToolSyntaxColors.current
+    Row(modifier = modifier) {
+        Text(
+            text = number,
+            style = AragentMono.label,
+            color = syntax.gutter,
+            softWrap = false,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(gutterWidth),
+        )
+        Spacer(modifier = Modifier.width(spacing.dense))
+        Text(
+            text = text.ifEmpty { " " },
+            style = AragentMono.label,
+            color = color,
+            softWrap = wrap,
+            modifier = if (wrap) Modifier.weight(1f) else Modifier,
+        )
+    }
+}
