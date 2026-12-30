@@ -79,10 +79,16 @@ object RouterLogSanitizer {
     fun redactMessage(raw: String, maxLength: Int = MAX_LENGTH): String {
         val collapsed = raw.replace(WHITESPACE, " ").trim()
         if (collapsed.isEmpty()) return ""
-        // Token shapes (sk-/ghp_/JWT/PEM/webhooks), suffix keys, and URL
-        // userinfo come from the shared diagnostics redactor; the router
-        // patterns below stay unioned for cookies/session/management keys.
-        val sharedRedacted = LogRedactor.redact(collapsed)
+        // Sensitive schemes first: the shared redactor consumes a
+        // `data:` prefix together with a preceding auth value and would
+        // orphan the scheme payload (`<script>` survival). Token shapes
+        // (sk-/ghp_/JWT/PEM/webhooks), suffix keys, and URL userinfo
+        // come from the shared diagnostics redactor; the router patterns
+        // below stay unioned for cookies/session/management keys.
+        val noSchemes = SENSITIVE_SCHEME_PATTERN.replace(collapsed) { match ->
+            "${match.groupValues[1].lowercase(Locale.ROOT)}:[redacted]"
+        }
+        val sharedRedacted = LogRedactor.redact(noSchemes)
         val noSecrets = JSON_SECRET_PATTERN.replace(sharedRedacted) { match ->
             "\"${match.groupValues[1]}\":\"[redacted]\""
         }.let { BEARER_PATTERN.replace(it) { match -> "${match.groupValues[1]} [redacted]" } }
@@ -91,10 +97,7 @@ object RouterLogSanitizer {
         val noUrls = URL_PATTERN.replace(noSecrets) { match ->
             redactUrl(match.value, maxLength = maxLength)
         }
-        val noSchemes = SENSITIVE_SCHEME_PATTERN.replace(noUrls) { match ->
-            "${match.groupValues[1].lowercase(Locale.ROOT)}:[redacted]"
-        }
-        return cap(noSchemes, maxLength)
+        return cap(noUrls, maxLength)
     }
 
     /** Exception class plus an optional bounded, redacted message; no stack trace. */

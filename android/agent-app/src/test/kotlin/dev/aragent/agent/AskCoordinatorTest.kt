@@ -8,8 +8,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.encodeToJsonElement
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -548,16 +548,61 @@ class AskCoordinatorTest {
     ): JsonObject = JsonObject(
         mapOf(
             "ok" to JsonPrimitive(true),
-            "result" to Json.encodeToJsonElement(
-                SessionStatusResult(
-                    running = running,
-                    active = active,
-                    matched = matched,
-                    pendingGates = pendingGates,
+            "result" to JsonObject(
+                mapOf(
+                    "running" to JsonPrimitive(running),
+                    "active" to JsonPrimitive(active),
+                    "matched" to JsonPrimitive(matched),
+                    "pending_gates" to JsonArray(pendingGates.map { gateJson(it) }),
                 ),
             ),
         ),
     )
+
+    private fun gateJson(gate: PendingGateView): JsonObject {
+        val fields = mutableMapOf<String, JsonElement>(
+            "request_id" to JsonPrimitive(gate.requestId),
+            "kind" to JsonPrimitive(gate.kind),
+        )
+        gate.approval?.let { approval ->
+            fields["approval"] = JsonObject(
+                mapOf(
+                    "session_id" to JsonPrimitive(approval.sessionId),
+                    "call_id" to JsonPrimitive(approval.callId),
+                    "tool" to JsonPrimitive(approval.tool),
+                    "summary" to JsonPrimitive(approval.summary),
+                    "arguments" to approval.arguments,
+                    "always_patterns" to JsonArray(approval.alwaysPatterns.map { JsonPrimitive(it) }),
+                    "origin" to JsonPrimitive(approval.origin),
+                    "tier" to JsonPrimitive(approval.tier.name),
+                ),
+            )
+        }
+        gate.ask?.let { ask ->
+            fields["ask"] = JsonObject(
+                mapOf(
+                    "session_id" to JsonPrimitive(ask.sessionId),
+                    "call_id" to JsonPrimitive(ask.callId),
+                    "questions" to JsonArray(
+                        ask.questions.map { question ->
+                            JsonObject(
+                                mapOf(
+                                    "id" to JsonPrimitive(question.id),
+                                    "question" to JsonPrimitive(question.question),
+                                    "options" to JsonArray(
+                                        question.options.map { option ->
+                                            JsonObject(mapOf("label" to JsonPrimitive(option.label)))
+                                        },
+                                    ),
+                                ),
+                            )
+                        },
+                    ),
+                ),
+            )
+        }
+        return JsonObject(fields)
+    }
 
     private fun pendingApprovalGate(requestId: String): PendingGateView =
         PendingGateView(
