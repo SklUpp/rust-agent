@@ -130,17 +130,20 @@ class BlockContainersTest {
 
     @Test
     fun boundaryConnectionHoldsWithinBoundsAndHandsOffAtEdge() {
-        // No layout yet: maxValue is 0, so value 50 has room back toward the
-        // start (positive leftover held) but no room forward (negative
-        // leftover handed to the parent). SideEffect flings pass through.
+        // Value 50 has room back toward the start (positive leftover held);
+        // boundary decisions delegate to boundedScrollConsumption (pinned
+        // above). Before first layout maxValue is Int.MAX_VALUE, so the
+        // at-end hand-off cannot be constructed via ScrollState here; the
+        // start boundary (value 0) can. SideEffect flings pass through.
         val state = ScrollState(initial = 50)
         val connection = boundaryScrollConnectionFor(state)
         val held = connection.onPostScroll(
             Offset(0f, 10f), Offset(0f, 10f), NestedScrollSource.UserInput,
         )
         assertEquals(Offset(0f, 10f), held)
-        val handedOff = connection.onPostScroll(
-            Offset(0f, -10f), Offset(0f, -10f), NestedScrollSource.UserInput,
+        val atStart = boundaryScrollConnectionFor(ScrollState(initial = 0))
+        val handedOff = atStart.onPostScroll(
+            Offset(0f, 10f), Offset(0f, 10f), NestedScrollSource.UserInput,
         )
         assertEquals(Offset.Zero, handedOff)
         val fling = connection.onPostScroll(
