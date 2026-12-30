@@ -120,7 +120,7 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		.join(".aragent");
 	let sessions_dir = config_root.join("sessions");
 	if args.resume.as_deref() == Some("") {
-		return list_sessions(&sessions_dir).await;
+		return list_sessions(&sessions_dir, args.format == "json").await;
 	}
 	let prompt = read_prompt(args.prompt.as_deref()).await?;
 	let api_key = resolve_api_key(args.api_key.as_deref());
@@ -459,7 +459,12 @@ impl ApprovalPort for StdinApproval {
 			);
 			return ApprovalDecision::Deny;
 		}
-		eprintln!("\n[approval] {} {}: {}", prompt.tool, prompt.call_id, prompt.summary);
+		eprintln!(
+			"\n[approval] {} {}: {}",
+			prompt.tool,
+			prompt.call_id,
+			aragent_engine::secrets::redact_secrets(&prompt.summary)
+		);
 		for line in approval_preview(&prompt) {
 			eprintln!("{line}");
 		}
@@ -535,23 +540,27 @@ fn resolve_api_key(explicit: Option<&str>) -> String {
 }
 
 fn approval_preview(prompt: &ApprovalPrompt) -> Vec<String> {
+	const MAX_PREVIEW_CHARS: usize = 16_384;
 	let args = &prompt.arguments;
 	let mut lines: Vec<String> = Vec::new();
-	fn push_text(lines: &mut Vec<String>, text: &str, prefix: &str) {
+	let mut budget = MAX_PREVIEW_CHARS;
+	fn push_text(lines: &mut Vec<String>, text: &str, prefix: &str, budget: &mut usize) {
 		for raw in text.lines() {
-			if lines.len() >= 120 {
+			if lines.len() >= 120 || *budget == 0 {
 				return;
 			}
-			lines.push(format!("{prefix}{raw}"));
+			let taken: String = raw.chars().take(*budget).collect();
+			*budget -= taken.chars().count();
+			lines.push(format!("{prefix}{taken}"));
 		}
 	}
 	if let Some(path) = args.get("path").and_then(Value::as_str) {
 		lines.push(format!("--- {path}"));
 	}
 	if let Some(input) = args.get("input").and_then(Value::as_str) {
-		push_text(&mut lines, input, "");
+		push_text(&mut lines, input, "", &mut budget);
 	} else if let Some(patch) = args.get("patch").and_then(Value::as_str) {
-		push_text(&mut lines, patch, "");
+		push_text(&mut lines, patch, "", &mut budget);
 	} else if let Some(edits) = args.get("edits").and_then(Value::as_array) {
 		for edit in edits {
 			if lines.len() >= 120 {
@@ -559,27 +568,43 @@ fn approval_preview(prompt: &ApprovalPrompt) -> Vec<String> {
 			}
 			for key in ["old", "old_string", "oldText"] {
 				if let Some(old) = edit.get(key).and_then(Value::as_str) {
-					push_text(&mut lines, old, "-");
+					push_text(&mut lines, old, "-", &mut budget);
 					break;
 				}
 			}
 			for key in ["new", "new_string", "newText"] {
 				if let Some(new) = edit.get(key).and_then(Value::as_str) {
-					push_text(&mut lines, new, "+");
+					push_text(&mut lines, new, "+", &mut budget);
 					break;
 				}
 			}
 		}
+	} else if let (Some(old), Some(new)) =
+		(args.get("old").and_then(Value::as_str), args.get("new").and_then(Value::as_str))
+	{
+		push_text(&mut lines, old, "-", &mut budget);
+		push_text(&mut lines, new, "+", &mut budget);
 	} else if let Some(content) = args.get("content").and_then(Value::as_str) {
-		push_text(&mut lines, content, "+");
+		push_text(&mut lines, content, "+", &mut budget);
 	}
 	if lines.is_empty() {
+		// Redact before truncating so a cut token shape cannot leak
+		// a partial credential.
 		let rendered = serde_json::to_string(args).unwrap_or_default();
-		lines.push(rendered.chars().take(480).collect());
+		lines.push(
+			aragent_engine::secrets::redact_secrets(&rendered)
+				.chars()
+				.take(480)
+				.collect(),
+		);
 	}
-	lines
-		.into_iter()
-		.map(|line| aragent_engine::secrets::redact_secrets(&line))
+	// Redact once over the joined text so multi-line secrets (PEM
+	// blocks) collapse whole; then re-cap by lines.
+	let joined = lines.join("\n");
+	aragent_engine::secrets::redact_secrets(&joined)
+		.lines()
+		.take(120)
+		.map(str::to_string)
 		.collect()
 }
 
@@ -666,15 +691,27 @@ fn collect_answers(questions: &[AskQuestion]) -> Option<Vec<AskAnswer>> {
 	Some(answers)
 }
 
-async fn list_sessions(sessions_dir: &Path) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+async fn list_sessions(
+	sessions_dir: &Path,
+	json: bool,
+) -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let store = JsonlSessionStore::new(sessions_dir.to_path_buf())?;
 	let mut summaries = store.list().await?;
-	summaries.sort_by(|left, right| {
-		right
-			.created_at
-			.cmp(&left.created_at)
-			.then_with(|| right.id.cmp(&left.id))
-	});
+	summaries.sort_by(|left, right| session_recency(right).cmp(&session_recency(left)));
+	if json {
+		for summary in &summaries {
+			println!(
+				"{}",
+				json!({
+					"session_id": summary.id,
+					"date": format_epoch_ms(summary.created_at),
+					"workspace": summary.workspace,
+					"first_prompt": aragent_engine::secrets::redact_secrets(&first_user_text(sessions_dir, &summary.id)),
+				})
+			);
+		}
+		return Ok(TurnStatus::Completed);
+	}
 	println!("SESSION  DATE  WORKSPACE  FIRST PROMPT");
 	for summary in &summaries {
 		println!(
@@ -682,10 +719,14 @@ async fn list_sessions(sessions_dir: &Path) -> Result<TurnStatus, Box<dyn std::e
 			summary.id,
 			format_epoch_ms(summary.created_at),
 			summary.workspace,
-			first_user_text(sessions_dir, &summary.id)
+			aragent_engine::secrets::redact_secrets(&first_user_text(sessions_dir, &summary.id))
 		);
 	}
 	Ok(TurnStatus::Completed)
+}
+
+fn session_recency(summary: &aragent_engine::SessionSummary) -> (u64, u64, &str) {
+	(summary.last_activity_at.unwrap_or(summary.created_at), summary.created_at, summary.id.as_str())
 }
 
 async fn latest_session_for_workspace(
@@ -698,12 +739,7 @@ async fn latest_session_for_workspace(
 		.await?
 		.into_iter()
 		.filter(|summary| summary.workspace == workspace_text)
-		.max_by(|left, right| {
-			left
-				.created_at
-				.cmp(&right.created_at)
-				.then_with(|| left.id.cmp(&right.id))
-		});
+		.max_by(|left, right| session_recency(left).cmp(&session_recency(right)));
 	latest
 		.map(|summary| summary.id)
 		.ok_or_else(|| format!("no session to continue for workspace {}", workspace.display()).into())
@@ -738,6 +774,39 @@ fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
 		};
 	}
 	String::from("-")
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn approval_preview_redacts_pem_block_across_lines() {
+		let prompt = ApprovalPrompt {
+			session_id: "s1".to_string(),
+			call_id:    "c1".to_string(),
+			tool:       "write".to_string(),
+			summary:    "write".to_string(),
+			arguments:  json!({"path": "key.pem", "content": "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\n"}),
+		};
+		let preview = approval_preview(&prompt).join("\n");
+		assert!(!preview.contains("MIISECRETBODY123"), "pem body leaked: {preview}");
+		assert!(preview.contains("<redacted>"), "pem not redacted: {preview}");
+	}
+
+	#[test]
+	fn approval_preview_handles_top_level_old_new() {
+		let prompt = ApprovalPrompt {
+			session_id: "s1".to_string(),
+			call_id:    "c1".to_string(),
+			tool:       "edit".to_string(),
+			summary:    "edit".to_string(),
+			arguments:  json!({"path": "a.rs", "old": "let x = 1;", "new": "let x = 2;"}),
+		};
+		let preview = approval_preview(&prompt);
+		assert!(preview.iter().any(|line| line == "-let x = 1;"), "{preview:?}");
+		assert!(preview.iter().any(|line| line == "+let x = 2;"), "{preview:?}");
+	}
 }
 
 fn format_epoch_ms(epoch_ms: u64) -> String {
