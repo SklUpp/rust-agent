@@ -212,7 +212,10 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun scrollDownFabVisibleOnlyBeyond160dpFromBottom() {
+    fun scrollDownFabVisibleOnlyBeyondThresholdPxFromBottom() {
+        // Threshold arrives in px: the call site converts the 160dp
+        // constant via density (AgentChatScreen); this pins the constant
+        // value and the strict-greater-than predicate only.
         val threshold = JUMP_TO_LATEST_THRESHOLD_DP.toFloat()
         assertEquals(160f, threshold, 0.001f)
         assertFalse(

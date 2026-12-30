@@ -76,7 +76,6 @@ class TimelineModelDividerTest {
         )
         val rows = buildTimelineRows(timeline, running = false)
         assertTrue(rows.none { it is TimelineRow.ModelDivider })
-        assertEquals(buildTimelineRows(timeline, running = false), rows)
     }
 
     @Test

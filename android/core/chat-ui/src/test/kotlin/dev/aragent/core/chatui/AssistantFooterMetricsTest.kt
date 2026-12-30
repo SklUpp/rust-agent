@@ -66,14 +66,21 @@ class AssistantFooterMetricsTest {
     }
 
     @Test
-    fun tokenKindSetHasNoCostBucket() {
+    fun footerTokensIgnoreCostAndPremiumRequestsOnMessage() {
+        // Cost/premium fields on the message never surface as footer
+        // segments: the footer renders token buckets only, no dollar cost.
+        val message = ChatMessage(
+            id = "a4",
+            role = "assistant",
+            text = "done",
+            tokensIn = 40L,
+            tokensOut = 8L,
+            cost = 1.25,
+            premiumRequests = 3L,
+        )
         assertEquals(
-            setOf(
-                AssistantFooterTokenKind.Input,
-                AssistantFooterTokenKind.Output,
-                AssistantFooterTokenKind.CacheRead,
-            ),
-            AssistantFooterTokenKind.values().toSet(),
+            listOf(AssistantFooterTokenKind.Input, AssistantFooterTokenKind.Output),
+            assistantFooterTokens(message).map { it.kind },
         )
     }
 }
