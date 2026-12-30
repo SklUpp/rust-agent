@@ -111,11 +111,13 @@ internal fun turnFooterDurationMs(summary: ChatTurnSummary): Long? =
 internal fun turnFooterRate(tokensOut: Long?, durationMs: Long?): Double? {
     val out = tokensOut
     val duration = durationMs
-    if (out == null || duration == null) return null
-    if (out < TURN_FOOTER_MIN_RATE_TOKENS || duration < TURN_FOOTER_MIN_RATE_DURATION_MS) {
-        return null
+    return if (out == null || duration == null) {
+        null
+    } else if (out < TURN_FOOTER_MIN_RATE_TOKENS || duration < TURN_FOOTER_MIN_RATE_DURATION_MS) {
+        null
+    } else {
+        out * TURN_FOOTER_MS_PER_SECOND / duration
     }
-    return out * TURN_FOOTER_MS_PER_SECOND / duration
 }
 
 /**

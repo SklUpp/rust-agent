@@ -706,6 +706,7 @@ fun TurnDigestHeaderRow(
 
 /** Unweighted count badge sibling in the digest header (`⊘`/`⚠`/`»`). */
 @Composable
+@Suppress("FunctionNaming")
 private fun DigestCountBadge(
     symbol: String,
     count: Int,

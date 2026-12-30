@@ -79,8 +79,6 @@ fun SteerMiniBar(
     if (prompts.isEmpty()) return
     var expanded by rememberSaveable { mutableStateOf(false) }
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
-    val first = prompts.first()
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -90,49 +88,11 @@ fun SteerMiniBar(
             ),
         verticalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = dimens.touchTarget)
-                .clip(MaterialTheme.shapes.small)
-                .clickable { expanded = !expanded }
-                .padding(horizontal = spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-        ) {
-            Text(
-                text = "»",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                softWrap = false,
-            )
-            Text(
-                text = first.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (prompts.size > 1) {
-                Text(
-                    text = "+${prompts.size - 1}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    softWrap = false,
-                )
-            }
-            Icon(
-                imageVector = if (expanded) {
-                    AragentIcons.Outlined.ExpandLess
-                } else {
-                    AragentIcons.Outlined.ExpandMore
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(dimens.iconMd),
-            )
-        }
+        steerMiniBarHeader(
+            prompts = prompts,
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+        )
         if (expanded) {
             prompts.forEach { prompt ->
                 QueuedPromptChip(
@@ -141,6 +101,60 @@ fun SteerMiniBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun steerMiniBarHeader(
+    prompts: List<ComposerQueuedPrompt>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val first = prompts.first()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = dimens.touchTarget)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onToggle)
+            .padding(horizontal = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Text(
+            text = "»",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            softWrap = false,
+        )
+        Text(
+            text = first.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (prompts.size > 1) {
+            Text(
+                text = "+${prompts.size - 1}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                softWrap = false,
+            )
+        }
+        Icon(
+            imageVector = if (expanded) {
+                AragentIcons.Outlined.ExpandLess
+            } else {
+                AragentIcons.Outlined.ExpandMore
+            },
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(dimens.iconMd),
+        )
     }
 }
 

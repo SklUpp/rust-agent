@@ -12,9 +12,8 @@ class ChatTurnFooterMetricsTest {
         tokensOut: Long? = 50L,
         requestDurationMs: Long? = null,
         generationMs: Long? = null,
-        hasAssistant: Boolean = true,
     ) = ChatTurnSummary(
-        hasAssistant = hasAssistant,
+        hasAssistant = true,
         tokensIn = tokensIn,
         tokensOut = tokensOut,
         cacheRead = cacheRead,
@@ -117,7 +116,7 @@ class ChatTurnFooterMetricsTest {
     @Test
     fun collapsedKeysEmptyWithoutAssistantEvenWithCache() {
         // Package 6 (owner): no hasAssistant gate — token+cache show.
-        val keys = turnFooterCollapsedSegmentKeys(summary(cacheRead = 512L, hasAssistant = false))
+        val keys = turnFooterCollapsedSegmentKeys(summary(cacheRead = 512L).copy(hasAssistant = false))
         assertEquals(listOf("in", "out", "cache"), keys)
     }
 

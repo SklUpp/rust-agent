@@ -139,20 +139,28 @@ internal fun stateAfterQueuedPromptDropped(
     promptId: String,
     restoreToDraft: Boolean,
 ): AgentChatUiState {
-    val chip = state.queuedPrompts.firstOrNull { it.promptId == promptId } ?: return state
+    val chip = state.queuedPrompts.firstOrNull { it.promptId == promptId }
     val remaining = state.queuedPrompts.filterNot { it.promptId == promptId }
-    if (!restoreToDraft) return state.copy(queuedPrompts = remaining)
-    val restoredAttachments = chip.attachments + state.pendingAttachments
-    return state.copy(
-        queuedPrompts = remaining,
-        input = restoredDraft(state.input, listOf(chip.text)),
-        pendingAttachments = restoredAttachments.take(AttachmentLimitState.maxAttachments),
-        error = if (chip.attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
-            "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
-        } else {
-            state.error
-        },
-    )
+    return when {
+        chip == null -> state
+        !restoreToDraft -> state.copy(queuedPrompts = remaining)
+        else -> {
+            val restoredAttachments = chip.attachments + state.pendingAttachments
+            state.copy(
+                queuedPrompts = remaining,
+                input = restoredDraft(state.input, listOf(chip.text)),
+                pendingAttachments = restoredAttachments.take(AttachmentLimitState.maxAttachments),
+                error = if (
+                    chip.attachments.size + state.pendingAttachments.size >
+                    AttachmentLimitState.maxAttachments
+                ) {
+                    "some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"
+                } else {
+                    state.error
+                },
+            )
+        }
+    }
 }
 
 /** Drill context for opening [childId] from [parentId]; null when the
@@ -2839,9 +2847,12 @@ class AgentChatViewModel(
                     "session.status",
                     buildJsonObject { put("session_id", sessionId) },
                 )
-            } ?: return null
-        if (response.boolOrNull("ok") != true) return null
-        return response.resultOrNull<SessionStatusResult>()
+            }
+        return if (response == null || response.boolOrNull("ok") != true) {
+            null
+        } else {
+            response.resultOrNull<SessionStatusResult>()
+        }
     }
 
     private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean =
@@ -2850,8 +2861,9 @@ class AgentChatViewModel(
     /** Pending-overflow deadline probe (PLAN 1.3). Returns true when the
      *  mark was answered authoritatively and should be cleared. */
     private suspend fun pendingOverflowDeadlineProbe(sessionId: String): Boolean {
-        val status = sessionStatusProbe(sessionId) ?: return false
-        if (sessionId != _state.value.sessionId) return false
+        val status = sessionStatusProbe(sessionId)
+            ?.takeIf { sessionId == _state.value.sessionId }
+        if (status == null) return false
         val decision = pendingGateProbeDecision(status)
         DiagLog.w(
             "viewmodel",
@@ -3001,6 +3013,20 @@ class AgentChatViewModel(
                     pollState.approval == null &&
                     pollState.ask == null &&
                     pollState.connected
+                val overflowDeadlineReady = pendingOverflowSessionId != null &&
+                    overflowDeadlineReached(nowMs(), pendingOverflowSinceMs)
+                val pollQuiescent = _state.value.running &&
+                    !_state.value.sessionBusy &&
+                    _state.value.approval == null &&
+                    _state.value.ask == null
+                val pollConnectedIdle = _state.value.connected && inFlightTurnRpcs == 0
+                val overflowProbeReady = overflowProbeEligible(
+                    nowMs(),
+                    lastLivePollEventMs,
+                    lastOverflowProbeMs,
+                    OVERFLOW_STALE_RUNNING_QUIET_MS,
+                )
+                val deadlineProbeReady = overflowDeadlineReady && pollQuiescent
                 if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
                     // Session changed since the marker arrived: never
                     // resync against the wrong session.
@@ -3017,20 +3043,9 @@ class AgentChatViewModel(
                         clearPendingOverflow()
                     }
                 } else if (
-                    pendingOverflowSessionId != null &&
-                    overflowDeadlineReached(nowMs(), pendingOverflowSinceMs) &&
-                    _state.value.running &&
-                    !_state.value.sessionBusy &&
-                    _state.value.approval == null &&
-                    _state.value.ask == null &&
-                    _state.value.connected &&
-                    inFlightTurnRpcs == 0 &&
-                    overflowProbeEligible(
-                        nowMs(),
-                        lastLivePollEventMs,
-                        lastOverflowProbeMs,
-                        OVERFLOW_STALE_RUNNING_QUIET_MS,
-                    )
+                    deadlineProbeReady &&
+                    pollConnectedIdle &&
+                    overflowProbeReady
                 ) {
                     // Deadline probe: the pending mark is anchored to the
                     // FIRST marker (not refreshed by later polls). Once its
@@ -3779,13 +3794,13 @@ class AgentChatViewModel(
                         )
                     }
                     val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
-                    val remainingApprovals = removeApprovalsForCall(effectiveApprovals, callId)
+                    val remainingApprovals = AskQueues.removeApprovalsForCall(effectiveApprovals, callId)
                     val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId
                     val effectiveAsks = state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
                     val remainingAsks = if (callId.isBlank()) {
                         effectiveAsks
                     } else {
-                        removeAsksForCall(effectiveAsks, callId)
+                        AskQueues.removeAsksForCall(effectiveAsks, callId)
                     }
                     val askHeadRemoved =
                         remainingAsks.firstOrNull()?.requestId != effectiveAsks.firstOrNull()?.requestId

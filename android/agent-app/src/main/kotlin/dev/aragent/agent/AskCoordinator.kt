@@ -27,6 +27,97 @@ internal const val RESPOND_TIMEOUT_MS = 15_000L
 /** Outer guard for the host `session.status` reconciliation probe. */
 internal const val RESPOND_STATUS_PROBE_TIMEOUT_MS = 5_000L
 
+/** Synthetic error payload for a failed/timeout respond round-trip, so
+ *  the existing responseError formatter and its diagnostics logging
+ *  stay the single error surface. */
+internal fun failureResponse(code: String, message: String): JsonObject =
+    buildJsonObject {
+        put("ok", false)
+        putJsonObject("error") {
+            put("code", code)
+            put("message", message)
+        }
+    }
+
+internal fun timeoutResponse(method: String): JsonObject =
+    failureResponse("Timeout", "$method timed out after ${RESPOND_TIMEOUT_MS}ms")
+
+internal fun failedResponse(method: String, failureMessage: String): JsonObject =
+    failureResponse("Internal", "$method failed: $failureMessage")
+
+/** Bounded non-destructive `session.status` probe used to reconcile a
+ *  timed-out respond or restore missed gates. `null` means unknown
+ *  (timeout, error, or malformed reply) — callers must leave state
+ *  untouched. */
+internal suspend fun probeSessionStatus(
+    sessionId: String?,
+    sendRequest: suspend (method: String, params: JsonObject) -> JsonObject,
+): SessionStatusResult? {
+    val response = if (sessionId.isNullOrBlank()) {
+        null
+    } else {
+        withTimeoutOrNull(RESPOND_STATUS_PROBE_TIMEOUT_MS) {
+            sendRequest("session.status", buildJsonObject { put("session_id", sessionId) })
+        }
+    }
+    return if (response == null || response.boolOrNull("ok") != true) {
+        null
+    } else {
+        response.resultOrNull<SessionStatusResult>()
+    }
+}
+
+/** Monotonic respond attempt token: each launch claims a fresh token and
+ *  only a current token may touch state. A timed-out attempt is invalidated,
+ *  so a late reply from a still-blocked Binder thread is ignored (never
+ *  dequeues/advances the FIFO queue, never clobbers a newer attempt or ask). */
+internal class RespondAttemptTracker {
+    private var sequence = 0L
+    private val approvalAttempts = mutableMapOf<String, Long>()
+    private val askAttempts = mutableMapOf<String, Long>()
+
+    fun beginApprovalAttempt(requestId: String): Long {
+        val token = ++sequence
+        approvalAttempts[requestId] = token
+        return token
+    }
+
+    fun endApprovalAttempt(requestId: String, token: Long): Boolean =
+        if (approvalAttempts[requestId] != token) {
+            false
+        } else {
+            approvalAttempts.remove(requestId)
+            true
+        }
+
+    fun beginAskAttempt(requestId: String): Long {
+        val token = ++sequence
+        askAttempts[requestId] = token
+        return token
+    }
+
+    fun endAskAttempt(requestId: String, token: Long): Boolean =
+        if (askAttempts[requestId] != token) {
+            false
+        } else {
+            askAttempts.remove(requestId)
+            true
+        }
+
+    fun clearAsks() {
+        askAttempts.clear()
+    }
+}
+
+private data class AskResponseContext(
+    val requestId: String,
+    val restoreOnError: UiAsk?,
+    val generation: Long,
+    val sessionId: String?,
+    val captureSession: Boolean,
+    val suppressOutcome: Boolean,
+)
+
 /**
  * Approval / ask pending-state coordination (extracted from
  * [AgentChatViewModel], move-only).
@@ -73,7 +164,7 @@ internal class AskCoordinator(
             // Engine holds up to MAX_PENDING_APPROVALS concurrently
             // (aragent-android approval.rs); enqueue in receipt order so
             // no request is overwritten, head stays in `approval`.
-            val queued = enqueueApproval(current.pendingApprovals, approval)
+            val queued = AskQueues.enqueueApproval(current.pendingApprovals, approval)
             current.copy(
                 pendingApprovals = queued,
                 approval = queued.firstOrNull(),
@@ -91,73 +182,7 @@ internal class AskCoordinator(
      *  the current ask's error/submitting state (review blocker). */
     private var askGeneration = 0L
 
-    /** Monotonic respond attempt token: each launch claims a fresh token
-     *  and only a current token may touch state. A timed-out attempt is
-     *  invalidated, so a late reply from a still-blocked Binder thread is
-     *  ignored (never dequeues/advances the FIFO queue, never clobbers a
-     *  newer attempt or ask). */
-    private var respondAttemptSeq = 0L
-    private val approvalAttempts = mutableMapOf<String, Long>()
-    private val askAttempts = mutableMapOf<String, Long>()
-
-    private fun beginApprovalAttempt(requestId: String): Long {
-        val token = ++respondAttemptSeq
-        approvalAttempts[requestId] = token
-        return token
-    }
-
-    private fun endApprovalAttempt(requestId: String, token: Long): Boolean {
-        if (approvalAttempts[requestId] != token) return false
-        approvalAttempts.remove(requestId)
-        return true
-    }
-
-    private fun beginAskAttempt(requestId: String): Long {
-        val token = ++respondAttemptSeq
-        askAttempts[requestId] = token
-        return token
-    }
-
-    private fun endAskAttempt(requestId: String, token: Long): Boolean {
-        if (askAttempts[requestId] != token) return false
-        askAttempts.remove(requestId)
-        return true
-    }
-
-    /** Synthetic error payload for a failed/timeout respond round-trip, so
-     *  the existing [responseError] formatter and its diagnostics logging
-     *  stay the single error surface. */
-    private fun failureResponse(method: String, code: String, message: String): JsonObject =
-        buildJsonObject {
-            put("ok", false)
-            putJsonObject("error") {
-                put("code", code)
-                put("message", message)
-            }
-        }
-
-    private fun timeoutResponse(method: String): JsonObject =
-        failureResponse(method, "Timeout", "$method timed out after ${RESPOND_TIMEOUT_MS / 1000}s")
-
-    private fun failedResponse(method: String, failure: Exception): JsonObject =
-        failureResponse(
-            method,
-            "Internal",
-            "$method failed: ${failure.message ?: failure.javaClass.simpleName}",
-        )
-
-    /** Bounded non-destructive `session.status` probe used to reconcile a
-     *  timed-out respond or restore missed gates. `null` means unknown
-     *  (timeout, error, or malformed reply) — callers must leave state
-     *  untouched. */
-    private suspend fun probeSessionStatus(sessionId: String?): SessionStatusResult? {
-        if (sessionId.isNullOrBlank()) return null
-        val response = withTimeoutOrNull(RESPOND_STATUS_PROBE_TIMEOUT_MS) {
-            sendRequest("session.status", buildJsonObject { put("session_id", sessionId) })
-        } ?: return null
-        if (response.boolOrNull("ok") != true) return null
-        return response.resultOrNull<SessionStatusResult>()
-    }
+    private val respondAttempts = RespondAttemptTracker()
 
     /** Generation whose optimistic clear is in flight (set by [respondAsk]
      *  before clearing); the collector below must not treat that clear as
@@ -203,7 +228,7 @@ internal class AskCoordinator(
     fun invalidateAsk() {
         askGeneration++
         optimisticClearGeneration = -1L
-        askAttempts.clear()
+        respondAttempts.clearAsks()
     }
 
     /** A tool finished: if the in-flight user answer belongs to this
@@ -249,7 +274,7 @@ internal class AskCoordinator(
                 requestedAtMs = event.ts ?: System.currentTimeMillis(),
             )
             val snapshot = state.value
-            val effective = effectiveAsks(snapshot)
+            val effective = AskQueues.effectiveAsks(snapshot)
             if (effective.any { it.requestId == requestId }) return
             // Concurrent asks queue FIFO (mirrors pendingApprovals): a
             // newly arrived ask never overwrites the active one. The
@@ -258,7 +283,7 @@ internal class AskCoordinator(
             // another ask waits behind it.
             val head = snapshot.ask
             if (head == null) askGeneration++
-            val queued = enqueueAsk(effective, incoming)
+            val queued = AskQueues.enqueueAsk(effective, incoming)
             state.update { current ->
                 current.copy(
                     pendingAsks = queued,
@@ -302,10 +327,10 @@ internal class AskCoordinator(
         val approval = snapshot.approval ?: return
         if (snapshot.approvalSubmitting) return
         val sessionId = snapshot.sessionId
-        val attempt = beginApprovalAttempt(approval.requestId)
+        val attempt = respondAttempts.beginApprovalAttempt(approval.requestId)
         state.update { it.copy(approvalSubmitting = true) }
         val params = Json.encodeToJsonElement(
-            approvalRespondParams(approval, choice, denyReason),
+            AskQueues.approvalRespondParams(approval, choice, denyReason),
         ).jsonObject
         scope.launch {
             val response = awaitFenced("approval.respond") {
@@ -318,7 +343,7 @@ internal class AskCoordinator(
             // Stale attempt (a fence already fired or a newer attempt
             // claimed this request): never touch state, never advance the
             // FIFO queue.
-            if (!endApprovalAttempt(approval.requestId, attempt)) {
+            if (!respondAttempts.endApprovalAttempt(approval.requestId, attempt)) {
                 warn("approval.respond stale attempt=$attempt request_id=${approval.requestId}; ignoring")
                 return@launch
             }
@@ -354,7 +379,7 @@ internal class AskCoordinator(
         val pending = snapshot.pendingApprovals.ifEmpty { listOfNotNull(snapshot.approval) }
         if (pending.isEmpty()) return
         val sessionId = snapshot.sessionId
-        val attempts = pending.associate { it.requestId to beginApprovalAttempt(it.requestId) }
+        val attempts = pending.associate { it.requestId to respondAttempts.beginApprovalAttempt(it.requestId) }
         state.update { it.copy(approvalSubmitting = true) }
         // Clear submitting only once every stop send settles (reply or
         // fence timeout): a new approval arriving mid-stop must not wedge
@@ -376,7 +401,7 @@ internal class AskCoordinator(
                 if (response == null) {
                     // Fence fired: invalidate the attempt so a late reply
                     // cannot dequeue this gate later outside the queue.
-                    endApprovalAttempt(queued.requestId, attempt)
+                    respondAttempts.endApprovalAttempt(queued.requestId, attempt)
                     val error = responseError(timeoutResponse("approval.respond"))
                     if (sessionId == state.value.sessionId) {
                         state.update { current ->
@@ -389,7 +414,7 @@ internal class AskCoordinator(
                     warn("approval.respond timed out request_id=${queued.requestId}")
                     return@launch
                 }
-                if (!endApprovalAttempt(queued.requestId, attempt)) {
+                if (!respondAttempts.endApprovalAttempt(queued.requestId, attempt)) {
                     warn("approval.respond stale attempt=$attempt request_id=${queued.requestId}; ignoring")
                     return@launch
                 }
@@ -418,7 +443,7 @@ internal class AskCoordinator(
         // whether the async outcome may still touch state when it lands.
         val generation = askGeneration
         val sessionId = snapshot.sessionId
-        val remaining = dequeueAsk(effectiveAsks(snapshot), ask.requestId)
+        val remaining = AskQueues.dequeueAsk(AskQueues.effectiveAsks(snapshot), ask.requestId)
         val nextHead = remaining.firstOrNull()
         optimisticClearGeneration = generation
         inFlightAskRequestId = ask.requestId
@@ -440,88 +465,115 @@ internal class AskCoordinator(
         captureSession: Boolean = false,
         suppressOutcome: Boolean = false,
     ) {
-        val attempt = beginAskAttempt(requestId)
-        val params = Json.encodeToJsonElement(
-            AskRespondParams(
-                requestId = requestId,
-                answers = answers.map { answer ->
-                    AskAnswer(
-                        id = answer.id,
-                        selectedOptions = answer.selectedOptions,
-                        customInput = answer.customInput.trim().takeIf { it.isNotEmpty() },
-                    )
-                },
-                cancelled = cancelled,
-            ),
-        ).jsonObject
+        val attempt = respondAttempts.beginAskAttempt(requestId)
+        val params = askRespondParams(requestId, answers, cancelled)
+        val context = AskResponseContext(
+            requestId = requestId,
+            restoreOnError = restoreOnError,
+            generation = generation,
+            sessionId = sessionId,
+            captureSession = captureSession,
+            suppressOutcome = suppressOutcome,
+        )
         scope.launch {
-            val response = try {
-                awaitFenced("ask.respond") { sendRequest("ask.respond", params) }
-            } finally {
-                // Every exit (normal, stale, suppressed, timed out,
-                // cancellation, throwing sendRequest): never leak the
-                // in-flight marker into later asks (review nit).
-                clearInFlightAsk(requestId)
-            }
+            val response = awaitAskResponse(requestId, params)
             // Attempt fence: a reply landing after a newer attempt claimed
             // this request (or after a fence invalidated it) is stale and
             // must never touch state.
-            if (!endAskAttempt(requestId, attempt)) {
+            if (!respondAttempts.endAskAttempt(requestId, attempt)) {
                 warn("ask.respond stale attempt=$attempt request_id=$requestId; ignoring")
-                return@launch
-            }
-            if (response == null) {
-                onAskTimeout(requestId, generation, sessionId, captureSession, restoreOnError, suppressOutcome)
-                return@launch
-            }
-            val ok = response.boolOrNull("ok") == true
-            // Stale-response guard: a newer ask, an external clear, or a
-            // session switch superseded this ask while the request was in
-            // flight — its outcome must not touch current state (no
-            // resurrection, no error clobber of the current ask).
-            val current = (generation < 0L || generation == askGeneration) &&
-                (!captureSession || sessionId == state.value.sessionId)
-            if (!current) {
-                warn("ask.respond stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
-                return@launch
-            }
-            if (suppressOutcome) {
-                // Malformed auto-cancel arrived while a valid ask was
-                // pending: its outcome must not touch state at all
-                // (the cancel request itself was already sent).
-                warn("ask.respond malformed outcome suppressed request_id=$requestId")
-                return@launch
-            }
-            if (ok || responseErrorCode(response) == "NotFound") {
-                state.update { state ->
-                    val remaining = dequeueAsk(effectiveAsks(state), requestId)
-                    if (state.ask?.requestId == requestId) {
-                        state.copy(
-                            pendingAsks = remaining,
-                            ask = remaining.firstOrNull(),
-                            askSubmitting = false,
-                        )
-                    } else {
-                        // Never clobber a different active ask; only
-                        // drop this request id if it was queued.
-                        state.copy(pendingAsks = remaining)
-                    }
-                }
             } else {
-                state.update {
-                    when {
-                        restoreOnError != null && it.ask == null -> it.copy(
-                            pendingAsks = enqueueAsk(effectiveAsks(it), restoreOnError),
-                            ask = restoreOnError,
-                            askSubmitting = false,
-                            error = responseError(response),
-                        )
-                        // A valid ask owns the state: never overwrite
-                        // its error/submitting state with ours.
-                        it.ask != null -> it
-                        else -> it.copy(askSubmitting = false, error = responseError(response))
-                    }
-                }
+                applyAskResponse(context, response)
+            }
+        }
+    }
+
+    private fun askRespondParams(
+        requestId: String,
+        answers: List<UiAskAnswer>,
+        cancelled: Boolean,
+    ): JsonObject = Json.encodeToJsonElement(
+        AskRespondParams(
+            requestId = requestId,
+            answers = answers.map { answer ->
+                AskAnswer(
+                    id = answer.id,
+                    selectedOptions = answer.selectedOptions,
+                    customInput = answer.customInput.trim().takeIf { it.isNotEmpty() },
+                )
+            },
+            cancelled = cancelled,
+        ),
+    ).jsonObject
+
+    private suspend fun awaitAskResponse(requestId: String, params: JsonObject): JsonObject? =
+        try {
+            awaitFenced("ask.respond") { sendRequest("ask.respond", params) }
+        } finally {
+            // Every exit (normal, stale, suppressed, timed out,
+            // cancellation, throwing sendRequest): never leak the
+            // in-flight marker into later asks (review nit).
+            clearInFlightAsk(requestId)
+        }
+
+    private fun applyAskResponse(context: AskResponseContext, response: JsonObject?) {
+        if (response == null) {
+            onAskTimeout(context)
+            return
+        }
+        // Stale-response guard: a newer ask, an external clear, or a
+        // session switch superseded this ask while the request was in
+        // flight — its outcome must not touch current state (no
+        // resurrection, no error clobber of the current ask).
+        val current = (context.generation < 0L || context.generation == askGeneration) &&
+            (!context.captureSession || context.sessionId == state.value.sessionId)
+        when {
+            !current -> warn(
+                "ask.respond stale generation=${context.generation} session=${context.sessionId}" +
+                    " request_id=${context.requestId}; ignoring",
+            )
+            // Malformed auto-cancel arrived while a valid ask was
+            // pending: its outcome must not touch state at all
+            // (the cancel request itself was already sent).
+            context.suppressOutcome -> warn(
+                "ask.respond malformed outcome suppressed request_id=${context.requestId}",
+            )
+            response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound" ->
+                applyAskResolved(context.requestId)
+            else -> applyAskFailure(response, context.restoreOnError)
+        }
+    }
+
+    private fun applyAskResolved(requestId: String) {
+        state.update { state ->
+            val remaining = AskQueues.dequeueAsk(AskQueues.effectiveAsks(state), requestId)
+            if (state.ask?.requestId == requestId) {
+                state.copy(
+                    pendingAsks = remaining,
+                    ask = remaining.firstOrNull(),
+                    askSubmitting = false,
+                )
+            } else {
+                // Never clobber a different active ask; only
+                // drop this request id if it was queued.
+                state.copy(pendingAsks = remaining)
+            }
+        }
+    }
+
+    private fun applyAskFailure(response: JsonObject, restoreOnError: UiAsk?) {
+        state.update {
+            when {
+                restoreOnError != null && it.ask == null -> it.copy(
+                    pendingAsks = AskQueues.enqueueAsk(AskQueues.effectiveAsks(it), restoreOnError),
+                    ask = restoreOnError,
+                    askSubmitting = false,
+                    error = responseError(response),
+                )
+                // A valid ask owns the state: never overwrite
+                // its error/submitting state with ours.
+                it.ask != null -> it
+                else -> it.copy(askSubmitting = false, error = responseError(response))
             }
         }
     }
@@ -537,12 +589,12 @@ internal class AskCoordinator(
         request: suspend () -> JsonObject,
     ): JsonObject? {
         val pending = scope.async {
-            try {
-                request()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                failedResponse(method, failure)
+            runCatching { request() }.getOrElse { failure ->
+                when (failure) {
+                    is CancellationException -> throw failure
+                    is Exception -> failedResponse(method, failure.message ?: failure.javaClass.simpleName)
+                    else -> throw failure
+                }
             }
         }
         return withTimeoutOrNull(RESPOND_TIMEOUT_MS) { pending.await() }
@@ -552,9 +604,9 @@ internal class AskCoordinator(
         var advanced = false
         state.update { current ->
             if (sessionId != current.sessionId) return@update current
-            val effective = effectiveApprovals(current)
+            val effective = AskQueues.effectiveApprovals(current)
             if (effective.none { it.requestId == approval.requestId }) return@update current
-            val queued = dequeueApproval(effective, approval.requestId)
+            val queued = AskQueues.dequeueApproval(effective, approval.requestId)
             advanced = true
             current.copy(
                 pendingApprovals = queued,
@@ -570,21 +622,22 @@ internal class AskCoordinator(
      *  advance the FIFO queue on a lost reply), then ask `session.status`
      *  whether the gate is actually gone. */
     private fun onApprovalTimeout(approval: UiApproval, sessionId: String?, attempt: Long) {
-        if (!endApprovalAttempt(approval.requestId, attempt)) return
-        if (sessionId != state.value.sessionId) {
+        if (!respondAttempts.endApprovalAttempt(approval.requestId, attempt)) return
+        val current = state.value
+        if (sessionId != current.sessionId) {
             warn("approval.respond timeout stale session=$sessionId request_id=${approval.requestId}")
             return
         }
-        val current = state.value
         val present = current.approval?.requestId == approval.requestId ||
             current.pendingApprovals.any { it.requestId == approval.requestId }
-        if (!present) return
-        val timeoutError = responseError(timeoutResponse("approval.respond"))
-        if (current.approval?.requestId == approval.requestId) {
-            state.update { it.copy(approvalSubmitting = false, error = timeoutError) }
+        if (present) {
+            val timeoutError = responseError(timeoutResponse("approval.respond"))
+            if (current.approval?.requestId == approval.requestId) {
+                state.update { it.copy(approvalSubmitting = false, error = timeoutError) }
+            }
+            warn("approval.respond timed out request_id=${approval.requestId}; queue kept until probe")
+            reconcileTimedOutApproval(approval, sessionId, timeoutError)
         }
-        warn("approval.respond timed out request_id=${approval.requestId}; queue kept until probe")
-        reconcileTimedOutApproval(approval, sessionId, timeoutError)
     }
 
     /** Timed-out approval reconciliation via a non-destructive
@@ -592,19 +645,19 @@ internal class AskCoordinator(
      *  the request id advances the FIFO queue (receipt fires then). */
     private fun reconcileTimedOutApproval(approval: UiApproval, sessionId: String?, timeoutError: String) {
         scope.launch {
-            val status = probeSessionStatus(sessionId) ?: return@launch
+            val status = probeSessionStatus(sessionId, sendRequest) ?: return@launch
             if (!status.active || !status.matched) return@launch
             if (sessionId != state.value.sessionId) return@launch
             if (status.pendingGates.any { it.requestId == approval.requestId }) return@launch
             var advanced = false
             var advancedHead = false
             state.update { current ->
-                val effective = effectiveApprovals(current)
+                val effective = AskQueues.effectiveApprovals(current)
                 if (effective.none { it.requestId == approval.requestId }) return@update current
                 advanced = true
                 if (current.approval?.requestId == approval.requestId) {
                     advancedHead = true
-                    val queued = dequeueApproval(effective, approval.requestId)
+                    val queued = AskQueues.dequeueApproval(effective, approval.requestId)
                     current.copy(
                         pendingApprovals = queued,
                         approval = queued.firstOrNull(),
@@ -614,7 +667,9 @@ internal class AskCoordinator(
                 } else {
                     // A queued (non-head) gate: drop it from the queue; the
                     // active head and its submitting state stay untouched.
-                    current.copy(pendingApprovals = dequeueApproval(effective, approval.requestId))
+                    current.copy(
+                        pendingApprovals = AskQueues.dequeueApproval(effective, approval.requestId),
+                    )
                 }
             }
             if (advanced) {
@@ -628,33 +683,30 @@ internal class AskCoordinator(
      *  restore the gate (deduped, queued behind any active ask), surface
      *  the error, and reconcile via `session.status`. A late outcome can
      *  no longer land (the generation advances). */
-    private fun onAskTimeout(
-        requestId: String,
-        generation: Long,
-        sessionId: String?,
-        captureSession: Boolean,
-        restoreOnError: UiAsk?,
-        suppressOutcome: Boolean,
-    ) {
-        if (suppressOutcome || generation < 0L) {
+    private fun onAskTimeout(context: AskResponseContext) {
+        val requestId = context.requestId
+        if (context.suppressOutcome || context.generation < 0L) {
             warn("ask.respond timeout ignored request_id=$requestId")
             return
         }
-        val current = generation == askGeneration &&
-            (!captureSession || sessionId == state.value.sessionId)
+        val current = context.generation == askGeneration &&
+            (!context.captureSession || context.sessionId == state.value.sessionId)
         if (!current) {
-            warn("ask.respond timeout stale generation=$generation session=$sessionId request_id=$requestId; ignoring")
+            warn(
+                "ask.respond timeout stale generation=${context.generation}" +
+                    " session=${context.sessionId} request_id=$requestId; ignoring",
+            )
             return
         }
         val timeoutError = responseError(timeoutResponse("ask.respond"))
-        val restore = restoreOnError
+        val restore = context.restoreOnError
         var restored = false
         if (restore != null && state.value.ask == null) {
             askGeneration++
             restored = true
             state.update { state ->
                 state.copy(
-                    pendingAsks = enqueueAsk(effectiveAsks(state), restore),
+                    pendingAsks = AskQueues.enqueueAsk(AskQueues.effectiveAsks(state), restore),
                     ask = restore,
                     askSubmitting = false,
                     error = timeoutError,
@@ -665,7 +717,7 @@ internal class AskCoordinator(
         }
         warn("ask.respond timed out request_id=$requestId restored=$restored")
         if (restored && restore != null) {
-            reconcileTimedOutAsk(restore, sessionId, timeoutError)
+            reconcileTimedOutAsk(restore, context.sessionId, timeoutError)
         }
     }
 
@@ -673,18 +725,18 @@ internal class AskCoordinator(
      *  probe that no longer lists the request id drops the restored gate. */
     private fun reconcileTimedOutAsk(restored: UiAsk, sessionId: String?, timeoutError: String) {
         scope.launch {
-            val status = probeSessionStatus(sessionId) ?: return@launch
+            val status = probeSessionStatus(sessionId, sendRequest) ?: return@launch
             if (!status.active || !status.matched) return@launch
             if (sessionId != state.value.sessionId) return@launch
             if (status.pendingGates.any { it.requestId == restored.requestId }) return@launch
             var advanced = false
             state.update { current ->
-                val effective = effectiveAsks(current)
+                val effective = AskQueues.effectiveAsks(current)
                 if (effective.none { it.requestId == restored.requestId }) return@update current
                 advanced = true
                 if (current.ask?.requestId == restored.requestId) {
                     askGeneration++
-                    val remaining = dequeueAsk(effective, restored.requestId)
+                    val remaining = AskQueues.dequeueAsk(effective, restored.requestId)
                     current.copy(
                         pendingAsks = remaining,
                         ask = remaining.firstOrNull(),
@@ -692,7 +744,7 @@ internal class AskCoordinator(
                         error = if (current.error == timeoutError) null else current.error,
                     )
                 } else {
-                    current.copy(pendingAsks = dequeueAsk(effective, restored.requestId))
+                    current.copy(pendingAsks = AskQueues.dequeueAsk(effective, restored.requestId))
                 }
             }
             if (advanced) warn("ask.respond timeout reconciled request_id=${restored.requestId}")
@@ -720,106 +772,14 @@ internal class AskCoordinator(
             PendingGateProbeDecision.KEEP_LIVE_TURN,
             -> return
             PendingGateProbeDecision.RESYNC -> resync()
-            PendingGateProbeDecision.RESTORE_GATES -> restoreMissingGates(sessionId, status)
-        }
-    }
-
-    private fun restoreMissingGates(sessionId: String, status: SessionStatusResult) {
-        val missingApprovals = status.pendingGates
-            .mapNotNull { gate -> if (gate.kind == "approval") restoredApproval(gate) else null }
-            .distinctBy { it.requestId }
-        val missingAsks = status.pendingGates
-            .mapNotNull { gate -> if (gate.kind == "ask") restoredAsk(gate) else null }
-            .distinctBy { it.requestId }
-        var added = 0
-        state.update { current ->
-            var next = current
-            if (missingApprovals.isNotEmpty()) {
-                val existing = effectiveApprovals(next)
-                val fresh = missingApprovals.filter { gate ->
-                    existing.none { it.requestId == gate.requestId }
-                }
-                if (fresh.isNotEmpty()) {
-                    val merged = existing + fresh
-                    next = next.copy(
-                        pendingApprovals = merged,
-                        approval = merged.firstOrNull(),
-                        approvalSubmitting = if (next.approval == null) false else next.approvalSubmitting,
-                    )
-                    added += fresh.size
-                }
-            }
-            if (missingAsks.isNotEmpty()) {
-                val existing = effectiveAsks(next)
-                val fresh = missingAsks.filter { gate ->
-                    existing.none { it.requestId == gate.requestId }
-                }
-                if (fresh.isNotEmpty()) {
-                    val head = next.ask
-                    val merged = existing + fresh
-                    next = next.copy(
-                        pendingAsks = merged,
-                        ask = merged.firstOrNull(),
-                        askSubmitting = if (head == null) false else next.askSubmitting,
-                    )
-                    added += fresh.size
-                }
-            }
-            next
-        }
-        if (added > 0) {
-            warn("session.status restored $added missing gate(s) session=$sessionId")
-        }
-    }
-
-    /** Rebuild a missing approval gate from `session.status.pending_gates`. */
-    private fun restoredApproval(gate: PendingGateView): UiApproval? {
-        val prompt = gate.approval ?: return null
-        val args = (prompt.arguments as? JsonObject)?.toString().orEmpty().ifBlank {
-            toolArgs(prompt.callId)
-        }
-        return UiApproval(
-            requestId = gate.requestId,
-            tool = prompt.tool,
-            summary = prompt.summary,
-            callId = prompt.callId,
-            args = args,
-            // Probe-restored gates carry no engine timestamp (0 = unknown,
-            // hides the waiting-age tag) so stale ages are never invented.
-            requestedAtMs = 0L,
-            alwaysPatterns = prompt.alwaysPatterns,
-            origin = prompt.origin,
-            tier = prompt.tier,
-        )
-    }
-
-    /** Rebuild a missing ask gate from `session.status.pending_gates`. */
-    private fun restoredAsk(gate: PendingGateView): UiAsk? {
-        val prompt = gate.ask ?: return null
-        val questions = prompt.questions.map { question ->
-            UiAskQuestion(
-                id = question.id,
-                question = question.question,
-                header = question.header.orEmpty(),
-                hint = question.hint.orEmpty(),
-                options = question.options.map { option ->
-                    UiAskOption(
-                        label = option.label,
-                        description = option.description.orEmpty(),
-                        preview = option.preview.orEmpty(),
-                    )
-                },
-                multi = question.multi,
-                recommended = question.recommended?.toInt(),
+            PendingGateProbeDecision.RESTORE_GATES -> restoreMissingGates(
+                state = state,
+                sessionId = sessionId,
+                status = status,
+                toolArgs = toolArgs,
+                warn = ::warn,
             )
         }
-        if (questions.isEmpty()) return null
-        return UiAsk(
-            requestId = gate.requestId,
-            callId = prompt.callId,
-            questions = questions,
-            requestedAtMs = 0L,
-        )
     }
 
     private fun warn(message: String) {
@@ -827,9 +787,172 @@ internal class AskCoordinator(
     }
 }
 
-/** Pending approvals in receipt order; `AgentChatUiState.approval` is the head. */
-private fun effectiveApprovals(state: AgentChatUiState): List<UiApproval> =
-    state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
+/** Queue helpers shared by the coordinator, the view model, and tests. */
+internal object AskQueues {
+    /** Pending approvals in receipt order; `AgentChatUiState.approval` is the head. */
+    fun effectiveApprovals(state: AgentChatUiState): List<UiApproval> =
+        state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
+
+    /** Map a card choice to `approval.respond` params (back-compat `allow`). */
+    fun approvalRespondParams(
+        approval: UiApproval,
+        choice: ApprovalChoice,
+        denyReason: String?,
+    ): ApprovalRespondParams =
+        ApprovalRespondParams(
+            requestId = approval.requestId,
+            allow = choice != ApprovalChoice.DENY,
+            alwaysPatterns = if (choice == ApprovalChoice.ALLOW_ALWAYS) {
+                approval.alwaysPatterns
+            } else {
+                emptyList()
+            },
+            denyReason = if (choice == ApprovalChoice.DENY) {
+                denyReason?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            },
+        )
+
+    /** Append [approval] unless its requestId is already queued (receipt order). */
+    fun enqueueApproval(queue: List<UiApproval>, approval: UiApproval): List<UiApproval> =
+        if (queue.any { it.requestId == approval.requestId }) queue else queue + approval
+
+    /** Drop the entry for [requestId]; unknown ids leave the queue unchanged. */
+    fun dequeueApproval(queue: List<UiApproval>, requestId: String): List<UiApproval> =
+        queue.filterNot { it.requestId == requestId }
+
+    /** Drop entries bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
+    fun removeApprovalsForCall(queue: List<UiApproval>, callId: String): List<UiApproval> =
+        if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
+
+    /** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
+    fun effectiveAsks(state: AgentChatUiState): List<UiAsk> =
+        state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
+
+    /** Append [ask] unless its requestId is already queued (receipt order). */
+    fun enqueueAsk(queue: List<UiAsk>, ask: UiAsk): List<UiAsk> =
+        if (queue.any { it.requestId == ask.requestId }) queue else queue + ask
+
+    /** Drop the ask entry for [requestId]; unknown ids leave the queue unchanged. */
+    fun dequeueAsk(queue: List<UiAsk>, requestId: String): List<UiAsk> =
+        queue.filterNot { it.requestId == requestId }
+
+    /** Drop asks bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
+    fun removeAsksForCall(queue: List<UiAsk>, callId: String): List<UiAsk> =
+        if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
+}
+
+/** Reconcile pending gates from an already-probed `session.status`. */
+internal fun restoreMissingGates(
+    state: MutableStateFlow<AgentChatUiState>,
+    sessionId: String,
+    status: SessionStatusResult,
+    toolArgs: (callId: String) -> String,
+    warn: (String) -> Unit,
+) {
+    val missingApprovals = status.pendingGates
+        .mapNotNull { gate -> if (gate.kind == "approval") restoredApproval(gate, toolArgs) else null }
+        .distinctBy { it.requestId }
+    val missingAsks = status.pendingGates
+        .mapNotNull { gate -> if (gate.kind == "ask") restoredAsk(gate) else null }
+        .distinctBy { it.requestId }
+    var added = 0
+    state.update { current ->
+        var next = current
+        if (missingApprovals.isNotEmpty()) {
+            val existing = AskQueues.effectiveApprovals(next)
+            val fresh = missingApprovals.filter { gate ->
+                existing.none { it.requestId == gate.requestId }
+            }
+            if (fresh.isNotEmpty()) {
+                val merged = existing + fresh
+                next = next.copy(
+                    pendingApprovals = merged,
+                    approval = merged.firstOrNull(),
+                    approvalSubmitting = if (next.approval == null) false else next.approvalSubmitting,
+                )
+                added += fresh.size
+            }
+        }
+        if (missingAsks.isNotEmpty()) {
+            val existing = AskQueues.effectiveAsks(next)
+            val fresh = missingAsks.filter { gate ->
+                existing.none { it.requestId == gate.requestId }
+            }
+            if (fresh.isNotEmpty()) {
+                val head = next.ask
+                val merged = existing + fresh
+                next = next.copy(
+                    pendingAsks = merged,
+                    ask = merged.firstOrNull(),
+                    askSubmitting = if (head == null) false else next.askSubmitting,
+                )
+                added += fresh.size
+            }
+        }
+        next
+    }
+    if (added > 0) {
+        warn("session.status restored $added missing gate(s) session=$sessionId")
+    }
+}
+
+/** Rebuild a missing approval gate from `session.status.pending_gates`. */
+internal fun restoredApproval(
+    gate: PendingGateView,
+    toolArgs: (callId: String) -> String,
+): UiApproval? {
+    val prompt = gate.approval ?: return null
+    val args = (prompt.arguments as? JsonObject)?.toString().orEmpty().ifBlank {
+        toolArgs(prompt.callId)
+    }
+    return UiApproval(
+        requestId = gate.requestId,
+        tool = prompt.tool,
+        summary = prompt.summary,
+        callId = prompt.callId,
+        args = args,
+        // Probe-restored gates carry no engine timestamp (0 = unknown,
+        // hides the waiting-age tag) so stale ages are never invented.
+        requestedAtMs = 0L,
+        alwaysPatterns = prompt.alwaysPatterns,
+        origin = prompt.origin,
+        tier = prompt.tier,
+    )
+}
+
+/** Rebuild a missing ask gate from `session.status.pending_gates`. */
+internal fun restoredAsk(gate: PendingGateView): UiAsk? {
+    val prompt = gate.ask ?: return null
+    val questions = prompt.questions.map { question ->
+        UiAskQuestion(
+            id = question.id,
+            question = question.question,
+            header = question.header.orEmpty(),
+            hint = question.hint.orEmpty(),
+            options = question.options.map { option ->
+                UiAskOption(
+                    label = option.label,
+                    description = option.description.orEmpty(),
+                    preview = option.preview.orEmpty(),
+                )
+            },
+            multi = question.multi,
+            recommended = question.recommended?.toInt(),
+        )
+    }
+    return if (questions.isEmpty()) {
+        null
+    } else {
+        UiAsk(
+            requestId = gate.requestId,
+            callId = prompt.callId,
+            questions = questions,
+            requestedAtMs = 0L,
+        )
+    }
+}
 
 /** Decision for a non-destructive `session.status` probe used by the
  *  pending-gate / pending-overflow reconciliation. */
@@ -854,51 +977,6 @@ internal fun pendingGateProbeDecision(result: SessionStatusResult?): PendingGate
         result.pendingGates.isNotEmpty() -> PendingGateProbeDecision.RESTORE_GATES
         else -> PendingGateProbeDecision.KEEP_LIVE_TURN
     }
-
-/** Map a card choice to `approval.respond` params (back-compat `allow`). */
-internal fun approvalRespondParams(
-    approval: UiApproval,
-    choice: ApprovalChoice,
-    denyReason: String?,
-): ApprovalRespondParams =
-    ApprovalRespondParams(
-        requestId = approval.requestId,
-        allow = choice != ApprovalChoice.DENY,
-        alwaysPatterns = if (choice == ApprovalChoice.ALLOW_ALWAYS) approval.alwaysPatterns else emptyList(),
-        denyReason = if (choice == ApprovalChoice.DENY) {
-            denyReason?.trim()?.takeIf { it.isNotEmpty() }
-        } else {
-            null
-        },
-    )
-
-/** Append [approval] unless its requestId is already queued (receipt order). */
-internal fun enqueueApproval(queue: List<UiApproval>, approval: UiApproval): List<UiApproval> =
-    if (queue.any { it.requestId == approval.requestId }) queue else queue + approval
-
-/** Drop the entry for [requestId]; unknown ids leave the queue unchanged. */
-internal fun dequeueApproval(queue: List<UiApproval>, requestId: String): List<UiApproval> =
-    queue.filterNot { it.requestId == requestId }
-
-/** Drop entries bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
-internal fun removeApprovalsForCall(queue: List<UiApproval>, callId: String): List<UiApproval> =
-    if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
-
-/** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
-private fun effectiveAsks(state: AgentChatUiState): List<UiAsk> =
-    state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
-
-/** Append [ask] unless its requestId is already queued (receipt order). */
-internal fun enqueueAsk(queue: List<UiAsk>, ask: UiAsk): List<UiAsk> =
-    if (queue.any { it.requestId == ask.requestId }) queue else queue + ask
-
-/** Drop the ask entry for [requestId]; unknown ids leave the queue unchanged. */
-internal fun dequeueAsk(queue: List<UiAsk>, requestId: String): List<UiAsk> =
-    queue.filterNot { it.requestId == requestId }
-
-/** Drop asks bound to [callId] (e.g. resolved by a tool result); blank callId is a no-op. */
-internal fun removeAsksForCall(queue: List<UiAsk>, callId: String): List<UiAsk> =
-    if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
 
 /**
  * Whether one question counts as answered for submit enablement.
