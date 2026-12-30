@@ -383,7 +383,39 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 	if let Some(v) = patch.discovery_project_config {
 		section(&mut root, "discovery").insert("project_config".into(), toml::Value::Boolean(v));
 	}
-	toml::Value::Table(root).to_string()
+	// Render a real TOML document (section headers + key lines),
+	// not an inline table: `patch_global_file` writes this text
+	// verbatim and the parser must round-trip it. Empty patch
+	// renders an empty (valid) document.
+	let mut out = String::new();
+	for name in [
+		"permissions",
+		"tools",
+		"execution",
+		"subagents",
+		"compaction",
+		"edit",
+		"context",
+		"checkpoints",
+		"memory",
+		"web",
+		"discovery",
+	] {
+		let Some(toml::Value::Table(table)) = root.get(name) else {
+			continue;
+		};
+		if table.is_empty() {
+			continue;
+		}
+		if !out.is_empty() {
+			out.push('\n');
+		}
+		out.push_str(&format!("[{name}]\n"));
+		for (key, value) in table {
+			out.push_str(&format!("{} = {}\n", key, value));
+		}
+	}
+	out
 }
 
 fn str_array(list: &[String]) -> toml::Value {

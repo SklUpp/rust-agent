@@ -182,8 +182,9 @@ impl BashTool {
 		// a clamped request also records what was asked for).
 		// Nonzero exit and timeout stay non-benign failures
 		// (`ok = false` below) — never a benign skip — so hosts
-		// must surface them. Absent `timeout` leaves the host
-		// default in charge, so no `timeoutSeconds` is claimed.
+		// must surface them. An absent `timeout` resolves to the
+		// configured ToolLimits default above, so it is claimed
+		// like an explicit request (requested == effective).
 		let mut details = BashDetails {
 			wall_time_ms: Some(u64::try_from(wall_time_ms).unwrap_or(u64::MAX)),
 			..BashDetails::default()
@@ -377,7 +378,9 @@ mod tests {
 		let details = execution.details.expect("details");
 		assert!(details.get("exitCode").is_none());
 		assert!(details.get("timedOut").is_none());
-		assert!(details.get("timeoutSeconds").is_none());
+		// Absent `timeout` resolves to the configured default
+		// (300s in `ToolLimits::new`), so it is claimed.
+		assert_eq!(details["timeoutSeconds"], 300);
 		assert!(details["wallTimeMs"].as_u64().is_some());
 	}
 

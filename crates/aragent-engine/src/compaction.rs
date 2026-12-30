@@ -332,10 +332,12 @@ impl SessionActor {
 					.get(model_id)
 					.copied()
 			})
-			.unwrap_or(0);
-		let reserve = max_output_tokens
-			.min(20_000)
-			.max(self.latched.compaction_max_output_tokens);
+			.unwrap_or(self.latched.compaction_max_output_tokens);
+		// Reserve follows the provider split (PLAN 1.2): the
+		// model's own output cap, clamped to 20k. The configured
+		// `compaction_max_output_tokens` is only the fallback when
+		// the model reports none — never a floor over a known cap.
+		let reserve = max_output_tokens.min(20_000);
 		let usable = input_limit.saturating_sub(reserve);
 		(usable > 0).then_some(usable)
 	}

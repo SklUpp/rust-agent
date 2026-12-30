@@ -1955,7 +1955,9 @@ impl SubagentSpawner for AppHostSpawner {
 			.read()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.compaction_fast_model
-			.clone();
+			.clone()
+			.filter(|id| !id.trim().is_empty())
+			.or_else(|| self.config.fast_model.clone());
 		let model = match role {
 			AgentRole::Explorer => fast_model
 				.filter(|id| !id.trim().is_empty())

@@ -621,12 +621,18 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		if needle.is_empty() || needle.len() > haystack.len() {
 			continue;
 		}
-		// All tokens must match contiguously; the final pattern
-		// token may prefix-match a longer haystack token (so
-		// `of=/dev/` covers `of=/dev/sda`).
+		// All tokens must match contiguously and exactly, except a
+		// final pattern token ending in `/` (a path prefix like
+		// `of=/dev/`, which covers `of=/dev/sda`). A plain final
+		// token never prefix-matches, so `mkfs` cannot trip on
+		// `mkfs.rs`.
+		let last = &needle[needle.len() - 1];
+		let last_ok = |token: &str| {
+			token == last.as_str() || (last.ends_with('/') && token.starts_with(last.as_str()))
+		};
 		if haystack.windows(needle.len()).any(|window| {
 			window[..needle.len() - 1] == needle[..needle.len() - 1]
-				&& window[needle.len() - 1].starts_with(&needle[needle.len() - 1])
+				&& last_ok(&window[needle.len() - 1])
 		}) {
 			return true;
 		}
@@ -1474,7 +1480,13 @@ mod tests {
 
 	#[test]
 	fn edit_path_and_input_subjects_union() {
-		let policy = ToolPolicy::new(PolicyConfig::default());
+		// Protected-write floor Asks outside Yolo (honest-YOLO
+		// contract); the union/dedupe subjects are what this test
+		// pins, so evaluate through an Accept policy.
+		let policy = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
 		let args = json!({
 			"path": "src/a.rs",
 			"input": "[src/a.rs#ABCD]\nMV .aragent/hooks/x\n"

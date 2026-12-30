@@ -1846,7 +1846,7 @@ impl SessionActor {
 			sid = %self.session_id,
 			turn_id = %turn_id,
 			model = %input.model,
-			max_steps = live.execution_max_steps.max(1),
+			max_steps = session_cap,
 		);
 		if live.checkpoints_per_turn {
 			Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;

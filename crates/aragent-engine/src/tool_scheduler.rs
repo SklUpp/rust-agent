@@ -488,7 +488,13 @@ impl SessionActor {
 			syntax_check:       self.config.live_app_config().edit_syntax_check,
 		};
 		ctx.session_id = self.session_id.clone();
-		ctx.session_max_steps = Some(self.config.live_app_config().execution_max_steps.max(1));
+		ctx.session_max_steps = Some(
+			self
+				.config
+				.max_steps
+				.min(self.config.live_app_config().execution_max_steps)
+				.max(1),
+		);
 		ctx.workspace_name = self.workspace_name.clone();
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();
