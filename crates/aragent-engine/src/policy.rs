@@ -498,7 +498,7 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 			return true;
 		}
 		let Some(star) = pattern.find('*') else {
-			return pattern == text;
+			return pattern.eq_ignore_ascii_case(text);
 		};
 		let (head, tail) = pattern.split_at(star);
 		text.starts_with(head) && segment_matches(&tail[1..], &text[head.len()..])
@@ -518,7 +518,13 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 	}
 	let patterns: Vec<&str> = pattern.split('/').collect();
 	let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
-	go(&patterns, &parts)
+	// Relative patterns match at any depth (like the built-in
+	// `.aragent/hooks/**` anywhere rule); a leading `/` anchors.
+	if pattern.starts_with('/') {
+		go(&patterns, &parts)
+	} else {
+		(0..=parts.len()).any(|skip| go(&patterns, &parts[skip..]))
+	}
 }
 
 /// True when `path` matches any configured protected glob
@@ -1553,7 +1559,14 @@ mod tests {
 				"guest mount strip for {mount:?} {path}"
 			);
 			if path == "/workspace/deny.toml" {
-				assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
+				// Subject stripping is mode-independent; the floor
+				// verdict follows honest YOLO (Allow) vs Accept (Ask).
+				assert_eq!(policy.evaluate_subjects(&subjects, &args), PolicyAction::Allow);
+				let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+					permissions_mode: PermissionMode::Accept,
+					..crate::config::AppConfig::default()
+				});
+				assert_eq!(accept.evaluate_subjects(&subjects, &args), PolicyAction::Ask);
 			}
 		}
 	}

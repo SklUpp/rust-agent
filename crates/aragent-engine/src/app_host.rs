@@ -246,6 +246,13 @@ impl AppHost {
 	/// gate, which drains naturally).
 	pub fn reload_config(&self, new: crate::config::AppConfig) {
 		let old = self.app_config();
+		if old.permissions_mode != new.permissions_mode
+			|| old.permissions_deny_commands != new.permissions_deny_commands
+			|| old.permissions_protected_paths != new.permissions_protected_paths
+			|| old.permissions_tool_overrides != new.permissions_tool_overrides
+		{
+			self.policy.apply_permissions(&new);
+		}
 		if old.subagents_max_concurrent != new.subagents_max_concurrent {
 			*self
 				.subagent_semaphore
@@ -325,14 +332,15 @@ impl AppHost {
 	/// Engine config for a newly opened actor: the host's base
 	/// config with the CURRENT effective AppConfig overlaid and
 	/// the shared live Arc rewired, so latched (Class-K) values
-	/// snapshot the config as of open. The overlay is
-	/// patch-based, not blanket-defaults: only keys whose
-	/// effective value differs from the base `app_config` snapshot
-	/// (seeded from the untouched `AppConfig::default()` when no
-	/// file was loaded) get applied, so host-tuned `EngineConfig`
-	/// fields (CLI flags, RAM profile) survive until a real
-	/// config reload changes them. Hosts that loaded a file seed
-	/// `live_config` from the merged result.
+	/// snapshot the config as of open. The overlay applies as a
+	/// unit whenever the effective config differs from the base
+	/// snapshot (seeded from the untouched `AppConfig::default()`
+	/// when no file was loaded): ANY effective change re-derives
+	/// every mapped field from `AppConfig` and discards
+	/// programmatic tuning of those fields (e.g. CLI flags layered
+	/// after `reload_config`). Hosts that loaded a file seed both
+	/// snapshots from the merged result, so the overlay is a no-op
+	/// until a real reload.
 	fn actor_engine_config(&self) -> EngineConfig {
 		let mut config = self.config.clone();
 		let app = self.app_config();
@@ -2186,12 +2194,6 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		Err(_) => Err(ApiError::internal("subagent actor is not running")),
 	};
 	let mut finish_rx = finish_rx;
-	let finish_wait = Duration::from_secs(
-		config
-			.live_app_config()
-			.subagents_finish_timeout_secs
-			.max(1),
-	);
 	let (outcome, join_finished) = match prompt_result {
 		Ok(()) => {
 			wait_for_subagent_turn_within(
@@ -2262,15 +2264,6 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 
 /// Bounded race for the child turn outcome: `TurnFinished`, unexpected
 /// actor exit (`join`), parent cancel forwarding, and a finite deadline.
-async fn wait_for_subagent_turn(
-	finish_rx: &mut oneshot::Receiver<SubagentOutcome>,
-	join: &mut tokio::task::JoinHandle<()>,
-	cancel_slot: &CancelSlot,
-	mut parent_cancel: crate::ports::CancelSignal,
-) -> (Result<SubagentOutcome>, bool) {
-	wait_for_subagent_turn_within(finish_rx, join, cancel_slot, parent_cancel, SUBAGENT_FINISH_WAIT)
-		.await
-}
 
 async fn wait_for_subagent_turn_within(
 	finish_rx: &mut oneshot::Receiver<SubagentOutcome>,

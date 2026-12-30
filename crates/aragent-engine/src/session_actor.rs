@@ -1770,7 +1770,14 @@ impl SessionActor {
 			}
 			self.latched_bands = Some(Arc::new(LatchedBands::new(bands)));
 		} else if let Some(latched) = self.latched_bands.as_mut() {
-			Arc::make_mut(latched).refresh_volatile(model);
+			let latched = Arc::make_mut(latched);
+			if !live.memory_enabled {
+				// Mid-session disable: drop the latched memory index
+				// on the next ordinary turn, not only at boundaries.
+				latched.set.dynamic.clear();
+				latched.dynamic_hash = crate::context_build::BandHash([0; 32]);
+			}
+			latched.refresh_volatile(model);
 		}
 		self.latched_context_blocks()
 	}
@@ -1790,10 +1797,12 @@ impl SessionActor {
 		}
 		if !self.config.live_app_config().memory_enabled {
 			// Disabled mid-session: clear the latched band so the
-			// memory index leaves the prompt on the next turn.
+			// memory index leaves the prompt on the next compaction/
+			// rewind refresh.
 			if let Some(latched) = self.latched_bands.as_mut() {
-				Arc::make_mut(latched).set.dynamic.clear();
-				Arc::make_mut(latched).dynamic_hash = 0;
+				let latched = Arc::make_mut(latched);
+				latched.set.dynamic.clear();
+				latched.dynamic_hash = crate::context_build::BandHash([0; 32]);
 			}
 			return;
 		}

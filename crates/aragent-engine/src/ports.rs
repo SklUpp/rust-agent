@@ -912,8 +912,6 @@ pub struct ToolLimits {
 	pub eval_timeout_secs:   u64,
 	/// Max hits one memory recall returns.
 	pub memory_recall_limit: usize,
-	/// `edit.syntax_check`: run the post-edit syntax checker.
-	pub syntax_check:        bool,
 }
 
 impl ToolLimits {
@@ -925,7 +923,6 @@ impl ToolLimits {
 			bash_timeout_secs: 300,
 			eval_timeout_secs: 30,
 			memory_recall_limit: 20,
-			syntax_check: true,
 		}
 	}
 }
@@ -2617,6 +2614,12 @@ pub trait Policy: Send + Sync {
 	) -> std::result::Result<(), String> {
 		Err("permission mode is not supported by this policy".to_string())
 	}
+
+	/// Re-seed permissions (mode matrix, user overrides, deny
+	/// list, protected globs) from an effective `AppConfig`.
+	/// Default is a no-op so test doubles stay valid; real
+	/// policies (`ToolPolicy`, host `BashAwarePolicy`) override.
+	fn apply_permissions(&self, _app: &crate::config::AppConfig) {}
 
 	/// [`Policy::evaluate_subjects_parsed`] with the caller-supplied
 	/// known-tool fact: production sites pass `known = true`

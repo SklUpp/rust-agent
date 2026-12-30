@@ -245,18 +245,12 @@ pub(crate) fn ensure_bash_pty_async_supported(args: &Value) -> Result<()> {
 /// Eval timeout (OMP eval.ts:97): absent = default, 0 = no deadline
 /// (`Duration::ZERO`, which the shell port maps to effectively-unbounded),
 /// otherwise clamped to `MAX_EVAL_TIMEOUT_SECS`.
+/// Eval timeout in seconds for explicit-timeout calls (absent
+/// timeouts resolve to the configured default at execute time,
+/// where `ToolLimits` is available; explicit 0 stays unbounded).
 pub(crate) fn eval_timeout_duration(args: &Value) -> Result<Duration> {
-	eval_timeout_duration_with_default(args, DEFAULT_EVAL_TIMEOUT_SECS)
-}
-
-/// [`eval_timeout_duration`] with the configured default
-/// (`tools.eval_timeout_secs` from the live `AppConfig`).
-pub(crate) fn eval_timeout_duration_with_default(
-	args: &Value,
-	default_secs: usize,
-) -> Result<Duration> {
 	match optional_usize(args, "timeout")? {
-		None => Ok(Duration::from_secs(u64::try_from(default_secs).unwrap_or(30))),
+		None => Ok(Duration::from_secs(u64::try_from(DEFAULT_EVAL_TIMEOUT_SECS).unwrap_or(30))),
 		Some(0) => Ok(Duration::ZERO),
 		Some(seconds) => {
 			Ok(Duration::from_secs(u64::try_from(seconds.min(MAX_EVAL_TIMEOUT_SECS)).unwrap_or(3600)))

@@ -111,10 +111,6 @@ impl BashAwarePolicy {
 		deny_command_matches(command, &self.deny_list())
 	}
 
-	fn shell_protected(&self, token: &str) -> bool {
-		is_configured_protected_path(token, &self.protected_list())
-	}
-
 	/// Downgrade a hardcoded Deny floor to Ask outside Yolo and
 	/// ReadOnly-matrix denies (ReadOnly never reaches here with a
 	/// Deny floor because the matrix already denies).
@@ -259,6 +255,10 @@ impl Policy for BashAwarePolicy {
 
 	fn protected_floor(&self, subjects: &[CallSubject]) -> bool {
 		self.inner.protected_floor(subjects)
+	}
+
+	fn apply_permissions(&self, app: &AppConfig) {
+		self.apply_app_config(app);
 	}
 
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
@@ -608,8 +608,9 @@ mod tests {
 	#[test]
 	fn accept_prompt_rails_ask_instead_of_deny() {
 		let policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Accept));
-		// Forbidden-tier commands Ask (user decides), not Deny.
-		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Ask);
+		// Forbidden-tier commands Ask (user decides); deny_commands
+		// patterns still hard-Deny in every mode.
+		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Deny);
 		assert_eq!(
 			policy.evaluate("bash", &json!({ "command": "git push --force origin main" })),
 			PolicyAction::Ask

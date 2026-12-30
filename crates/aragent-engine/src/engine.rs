@@ -290,7 +290,6 @@ impl EngineConfig {
 		limits.bash_timeout_secs = live.tools_bash_timeout_secs;
 		limits.eval_timeout_secs = live.tools_eval_timeout_secs;
 		limits.memory_recall_limit = live.memory_recall_limit.max(1);
-		limits.syntax_check = live.edit_syntax_check;
 		limits
 	}
 

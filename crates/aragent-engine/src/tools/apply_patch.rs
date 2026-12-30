@@ -183,9 +183,14 @@ impl ApplyPatchTool {
 		match engine.commit().await {
 			Ok(_report) => {
 				publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
-				Ok(success_execution(&prepared))
+				Ok(success_execution(&prepared, ctx.edit_settings.syntax_check))
 			},
-			Err(commit_failure) => Ok(commit_failure_execution(&sections, &prepared, &commit_failure)),
+			Err(commit_failure) => Ok(commit_failure_execution(
+				&sections,
+				&prepared,
+				&commit_failure,
+				ctx.edit_settings.syntax_check,
+			)),
 		}
 	}
 }
@@ -235,16 +240,17 @@ fn prepare_failure_execution(
 	execution
 }
 
-fn success_execution(prepared: &[PreparedFile]) -> ToolExecution {
+fn success_execution(prepared: &[PreparedFile], syntax_check: bool) -> ToolExecution {
 	let mut per_file: Vec<PerFileDetails> = Vec::new();
 	let mut content_sections: Vec<String> = Vec::new();
 	let mut applied: Vec<String> = Vec::new();
 	for f in prepared {
-		per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, &f.warnings));
+		let warnings: &[String] = if syntax_check { &f.warnings } else { &[] };
+		per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, warnings));
 		let mut section = format!("{} {}: ok", f.kind, f.path);
-		if !f.warnings.is_empty() {
+		if !warnings.is_empty() {
 			section.push('\n');
-			section.push_str(&f.warnings.join("\n"));
+			section.push_str(&warnings.join("\n"));
 		}
 		content_sections.push(section);
 		applied.push(f.path.clone());
@@ -266,6 +272,7 @@ fn commit_failure_execution(
 	sections: &[PatchOp],
 	prepared: &[PreparedFile],
 	commit_failure: &CommitFailure,
+	syntax_check: bool,
 ) -> ToolExecution {
 	let total = sections.len();
 	let report = &commit_failure.report;
@@ -281,7 +288,8 @@ fn commit_failure_execution(
 		let is_move = f.source_path != f.path;
 		let dest_not_rolled_back = report.not_rolled_back.contains(&f.path);
 		if dest_not_rolled_back && !is_move {
-			per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, &f.warnings));
+			let warnings: &[String] = if syntax_check { &f.warnings } else { &[] };
+			per_file.push(per_file_result(&f.path, f.kind, &f.before, &f.after, None, warnings));
 			content_sections.push(format!("{} {}: ok", f.kind, f.path));
 			applied.push(f.path.clone());
 		} else {

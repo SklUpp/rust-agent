@@ -131,6 +131,9 @@ impl EvalTool {
 	) -> Result<ToolExecution> {
 		let timeout_ms = if timeout_ms == 0 {
 			ctx.limits.eval_timeout_secs.saturating_mul(1000)
+		} else if timeout_ms == u64::MAX {
+			// Explicit "no deadline" encodes as 0 at the kernel port.
+			0
 		} else {
 			timeout_ms
 		};
