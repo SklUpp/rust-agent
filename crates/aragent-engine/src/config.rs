@@ -67,6 +67,7 @@ pub fn default_deny_commands() -> Vec<String> {
 		"mkfs.xfs",
 		"mkfs.btrfs",
 		"dd of=",
+		"of=/dev/",
 		"shutdown",
 		"reboot",
 		"halt",

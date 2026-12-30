@@ -53,8 +53,9 @@ use crate::{
 /// sessions use `unique_id("s")` (`s-<uuid>`); child ids are `s-sub-<uuid>`,
 /// so `s-sub-` can never collide with a user-visible session id.
 const SUBAGENT_SESSION_PREFIX: &str = "s-sub-";
-/// Upper bound for waiting on a child turn's `TurnFinished` event: a child
-/// turn may run long, but a failed `TurnFinished` journal append must not
+/// Fallback upper bound for waiting on a child turn's `TurnFinished`
+/// event when no live finish timeout is configured: a child turn may
+/// run long, but a failed `TurnFinished` journal append must not
 /// wedge the spawn forever.
 const SUBAGENT_FINISH_WAIT: Duration = Duration::from_secs(300);
 /// Bound for stopping/joining a child actor during supervisor cleanup.
@@ -2156,6 +2157,12 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		session_search: Arc::clone(&ports.session_search),
 		hooks,
 	};
+	let finish_wait = Duration::from_secs(
+		config
+			.live_app_config()
+			.subagents_finish_timeout_secs
+			.max(1),
+	);
 	let actor = open_session_actor(
 		SessionActor::new(
 			child_id.clone(),
@@ -2179,12 +2186,6 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 			registry,
 		),
 		session_ports,
-	);
-	let finish_wait = Duration::from_secs(
-		config
-			.live_app_config()
-			.subagents_finish_timeout_secs
-			.max(1),
 	);
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));

@@ -935,7 +935,7 @@ mod tests {
 			},
 			failed_path: Some("src.txt".to_string()),
 		};
-		let execution = commit_failure_execution(&sections, &prepared, &failure);
+		let execution = commit_failure_execution(&sections, &prepared, &failure, true);
 		let details = execution.details.expect("details");
 		assert_eq!(details["failed"].as_array().expect("failed"), &vec![json!("src.txt")]);
 		assert!(details["applied"].as_array().expect("applied").is_empty());

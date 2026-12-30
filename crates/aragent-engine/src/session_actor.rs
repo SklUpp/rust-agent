@@ -1723,8 +1723,8 @@ impl SessionActor {
 	/// Frozen/Stable; only Dynamic (compaction/rewind boundary) and the
 	/// per-turn Volatile model line move.
 	async fn turn_context_blocks(&mut self, model: &str, cancel: &CancelSignal) -> Vec<String> {
+		let live = self.config.live_app_config();
 		if self.latched_bands.is_none() {
-			let live = self.config.live_app_config();
 			let skills_index = if !live.discovery_skills || !self.latched.discovery_skills {
 				String::new()
 			} else {
