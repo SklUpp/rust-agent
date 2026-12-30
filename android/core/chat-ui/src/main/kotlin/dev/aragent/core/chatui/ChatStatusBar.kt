@@ -348,7 +348,7 @@ private fun ThinkingLevelSegment(
     val labelColor = MaterialTheme.colorScheme.onSurface
     if (onThinkingLevelChange == null) {
         Text(
-            text = level,
+            text = thinkingLevelLabel(level),
             style = labelStyle,
             color = labelColor,
             maxLines = 1,

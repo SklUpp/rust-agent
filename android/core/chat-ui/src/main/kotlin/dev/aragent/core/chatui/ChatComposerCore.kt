@@ -424,6 +424,12 @@ fun ChatComposerCore(
                                     MaterialTheme.colorScheme.onSurface,
                                 ),
                                 contentColor = MaterialTheme.colorScheme.surface,
+                                // Disabled send face keeps the same dimmed
+                                // onSurface fill instead of the M3 default.
+                                disabledContainerColor = composerSendContainerColor(
+                                    MaterialTheme.colorScheme.onSurface,
+                                ),
+                                disabledContentColor = MaterialTheme.colorScheme.surface,
                             )
                         } else {
                             ButtonDefaults.buttonColors(
