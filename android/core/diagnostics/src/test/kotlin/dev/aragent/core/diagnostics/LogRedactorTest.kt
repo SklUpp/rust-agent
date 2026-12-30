@@ -208,10 +208,22 @@ class LogRedactorTest {
             "key_abcdefghijklmnop",
             "token_abcdefghijklmnop",
             "secret_abcdefghijklmnop",
+            "password_abcdefghijklmnop",
         )
         for (identifier in identifiers) {
             assertEquals(identifier, LogRedactor.redact(identifier))
             assertEquals("use $identifier here", LogRedactor.redact("use $identifier here"))
         }
+    }
+
+    @Test
+    fun tokenShapesRedactShortPrefixesWithSeparators() {
+        for (prefix in listOf("sk_", "pk-", "pk_", "rk-", "rk_", "tok-", "tok_")) {
+            val token = prefix + "1234567890abcdef"
+            val out = LogRedactor.redact("$token tail")
+            assertFalse("leaked: $token", out.contains("1234567890abcdef"))
+        }
+        val shortBody = "sk_1234567890"
+        assertEquals(shortBody, LogRedactor.redact(shortBody))
     }
 }

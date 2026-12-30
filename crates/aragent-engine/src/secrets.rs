@@ -767,7 +767,12 @@ mod tests {
 			let sentence = format!("use {identifier} here");
 			assert_eq!(redact_secrets(&sentence), sentence);
 		}
-		for bare in ["key_abcdefghijklmnop", "token_abcdefghijklmnop", "secret_abcdefghijklmnop"] {
+		for bare in [
+			"key_abcdefghijklmnop",
+			"token_abcdefghijklmnop",
+			"secret_abcdefghijklmnop",
+			"password_abcdefghijklmnop",
+		] {
 			assert_eq!(redact_secrets(bare), bare);
 		}
 	}
@@ -784,6 +789,11 @@ mod tests {
 		for untouched in ["xsk-1234567890abcdef", "xtok_1234567890abcdef"] {
 			assert_eq!(redact_secrets(untouched), untouched);
 		}
+		let body10 = "sk-1234567890";
+		assert_eq!(redact_secrets(body10), body10);
+		let body11 = "sk-12345678901 tail";
+		let out11 = redact_secrets(body11);
+		assert!(out11.starts_with("<redacted>"), "body11 not redacted: {body11} -> {out11}");
 		let jwt = "xeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf3fXy";
 		assert_eq!(redact_secrets(jwt), jwt);
 		let slack = format!(

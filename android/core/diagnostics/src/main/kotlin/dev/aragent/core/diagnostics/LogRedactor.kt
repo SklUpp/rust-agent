@@ -53,6 +53,7 @@ object LogRedactor {
     )
 
     private val skRegex = Regex("""\bsk-[A-Za-z0-9._-]{8,}""")
+    private val shortPrefixRegex = Regex("""\b(?:sk|pk|rk|tok)[-_][A-Za-z0-9_-]{11,}""")
     private val ghpRegex = Regex("""\bghp_[A-Za-z0-9]{8,}""")
     private val ghoRegex = Regex("""\bgho_[A-Za-z0-9]{8,}""")
 
@@ -117,6 +118,11 @@ object LogRedactor {
         }
         result = redactSuffixKeys(result)
         result = skRegex.replace(result, "sk-$REDACTED")
+        result = shortPrefixRegex.replace(result) { match ->
+            val token = match.value
+            val sepIndex = token.indexOfFirst { it == '-' || it == '_' }
+            token.substring(0, sepIndex + 1) + REDACTED
+        }
         result = ghpRegex.replace(result, "ghp_$REDACTED")
         result = ghoRegex.replace(result, "gho_$REDACTED")
         result = pemBlockRegex.replace(result, REDACTED)
