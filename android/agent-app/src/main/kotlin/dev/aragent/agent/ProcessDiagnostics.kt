@@ -390,30 +390,35 @@ private fun extractJsonLong(text: String, key: String): Long? {
 private fun extractJsonString(text: String, key: String): String? {
     val marker = "\"$key\":\""
     val start = text.indexOf(marker)
-    if (start < 0) return null
-    val out = StringBuilder()
-    var index = start + marker.length
-    while (index < text.length) {
-        val ch = text[index]
-        if (ch == '"') return out.toString()
-        if (ch == '\\' && index + 1 < text.length) {
-            out.append(
-                when (val escaped = text[index + 1]) {
-                    'n' -> '\n'
-                    'r' -> '\r'
-                    't' -> '\t'
-                    'b' -> '\b'
-                    'f' -> '\u000C'
-                    else -> escaped
-                },
-            )
-            index += 2
-        } else {
-            out.append(ch)
-            index++
+    var result: String? = null
+    if (start >= 0) {
+        val out = StringBuilder()
+        var index = start + marker.length
+        var done = false
+        while (index < text.length && !done) {
+            val ch = text[index]
+            if (ch == '"') {
+                result = out.toString()
+                done = true
+            } else if (ch == '\\' && index + 1 < text.length) {
+                out.append(
+                    when (val escaped = text[index + 1]) {
+                        'n' -> '\n'
+                        'r' -> '\r'
+                        't' -> '\t'
+                        'b' -> '\b'
+                        'f' -> '\u000C'
+                        else -> escaped
+                    },
+                )
+                index += 2
+            } else {
+                out.append(ch)
+                index++
+            }
         }
     }
-    return null
+    return result
 }
 
 private fun writeCrashFile(crashesDir: File, name: String, content: String, filesDir: File) {

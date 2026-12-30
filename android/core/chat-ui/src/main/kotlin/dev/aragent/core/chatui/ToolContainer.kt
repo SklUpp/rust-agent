@@ -309,20 +309,23 @@ internal fun toolOutputOverflowsCapped(
     truncated: Boolean,
     measureVisualLines: (String) -> Int,
 ): Boolean {
-    if (truncated) return true
-    if (lineHeightDp <= 0f || maxHeightDp <= 0f || text.isEmpty()) return false
-    var visualLines = 0
-    var index = 0
-    val length = text.length
-    while (index < length) {
-        val newline = text.indexOf('\n', index)
-        val end = if (newline < 0) length else newline
-        visualLines += measureVisualLines(text.substring(index, end)).coerceAtLeast(1)
-        if (visualLines.toFloat() * lineHeightDp > maxHeightDp) return true
-        if (newline < 0) break
-        index = newline + 1
+    var overflow = truncated
+    val boundsValid = lineHeightDp > 0f && maxHeightDp > 0f
+    val measurable = boundsValid && text.isNotEmpty()
+    if (!overflow && measurable) {
+        var visualLines = 0
+        var index = 0
+        val length = text.length
+        while (index < length && !overflow) {
+            val newline = text.indexOf('\n', index)
+            val end = if (newline < 0) length else newline
+            visualLines += measureVisualLines(text.substring(index, end)).coerceAtLeast(1)
+            overflow = visualLines.toFloat() * lineHeightDp > maxHeightDp
+            if (newline < 0) break
+            index = newline + 1
+        }
     }
-    return false
+    return overflow
 }
 
 /**

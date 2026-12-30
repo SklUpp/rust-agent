@@ -258,14 +258,6 @@ class ToolContainerTest {
 
     @Test
     fun outputOverflowsCappedMatchesFullEstimateOnAllVerbatimShapes() {
-        fun measure(line: String): Int = (line.length / 10) + 1
-        fun reference(text: String, lineHeightDp: Float, maxHeightDp: Float, truncated: Boolean): Boolean =
-            truncated || toolOutputOverflowsEstimate(
-                lineCount = splitVerbatimLines(text).sumOf { measure(it).coerceAtLeast(1) },
-                lineHeightDp = lineHeightDp,
-                maxHeightDp = maxHeightDp,
-                truncated = false,
-            )
         val texts = listOf(
             "",
             "a",
@@ -282,15 +274,28 @@ class ToolContainerTest {
         for (text in texts) {
             for (lineHeight in heights) {
                 for (ceiling in ceilings) {
-                    for (truncated in listOf(false, true)) {
-                        assertEquals(
-                            "text=${text.take(20)} lh=$lineHeight max=$ceiling trunc=$truncated",
-                            reference(text, lineHeight, ceiling, truncated),
-                            toolOutputOverflowsCapped(text, lineHeight, ceiling, truncated) { measure(it) },
-                        )
-                    }
+                    assertOverflowParity(text, lineHeight, ceiling)
                 }
             }
+        }
+    }
+
+    private fun overflowReferenceMeasure(line: String): Int = (line.length / 10) + 1
+
+    private fun assertOverflowParity(text: String, lineHeightDp: Float, maxHeightDp: Float) {
+        fun reference(truncated: Boolean): Boolean =
+            truncated || toolOutputOverflowsEstimate(
+                lineCount = splitVerbatimLines(text).sumOf { overflowReferenceMeasure(it).coerceAtLeast(1) },
+                lineHeightDp = lineHeightDp,
+                maxHeightDp = maxHeightDp,
+                truncated = false,
+            )
+        for (truncated in listOf(false, true)) {
+            assertEquals(
+                "text=${text.take(20)} lh=$lineHeightDp max=$maxHeightDp trunc=$truncated",
+                reference(truncated),
+                toolOutputOverflowsCapped(text, lineHeightDp, maxHeightDp, truncated) { overflowReferenceMeasure(it) },
+            )
         }
     }
 
