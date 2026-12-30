@@ -1687,7 +1687,7 @@ fun ToolExecutionCard(
         })
         expandedText.isNotBlank() -> ({
             val inputLanguage = when (canonicalToolName) {
-                "bash" -> "Bash"
+                "bash", "shell" -> "Bash"
                 "eval" -> "Python"
                 else -> null
             }
@@ -2333,7 +2333,9 @@ fun ToolExecutionCard(
         val openedFromOutput = showOutputFull && !showInputFull
         // Command/Output pair tabs belong to canonical bash/eval only;
         // every other tool renders a single output tab.
-        val isPairFullTool = canonicalToolName == "bash" || canonicalToolName == "eval"
+        val isPairFullTool = canonicalToolName == "bash" ||
+            canonicalToolName == "shell" ||
+            canonicalToolName == "eval"
         val showPairFull = isPairFullTool &&
             ((showInputFull && expandedText.isNotBlank()) ||
                 (showOutputFull && outputFullText.isNotBlank()))

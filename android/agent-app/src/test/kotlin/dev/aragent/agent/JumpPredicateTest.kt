@@ -118,19 +118,6 @@ class JumpPredicateTest {
     }
 
     @Test
-    fun scrimPeakFadesInOverFadeZone() {
-        // Continuous peak: 0 at the bottom, smoothstep ramp to 1 over
-        // the 48dp fade zone, 1 beyond it, 0 without items/fade zone.
-        assertEquals(0f, scrimPeakAlphaFor(distancePx = -40, fadePx = 48, hasItems = true), 0.001f)
-        assertEquals(0f, scrimPeakAlphaFor(distancePx = 0, fadePx = 48, hasItems = true), 0.001f)
-        assertEquals(0.5f, scrimPeakAlphaFor(distancePx = 24, fadePx = 48, hasItems = true), 0.001f)
-        assertEquals(1f, scrimPeakAlphaFor(distancePx = 48, fadePx = 48, hasItems = true), 0.001f)
-        assertEquals(1f, scrimPeakAlphaFor(distancePx = 400, fadePx = 48, hasItems = true), 0.001f)
-        assertEquals(0f, scrimPeakAlphaFor(distancePx = 400, fadePx = 48, hasItems = false), 0.001f)
-        assertEquals(0f, scrimPeakAlphaFor(distancePx = 400, fadePx = 0, hasItems = true), 0.001f)
-    }
-
-    @Test
     fun distanceFromEndMeasuresBottomEdgePastViewportPlusUnseen() {
         // Content end at the viewport end: zero distance.
         assertEquals(

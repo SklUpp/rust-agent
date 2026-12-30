@@ -170,16 +170,6 @@ internal fun shouldSnapFollowOnRevision(
     prevRevision != null && prevRevision != newRevision &&
         followState == FollowState.PINNED_FOLLOW && running && !programmaticScroll
 
-/** Continuous fade peak for the composer scrim: 0 at the bottom,
- *  ramps to 1 over [fadePx] of distance-from-bottom. Drives the
- *  gradient alpha so pinned↔scrolled transitions ease instead of
- *  popping the gradient in/out. */
-internal fun scrimPeakAlphaFor(distancePx: Int, fadePx: Int, hasItems: Boolean): Float {
-    if (!hasItems || fadePx <= 0) return 0f
-    val t = (distancePx.coerceAtLeast(0).toFloat() / fadePx.toFloat()).coerceIn(0f, 1f)
-    return t * t * (3f - 2f * t)
-}
-
 /** Forward-layout distance from the viewport end to the estimated
  *  content end: the visible bottom edge past the viewport end (a
  *  partially visible last row) plus estimated height of rows after

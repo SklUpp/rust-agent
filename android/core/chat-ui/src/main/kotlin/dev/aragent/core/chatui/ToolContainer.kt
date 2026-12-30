@@ -681,7 +681,7 @@ private fun ToolHeader(
     val showHeaderInput = inputText != null &&
         !layout.relocateInputToCompartment &&
         layout.inputAvailablePx > 0f
-    val showDrill = onDrillClick != null && layout.headerOverflow
+    val showDrill = onDrillClick != null
     val displayedInput = remember(
         inputText,
         inputIsPath,
@@ -1274,6 +1274,67 @@ internal fun ToolGutterLine(
             color = color,
             softWrap = wrap,
             modifier = if (wrap) Modifier.weight(1f) else Modifier,
+        )
+    }
+}
+
+/** One treemap subdivision task for [contextUsedTreemapCells]. */
+internal data class ContextUsedTreemapTask(
+    val slices: List<ContextUsedSlice>,
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+/** Recursive squarified-by-halving layout for the context treemap:
+ *  splits the slice list at the balance point and recurses into the
+ *  long axis. */
+internal fun layoutContextTreemap(
+    task: ContextUsedTreemapTask,
+    cells: MutableList<ContextUsedTreemapCell>,
+) {
+    if (task.slices.size == 1) {
+        val only = task.slices[0]
+        cells.add(
+            ContextUsedTreemapCell(only.category, only.tokens, task.left, task.top, task.width, task.height),
+        )
+        return
+    }
+    val total = task.slices.sumOf { it.tokens.toDouble() }
+    var splitIndex = 1
+    var bestBalance = Double.MAX_VALUE
+    var prefix = 0.0
+    for (index in 1 until task.slices.size) {
+        prefix += task.slices[index - 1].tokens.toDouble()
+        val balance = kotlin.math.abs(prefix - (total - prefix))
+        if (balance < bestBalance) {
+            bestBalance = balance
+            splitIndex = index
+        }
+    }
+    val first = task.slices.subList(0, splitIndex)
+    val second = task.slices.subList(splitIndex, task.slices.size)
+    val fraction = (first.sumOf { it.tokens.toDouble() } / total).toFloat().coerceIn(0f, 1f)
+    if (task.width >= task.height) {
+        val firstWidth = task.width * fraction
+        layoutContextTreemap(
+            ContextUsedTreemapTask(first, task.left, task.top, firstWidth, task.height),
+            cells,
+        )
+        layoutContextTreemap(
+            ContextUsedTreemapTask(second, task.left + firstWidth, task.top, task.width - firstWidth, task.height),
+            cells,
+        )
+    } else {
+        val firstHeight = task.height * fraction
+        layoutContextTreemap(
+            ContextUsedTreemapTask(first, task.left, task.top, task.width, firstHeight),
+            cells,
+        )
+        layoutContextTreemap(
+            ContextUsedTreemapTask(second, task.left, task.top + firstHeight, task.width, task.height - firstHeight),
+            cells,
         )
     }
 }

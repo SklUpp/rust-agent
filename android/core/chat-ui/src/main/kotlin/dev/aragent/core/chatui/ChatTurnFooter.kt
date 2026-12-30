@@ -44,9 +44,6 @@ private const val SPEED_SEGMENT_KEY = "speed"
 /** Fixed 12dp cache icon size. */
 private const val CACHE_ICON_DP = 12
 
-/** Visible separator between adjacent footer metric segments. */
-internal const val TURN_FOOTER_SEGMENT_SEPARATOR = "·"
-
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -89,11 +86,6 @@ internal fun turnFooterTimeLabel(
     formatTime: (Long?) -> String?,
 ): String? = formatTime(turnFooterShownTimestamp(summary))
 
-/** Cache segment text from the localized `cache %1$s` / `кэш %1$s`
- *  pattern, so the visible word is always present next to the value. */
-internal fun turnFooterCacheText(cachePattern: String, formatted: String): String =
-    cachePattern.replace("%1\$s", formatted)
-
 /** Backend-reported turn cache-read value, straight from the summary
  *  (never locally summed); null when absent or non-positive. */
 internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
@@ -133,15 +125,6 @@ internal fun turnFooterCollapsedSegmentKeys(
     }
 }
 
-/** Visual metric order with visible `·` separators between adjacent
- *  visible segments (separators collapse with hidden segments). */
-internal fun turnFooterItems(visibleKeys: List<String>): List<String> = buildList {
-    visibleKeys.forEachIndexed { index, key ->
-        if (index > 0) add(TURN_FOOTER_SEGMENT_SEPARATOR)
-        add(key)
-    }
-}
-
 /**
  * Drops `speed` first when the row is too narrow for every segment.
  * Time, in/out, and cache are never dropped: the metrics line stays
@@ -176,9 +159,10 @@ private data class TurnMetricSegment(
 /**
  * Compact turn-level footer rendered under every turn: local time
  * (`HH:mm:ss`, finished time for completed turns, start time otherwise)
- * only on the left; `↑in · ↓out · [cache] cache · speed` on the right,
- * with visible `·` separators. No outcome badge, no duration, no copy
- * button, no per-message footer.
+ * only on the left; icon metric segments (`↑in`, `↓out`, cache icon,
+ * speed) with air spacing on the right (design §12: no middot glyphs in
+ * footers, icons instead of words). No outcome badge, no duration,
+ * no copy button, no per-message footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -197,7 +181,6 @@ fun ChatTurnFooter(
     val measurer = rememberTextMeasurer()
     val metricsScrollState = rememberScrollState()
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val cachePattern = stringResource(R.string.chat_metrics_cache)
     val metricStyle = MaterialTheme.typography.labelSmall.tnum
     val timeStyle = MaterialTheme.typography.labelSmall.tnum
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
@@ -237,7 +220,7 @@ fun ChatTurnFooter(
                     key = "cache",
                     icon = AragentIcons.Outlined.FloppyDisk,
                     iconSize = cacheIconSize,
-                    text = turnFooterCacheText(cachePattern, formatted),
+                    text = formatted,
                     description = stringResource(R.string.chat_metrics_cache_read, formatted),
                 ),
             )
@@ -268,15 +251,9 @@ fun ChatTurnFooter(
             .padding(top = 0.dp, bottom = spacing.md),
     ) {
         val rowGapPx = with(density) { spacing.sm.roundToPx() }
-        val itemGapPx = with(density) { spacing.xs.roundToPx() }
+        val itemGapPx = with(density) { spacing.sm.roundToPx() }
         val iconGapPx = with(density) { spacing.xxs.roundToPx() }
-        val separatorWidthPx = measurer.measure(
-            TURN_FOOTER_SEGMENT_SEPARATOR,
-            metricStyle,
-            maxLines = 1,
-            softWrap = false,
-        ).size.width
-        val gapPx = separatorWidthPx + itemGapPx * 2
+        val gapPx = itemGapPx
         val timeWidthPx = time?.let {
             measurer.measure(it, timeStyle, maxLines = 1, softWrap = false).size.width
         } ?: 0
@@ -335,40 +312,30 @@ fun ChatTurnFooter(
                     Row(
                         modifier = Modifier.horizontalScroll(metricsScrollState),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                     ) {
-                        turnFooterItems(visibleKeys).forEach { item ->
-                            if (item == TURN_FOOTER_SEGMENT_SEPARATOR) {
+                        visibleKeys.forEach { item ->
+                            val segment = segmentsByKey.getValue(item)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                if (segment.icon != null) {
+                                    Icon(
+                                        imageVector = segment.icon,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(segment.iconSize),
+                                    )
+                                }
                                 Text(
-                                    text = TURN_FOOTER_SEGMENT_SEPARATOR,
+                                    text = segment.text,
                                     style = metricStyle,
                                     color = tint,
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Visible,
                                 )
-                            } else {
-                                val segment = segmentsByKey.getValue(item)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                                ) {
-                                    if (segment.icon != null) {
-                                        Icon(
-                                            imageVector = segment.icon,
-                                            contentDescription = null,
-                                            tint = tint,
-                                            modifier = Modifier.size(segment.iconSize),
-                                        )
-                                    }
-                                    Text(
-                                        text = segment.text,
-                                        style = metricStyle,
-                                        color = tint,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Visible,
-                                    )
-                                }
                             }
                         }
                     }

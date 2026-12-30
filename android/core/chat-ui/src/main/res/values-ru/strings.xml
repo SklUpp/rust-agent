@@ -22,15 +22,11 @@
     <string name="permission_mode_short_readonly">Чтение</string>
     <string name="cancelled">Отменено</string>
     <string name="cancelling_turn">Отмена хода…</string>
-    <string name="chat_metrics_cache">кэш %1$s</string>
     <string name="chat_metrics_cache_read">кэш %1$s</string>
-    <string name="chat_metrics_in_arrow">↑ %1$s</string>
-    <string name="chat_metrics_out_arrow">↓ %1$s</string>
     <string name="chat_metrics_rate">%1$s ток/с</string>
     <string name="chat_metrics_in">вх %1$s</string>
     <string name="chat_metrics_out">исх %1$s</string>
     <string name="chat_metrics_placeholder">…</string>
-    <string name="chat_metrics_duration">длит %1$s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
     <string name="chat_status_context_unknown">ctx —</string>

@@ -172,12 +172,16 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
     `AragentIcons.Outlined.ServerStack` (стек серверных блоков,
     по решению владельца); scrim — hairline + 10dp fade
     (`TOPBAR_SCROLL_SCRIM_HEIGHT`) при `canScrollBackward`.
-  - `SyntaxHighlighter`: палитра фактически 2 оттенка (`onSurface`
-    для keyword/string/number, `onSurfaceVariant` для comment) при
-    4 ролях; подсвечиваются Read/Write и диффы, вывод прочих
-    инструментов — plain без языка; синхронный `CodeHighlight` удалён.
-  - `CodeBlockCard`: шапка `surfaceContainerLowest`, тело
-    `surfaceContainerLow`; в AMOLED шапка темнее output и светлее чата
+  - `SyntaxHighlighter`: палитра — 4 роли и 4 фактических оттенка
+    (keyword `onSurface`, string `onSurfaceVariant`, comment
+    `onSurfaceVariant`@0.72, number `onSurface`@0.55); подсвечиваются
+    Read/Write, диффы и `input` у Bash/Eval,
+    вывод прочих инструментов (включая stdout) — plain без языка;
+    синхронный `CodeHighlight` удалён.
+  - `CodeBlockCard`: шапка/тело по ролям
+    `codeBlockHeaderColor`/`codeBlockBodyColor` (AMOLED:
+    `surfaceContainerLowest`/`surfaceContainerLow`, Light:
+    `surfaceContainerLow`/`surfaceContainerHigh` — инверсия); в AMOLED шапка темнее output и светлее чата
     (`#0E0E11` / `#17171C` / `#000000`), в Light — инверсия
     (`#F2F2F2` светлее `#E8E8E8`).
   - `FullViewSheet`: заголовок `%1$s · %2$s` (`tool_full_view_title`)

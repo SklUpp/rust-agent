@@ -2013,10 +2013,26 @@ object AragentIcons {
         val GrepMatch: ImageVector by lazy {
             aragentStrokeIcon("Outlined.GrepMatch") {
                 moveTo(12.0f, 4.0f)
-                curveTo(14.76f, 4.0f, 17.0f, 6.24f, 17.0f, 9.0f)
-                curveTo(17.0f, 11.76f, 14.76f, 14.0f, 12.0f, 14.0f)
-                curveTo(9.24f, 14.0f, 7.0f, 11.76f, 7.0f, 9.0f)
-                curveTo(7.0f, 6.24f, 9.24f, 4.0f, 12.0f, 4.0f)
+                curveTo(
+                    CENTER + GREP_MATCH_KAPPA, 4.0f,
+                    17.0f, GREP_MATCH_CENTER_Y - GREP_MATCH_KAPPA,
+                    17.0f, GREP_MATCH_CENTER_Y,
+                )
+                curveTo(
+                    17.0f, GREP_MATCH_CENTER_Y + GREP_MATCH_KAPPA,
+                    CENTER + GREP_MATCH_KAPPA, 14.0f,
+                    CENTER, 14.0f,
+                )
+                curveTo(
+                    CENTER - GREP_MATCH_KAPPA, 14.0f,
+                    7.0f, GREP_MATCH_CENTER_Y + GREP_MATCH_KAPPA,
+                    7.0f, GREP_MATCH_CENTER_Y,
+                )
+                curveTo(
+                    7.0f, GREP_MATCH_CENTER_Y - GREP_MATCH_KAPPA,
+                    CENTER - GREP_MATCH_KAPPA, 4.0f,
+                    CENTER, 4.0f,
+                )
                 close()
                 moveTo(12.0f, 21.0f)
                 lineTo(12.0f, 13.0f)
@@ -2152,6 +2168,12 @@ private inline fun aragentStrokeIcon(
 
 /** Center of the 24x24 icon viewport used by [AragentIcons.Outlined.MatchRing]. */
 private const val CENTER = 12.0f
+
+/** GrepMatch circle center Y in the 24x24 viewport (radius 5). */
+private const val GREP_MATCH_CENTER_Y = 9.0f
+
+/** GrepMatch kappa offset: radius 5 * 0.5523 ≈ 2.76. */
+private const val GREP_MATCH_KAPPA = 2.76f
 
 /** Radius of the MatchRing center dot in viewport units. */
 private const val DOT_RADIUS = 3.0f

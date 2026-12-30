@@ -330,10 +330,8 @@ Fade-градиенты — только `drawWithContent` (ноль реком�
   и слотах фактов запрещены (кроме маркеров Markdown-списков).
 - Иконки файлов в шапках/пилюлях тулов: контурные монохромные
   `FileSheet` (`AragentIcons.Outlined.FileSheet`), 12–13dp
-  (ATT-24 волна 1.1, приземлено). Цветной MIT Material Icon Theme
-  (`FileIcons.kt`, tint Unspecified, резолв до `:ranges`) —
-  единственный call site сейчас file-head строка `EditPathRow`
-  внутри DiffCard. Графика vscode-icons (CC BY-SA 4.0) запрещена.
+  (ATT-24 волна 1.1, приземлено). Графика vscode-icons
+  (CC BY-SA 4.0) запрещена.
 - Подсветка синтаксиса — **цель волны 4.1** (`SyntaxHighlighter.kt`
   пока отсутствует; текущий путь синхронный): **монохромная foreground**
   (3–4 тусклых оттенка темы, 0 цветных фонов), асинхронно на

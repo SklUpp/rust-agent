@@ -201,19 +201,23 @@ ATT-24. Волны 1.1–4.2 приземлены (хеши — в `plan-executi
   ключ `(lang, hash, length, diffLines)`), порог ≤500 строк/≤64КБ
   (выше — plain); языки Kotlin/Rust/Python/JS/TS/JSON/YAML/TOML/
   Bash/SQL/HTML/XML/CSS/C/C++/Go/Java. Цвета — только из темы
-  (`SyntaxPalette`, без фоновых спанов): `onSurface` для
-  keyword/string/number и `onSurfaceVariant` для comment — два
-  фактических оттенка при четырёх ролях палитры; на дифф-строках
+  (`SyntaxPalette`, без фоновых спанов): четыре фактических оттенка
+  при четырёх ролях палитры — keyword `onSurface`, string
+  `onSurfaceVariant`, comment `onSurfaceVariant`@0.72, number
+  `onSurface`@0.55; на дифф-строках
   `+`/`-` цвета темы главенствуют. Старый синхронный `CodeHighlight`
   удалён (`rg`=0). Подсвечиваются Read/Write (язык по пути файла),
-  диффы и контекстные строки диффа; вывод прочих инструментов —
+  диффы и контекстные строки диффа, `input` у Bash (`Bash`) и Eval
+  (`Python`); вывод прочих инструментов (включая stdout Bash) —
   plain без языка. Inline-code — `drawBehind`-пилюли r4 по
   фрагментам визуальных строк (`splitRangeByVisualLines`) из
   кэшированного `TextLayoutResult`, без SpanStyle-фона; после
   списка — нижний отступ. Спецконтейнер `CodeBlockCard`: шапка
-  `surfaceContainerLowest` с иконкой `FileSheet` + путь с обрезкой
+  (`codeBlockHeaderColor`: AMOLED `surfaceContainerLowest`, Light
+  `surfaceContainerLow`) с иконкой `FileSheet` + путь с обрезкой
   начала (`TextOverflow.StartEllipsis`) + `[Wrap][Copy]` (иконки),
-  тело `surfaceContainerLow`, пустой 34dp-полосы нет. Иерархия
+  тело (`codeBlockBodyColor`: AMOLED `surfaceContainerLow`, Light
+  `surfaceContainerHigh`), пустой 34dp-полосы нет. Иерархия
   «шапка темнее output, но светлее чата» выполняется в AMOLED
   (`#0E0E11` < `#17171C`, чат `#000000`); в Light тема инвертирована
   (`#F2F2F2` светлее `#E8E8E8`) — шапка светлее output, это

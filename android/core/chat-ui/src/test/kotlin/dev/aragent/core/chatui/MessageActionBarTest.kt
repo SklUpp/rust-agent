@@ -106,9 +106,10 @@ class MessageActionBarTest {
     @Test
     fun plainTextStripsMarkdownButKeepsFencedCodeVerbatim() {
         val markdown = "# Title\n\n- **bold** and `code` [link](https://example.com)\n" +
-            "- snake_case stays\n\n```kotlin\nval **not bold** = 1\n```\n> quoted\n1) numbered"
+            "- snake_case stays\n\n```kotlin\nval **not bold** = 1\n```\n> quoted\n1) numbered\n" +
+            "* star item\n  - nested item"
         val expected = "Title\n\nbold and code link\nsnake_case stays\n\n" +
-            "val **not bold** = 1\nquoted\n1. numbered"
+            "val **not bold** = 1\nquoted\n1. numbered\nstar item\n  nested item"
         assertEquals(expected, markdownToPlainText(markdown))
     }
 

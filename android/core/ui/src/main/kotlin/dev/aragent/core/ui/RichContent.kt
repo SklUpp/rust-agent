@@ -1267,7 +1267,7 @@ fun CodeBlockCard(
     Surface(
         color = bodyColor,
         shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, outline),
+        border = BorderStroke(1.dp, outlineVariant),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

@@ -115,14 +115,6 @@ internal data class ContextUsedTreemapCell(
     val height: Float,
 )
 
-private data class ContextUsedTreemapTask(
-    val slices: List<ContextUsedSlice>,
-    val left: Float,
-    val top: Float,
-    val width: Float,
-    val height: Float,
-)
-
 internal data class ContextAddedBar(
     val turnId: String,
     val startedAt: Long,
@@ -166,55 +158,6 @@ internal fun contextUsedTreemapCells(
         cells,
     )
     return cells
-}
-
-private fun layoutContextTreemap(
-    task: ContextUsedTreemapTask,
-    cells: MutableList<ContextUsedTreemapCell>,
-) {
-    if (task.slices.size == 1) {
-        val only = task.slices[0]
-        cells.add(
-            ContextUsedTreemapCell(only.category, only.tokens, task.left, task.top, task.width, task.height),
-        )
-        return
-    }
-    val total = task.slices.sumOf { it.tokens.toDouble() }
-    var splitIndex = 1
-    var bestBalance = Double.MAX_VALUE
-    var prefix = 0.0
-    for (index in 1 until task.slices.size) {
-        prefix += task.slices[index - 1].tokens.toDouble()
-        val balance = abs(prefix - (total - prefix))
-        if (balance < bestBalance) {
-            bestBalance = balance
-            splitIndex = index
-        }
-    }
-    val first = task.slices.subList(0, splitIndex)
-    val second = task.slices.subList(splitIndex, task.slices.size)
-    val fraction = (first.sumOf { it.tokens.toDouble() } / total).toFloat().coerceIn(0f, 1f)
-    if (task.width >= task.height) {
-        val firstWidth = task.width * fraction
-        layoutContextTreemap(
-            ContextUsedTreemapTask(first, task.left, task.top, firstWidth, task.height),
-            cells,
-        )
-        layoutContextTreemap(
-            ContextUsedTreemapTask(second, task.left + firstWidth, task.top, task.width - firstWidth, task.height),
-            cells,
-        )
-    } else {
-        val firstHeight = task.height * fraction
-        layoutContextTreemap(
-            ContextUsedTreemapTask(first, task.left, task.top, task.width, firstHeight),
-            cells,
-        )
-        layoutContextTreemap(
-            ContextUsedTreemapTask(second, task.left, task.top + firstHeight, task.width, task.height - firstHeight),
-            cells,
-        )
-    }
 }
 
 /** Chronological per-turn context series from usage. Added is fresh input
@@ -377,7 +320,13 @@ private fun ContextTreemapSection(
                     contextUsedTreemapCells(slices, maxWidth.value, maxHeight.value)
                 }
                 for (cell in cells) {
-                    val color = contextCategoryColor(cell.category)
+                    val color = when (cell.category) {
+                        ContextUsedCategory.System -> MaterialTheme.colorScheme.onSurfaceVariant
+                        ContextUsedCategory.Tools -> LocalStatusColors.current.info
+                        ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primary
+                        ContextUsedCategory.ToolResults -> LocalStatusColors.current.warning
+                        ContextUsedCategory.Summary -> MaterialTheme.colorScheme.tertiary
+                    }
                     Box(
                         modifier = Modifier
                             .offset(x = cell.left.dp, y = cell.top.dp)
@@ -486,6 +435,44 @@ private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
 
 @Composable
 @Suppress("FunctionNaming")
+private fun ContextUsageSliceRow(
+    slice: ContextUsedSlice,
+    dotColor: Color,
+    fraction: Float,
+    percent: Int,
+    track: Color,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val tnumStyle = MaterialTheme.typography.bodySmall.tnum
+    val labelStyle = MaterialTheme.typography.bodySmall
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+        ) {
+            Box(Modifier.size(CONTEXT_USED_LEGEND_DOT_SIZE).clip(CircleShape).background(dotColor))
+            Text(
+                text = stringResource(slice.category.labelRes),
+                style = labelStyle,
+                color = muted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(formatCompactCount(slice.tokens), style = tnumStyle, color = muted)
+            Text(stringResource(R.string.context_used_row_percent, percent), style = tnumStyle, color = muted)
+        }
+        Box(
+            Modifier.fillMaxWidth().height(CONTEXT_USED_ROW_BAR_HEIGHT)
+                .clip(MaterialTheme.shapes.extraSmall).background(track),
+        ) {
+            Box(Modifier.fillMaxWidth(fraction).height(CONTEXT_USED_ROW_BAR_HEIGHT).background(dotColor))
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
 private fun ContextUsageListsSection(
     slices: List<ContextUsedSlice>,
     modifier: Modifier = Modifier,
@@ -499,8 +486,6 @@ private fun ContextUsageListsSection(
     val tnumStyle = MaterialTheme.typography.bodySmall.tnum
     val labelStyle = MaterialTheme.typography.bodySmall
     val track = MaterialTheme.colorScheme.surfaceContainerHighest
-    val percentRes = R.string.context_used_row_percent
-    val barHeight = CONTEXT_USED_ROW_BAR_HEIGHT
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -511,44 +496,25 @@ private fun ContextUsageListsSection(
             Column(verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
                 Text(stringResource(group.labelRes), style = titleStyle, color = onSurface)
                 for (slice in groupSlices) {
-                    val dotColor = contextCategoryColor(slice.category)
+                    val dotColor = when (slice.category) {
+                        ContextUsedCategory.System -> MaterialTheme.colorScheme.onSurfaceVariant
+                        ContextUsedCategory.Tools -> LocalStatusColors.current.info
+                        ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primary
+                        ContextUsedCategory.ToolResults -> LocalStatusColors.current.warning
+                        ContextUsedCategory.Summary -> MaterialTheme.colorScheme.tertiary
+                    }
                     val fraction = (slice.tokens.toDouble() / maxTokens.toDouble()).toFloat().coerceIn(0f, 1f)
                     val percent = ((slice.tokens.toDouble() / totalTokens.toDouble()) * CONTEXT_USED_PERCENT_SCALE)
                         .roundToInt().coerceIn(0, CONTEXT_USED_PERCENT_MAX)
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                        ) {
-                            Box(Modifier.size(CONTEXT_USED_LEGEND_DOT_SIZE).clip(CircleShape).background(dotColor))
-                            Text(
-                                text = stringResource(slice.category.labelRes),
-                                style = labelStyle,
-                                color = muted,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(formatCompactCount(slice.tokens), style = tnumStyle, color = muted)
-                            Text(stringResource(percentRes, percent), style = tnumStyle, color = muted)
-                        }
-                        Box(
-                            Modifier.fillMaxWidth().height(barHeight)
-                                .clip(MaterialTheme.shapes.extraSmall).background(track),
-                        ) {
-                            Box(Modifier.fillMaxWidth(fraction).height(barHeight).background(dotColor))
-                        }
-                    }
+                    ContextUsageSliceRow(
+                        slice = slice,
+                        dotColor = dotColor,
+                        fraction = fraction,
+                        percent = percent,
+                        track = track,
+                    )
                 }
             }
         }
     }
-}
-
-@Composable
-private fun contextCategoryColor(category: ContextUsedCategory): Color = when (category) {
-    ContextUsedCategory.System -> MaterialTheme.colorScheme.onSurfaceVariant
-    ContextUsedCategory.Tools -> LocalStatusColors.current.info
-    ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primary
-    ContextUsedCategory.ToolResults -> LocalStatusColors.current.warning
-    ContextUsedCategory.Summary -> MaterialTheme.colorScheme.tertiary
 }

@@ -22,15 +22,11 @@
     <string name="permission_mode_short_readonly">Read</string>
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
-    <string name="chat_metrics_cache">cache %1$s</string>
     <string name="chat_metrics_cache_read">cache %1$s</string>
-    <string name="chat_metrics_in_arrow">↑ %1$s</string>
-    <string name="chat_metrics_out_arrow">↓ %1$s</string>
     <string name="chat_metrics_rate">%1$s tok/s</string>
     <string name="chat_metrics_in">in %1$s</string>
     <string name="chat_metrics_out">out %1$s</string>
     <string name="chat_metrics_placeholder">…</string>
-    <string name="chat_metrics_duration">dur %1$s</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
     <string name="chat_status_context_unknown">ctx —</string>
@@ -130,7 +126,7 @@
     <string name="tool_no_output_grep">No matches found</string>
     <string name="tool_no_output_read">Reading file…</string>
     <string name="tool_no_output_cancelled">Stopped by user</string>
-    <string name="tool_output">Result</string>
+    <string name="tool_output">Output</string>
     <string name="tool_input">Command</string>
     <string name="attach">Attach</string>
     <string name="tool_close_full_view">Close</string>

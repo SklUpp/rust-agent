@@ -559,15 +559,17 @@ internal fun markdownToPlainText(markdown: String): String {
             var stripped = Regex("!\\[([^]]*)]\\([^)]*\\)").replace(rawLine, "$1")
             stripped = Regex("\\[([^]]*)]\\([^)]*\\)").replace(stripped, "$1")
             stripped = stripped.replace("`", "").replace("**", "").replace("~~", "")
+            // List markers before single-`*` removal (a `*` bullet would
+            // otherwise lose its marker to the emphasis strip).
+            stripped = stripped.replace(Regex("^(\\s*)(-|\\*|\\+)\\s+"), "$1")
+            stripped = stripped.replace(Regex("^(\\s*)(\\d+)[.)]\\s+"), "$1$2. ")
             stripped = stripped.replace("*", "")
-            stripped = when {
+            when {
                 stripped.startsWith("#") -> stripped.trimStart('#').trimStart()
                 stripped.startsWith("> ") -> stripped.drop(2)
                 stripped == ">" -> ""
                 else -> stripped
             }
-            stripped = stripped.replace(Regex("^(-|\\*|\\+)\\s+"), "")
-            stripped.replace(Regex("^(\\d+)[.)]\\s+"), "$1. ")
         }
         out.append(line).append('\n')
     }

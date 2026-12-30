@@ -51,34 +51,17 @@ class ChatTurnFooterMetricsTest {
         }
     }
 
-    // ---- plan 2.1 right side: visible separators and cache word ----
+    // ---- plan 2.1 right side: icon segments with air spacing, no separators ----
 
     @Test
-    fun footerItemsInsertVisibleSeparatorsBetweenAdjacentSegments() {
-        assertEquals("·", TURN_FOOTER_SEGMENT_SEPARATOR)
-        assertEquals(
-            listOf("in", "·", "out", "·", "cache", "·", "speed"),
-            turnFooterItems(listOf("in", "out", "cache", "speed")),
-        )
-        assertEquals(listOf("cache"), turnFooterItems(listOf("cache")))
-        assertEquals(emptyList<String>(), turnFooterItems(emptyList()))
-    }
-
-    @Test
-    fun separatorsCollapseWithHiddenSpeedSegment() {
+    fun speedDropsFirstWhenRowTooNarrow() {
         val keys = listOf("in", "out", "cache", "speed")
         val widths = mapOf("in" to 40, "out" to 50, "cache" to 90, "speed" to 70)
-        val visible = selectTurnFooterSegmentKeys(keys, widths, 270, 10)
         assertEquals(
-            listOf("in", "·", "out", "·", "cache"),
-            turnFooterItems(visible),
+            listOf("in", "out", "cache"),
+            selectTurnFooterSegmentKeys(keys, widths, 270, 10),
         )
-    }
-
-    @Test
-    fun cacheSegmentTextShowsVisibleCacheWordAndValue() {
-        assertEquals("cache 2.0K", turnFooterCacheText("cache %1\$s", "2.0K"))
-        assertEquals("кэш 2.0K", turnFooterCacheText("кэш %1\$s", "2.0K"))
+        assertEquals(keys, selectTurnFooterSegmentKeys(keys, widths, 1000, 10))
     }
 
     // ---- cache segment: backend value, no local summing ----
