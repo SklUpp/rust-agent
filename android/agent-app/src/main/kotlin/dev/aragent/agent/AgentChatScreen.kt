@@ -15,6 +15,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
@@ -44,6 +46,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -83,15 +86,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -101,6 +103,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -146,6 +149,7 @@ import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
+import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.stripeAwareShape
@@ -174,6 +178,10 @@ import androidx.compose.ui.window.PopupProperties
 
 /** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
 private const val JUMP_TO_LATEST_ANIMATION_MS = 120
+
+/** Translucent FAB circle opacity and muted turn-divider alpha. */
+private const val JUMP_TO_LATEST_FAB_ALPHA = 0.85f
+private const val TURN_DIVIDER_ALPHA = 0.5f
 
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
@@ -877,6 +885,8 @@ private fun ChatContent(
     val attachScope = rememberCoroutineScope()
     var actionBarState by remember(state.sessionId) { mutableStateOf(MessageActionBarState()) }
     val actionBarMessage = actionBarState.message
+    var dismissedCompactionWarnKey by remember(state.sessionId) { mutableStateOf<String?>(null) }
+    var dismissedCompactionFeedbackKey by remember(state.sessionId) { mutableStateOf<String?>(null) }
     BackHandler(enabled = actionBarMessage != null) {
         actionBarState = actionBarState.dismiss()
     }
@@ -968,19 +978,20 @@ private fun ChatContent(
         timelineDataRevision(state.timeline, state.running, state.turnSummaries)
     }
     val density = LocalDensity.current
+    val configuration = LocalConfiguration.current
     val imeInsets = WindowInsets.ime
     var imeVisible by remember { mutableStateOf(false) }
     LaunchedEffect(imeInsets, density) {
         snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { imeVisible = it }
     }
-    val scrimFadePx = remember(density) { with(density) { 48.dp.roundToPx() } }
     val bottomHysteresisPx = remember(density) {
         with(density) { FOLLOW_BOTTOM_HYSTERESIS_DP.dp.toPx() }
     }
-    val fabThresholdPx = remember(density) {
-        with(density) { JUMP_TO_LATEST_THRESHOLD_DP.dp.toPx() }
+    val fabThresholdPx = remember(density, configuration.screenHeightDp) {
+        val base = with(density) { JUMP_TO_LATEST_THRESHOLD_DP.dp.toPx() }
+        val screenHeight = with(density) { configuration.screenHeightDp.dp.toPx() }
+        scrollFabThresholdPx(baseThresholdPx = base, viewportHeightPx = screenHeight)
     }
-    var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     // Explicit auto-follow state machine (design doc §2): PINNED_FOLLOW
     // tracks the newest end through content growth and viewport resizes;
     // only real user intent leaves it (upward drag in nestedScroll below).
@@ -1191,20 +1202,12 @@ private fun ChatContent(
             showJumpToLatest = shouldShowJumpToLatest(
                 followState = nextFollowState,
                 distanceFromEndPx = snapshot.distanceFromEndPx,
-                // Plan 3.1: show only beyond 240dp or one full viewport
-                // of unseen feed (no inspecting-band override).
-                thresholdPx = scrollFabThresholdPx(
-                    baseThresholdPx = fabThresholdPx,
-                    viewportHeightPx = snapshot.viewportHeightPx.toFloat(),
-                ),
+                // Plan 3.1: beyond 240dp or one physical screen
+                // (LocalConfiguration.screenHeightDp), whichever is smaller.
+                thresholdPx = fabThresholdPx,
                 totalItemsCount = snapshot.totalItemsCount,
                 isScrollInProgress = snapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
-            )
-            scrimPeakAlpha = scrimPeakAlphaFor(
-                distancePx = snapshot.distanceFromEndPx.toInt().coerceAtLeast(0),
-                fadePx = scrimFadePx,
-                hasItems = snapshot.totalItemsCount > 0,
             )
         }
     }
@@ -1464,6 +1467,19 @@ private fun ChatContent(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    state.contextPercent?.let { currentPercent ->
+                                        Text(
+                                            text = stringResource(
+                                                R.string.context_compact_confirm_current,
+                                                currentPercent.coerceAtLeast(0),
+                                                formatCompactCount(
+                                                    state.contextUsedTokens.coerceAtLeast(0L),
+                                                ),
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall.tnum,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.End,
@@ -1749,7 +1765,9 @@ private fun ChatContent(
                     if (isTurnStart && index > 0) {
                         HorizontalDivider(
                             thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                alpha = TURN_DIVIDER_ALPHA,
+                            ),
                             modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.md),
                         )
                     }
@@ -1822,6 +1840,18 @@ private fun ChatContent(
                 }
             }
             }
+            if (actionBarMessage != null) {
+                // Tap-outside dismiss for the contextual action bar: covers
+                // only the feed area, never the TopBar slot.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { actionBarState = actionBarState.dismiss() },
+                )
+            }
             // TopBar scrim appears only once the feed can scroll back to
             // older rows: hairline plus a 10dp fade from the scrim token.
             if (listState.canScrollBackward) {
@@ -1829,7 +1859,7 @@ private fun ChatContent(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(LocalAragentSpacingTokens.current.hairline)
+                            .height(0.5.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant),
                     )
                     Box(
@@ -1849,31 +1879,6 @@ private fun ChatContent(
                     )
                 }
             }
-            // Continuous fade at the feed/composer boundary: 36dp tall,
-            // peak alpha exactly on the boundary (no offset step — an
-            // offset leaves an uncovered band where the blend edge
-            // shows as a line). Below the boundary the composer area
-            // sits on the same `background` tone, so the fade reads as
-            // starting inside the composer area. Peak eases with
-            // snapshot distance (48dp ramp) instead of popping by mode.
-            if (scrimPeakAlpha > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0f to Color.Transparent,
-                                    0.55f to MaterialTheme.colorScheme.background.copy(alpha = 0.10f * scrimPeakAlpha),
-                                    0.85f to MaterialTheme.colorScheme.background.copy(alpha = 0.34f * scrimPeakAlpha),
-                                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.66f * scrimPeakAlpha),
-                                ),
-                            ),
-                        ),
-                )
-            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -1888,15 +1893,11 @@ private fun ChatContent(
                     scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
             ) {
                 SmallFloatingActionButton(
-                    shape = MaterialTheme.shapes.extraSmall,
+                    shape = CircleShape,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .size(36.dp)
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline,
-                            MaterialTheme.shapes.extraSmall,
-                        ),
+                        .graphicsLayer { alpha = JUMP_TO_LATEST_FAB_ALPHA },
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     onClick = {
@@ -1954,7 +1955,17 @@ private fun ChatContent(
         InterruptedBanner(state)
         CorruptBanner(state)
         val contextPercent = state.contextPercent
-        if (contextPercent != null && shouldShowCompactionBanner(contextPercent)) {
+        val compactionWarnKey = contextPercent?.let { "warn:$it" }
+        LaunchedEffect(state.sessionId, compactionWarnKey) {
+            if (contextPercent == null || !shouldShowCompactionBanner(contextPercent)) {
+                dismissedCompactionWarnKey = null
+            }
+        }
+        if (
+            contextPercent != null &&
+            shouldShowCompactionBanner(contextPercent) &&
+            dismissedCompactionWarnKey != compactionWarnKey
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -2018,12 +2029,26 @@ private fun ChatContent(
                             modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                         )
                     }
+                    IconButton(
+                        onClick = { dismissedCompactionWarnKey = compactionWarnKey },
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = stringResource(R.string.compaction_feedback_dismiss),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
                 }
                 }
             }
         }
         val compactionFeedback = state.compactionFeedback
-        if (compactionFeedback != null) {
+        val compactionFeedbackKey = compactionFeedback?.let { "${it.tokensBefore}:${it.tokensAfter}" }
+        LaunchedEffect(state.sessionId, compactionFeedbackKey) {
+            if (compactionFeedbackKey == null) dismissedCompactionFeedbackKey = null
+        }
+        if (compactionFeedback != null && dismissedCompactionFeedbackKey != compactionFeedbackKey) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -2054,7 +2079,10 @@ private fun ChatContent(
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(
-                            onClick = viewModel::dismissCompactionFeedback,
+                            onClick = {
+                                dismissedCompactionFeedbackKey = compactionFeedbackKey
+                                viewModel.dismissCompactionFeedback()
+                            },
                             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                         ) {
                             Icon(
@@ -2266,10 +2294,8 @@ private fun ChatContent(
                 onDropQueued = { index ->
                     state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
                 },
-                onAbort = {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                    viewModel.cancelTurn()
-                },
+                // Stop haptic lives in ChatComposerCore at the button site.
+                onAbort = viewModel::cancelTurn,
                 aborting = state.cancelling,
                 onAttachClick = if (state.connected && state.sessionId != null && modelSupportsImages) {
                     { pickImage.launch("image/*") }

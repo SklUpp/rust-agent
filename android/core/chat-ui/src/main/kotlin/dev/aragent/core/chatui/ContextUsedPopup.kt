@@ -47,6 +47,7 @@ import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.tnum
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private val CONTEXT_USED_POPUP_MAX_WIDTH = 340.dp
 private val CONTEXT_USED_POPUP_MAX_HEIGHT = 520.dp
@@ -54,8 +55,12 @@ private val CONTEXT_USED_POPUP_SHADOW_ELEVATION = 6.dp
 private val CONTEXT_USED_TREEMAP_HEIGHT = 144.dp
 private val CONTEXT_USED_CHART_HEIGHT = 72.dp
 private val CONTEXT_USED_LEGEND_DOT_SIZE = 8.dp
+private val CONTEXT_USED_ROW_BAR_HEIGHT = 4.dp
 private const val CONTEXT_USED_CHART_BAR_WIDTH_FRACTION = 0.72f
-private const val CONTEXT_USED_CHART_BAR_GAP_FRACTION = 0.14f
+private const val CONTEXT_USED_CHART_SERIES_GAP_FRACTION = 0.08f
+private const val CONTEXT_USED_SERIES_COUNT = 3
+private const val CONTEXT_USED_PERCENT_SCALE = 100.0
+private const val CONTEXT_USED_PERCENT_MAX = 100
 
 /** Plain UI mirror of the engine context breakdown. Negative token values
  *  clamp to zero; a zero total yields no slices. */
@@ -69,7 +74,8 @@ data class ContextUsedBreakdown(
 )
 
 /** Per-turn token usage mapped from `TurnSummary.usage`. [cacheReadTokens]
- *  is carried for mapping clarity and never counted as newly added context. */
+ *  feeds the chart's Cache series; it is never counted as newly added
+ *  context (Added = fresh input + output). */
 @Immutable
 data class ContextTurnUsage(
     val turnId: String = "",
@@ -120,8 +126,12 @@ private data class ContextUsedTreemapTask(
 internal data class ContextAddedBar(
     val turnId: String,
     val startedAt: Long,
-    val tokens: Long,
-    val fraction: Float,
+    val addedTokens: Long,
+    val totalTokens: Long,
+    val cacheTokens: Long,
+    val addedFraction: Float,
+    val totalFraction: Float,
+    val cacheFraction: Float,
 )
 
 /** Non-zero breakdown slices in category order after clamping negatives. */
@@ -207,21 +217,39 @@ private fun layoutContextTreemap(
     }
 }
 
-/** Chronological per-turn context additions from usage. Fresh input plus
- *  output tokens count as additions; cached prompt tokens are reused context. */
+/** Chronological per-turn context series from usage. Added is fresh input
+ *  plus output tokens; Total is the cumulative sum of Added through that
+ *  turn; Cache is the provider's cache-read tokens for the turn. Bars are
+ *  scaled together to the largest value across all series. */
 internal fun contextAddedBars(usages: List<ContextTurnUsage>): List<ContextAddedBar> {
     val added = usages.mapNotNull { usage ->
         val tokens = (usage.inputTokens ?: 0L).coerceAtLeast(0L) +
             (usage.outputTokens ?: 0L).coerceAtLeast(0L)
         if (tokens > 0L) usage to tokens else null
     }.sortedBy { it.first.startedAt }
-    val maxTokens = added.maxOfOrNull { it.second } ?: return emptyList()
-    return added.map { (usage, tokens) ->
+    if (added.isEmpty()) return emptyList()
+    var cumulative = 0L
+    val points = added.map { (usage, tokens) ->
+        cumulative += tokens
         ContextAddedBar(
             turnId = usage.turnId,
             startedAt = usage.startedAt,
-            tokens = tokens,
-            fraction = (tokens.toDouble() / maxTokens.toDouble()).toFloat().coerceIn(0f, 1f),
+            addedTokens = tokens,
+            totalTokens = cumulative,
+            cacheTokens = (usage.cacheReadTokens ?: 0L).coerceAtLeast(0L),
+            addedFraction = 0f,
+            totalFraction = 0f,
+            cacheFraction = 0f,
+        )
+    }
+    val maxTokens = points.maxOf { bar ->
+        maxOf(bar.addedTokens, maxOf(bar.totalTokens, bar.cacheTokens))
+    }.toDouble()
+    return points.map { bar ->
+        bar.copy(
+            addedFraction = (bar.addedTokens / maxTokens).toFloat().coerceIn(0f, 1f),
+            totalFraction = (bar.totalTokens / maxTokens).toFloat().coerceIn(0f, 1f),
+            cacheFraction = (bar.cacheTokens / maxTokens).toFloat().coerceIn(0f, 1f),
         )
     }
 }
@@ -391,27 +419,66 @@ private fun ContextAddedChartSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
-            val values = bars.joinToString(" · ") { formatCompactCount(it.tokens) }
-            val description = stringResource(R.string.context_used_chart_description, values)
-            val barColor = MaterialTheme.colorScheme.primary
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(CONTEXT_USED_CHART_HEIGHT)
-                    .semantics { contentDescription = description },
+            ContextAddedChartBody(bars = bars)
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
+    val spacing = LocalAragentSpacingTokens.current
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val legend = listOf(
+        MaterialTheme.colorScheme.onSurface to stringResource(R.string.context_used_series_added),
+        MaterialTheme.colorScheme.outlineVariant to stringResource(R.string.context_used_series_total),
+        MaterialTheme.colorScheme.surfaceContainerHigh to stringResource(R.string.context_used_series_cache),
+    )
+    val values = bars.joinToString(" · ") { bar ->
+        listOf(bar.addedTokens, bar.totalTokens, bar.cacheTokens)
+            .joinToString("/") { formatCompactCount(it) }
+    }
+    val description = stringResource(R.string.context_used_chart_description, values)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
+        for ((color, label) in legend) {
+            Row(
+                Modifier.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
             ) {
-                if (size.width <= 0f || size.height <= 0f) return@Canvas
-                val slot = size.width / bars.size.toFloat()
-                val barWidth = slot * CONTEXT_USED_CHART_BAR_WIDTH_FRACTION
-                val gap = slot * CONTEXT_USED_CHART_BAR_GAP_FRACTION
-                for (index in bars.indices) {
-                    val barHeight = size.height * bars[index].fraction
-                    drawRect(
-                        color = barColor,
-                        topLeft = Offset(index * slot + gap, size.height - barHeight),
-                        size = Size(barWidth, barHeight),
-                    )
+                Box(
+                    Modifier.size(CONTEXT_USED_LEGEND_DOT_SIZE).clip(CircleShape)
+                        .background(color).align(Alignment.CenterVertically),
+                )
+                Text(label, style = MaterialTheme.typography.labelSmall, color = muted)
+            }
+        }
+    }
+    Canvas(
+        Modifier.fillMaxWidth().height(CONTEXT_USED_CHART_HEIGHT)
+            .semantics { contentDescription = description },
+    ) {
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        val slot = size.width / bars.size.toFloat()
+        val groupWidth = slot * CONTEXT_USED_CHART_BAR_WIDTH_FRACTION
+        val innerGap = groupWidth * CONTEXT_USED_CHART_SERIES_GAP_FRACTION
+        val barWidth = (groupWidth - innerGap * (CONTEXT_USED_SERIES_COUNT - 1)) /
+            CONTEXT_USED_SERIES_COUNT.toFloat()
+        val step = barWidth + innerGap
+        for (index in bars.indices) {
+            val bar = bars[index]
+            val left = index * slot + (slot - groupWidth) / 2f
+            for (series in legend.indices) {
+                val fraction = when (series) {
+                    0 -> bar.addedFraction
+                    1 -> bar.totalFraction
+                    else -> bar.cacheFraction
                 }
+                val height = size.height * fraction
+                drawRect(
+                    legend[series].first,
+                    Offset(left + series * step, size.height - height),
+                    Size(barWidth, height),
+                )
             }
         }
     }
@@ -424,6 +491,16 @@ private fun ContextUsageListsSection(
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
+    val totalTokens = slices.sumOf { it.tokens }.coerceAtLeast(1L)
+    val maxTokens = slices.maxOfOrNull { it.tokens.coerceAtLeast(1L) } ?: 1L
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val titleStyle = MaterialTheme.typography.titleSmall
+    val tnumStyle = MaterialTheme.typography.bodySmall.tnum
+    val labelStyle = MaterialTheme.typography.bodySmall
+    val track = MaterialTheme.colorScheme.surfaceContainerHighest
+    val percentRes = R.string.context_used_row_percent
+    val barHeight = CONTEXT_USED_ROW_BAR_HEIGHT
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(spacing.sm),
@@ -432,35 +509,34 @@ private fun ContextUsageListsSection(
             val groupSlices = slices.filter { it.category.group == group }
             if (groupSlices.isEmpty()) continue
             Column(verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
-                Text(
-                    text = stringResource(group.labelRes),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Text(stringResource(group.labelRes), style = titleStyle, color = onSurface)
                 for (slice in groupSlices) {
                     val dotColor = contextCategoryColor(slice.category)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-                    ) {
+                    val fraction = (slice.tokens.toDouble() / maxTokens.toDouble()).toFloat().coerceIn(0f, 1f)
+                    val percent = ((slice.tokens.toDouble() / totalTokens.toDouble()) * CONTEXT_USED_PERCENT_SCALE)
+                        .roundToInt().coerceIn(0, CONTEXT_USED_PERCENT_MAX)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        ) {
+                            Box(Modifier.size(CONTEXT_USED_LEGEND_DOT_SIZE).clip(CircleShape).background(dotColor))
+                            Text(
+                                text = stringResource(slice.category.labelRes),
+                                style = labelStyle,
+                                color = muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(formatCompactCount(slice.tokens), style = tnumStyle, color = muted)
+                            Text(stringResource(percentRes, percent), style = tnumStyle, color = muted)
+                        }
                         Box(
-                            modifier = Modifier
-                                .size(CONTEXT_USED_LEGEND_DOT_SIZE)
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                        Text(
-                            text = stringResource(slice.category.labelRes),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = formatCompactCount(slice.tokens),
-                            style = MaterialTheme.typography.bodySmall.tnum,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                            Modifier.fillMaxWidth().height(barHeight)
+                                .clip(MaterialTheme.shapes.extraSmall).background(track),
+                        ) {
+                            Box(Modifier.fillMaxWidth(fraction).height(barHeight).background(dotColor))
+                        }
                     }
                 }
             }

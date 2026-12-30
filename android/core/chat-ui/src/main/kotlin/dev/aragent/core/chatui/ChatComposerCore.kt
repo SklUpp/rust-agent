@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -42,6 +44,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,7 +55,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.geometry.Offset
@@ -77,6 +80,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -106,9 +111,6 @@ private const val EXPANDED_INPUT_MAX_SCREEN_FRACTION = 0.75f
 internal fun composerFieldMaxHeight(expanded: Boolean, screenHeightDp: Int): Dp =
     if (expanded) screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION else ComposerInputMaxHeight
 
-/** Primary send button dim: onSurface at ~88% (§4 dimmed send). */
-internal const val COMPOSER_SEND_BUTTON_ALPHA = 0.88f
-
 internal enum class ComposerAction { Send, Stop, Cancelling }
 
 internal fun composerCanSend(
@@ -131,9 +133,6 @@ internal fun composerAction(
     streaming && draft.isBlank() && !hasAttachments -> ComposerAction.Stop
     else -> ComposerAction.Send
 }
-
-internal fun composerSendContainerColor(onSurface: Color): Color =
-    onSurface.copy(alpha = COMPOSER_SEND_BUTTON_ALPHA)
 
 /** Reduce Motion: system animator scale 0 disables all durations (§4). */
 private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching {
@@ -188,8 +187,50 @@ fun ChatComposerCore(
             }
         }
     }
+    val abortWithHaptic: () -> Unit = {
+        hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+        onAbort()
+    }
     val action = composerAction(streaming, aborting, draft, hasAttachments)
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
+    // The editor keeps a local TextFieldValue so selection ties to the
+    // field; the VM draft stays the source of truth for the text. External
+    // draft changes (send clear, quote insert) replace the text with the
+    // cursor clamped rather than resetting the field identity.
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(text = draft, selection = TextRange(draft.length)))
+    }
+    var syncedDraft by remember { mutableStateOf(draft) }
+    SideEffect {
+        if (draft != syncedDraft) {
+            syncedDraft = draft
+            if (fieldValue.text != draft) {
+                val cursor = fieldValue.selection.end.coerceIn(0, draft.length)
+                fieldValue = fieldValue.copy(
+                    text = draft,
+                    selection = TextRange(cursor),
+                    composition = null,
+                )
+            }
+        }
+    }
+    // Phantom-cursor reset: when the IME hides, park the selection at the
+    // end of the text so reopening the keyboard never restores a stale
+    // cursor offset into the old draft.
+    val imeInsets = WindowInsets.ime
+    val density = LocalDensity.current
+    LaunchedEffect(imeInsets, density) {
+        var wasVisible = false
+        snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { visible ->
+            if (wasVisible && !visible) {
+                fieldValue = fieldValue.copy(
+                    selection = TextRange(fieldValue.text.length),
+                    composition = null,
+                )
+            }
+            wasVisible = visible
+        }
+    }
     // Auxiliary strips above the editor fade/slide in briefly;
     // Reduce Motion collapses every duration to zero (§4).
     val stripEnter = fadeIn(tween(animMs)) +
@@ -305,7 +346,7 @@ fun ChatComposerCore(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
+                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                 ) {
                     if (onAttachClick != null || onAttachFileClick != null) {
@@ -316,8 +357,11 @@ fun ChatComposerCore(
                         )
                     }
                     BasicTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
+                        value = fieldValue,
+                        onValueChange = { updated ->
+                            fieldValue = updated
+                            if (updated.text != draft) onDraftChange(updated.text)
+                        },
                         enabled = enabled,
                         // Borderless field between attach and send: the
                         // framed panel owns the fill, the field owns only
@@ -365,10 +409,10 @@ fun ChatComposerCore(
                                     .fillMaxWidth()
                                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
-                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
+                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
-                                    if (draft.isEmpty() && placeholder.isNotBlank()) {
+                                    if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
                                         Text(
                                             text = placeholder,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -385,7 +429,7 @@ fun ChatComposerCore(
                     Button(
                         onClick = when (action) {
                             ComposerAction.Cancelling -> ({})
-                            ComposerAction.Stop -> onAbort
+                            ComposerAction.Stop -> abortWithHaptic
                             ComposerAction.Send -> submitDraft
                         },
                         enabled = when (action) {
@@ -404,29 +448,15 @@ fun ChatComposerCore(
                                     Modifier
                                 },
                             ),
-                        // Stop/cancelling: neutral fill with the semantic error
-                        // accent; Send/Steer uses the dimmed onSurface fill.
-                        colors = if (action == ComposerAction.Send) {
-                            ButtonDefaults.buttonColors(
-                                containerColor = composerSendContainerColor(
-                                    MaterialTheme.colorScheme.onSurface,
-                                ),
-                                contentColor = MaterialTheme.colorScheme.surface,
-                                // Disabled send face keeps the same dimmed
-                                // onSurface fill instead of the M3 default.
-                                disabledContainerColor = composerSendContainerColor(
-                                    MaterialTheme.colorScheme.onSurface,
-                                ),
-                                disabledContentColor = MaterialTheme.colorScheme.surface,
-                            )
-                        } else {
-                            ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.error,
-                                disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                disabledContentColor = LocalAragentColors.current.disabled,
-                            )
-                        },
+                        // Calm tonal send/stop face on the panel surface:
+                        // never a solid onSurface white pill; semantics
+                        // stay on the icon (send/steer/stop/cancelling).
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            disabledContentColor = LocalAragentColors.current.disabled,
+                        ),
                         contentPadding = PaddingValues(0.dp),
                     ) {
                         AnimatedContent(
@@ -519,6 +549,7 @@ private fun ComposerFullscreenHandle(
         if (expanded) R.string.composer_collapse_input else R.string.composer_expand_input,
     )
     val density = LocalDensity.current
+    val hapticFeedback = LocalHapticFeedback.current
     val dragThreshold = with(density) { DRAG_HANDLE_DRAG_THRESHOLD.toPx() }
     val currentExpanded by rememberUpdatedState(expanded)
     val currentToggle by rememberUpdatedState(onToggle)
@@ -532,6 +563,7 @@ private fun ComposerFullscreenHandle(
                 contentDescription = description
                 role = Role.Button
                 onClick {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                     currentToggle()
                     true
                 }
@@ -539,9 +571,18 @@ private fun ComposerFullscreenHandle(
             .composerHandleGesture(
                 dragThreshold = dragThreshold,
                 isExpanded = { currentExpanded },
-                onToggle = { currentToggle() },
-                onExpand = { currentExpand() },
-                onCollapse = { currentCollapse() },
+                onToggle = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                    currentToggle()
+                },
+                onExpand = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                    currentExpand()
+                },
+                onCollapse = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                    currentCollapse()
+                },
             ),
         contentAlignment = Alignment.Center,
     ) {

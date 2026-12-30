@@ -1,6 +1,5 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -78,15 +77,4 @@ class ComposerTokenLogicTest {
         assertFalse(composerCanSend(enabled = true, sendEnabled = false, draft = "hi", hasAttachments = false))
     }
 
-    @Test
-    fun sendButtonUsesDimmedOnSurfaceFill() {
-        val base = Color(0xFF112233)
-        val dimmed = composerSendContainerColor(base)
-        assertEquals(base.red, dimmed.red, 0.0001f)
-        assertEquals(base.green, dimmed.green, 0.0001f)
-        assertEquals(base.blue, dimmed.blue, 0.0001f)
-        // Compose Color packs alpha into 8 bits: 0.88 lands exactly on
-        // 224/255, so the pin is near-exact rather than ±1%.
-        assertEquals(224f / 255f, dimmed.alpha, 0.002f)
-    }
 }

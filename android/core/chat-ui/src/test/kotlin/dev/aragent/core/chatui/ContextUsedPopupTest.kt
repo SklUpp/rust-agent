@@ -72,7 +72,7 @@ class ContextUsedPopupTest {
     }
 
     @Test
-    fun addedBarsAggregateFreshInputAndOutputInChronologicalOrder() {
+    fun addedBarsCarryAddedTotalAndCacheSeriesInChronologicalOrder() {
         val usages = listOf(
             ContextTurnUsage(
                 turnId = "b",
@@ -93,9 +93,16 @@ class ContextUsedPopupTest {
         )
         val bars = contextAddedBars(usages)
         assertEquals(listOf("a", "b"), bars.map { it.turnId })
-        assertEquals(listOf(15L, 40L), bars.map { it.tokens })
-        assertEquals(15f / 40f, bars[0].fraction, 0.0001f)
-        assertEquals(1f, bars[1].fraction, 0.0001f)
+        assertEquals(listOf(15L, 40L), bars.map { it.addedTokens })
+        assertEquals(listOf(15L, 55L), bars.map { it.totalTokens })
+        assertEquals(listOf(400L, 900L), bars.map { it.cacheTokens })
+        // All three series share the largest value across the chart (900).
+        assertEquals(15f / 900f, bars[0].addedFraction, 0.0001f)
+        assertEquals(15f / 900f, bars[0].totalFraction, 0.0001f)
+        assertEquals(400f / 900f, bars[0].cacheFraction, 0.0001f)
+        assertEquals(40f / 900f, bars[1].addedFraction, 0.0001f)
+        assertEquals(55f / 900f, bars[1].totalFraction, 0.0001f)
+        assertEquals(1f, bars[1].cacheFraction, 0.0001f)
     }
 
     @Test
@@ -106,4 +113,5 @@ class ContextUsedPopupTest {
         )
         assertTrue(contextAddedBars(onlyCache).isEmpty())
     }
+
 }

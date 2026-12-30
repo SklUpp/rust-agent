@@ -99,6 +99,7 @@
     <string name="context_compact_action">Сжать контекст</string>
     <string name="context_compact_confirm_title">Сжать контекст?</string>
     <string name="context_compact_confirm_message">Ранние ходы будут заменены сводкой.</string>
+    <string name="context_compact_confirm_current">Сейчас: %1$d%% · %2$s токенов</string>
     <string name="context_compact_confirm_action">Сжать</string>
     <string name="context_compact_confirm_cancel">Отмена</string>
     <string name="compaction_feedback">Контекст сжат: %1$s</string>

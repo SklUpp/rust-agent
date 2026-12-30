@@ -3,10 +3,14 @@
     <string name="context_used_title">Использование контекста</string>
     <string name="context_used_close">Закрыть сведения о контексте</string>
     <string name="context_used_no_breakdown">Разбивка контекста пока недоступна</string>
-    <string name="context_used_treemap_scaling_footnote">Площади ячеек масштабированы к оценочной сумме разбивки.</string>
+    <string name="context_used_treemap_scaling_footnote">Площади ячеек масштабированы к оценочной сумме разбивки и сопоставлены с размером контекста провайдера input + cache_read.</string>
     <string name="context_used_added_over_time">Добавлено со временем</string>
     <string name="context_used_no_activity">Расхода по ходам пока нет</string>
     <string name="context_used_chart_description">Добавлено со временем: %1$s</string>
+    <string name="context_used_series_added">Добавлено</string>
+    <string name="context_used_series_total">Всего</string>
+    <string name="context_used_series_cache">Кэш</string>
+    <string name="context_used_row_percent">%1$d%%</string>
     <string name="context_used_section_session">Сессия</string>
     <string name="context_used_section_setup_rules">Настройка и правила</string>
     <string name="context_used_category_system">Система</string>

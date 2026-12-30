@@ -1,5 +1,10 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -145,6 +151,13 @@ internal val ChatStatusBarTouchMinHeight = 48.dp
  *  space and never overlays the model chip text. */
 internal val ChatStatusBarIndicatorSlotWidth = 24.dp
 
+/** Working-state dot pulse half-period (alpha/scale breathe). */
+private const val WORKING_PULSE_MS = 700
+private const val WORKING_PULSE_MIN_ALPHA = 0.35f
+private const val WORKING_PULSE_MAX_ALPHA = 1f
+private const val WORKING_PULSE_MIN_SCALE = 0.85f
+private const val WORKING_PULSE_SCALE_SPAN = 0.15f
+
 /**
  * Composer bottom status row.
  *
@@ -212,12 +225,29 @@ fun ChatStatusBar(
                         )
                         .semantics { contentDescription = statusDescription },
                 )
-                ComposerIndicatorState.Working -> Box(
-                    modifier = Modifier
-                        .size(LocalAragentSpacingTokens.current.sm)
-                        .background(color = statusColors.warning, shape = CircleShape)
-                        .semantics { contentDescription = statusDescription },
-                )
+                ComposerIndicatorState.Working -> {
+                    val transition = rememberInfiniteTransition(label = "workingPulse")
+                    val pulse by transition.animateFloat(
+                        initialValue = WORKING_PULSE_MIN_ALPHA,
+                        targetValue = WORKING_PULSE_MAX_ALPHA,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = WORKING_PULSE_MS),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "workingPulseAlpha",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(LocalAragentSpacingTokens.current.sm)
+                            .graphicsLayer {
+                                alpha = pulse
+                                scaleX = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
+                                scaleY = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
+                            }
+                            .background(color = statusColors.warning, shape = CircleShape)
+                            .semantics { contentDescription = statusDescription },
+                    )
+                }
                 ComposerIndicatorState.Waiting -> Icon(
                     imageVector = AragentIcons.Outlined.Pause,
                     contentDescription = statusDescription,
