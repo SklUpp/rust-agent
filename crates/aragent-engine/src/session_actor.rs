@@ -1836,7 +1836,13 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let live = self.config.live_app_config();
-		let mut state = TurnState::new(live.execution_max_steps.max(1));
+		// Effective session budget: the live ceiling, further
+		// capped by the session's own `EngineConfig.max_steps`
+		// (a subagent child's spawner-set hard cap, or a host's
+		// stricter per-session tuning). Reloads can only lower
+		// the ceiling mid-flight, never raise a child's cap.
+		let session_cap = self.config.max_steps.min(live.execution_max_steps).max(1);
+		let mut state = TurnState::new(session_cap);
 		state.soft_cap = self.config.subagents.soft_cap;
 		state.retry_sleep_cap_secs = live.execution_retry_sleep_cap_secs;
 		self.last_turn_id = Some(turn_id.to_string());
