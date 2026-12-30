@@ -553,4 +553,33 @@ class UiHelpersTest {
         assertEquals(null, formatSessionSize(null))
         assertEquals(null, formatSessionSize(-1))
     }
+
+    @Test
+    fun relativeAgeBucketSelectsUnitAndQuantityAtBoundaries() {
+        val now = 1_700_000_000_000L
+        val minute = 60_000L
+        val hour = 60 * minute
+        val day = 24 * hour
+        assertEquals(null, relativeAgeBucket(null, now))
+        assertEquals(null, relativeAgeBucket(0L, now))
+        assertEquals(null, relativeAgeBucket(-1L, now))
+        // Future timestamps clamp to now; under a minute stays now.
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Now), relativeAgeBucket(now, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Now), relativeAgeBucket(now + 5_000L, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Now), relativeAgeBucket(now - minute + 1, now))
+        // Minute -> hour -> day -> week boundaries pass the exact count.
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Minutes, 1), relativeAgeBucket(now - minute, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Minutes, 59), relativeAgeBucket(now - 59 * minute, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Hours, 1), relativeAgeBucket(now - hour, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Hours, 23), relativeAgeBucket(now - 23 * hour, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Days, 1), relativeAgeBucket(now - day, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Days, 6), relativeAgeBucket(now - 6 * day, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Weeks, 1), relativeAgeBucket(now - 7 * day, now))
+        assertEquals(RelativeAgeBucket(RelativeAgeUnit.Weeks, 9), relativeAgeBucket(now - 69 * day, now))
+        // Ten weeks and older fall through to the absolute timestamp path.
+        assertEquals(
+            RelativeAgeBucket(RelativeAgeUnit.OlderDays, 70),
+            relativeAgeBucket(now - 70 * day, now),
+        )
+    }
 }

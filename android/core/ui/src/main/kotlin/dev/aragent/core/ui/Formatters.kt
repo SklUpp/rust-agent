@@ -147,6 +147,34 @@ fun formatSessionSize(bytes: Long?): String? {
     return String.format(Locale.getDefault(), "%.1f %s", value, units[unitIndex])
 }
 
+/** Relative-age unit picked for a timestamp; [OlderDays] means "try the
+ *  absolute timestamp, else fall back to days". */
+internal enum class RelativeAgeUnit { Now, Minutes, Hours, Days, Weeks, OlderDays }
+
+/** Unit and quantity behind [formatRelativeAge]; [quantity] is passed to
+ *  the unit's localized string resource (0 for [RelativeAgeUnit.Now]). */
+internal data class RelativeAgeBucket(val unit: RelativeAgeUnit, val quantity: Long = 0L)
+
+/** Pure unit/count selection behind [formatRelativeAge]. Null when
+ *  [timestampMs] is absent or non-positive; future timestamps clamp to
+ *  "now". */
+internal fun relativeAgeBucket(timestampMs: Long?, nowMs: Long): RelativeAgeBucket? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = minutes / 60L
+    val days = hours / 24L
+    val weeks = days / 7L
+    return when {
+        minutes < 1L -> RelativeAgeBucket(RelativeAgeUnit.Now)
+        minutes < 60L -> RelativeAgeBucket(RelativeAgeUnit.Minutes, minutes)
+        hours < 24L -> RelativeAgeBucket(RelativeAgeUnit.Hours, hours)
+        days < 7L -> RelativeAgeBucket(RelativeAgeUnit.Days, days)
+        weeks < 10L -> RelativeAgeBucket(RelativeAgeUnit.Weeks, weeks)
+        else -> RelativeAgeBucket(RelativeAgeUnit.OlderDays, days)
+    }
+}
+
 /** Compact relative age in the OMP resume-list style: now, 2 min, 1 h,
  *  5 d, 1 w; localized through [resources] and older falls back to
  *  [formatSessionTime]. */
@@ -155,19 +183,14 @@ fun formatRelativeAge(
     timestampMs: Long?,
     nowMs: Long = System.currentTimeMillis(),
 ): String? {
-    if (timestampMs == null || timestampMs <= 0L) return null
-    val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
-    val minutes = diffMs / 60_000L
-    val hours = minutes / 60L
-    val days = hours / 24L
-    val weeks = days / 7L
-    return when {
-        minutes < 1L -> resources.getString(R.string.relative_age_now)
-        minutes < 60L -> resources.getString(R.string.relative_age_minutes, minutes)
-        hours < 24L -> resources.getString(R.string.relative_age_hours, hours)
-        days < 7L -> resources.getString(R.string.relative_age_days, days)
-        weeks < 10L -> resources.getString(R.string.relative_age_weeks, weeks)
-        else -> formatSessionTime(timestampMs)
-            ?: resources.getString(R.string.relative_age_days, days)
+    val bucket = relativeAgeBucket(timestampMs, nowMs) ?: return null
+    return when (bucket.unit) {
+        RelativeAgeUnit.Now -> resources.getString(R.string.relative_age_now)
+        RelativeAgeUnit.Minutes -> resources.getString(R.string.relative_age_minutes, bucket.quantity)
+        RelativeAgeUnit.Hours -> resources.getString(R.string.relative_age_hours, bucket.quantity)
+        RelativeAgeUnit.Days -> resources.getString(R.string.relative_age_days, bucket.quantity)
+        RelativeAgeUnit.Weeks -> resources.getString(R.string.relative_age_weeks, bucket.quantity)
+        RelativeAgeUnit.OlderDays -> formatSessionTime(timestampMs)
+            ?: resources.getString(R.string.relative_age_days, bucket.quantity)
     }
 }

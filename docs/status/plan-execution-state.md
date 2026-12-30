@@ -101,13 +101,25 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   Остаются: остальные UI-полировки из списка исследования, дымовой
   прогон на устройстве, E.3-контрольный прогон.
 - Дополнение 5 — ATT-22 (комплексная доводка поверх `42334c1b`):
-  **in progress**. Волна 1 (secrets word-boundaries; CLI/policy/
-  turn_loop/edit; scroll ping-pong + FrameMetrics sentinel; crashes/
-  Go RAM cap/cold-start models) — в работе. Волны 2–5 — по порядку,
-  Волна 5 строго после зелёного CI Волн 1–4; E.3/Device Smoke —
-  гейт квоты эндпоинта и живого устройства (`PLAN.md` Дополнение 5).
+  волны 1–3 и волна 4 (4.1–4.2) — done; волна 5 (5.1–5.6) не начата
+  (строго после зелёного CI волн 1–4; E.3/Device Smoke — гейт квоты
+  эндпоинта и живого устройства, `PLAN.md` Дополнение 5).
+  Волна 1: 1.1 `23311971` + `9fceab59`; 1.2 `fc415ba9` + `63f5842f`;
+  1.3 `0395488f` + `1b73f84b`; 1.4 `a7215e41` + `ce7528db`.
+  Волна 2: 2.1 `92e59831` + `3303dab6`; 2.2 `fb7e5464` + `4ddaa130`.
+  Волна 3: 3.1 `6b6878d3` + `4cf028cd`; 3.2 `32fb581b` + `320fc701`;
+  3.3 `3f83f688` + `d13326a3`.
+  Волна 4: 4.1 `97ab2bee` + `675caf49`; 4.2 `358d80ae` + `71e8bd90` + docs-синхронизация
+  и bucket-тесты `formatRelativeAge` (этот коммит).
   Директива владельца: все кнопки — только иконками
   (`contentDescription` — текстом), без текстовых подписей на кнопках.
+  Закрыт P3 `InMemorySessionLog::fork`: тест-дубль в коде называется
+  `MemorySessionLog` (`crates/aragent-engine/src/engine/tests/harness.rs:166`),
+  его `fork` фильтрует `event.seq <= at_seq` без валидации
+  (0/вне диапазона молча обрезаются); продакшн `JsonlSessionStore::fork_sync`
+  (`crates/aragent-android/src/store.rs:291`, проверки 320–336) отклоняет
+  `at_seq = 0` и `at_seq > max_seq` с `InvalidRequest`. Расхождение только
+  в тест-дубле; поведение продакшна корректно, Rust в срезе не менялся.
 
 ## Отложенные модули
 
@@ -122,7 +134,7 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 - `outline_code`: многострочные/однострочные аннотации могут пропускаться
   skip-циклом; per-declaration clone/hash — perf-наблюдение.
 - Неполный salvage-путь: usage без compaction/synthetic токенов;
-  TTSR/retry конflation дельт; `InMemorySessionLog::fork` clamp `at_seq`.
+  TTSR/retry конflation дельт.
 - Stage 2.4: ошибка режима edit может всплыть после approval под Ask.
 - Untracked-мутации невидимы для checkpoint tree OID (policy).
 - Lazy memory store удерживает fd; `restore_inactive_rewind_checkpoint`
