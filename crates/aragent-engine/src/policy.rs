@@ -622,10 +622,11 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 			continue;
 		}
 		// All tokens must match contiguously and exactly, except a
-		// final pattern token ending in `/` (a path prefix like
-		// `of=/dev/`, which covers `of=/dev/sda`). A plain final
-		// token never prefix-matches, so `mkfs` cannot trip on
-		// `mkfs.rs`.
+		// final pattern token that is a path prefix longer than
+		// the bare root (e.g. `dev/` from `of=/dev/`, covering
+		// `dev/sda`). The bare `/` of `rm -rf /` stays exact-only,
+		// and a plain final token never prefix-matches, so
+		// `mkfs` cannot trip on `mkfs.rs`.
 		let last = &needle[needle.len() - 1];
 		let last_ok = |token: &str| {
 			token == last.as_str() || (last.ends_with('/') && token.starts_with(last.as_str()))
