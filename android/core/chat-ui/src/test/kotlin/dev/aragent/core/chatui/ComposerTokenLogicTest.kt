@@ -85,6 +85,7 @@ class ComposerTokenLogicTest {
         assertEquals(base.red, dimmed.red, 0.0001f)
         assertEquals(base.green, dimmed.green, 0.0001f)
         assertEquals(base.blue, dimmed.blue, 0.0001f)
-        assertEquals(0.88f, dimmed.alpha, 0.0001f)
+        // Compose Color packs alpha into 8 bits: 0.88 lands on 224/255.
+        assertEquals(0.88f, dimmed.alpha, 0.01f)
     }
 }
