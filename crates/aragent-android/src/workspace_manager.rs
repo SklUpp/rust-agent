@@ -299,6 +299,30 @@ impl WorkspaceManager {
 			.filter_map(|entry| entry.bundle.eval_kernel.clone())
 			.collect()
 	}
+
+	fn cached_git_ports(&self) -> Vec<Arc<dyn aragent_engine::GitPort>> {
+		let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+		let cached_ids: Vec<String> = cache
+			.entries
+			.iter()
+			.map(|entry| entry.bundle.workspace_id.clone())
+			.collect();
+		let mut ports: Vec<Arc<dyn aragent_engine::GitPort>> = cache
+			.entries
+			.iter()
+			.map(|entry| Arc::clone(&entry.bundle.git))
+			.collect();
+		// An evicted workspace leaves the cache but its sessions may still be
+		// deleted; the registered roots are the full allowlist, so build a port
+		// for each uncached root to clean its session checkpoint refs too.
+		for root in &self.roots {
+			let id = root.to_string_lossy().into_owned();
+			if !cached_ids.iter().any(|cached| cached == &id) {
+				ports.push(Arc::new(AndroidGitPort::new(root.clone())));
+			}
+		}
+		ports
+	}
 }
 
 #[async_trait]
@@ -342,8 +366,15 @@ impl WorkspaceResolver for WorkspaceManager {
 		// workspace's kernel retains this session; disposal on the
 		// other kernels is a no-op for an unknown session id.
 		let kernels = self.cached_kernels();
+		let git_ports = self.cached_git_ports();
 		for kernel in &kernels {
 			kernel.dispose_session(session_id).await;
+		}
+		// Session-scoped private checkpoint refs live in each workspace's
+		// repository; drop only this session's refs (workspaces that are not
+		// repositories or do not own the refs are no-ops).
+		for git in &git_ports {
+			git.dispose_session(session_id).await;
 		}
 		self.artifacts.dispose_session(session_id).await;
 	}

@@ -703,54 +703,77 @@ impl AskPort for StdinAskPort {
 	fn set_foreground(&self, _active: bool) {}
 }
 
+/// Parse a comma-separated multi-select answer into 1-based option indices.
+/// Any non-numeric or out-of-range token rejects the whole line so the
+/// caller can re-ask the current question.
+fn parse_multi_choices(trimmed: &str, option_count: usize) -> Option<Vec<usize>> {
+	let mut choices = Vec::new();
+	for part in trimmed.split(',') {
+		let Ok(choice) = part.trim().parse::<usize>() else {
+			return None;
+		};
+		if !(1..=option_count).contains(&choice) {
+			return None;
+		}
+		choices.push(choice);
+	}
+	Some(choices)
+}
+
 fn collect_answers(questions: &[AskQuestion]) -> Option<Vec<AskAnswer>> {
 	let stdin = std::io::stdin();
+	if !stdin.is_terminal() {
+		return None;
+	}
 	let mut answers = Vec::new();
 	for question in questions {
-		eprintln!("\n[ask] {}", question.question);
-		if let Some(hint) = &question.hint {
-			eprintln!("  {hint}");
-		}
-		for (index, option) in question.options.iter().enumerate() {
-			match &option.description {
-				Some(description) => {
-					eprintln!("  {}. {} — {description}", index + 1, option.label);
-				},
-				None => eprintln!("  {}. {}", index + 1, option.label),
+		let answer = loop {
+			eprintln!("\n[ask] {}", question.question);
+			if let Some(hint) = &question.hint {
+				eprintln!("  {hint}");
 			}
-		}
-		let mut line = String::new();
-		if stdin.read_line(&mut line).is_err() {
-			return None;
-		}
-		let trimmed = line.trim();
-		if trimmed.is_empty() {
-			return None;
-		}
-		let mut selected = Vec::new();
-		let mut custom = None;
-		if question.multi {
-			for part in trimmed.split(',') {
-				match part.trim().parse::<usize>() {
+			for (index, option) in question.options.iter().enumerate() {
+				match &option.description {
+					Some(description) => {
+						eprintln!("  {}. {} — {description}", index + 1, option.label);
+					},
+					None => eprintln!("  {}. {}", index + 1, option.label),
+				}
+			}
+			let mut line = String::new();
+			match stdin.read_line(&mut line) {
+				Ok(0) | Err(_) => return None,
+				Ok(_) => {},
+			}
+			let trimmed = line.trim();
+			if trimmed.is_empty() {
+				return None;
+			}
+			let mut selected = Vec::new();
+			let mut custom = None;
+			if question.multi {
+				let Some(choices) = parse_multi_choices(trimmed, question.options.len()) else {
+					eprintln!("  invalid selection; enter option numbers separated by commas");
+					continue;
+				};
+				for choice in choices {
+					selected.push(question.options[choice - 1].label.clone());
+				}
+			} else {
+				match trimmed.parse::<usize>() {
 					Ok(choice) if (1..=question.options.len()).contains(&choice) => {
 						selected.push(question.options[choice - 1].label.clone());
 					},
-					_ => return None,
+					_ => custom = Some(trimmed.to_string()),
 				}
 			}
-		} else {
-			match trimmed.parse::<usize>() {
-				Ok(choice) if (1..=question.options.len()).contains(&choice) => {
-					selected.push(question.options[choice - 1].label.clone());
-				},
-				_ => custom = Some(trimmed.to_string()),
-			}
-		}
-		answers.push(AskAnswer {
-			id:               question.id.clone(),
-			selected_options: selected,
-			custom_input:     custom,
-		});
+			break AskAnswer {
+				id:               question.id.clone(),
+				selected_options: selected,
+				custom_input:     custom,
+			};
+		};
+		answers.push(answer);
 	}
 	Some(answers)
 }
@@ -849,6 +872,15 @@ fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn multi_select_parse_rejects_bad_tokens_for_reask() {
+		assert_eq!(parse_multi_choices("1, 3", 3), Some(vec![1, 3]));
+		assert_eq!(parse_multi_choices("2", 3), Some(vec![2]));
+		for bad in ["abc", "1,x", "0", "4", "", "1,,2"] {
+			assert_eq!(parse_multi_choices(bad, 3), None, "accepted {bad:?}");
+		}
+	}
 
 	#[test]
 	fn approval_choices_hide_allow_always_without_patterns() {

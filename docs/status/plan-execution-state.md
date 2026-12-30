@@ -3,7 +3,7 @@ title: "Состояние исполнения PLAN.md: блоки A–E, до�
 kind: status
 status: active
 date: 2026-12-30
-updated: 2026-12-30
+updated: 2026-12-31
 domain: cross-platform
 ---
 
@@ -218,6 +218,23 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 | CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52782231176` на `0551ae15df` | PASS: success (все джобы зелёные); предшественники `52777941485`/`52776244680` — failure компиляции, закрыты `c3468684`, `f58e1735`, `0551ae15df` |
 
 Итог чеклиста: 7 PASS, 0 FAIL, 2 PENDING (живые визуальные проверки).
+
+## Дополнение 9 — ATT-27 Фаза 2 (2026-12-31)
+
+- 2.3 storage/memory/vcs/shell/CLI cleanup: done — `artifacts.rs`
+  (стартовый свип сирот `artifacts/<sid>`, LRU только неактивных без
+  `pin`, `AtomicU64` трекер размера), `store/blob.rs` (свип
+  `.gc-*`/`.evict-*` старше grace, `evict_to_budget` на dedupe-hit
+  overflow), `eval_kernel/languages.rs` (чистка старых `runner-*` +
+  свип `.aragent-tmp` >24ч), `memory_store.rs` (recall без
+  `UPDATE access_count`, DEFERRED, TTL-batch cleanup,
+  `auto_vacuum=INCREMENTAL`, `wal_checkpoint(TRUNCATE)` на Drop),
+  атомарный `<ref>.lock` в pi-vcs
+  `mutate.rs` + чистка `refs/aragent/checkpoints/<sid>/*` через
+  `GitPort::dispose_session` на `session.delete`,
+  `BoundedText` head+tail (ceil boundary, точный omitted bytes),
+  CLI `ask` переспрос multi-select, осиротевший
+  `packages/coding-agent/` удалён (rg по коду: 0 живых ссылок).
 
 ## Отложенные модули
 

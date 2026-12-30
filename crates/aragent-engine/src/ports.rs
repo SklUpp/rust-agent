@@ -1815,6 +1815,9 @@ pub trait GitPort: Send + Sync {
 			"git write_tree is not supported by this host",
 		))
 	}
+	/// Drop any checkpoint refs retained for `session_id` (best-effort;
+	/// called on session delete). Default: retain nothing.
+	async fn dispose_session(&self, _session_id: &str) {}
 }
 
 /// Default git port for hosts without a git backend: every call reports
@@ -1870,11 +1873,14 @@ pub const MAX_INLINE_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactMeta {
 	pub content_type: String,
+	/// When true the host must never evict this artifact under storage
+	/// pressure (the engine pins artifacts that active context references).
+	pub pin:          bool,
 }
 
 impl Default for ArtifactMeta {
 	fn default() -> Self {
-		Self { content_type: "text/plain".to_string() }
+		Self { content_type: "text/plain".to_string(), pin: false }
 	}
 }
 

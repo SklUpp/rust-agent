@@ -23,11 +23,15 @@
 //! files, so restarting a session never reuses an id.
 
 use std::{
-	collections::HashMap,
+	collections::{HashMap, HashSet},
 	fs,
 	io::Read,
 	path::{Path, PathBuf},
-	sync::{Arc, Mutex},
+	sync::{
+		Arc, Mutex,
+		atomic::{AtomicU64, Ordering},
+	},
+	time::SystemTime,
 };
 
 use aragent_engine::{
@@ -44,6 +48,25 @@ use crate::{
 
 const FILE_MODE: u32 = 0o600;
 const LOG_SUFFIX: &str = ".log";
+/// Marker beside a pinned artifact (`<id>.pin`): pinned artifacts are
+/// exempt from LRU eviction even in inactive sessions.
+const PIN_SUFFIX: &str = ".pin";
+
+impl Drop for ActivePut<'_> {
+	fn drop(&mut self) {
+		let mut active = self
+			.inner
+			.active_puts
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if let Some(count) = active.get_mut(&self.session) {
+			*count = count.saturating_sub(1);
+			if *count == 0 {
+				active.remove(&self.session);
+			}
+		}
+	}
+}
 
 /// Hard per-artifact write cap for `put` (spilled tool output is
 /// bounded far below this by the kernel/shell caps; the cap exists so
@@ -59,6 +82,18 @@ struct Inner {
 	/// Next candidate id per session; protected across concurrent puts.
 	next_ids:     Mutex<HashMap<String, u64>>,
 	budget_bytes: u64,
+	/// Tracked total bytes of stored `.log` files; updated atomically on
+	/// put/dispose/eviction instead of rescanning the store per put.
+	size_bytes:   AtomicU64,
+	/// Sessions with an in-flight `put` (counted): LRU eviction never
+	/// touches any of them, not just the session issuing the put.
+	active_puts:  Mutex<HashMap<String, usize>>,
+}
+
+/// Marks a session active for the lifetime of one `put`; eviction skips it.
+struct ActivePut<'a> {
+	inner:   &'a Inner,
+	session: String,
 }
 
 /// App-private artifact store shared across workspaces for one process.
@@ -70,25 +105,83 @@ pub struct FsArtifactStore {
 impl FsArtifactStore {
 	#[must_use]
 	pub fn new(sessions_dir: PathBuf) -> Self {
-		Self {
+		let store = Self {
 			inner: Arc::new(Inner {
 				sessions_dir,
 				next_ids: Mutex::new(HashMap::new()),
 				budget_bytes: MAX_ARTIFACT_STORE_BYTES,
+				size_bytes: AtomicU64::new(0),
+				active_puts: Mutex::new(HashMap::new()),
 			}),
-		}
+		};
+		store.startup_sweep();
+		store
 	}
 
-	/// Total bytes of stored artifacts (regular `.log` files only,
-	/// symlinks skipped) — the budget scan for `put`.
-	fn stored_bytes(&self) -> u64 {
+	/// Startup hygiene: drop artifact session directories that no longer
+	/// have a journal (`<sid>.jsonl`) in the sessions directory, then seed the
+	/// atomic size tracker from what remains. Runs once at construction;
+	/// symlinked directories are never followed. When the sessions directory
+	/// cannot be read the live set is unknown, so the sweep is skipped
+	/// (fail-safe: never delete artifacts against an unknown live set).
+	fn startup_sweep(&self) {
 		let root = self.artifacts_root();
+		let Ok(entries) = fs::read_dir(&root) else {
+			return;
+		};
+		let Ok(sessions) = fs::read_dir(&self.inner.sessions_dir) else {
+			self.recount_bytes();
+			return;
+		};
+		let live: HashSet<String> = sessions
+			.flatten()
+			.filter_map(|entry| {
+				entry
+					.file_name()
+					.to_str()
+					.and_then(|name| name.strip_suffix(".jsonl"))
+					.map(str::to_string)
+			})
+			.collect();
+		for entry in entries.flatten() {
+			let Ok(kind) = entry.file_type() else {
+				continue;
+			};
+			if !kind.is_dir() || kind.is_symlink() {
+				continue;
+			}
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else {
+				continue;
+			};
+			if validate_session_id(name).is_err() || live.contains(name) {
+				continue;
+			}
+			if fs::remove_dir_all(entry.path()).is_ok() {
+				self
+					.inner
+					.next_ids
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.remove(name);
+			}
+		}
+		self.recount_bytes();
+	}
+
+	/// Seed the atomic size tracker from a one-time scan of remaining `.log`
+	/// files (regular files only; symlinks skipped).
+	fn recount_bytes(&self) {
 		let mut total: u64 = 0;
-		let Ok(sessions) = fs::read_dir(&root) else {
-			return 0;
+		let Ok(sessions) = fs::read_dir(self.artifacts_root()) else {
+			self.inner.size_bytes.store(0, Ordering::Release);
+			return;
 		};
 		for session in sessions.flatten() {
-			if !session.file_type().is_ok_and(|kind| kind.is_dir()) {
+			if !session
+				.file_type()
+				.is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+			{
 				continue;
 			}
 			let Ok(files) = fs::read_dir(session.path()) else {
@@ -101,7 +194,171 @@ impl FsArtifactStore {
 				}
 			}
 		}
-		total
+		self.inner.size_bytes.store(total, Ordering::Release);
+	}
+
+	/// Total bytes of stored artifacts tracked by the atomic counter.
+	fn stored_bytes(&self) -> u64 {
+		self.inner.size_bytes.load(Ordering::Acquire)
+	}
+
+	fn mark_active(&self, session_id: &str) -> ActivePut<'_> {
+		*self
+			.inner
+			.active_puts
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.entry(session_id.to_string())
+			.or_insert(0) += 1;
+		ActivePut { inner: &self.inner, session: session_id.to_string() }
+	}
+
+	fn release_bytes(&self, bytes: u64) {
+		let _ = self
+			.inner
+			.size_bytes
+			.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+				Some(current.saturating_sub(bytes))
+			});
+	}
+
+	/// Reserve `bytes` against the store budget, evicting LRU files from
+	/// INACTIVE sessions (never the session being written, never pinned
+	/// artifacts) when over budget. Atomic CAS prevents concurrent puts from
+	/// overshooting the budget.
+	fn reserve_bytes(&self, active_session: &str, bytes: u64) -> Result<()> {
+		let mut evicted = false;
+		loop {
+			let current = self.inner.size_bytes.load(Ordering::Acquire);
+			if current.saturating_add(bytes) <= self.inner.budget_bytes {
+				if self
+					.inner
+					.size_bytes
+					.compare_exchange(current, current + bytes, Ordering::AcqRel, Ordering::Acquire)
+					.is_ok()
+				{
+					return Ok(());
+				}
+				continue;
+			}
+			if evicted {
+				break;
+			}
+			evicted = true;
+			let needed = current
+				.saturating_add(bytes)
+				.saturating_sub(self.inner.budget_bytes);
+			if self.evict_inactive_bytes(active_session, needed) == 0 {
+				break;
+			}
+		}
+		Err(ApiError::internal("artifact storage budget exceeded"))
+	}
+
+	/// Evict least-recently-used artifact files from sessions other than
+	/// `active_session` until at least `needed` bytes are freed. Pinned
+	/// artifacts (`<id>.pin`) are skipped. Returns bytes freed.
+	fn evict_inactive_bytes(&self, active_session: &str, needed: u64) -> u64 {
+		let Ok(sessions) = fs::read_dir(self.artifacts_root()) else {
+			return 0;
+		};
+		let active: HashSet<String> = self
+			.inner
+			.active_puts
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.keys()
+			.cloned()
+			.collect();
+		let mut candidates: Vec<(SystemTime, PathBuf, u64, String)> = Vec::new();
+		for session in sessions.flatten() {
+			let Ok(kind) = session.file_type() else {
+				continue;
+			};
+			if !kind.is_dir() || kind.is_symlink() {
+				continue;
+			}
+			let Some(sid) = session.file_name().to_str().map(str::to_string) else {
+				continue;
+			};
+			if sid == active_session || active.contains(&sid) {
+				continue;
+			}
+			let Ok(files) = fs::read_dir(session.path()) else {
+				continue;
+			};
+			for file in files.flatten() {
+				let Ok(kind) = file.file_type() else {
+					continue;
+				};
+				if !kind.is_file() {
+					continue;
+				}
+				let Some(name) = file.file_name().to_str().map(str::to_string) else {
+					continue;
+				};
+				let Some(stem) = name.strip_suffix(LOG_SUFFIX) else {
+					continue;
+				};
+				if stem.is_empty() || !stem.bytes().all(|byte| byte.is_ascii_digit()) {
+					continue;
+				}
+				if session.path().join(format!("{stem}{PIN_SUFFIX}")).exists() {
+					continue;
+				}
+				let Ok(meta) = file.metadata() else {
+					continue;
+				};
+				if !meta.is_file() {
+					continue;
+				}
+				let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+				candidates.push((modified, file.path(), meta.len(), sid.clone()));
+			}
+		}
+		candidates.sort_by_key(|(modified, ..)| *modified);
+		let mut freed = 0u64;
+		for (_, path, len, sid) in candidates {
+			if freed >= needed {
+				break;
+			}
+			if fs::remove_file(&path).is_err() {
+				continue;
+			}
+			self.release_bytes(len);
+			freed = freed.saturating_add(len);
+			self.drop_empty_session_dir(&sid);
+		}
+		freed
+	}
+
+	/// After eviction, remove a session directory that no longer holds any
+	/// `.log` artifact and clear its next-id counter.
+	fn drop_empty_session_dir(&self, session_id: &str) {
+		if validate_session_id(session_id).is_err() {
+			return;
+		}
+		let dir = self.artifacts_root().join(session_id);
+		let Ok(meta) = fs::symlink_metadata(&dir) else {
+			return;
+		};
+		if !meta.is_dir() || meta.file_type().is_symlink() {
+			return;
+		}
+		let has_log = fs::read_dir(&dir).is_ok_and(|entries| {
+			entries.flatten().any(|entry| {
+				entry.file_type().is_ok_and(|kind| kind.is_file())
+					&& entry.file_name().to_string_lossy().ends_with(LOG_SUFFIX)
+			})
+		});
+		if !has_log && fs::remove_dir_all(&dir).is_ok() {
+			self
+				.inner
+				.next_ids
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.remove(session_id);
+		}
 	}
 
 	fn artifacts_root(&self) -> PathBuf {
@@ -184,9 +441,23 @@ impl FsArtifactStore {
 				"artifact exceeds the {MAX_ARTIFACT_PUT_BYTES}-byte write cap"
 			)));
 		}
-		if self.stored_bytes().saturating_add(bytes.len() as u64) > self.inner.budget_bytes {
-			return Err(ApiError::internal("artifact storage budget exceeded"));
+		let _active = self.mark_active(session_id);
+		let reserved = bytes.len() as u64;
+		self.reserve_bytes(session_id, reserved)?;
+		let result = self.put_reserved(session_id, bytes, meta, cancel);
+		if result.is_err() {
+			self.release_bytes(reserved);
 		}
+		result
+	}
+
+	fn put_reserved(
+		&self,
+		session_id: &str,
+		bytes: &[u8],
+		meta: &ArtifactMeta,
+		cancel: &CancelSignal,
+	) -> Result<ArtifactRef> {
 		let contained = self.create_session(session_id)?;
 		let id = {
 			let mut next = self
@@ -249,6 +520,22 @@ impl FsArtifactStore {
 				ApiError::internal("artifact write failed")
 			}
 		})?;
+		if meta.pin {
+			let pin_path = contained.root().join(format!("{id}{PIN_SUFFIX}"));
+			let never_cancelled = std::sync::atomic::AtomicBool::new(false);
+			let pin_result = atomic_write_sync(&pin_path, b"", &AtomicWriteOptions {
+				mode:        Some(FILE_MODE),
+				sync_dir:    DirSync::Required,
+				cancelled:   &never_cancelled,
+				commit_gate: None,
+			});
+			if pin_result.is_err() {
+				// A pin that cannot be recorded must not leave an unpinned
+				// artifact behind: remove the just-written log and fail.
+				let _ = fs::remove_file(&target);
+				return Err(ApiError::internal("artifact write failed"));
+			}
+		}
 		let content_type = if meta.content_type.is_empty() {
 			"text/plain".to_string()
 		} else {
@@ -342,10 +629,20 @@ impl FsArtifactStore {
 		if !contained.root().starts_with(root.root()) {
 			return;
 		}
+		let mut released = 0u64;
+		if let Ok(files) = fs::read_dir(contained.root()) {
+			for file in files.flatten() {
+				let is_log = file.file_name().to_string_lossy().ends_with(LOG_SUFFIX);
+				if is_log && file.file_type().is_ok_and(|kind| kind.is_file()) {
+					released = released.saturating_add(file.metadata().map_or(0, |meta| meta.len()));
+				}
+			}
+		}
 		if let Err(error) = fs::remove_dir_all(contained.root()) {
 			tracing::warn!(ev = "artifacts.dispose_failed", sid = %session_id, error = %error);
 			return;
 		}
+		self.release_bytes(released);
 		// Counter cleared only after the directory is gone, so a
 		// refused/failed disposal leaves the store untouched.
 		self
@@ -716,6 +1013,10 @@ mod tests {
 		assert_eq!(whole.content(), "one\ntwo\nthree\n");
 
 		// A fresh store reseeds from the existing files instead of reusing ids.
+		// The session stays live because its journal is present (orphan sweep
+		// removes artifact dirs that have no `<sid>.jsonl`).
+		fs::create_dir_all(&sessions).expect("sessions dir");
+		fs::write(sessions.join("s1.jsonl"), b"").expect("live session journal");
 		let restarted = FsArtifactStore::new(sessions);
 		let third = rt
 			.block_on(restarted.put("s1", b"third\n", &ArtifactMeta::text(), cancel))
@@ -834,6 +1135,91 @@ mod tests {
 		assert_eq!(error.code, ErrorCode::Internal);
 		assert!(error.message.contains("budget"), "{}", error.message);
 		assert!(rt.block_on(store.resolve("s1", "0")).is_ok(), "existing artifacts stay readable");
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn startup_sweep_removes_orphan_session_dirs_and_keeps_live() {
+		let base = temp_base("sweep");
+		let sessions = base.join("sessions");
+		let artifacts = sessions.join("artifacts");
+		let outside = base.join("outside");
+		fs::create_dir_all(artifacts.join("s-dead")).expect("dead dir");
+		fs::create_dir_all(artifacts.join("s-live")).expect("live dir");
+		fs::create_dir_all(&outside).expect("outside dir");
+		fs::write(artifacts.join("s-dead/0.log"), b"dead\n").expect("dead log");
+		fs::write(artifacts.join("s-live/0.log"), b"live\n").expect("live log");
+		fs::write(outside.join("0.log"), b"keep\n").expect("outside log");
+		fs::write(sessions.join("s-live.jsonl"), b"").expect("live journal");
+		std::os::unix::fs::symlink(&outside, artifacts.join("s-link")).expect("symlink");
+
+		let store = FsArtifactStore::new(sessions);
+		assert!(!artifacts.join("s-dead").exists(), "orphan artifacts swept");
+		assert!(artifacts.join("s-live/0.log").exists(), "live session artifacts kept");
+		assert!(outside.join("0.log").exists(), "symlinked dir never followed");
+		assert_eq!(store.stored_bytes(), 5, "tracker seeded from remaining logs");
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn put_evicts_oldest_inactive_files_respecting_pin_and_active_session() {
+		let base = temp_base("lru");
+		let sessions = base.join("sessions");
+		fs::create_dir_all(&sessions).expect("sessions dir");
+		for sid in ["s-old", "s-new", "s-active"] {
+			fs::write(sessions.join(format!("{sid}.jsonl")), b"").expect("journal");
+		}
+		let mut store = FsArtifactStore::new(sessions.clone());
+		Arc::get_mut(&mut store.inner)
+			.expect("unique inner")
+			.budget_bytes = 10;
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+
+		// Inactive session s-old: one plain artifact + one pinned artifact.
+		let old_plain = rt
+			.block_on(store.put("s-old", b"aaaa", &ArtifactMeta::text(), cancel.clone()))
+			.expect("old plain");
+		let pinned_meta = ArtifactMeta { content_type: "text/plain".to_string(), pin: true };
+		let old_pinned = rt
+			.block_on(store.put("s-old", b"pppp", &pinned_meta, cancel.clone()))
+			.expect("old pinned");
+		assert!(sessions.join("artifacts/s-old/1.pin").exists(), "pin marker written");
+		let aged = SystemTime::now() - std::time::Duration::from_secs(7200);
+		for id in [&old_plain.id, &old_pinned.id] {
+			let file = fs::OpenOptions::new()
+				.write(true)
+				.open(sessions.join(format!("artifacts/s-old/{id}.log")))
+				.expect("open aged");
+			file.set_modified(aged).expect("set mtime");
+		}
+
+		// s-new put overflows (8 + 4 > 10): evicts s-old's aged UNPINNED file.
+		let new_put = rt
+			.block_on(store.put("s-new", b"nnnn", &ArtifactMeta::text(), cancel.clone()))
+			.expect("new put after eviction");
+		assert_eq!(new_put.id, "0");
+		assert!(
+			!sessions
+				.join(format!("artifacts/s-old/{}.log", old_plain.id))
+				.exists()
+		);
+		assert!(
+			sessions
+				.join(format!("artifacts/s-old/{}.log", old_pinned.id))
+				.exists()
+		);
+		assert!(sessions.join("artifacts/s-new/0.log").exists());
+		assert_eq!(store.stored_bytes(), 8, "eviction updated tracker");
+
+		// s-old's pinned file protects the dir from being dropped; its next-id
+		// counter stays valid and the active session fills the remaining budget.
+		assert!(sessions.join("artifacts/s-old").exists(), "pinned dir retained");
+		let active_put = rt
+			.block_on(store.put("s-active", b"ac", &ArtifactMeta::text(), cancel.clone()))
+			.expect("active put fits");
+		assert_eq!(active_put.id, "0");
+		assert_eq!(store.stored_bytes(), 10);
 		let _ = fs::remove_dir_all(&base);
 	}
 

@@ -4,6 +4,7 @@ use std::{
 	collections::{BTreeMap, BTreeSet},
 	ffi::{OsStr, OsString},
 	fs,
+	io::Write,
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
 	sync::Arc,
@@ -429,6 +430,41 @@ impl GitRepo {
 			.map_err(|err| Error::backend("git checkpoint", err))?;
 		remove_checkpoint_extras(self, &repo, &target)?;
 		restore_index_paths(self.root(), &repo, &target, &[])
+	}
+
+	/// Delete every checkpoint loose ref under
+	/// `refs/aragent/checkpoints/<session>/` and return the number of files
+	/// removed. Called on session delete (best-effort lifecycle): a missing
+	/// directory is `Ok(0)`, and only validated session labels ever reach the
+	/// filesystem.
+	pub fn delete_checkpoints(&self, session: &str) -> Result<u32> {
+		validate_checkpoint_session(session)?;
+		let dir = self
+			.info()
+			.common_dir
+			.join(CHECKPOINT_REF_PREFIX)
+			.join(session);
+		let meta = match fs::symlink_metadata(&dir) {
+			Ok(meta) => meta,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+			Err(error) => return Err(error.into()),
+		};
+		if !meta.is_dir() || meta.file_type().is_symlink() {
+			return Err(Error::backend(
+				"git checkpoint",
+				format!("checkpoint path is not a directory: {session:?}"),
+			));
+		}
+		let mut removed = 0u32;
+		if let Ok(entries) = fs::read_dir(&dir) {
+			for entry in entries.flatten() {
+				if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+					removed = removed.saturating_add(1);
+				}
+			}
+		}
+		fs::remove_dir_all(&dir)?;
+		Ok(removed)
 	}
 
 	/// Remove untracked files and directories according to ignore mode.
@@ -2008,17 +2044,50 @@ fn registered_admin(git_entry: &Path) -> Result<Option<PathBuf>> {
 	Ok((real_back == real_entry).then_some(admin))
 }
 
+/// Atomic loose-ref write: take git's `<ref>.lock` exclusively
+/// (`create_new`), write + `sync_all`, then rename the lock into place.
+/// The lock is removed on any failure so a crashed/errored write never wedges
+/// the ref; a pre-existing lock owned by another writer is left untouched.
 fn write_loose_ref(git_dir: &Path, name: &str, target: &gix::refs::Target) -> Result<()> {
 	let path = git_dir.join(name);
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent)?;
 	}
+	let mut lock_name = path
+		.file_name()
+		.map(OsStr::to_os_string)
+		.unwrap_or_default();
+	lock_name.push(".lock");
+	let lock_path = path.with_file_name(lock_name);
 	let content = match target {
 		gix::refs::Target::Object(id) => format!("{}\n", id.to_hex()),
 		gix::refs::Target::Symbolic(name) => format!("ref: {}\n", name.as_bstr().to_str_lossy()),
 	};
-	fs::write(path, content)?;
-	Ok(())
+	let mut lock = match fs::OpenOptions::new()
+		.write(true)
+		.create_new(true)
+		.open(&lock_path)
+	{
+		Ok(file) => file,
+		Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+			return Err(Error::backend("git write ref", format!("lock exists: {}", path.display())));
+		},
+		Err(error) => return Err(error.into()),
+	};
+	let written = (|| -> Result<()> {
+		lock.write_all(content.as_bytes())?;
+		lock.sync_all()?;
+		Ok(())
+	})();
+	drop(lock);
+	let result = match written {
+		Ok(()) => fs::rename(&lock_path, &path).map_err(Error::from),
+		Err(error) => Err(error),
+	};
+	if result.is_err() {
+		let _ = fs::remove_file(&lock_path);
+	}
+	result
 }
 #[cfg(test)]
 mod tests {
@@ -2264,6 +2333,41 @@ mod tests {
 		assert_eq!(fs::read_to_string(temp.path().join("untracked")).unwrap(), "keep me\n");
 		assert_eq!(git(temp.path(), &["rev-parse", "HEAD"]), head_before);
 		assert_eq!(fs::read(&index_path).unwrap(), index_before);
+	}
+
+	#[test]
+	fn checkpoint_ref_write_is_atomic_and_respects_lock() {
+		let (_temp, repo) = fixture();
+		let token = repo.create_checkpoint("session-lock", 1).unwrap();
+		let common = &repo.info().common_dir;
+		assert!(common.join(&token).is_file(), "ref landed at {token}");
+		let lock_path = common.join(format!("{token}.lock"));
+		assert!(!lock_path.exists(), "successful write must remove its lock");
+
+		// A pre-existing lock owned by another writer blocks the write and
+		// must not be deleted by the loser.
+		fs::write(&lock_path, "busy").unwrap();
+		assert!(repo.create_checkpoint("session-lock", 1).is_err(), "lock must block");
+		assert_eq!(fs::read_to_string(&lock_path).unwrap(), "busy");
+		fs::remove_file(&lock_path).unwrap();
+		assert!(repo.create_checkpoint("session-lock", 1).is_ok());
+		assert!(!lock_path.exists());
+	}
+
+	#[test]
+	fn delete_checkpoints_removes_only_named_session_refs() {
+		let (_temp, repo) = fixture();
+		let primary = repo.create_checkpoint("s-one", 1).unwrap();
+		repo.create_checkpoint("s-one", 2).unwrap();
+		let other = repo.create_checkpoint("s-two", 1).unwrap();
+		assert_eq!(repo.delete_checkpoints("s-one").unwrap(), 2);
+		let common = &repo.info().common_dir;
+		assert!(!common.join(&primary).exists(), "named session refs removed");
+		assert!(common.join(&other).exists(), "other session refs untouched");
+		assert_eq!(repo.delete_checkpoints("s-missing").unwrap(), 0);
+		for bad in ["", "../escape", "a/b"] {
+			assert!(repo.delete_checkpoints(bad).is_err(), "accepted {bad:?}");
+		}
 	}
 
 	#[test]

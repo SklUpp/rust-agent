@@ -6,6 +6,12 @@ use std::{
 	time::{Duration, SystemTime},
 };
 
+/// Grace window protecting in-flight puts/GC/eviction renames.
+const GC_GRACE: Duration = Duration::from_secs(60);
+/// Trash prefix holding blobs renamed away by GC/eviction. Leftovers from a
+/// crashed process are swept once older than the grace window.
+const TRASH_PREFIXES: [&str; 2] = [".gc-", ".evict-"];
+
 use aragent_engine::{EventKind, JournalEvent, Result, decode_base64, encode_base64};
 use sha2::{Digest, Sha256};
 
@@ -85,10 +91,11 @@ impl BlobStore {
 	pub(crate) fn put(&self, bytes: &[u8]) -> Result<String> {
 		let sha256 = sha256_hex(bytes);
 		let path = self.blob_path(&sha256);
-		// Dedupe hit first (review P2): a re-put of an existing blob
-		// must not pay a full journal scan + CAS metadata sweep.
-		// Eviction runs only on the path that actually stores.
+		// Dedupe hit: no rewrite is needed, but an already-over-budget
+		// store still gets its eviction pass (the full journal scan is
+		// paid only when the CAS total actually exceeds the budget).
 		if self.blob_cached(&path) {
+			self.evict_if_over_budget(MAX_BLOB_STORE_BYTES);
 			return Ok(sha256);
 		}
 		// Keep the CAS under its total budget before
@@ -102,6 +109,7 @@ impl BlobStore {
 			}
 		}
 		if self.blob_cached(&path) {
+			self.evict_if_over_budget(MAX_BLOB_STORE_BYTES);
 			return Ok(sha256);
 		}
 		// No cancellation source on this path: a never-set flag
@@ -155,9 +163,9 @@ impl BlobStore {
 	/// are treated as young (kept). Per-file errors are best-effort
 	/// (skipped); an unreadable root is an error.
 	pub(crate) fn gc_unreferenced(&self, referenced: &HashSet<String>) -> Result<usize> {
-		const GC_GRACE: Duration = Duration::from_secs(60);
 		let entries = fs::read_dir(&self.root).map_err(io_error)?;
 		let now = SystemTime::now();
+		self.sweep_orphan_trash(now);
 		let mut deleted = 0usize;
 		for entry in entries.flatten() {
 			let name = entry.file_name();
@@ -226,9 +234,9 @@ impl BlobStore {
 		referenced: &HashSet<String>,
 		budget_bytes: u64,
 	) -> Result<usize> {
-		const GC_GRACE: Duration = Duration::from_secs(60);
 		let entries = fs::read_dir(&self.root).map_err(io_error)?;
 		let now = SystemTime::now();
+		self.sweep_orphan_trash(now);
 		let mut aged: Vec<(SystemTime, PathBuf, String, u64)> = Vec::new();
 		let mut total: u64 = 0;
 		for entry in entries.flatten() {
@@ -342,6 +350,79 @@ impl BlobStore {
 			}
 		}
 		Ok(())
+	}
+
+	/// Sum of regular CAS files (`<64 lowercase hex>`) in bytes. `None` when
+	/// the root cannot be read.
+	fn total_bytes(&self) -> Option<u64> {
+		let entries = fs::read_dir(&self.root).ok()?;
+		let mut total: u64 = 0;
+		for entry in entries.flatten() {
+			let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+				continue;
+			};
+			if !is_sha256_hex(&name) {
+				continue;
+			}
+			if let Ok(meta) = entry.metadata()
+				&& meta.is_file()
+			{
+				total = total.saturating_add(meta.len());
+			}
+		}
+		Some(total)
+	}
+
+	/// Evict only when the CAS is actually over `budget_bytes`; the
+	/// referenced-set scan (and its fail-safe refusal on an unreadable journal)
+	/// runs only in the overflow case. Used on the dedupe-hit put path.
+	fn evict_if_over_budget(&self, budget_bytes: u64) {
+		let Some(total) = self.total_bytes() else {
+			return;
+		};
+		if total <= budget_bytes {
+			return;
+		}
+		let Some(sessions_dir) = self.root.parent() else {
+			return;
+		};
+		// Unreadable journal => unknown reference set => refuse to evict.
+		let Some(referenced) = super::referenced_blob_shas(sessions_dir) else {
+			return;
+		};
+		let _ = self.evict_to_budget(&referenced, budget_bytes);
+	}
+
+	/// Best-effort sweep of `.gc-*`/`.evict-*` trash files left by a crashed
+	/// GC/eviction once older than the grace window.
+	fn sweep_orphan_trash(&self, now: SystemTime) {
+		let Ok(entries) = fs::read_dir(&self.root) else {
+			return;
+		};
+		for entry in entries.flatten() {
+			let name = entry.file_name();
+			let Some(name) = name.to_str() else {
+				continue;
+			};
+			if !TRASH_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+				continue;
+			}
+			let Ok(kind) = entry.file_type() else {
+				continue;
+			};
+			if !kind.is_file() {
+				continue;
+			}
+			let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) else {
+				continue;
+			};
+			let Some(age) = now.duration_since(modified).ok() else {
+				continue;
+			};
+			if age >= GC_GRACE {
+				let _ = fs::remove_file(entry.path());
+			}
+		}
 	}
 
 	/// Load-path inverse of [`BlobStore::extract_value`]: `blob:<sha256>`
@@ -621,6 +702,40 @@ mod tests {
 		assert!(store.exists(&referenced_sha), "referenced blob kept");
 		assert!(!store.exists(&orphan_sha), "aged orphan collected");
 		assert!(tmp.exists(), "in-flight temp file untouched by GC");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn gc_sweeps_orphan_trash_older_than_grace() {
+		let dir = temp_root("aragent-blob-trash");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let gc_old = dir.join("blobs/.gc-stale-blobgc");
+		let evict_old = dir.join("blobs/.evict-stale-blobevict");
+		let gc_young = dir.join("blobs/.gc-young-blobgc");
+		fs::write(&gc_old, b"x").expect("old gc trash");
+		fs::write(&evict_old, b"y").expect("old evict trash");
+		fs::write(&gc_young, b"z").expect("young gc trash");
+		age_file(&gc_old);
+		age_file(&evict_old);
+		assert_eq!(store.gc_unreferenced(&HashSet::new()).expect("gc"), 0);
+		assert!(!gc_old.exists(), "aged .gc-* trash swept");
+		assert!(!evict_old.exists(), "aged .evict-* trash swept");
+		assert!(gc_young.exists(), "young trash kept inside grace window");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn overflow_helper_evicts_aged_unreferenced_blobs_but_keeps_young() {
+		let dir = temp_root("aragent-blob-overflow");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let aged = store.put(&vec![5u8; 100]).expect("put aged");
+		let kept_young = store.put(&vec![6u8; 100]).expect("put young");
+		age_file(&store.blob_path(&aged));
+		// Mirrors the dedupe-hit overflow path: total 200 > 150 forces the
+		// referenced-set scan + eviction; the young blob stays in grace.
+		store.evict_if_over_budget(150);
+		assert!(!store.exists(&aged), "aged unreferenced blob evicted on overflow");
+		assert!(store.exists(&kept_young), "young blob survives grace");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

@@ -360,6 +360,20 @@ impl AndroidGitPort {
 			.map_err(map_vcs_error)
 	}
 
+	/// Remove `refs/aragent/checkpoints/<session_id>/*` from the user's
+	/// repository when one is discovered. Outside a repository there are no
+	/// refs to clean, so the call is a no-op.
+	fn delete_session_checkpoints_sync(&self, session_id: &str) -> Result<()> {
+		let Some(repo) = self.find_repo()? else {
+			return Ok(());
+		};
+		repo
+			.as_git()
+			.delete_checkpoints(session_id)
+			.map_err(map_vcs_error)?;
+		Ok(())
+	}
+
 	fn write_tree_sync(&self, _session_id: &str) -> Result<String> {
 		let repo = self.require_repo()?;
 		// Worktree-aware snapshot: index-only write_tree misses
@@ -479,6 +493,30 @@ impl GitPort for AndroidGitPort {
 		let session_id = session_id.to_owned();
 		self
 			.run_blocking(move |port| port.write_tree_sync(&session_id))
+			.await
+	}
+
+	async fn dispose_session(&self, session_id: &str) {
+		let session_id = session_id.to_owned();
+		// Session delete is best-effort for git hygiene: checkpoint refs
+		// disappear when the journal is gone, never failing the delete.
+		if let Err(error) = self
+			.run_blocking(move |port| port.delete_session_checkpoints_sync(&session_id))
+			.await
+		{
+			tracing::warn!(ev = "git.checkpoint_cleanup_failed", error = %error);
+		}
+	}
+}
+
+impl AndroidGitPort {
+	/// Public lifecycle entry used by the workspace manager on session
+	/// delete; removes the session's private checkpoint refs when the
+	/// workspace is a git repository.
+	pub async fn delete_session_checkpoints(&self, session_id: &str) -> Result<()> {
+		let session_id = session_id.to_owned();
+		self
+			.run_blocking(move |port| port.delete_session_checkpoints_sync(&session_id))
 			.await
 	}
 }

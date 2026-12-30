@@ -344,7 +344,12 @@ impl MemoryStore {
 			}
 			connection.pragma_update(None, "synchronous", "FULL")?;
 			connection.pragma_update(None, "foreign_keys", "ON")?;
+			// Incremental auto-vacuum: deleted rows (TTL cleanup) release
+			// pages in bounded steps instead of a full-file VACUUM.
+			connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
 			initialize(&mut connection)?;
+			// Reclaim expired inferred rows in bounded batches on open.
+			cleanup_expired_connection(&mut connection, TTL_CLEANUP_BATCH)?;
 			Ok(Self { path: path.clone(), connection: Mutex::new(connection) })
 		})
 	}
@@ -454,9 +459,11 @@ impl MemoryStore {
 		let now = now_seconds();
 		values.insert(0, Value::Text(fts_query(&tokens)));
 		values.push(Value::Integer(now));
-		// SELECT + bump in one Immediate transaction.
+		// Read-only recall: a DEFERRED transaction takes no write lock and
+		// no longer bumps `access_count`/`last_accessed_at`, so recall cannot
+		// block writers or mutate the memory bank.
 		let mut connection = self.lock();
-		let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+		let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
 		let sql = format!(
 			"WITH hits AS ( SELECT rowid, bm25(memories_fts) AS rank FROM memories_fts WHERE \
 			 memories_fts MATCH ? ) SELECT {RECORD_COLUMNS} FROM memories JOIN hits ON hits.rowid = \
@@ -472,19 +479,23 @@ impl MemoryStore {
 				records.push(row?);
 			}
 		}
-		if !records.is_empty() {
-			let mut update = transaction.prepare_cached(
-				"UPDATE memories SET access_count = access_count + 1, last_accessed_at = ?1 WHERE id \
-				 = ?2",
-			)?;
-			for record in &mut records {
-				update.execute(params![now, record.id])?;
-				record.access_count = record.access_count.saturating_add(1);
-				record.last_accessed_at = Some(now);
-			}
-		}
 		transaction.commit()?;
 		Ok(records)
+	}
+
+	/// Delete expired inferred records (TTL elapsed; asserted records never
+	/// expire) in bounded transactions of at most `batch_size` rows, then
+	/// reclaim free pages incrementally. Returns the number of rows deleted.
+	pub fn cleanup_expired(&self, batch_size: usize) -> MemoryResult<usize> {
+		if batch_size == 0 {
+			return Err(MemoryStoreError::Validation(
+				"cleanup batch size must be greater than zero".to_string(),
+			));
+		}
+		with_path_lock(&self.path, || {
+			let mut connection = self.lock();
+			cleanup_expired_connection(&mut connection, batch_size)
+		})
 	}
 
 	/// Bounded most-recent index lines for the turn context (reviewer
@@ -681,6 +692,72 @@ impl MemoryStore {
 			Ok(())
 		})
 	}
+}
+
+impl Drop for MemoryStore {
+	fn drop(&mut self) {
+		if self.path == Path::new(":memory:") {
+			return;
+		}
+		let connection = self
+			.connection
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		// Close hygiene: fold the WAL back into the main database and
+		// truncate it so an idle store does not retain a separate wal file.
+		// `wal_checkpoint` returns a status row; query_row consumes it.
+		let _ = connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+	}
+}
+
+/// Maximum rows deleted per TTL cleanup transaction on open.
+const TTL_CLEANUP_BATCH: usize = 256;
+
+/// Delete expired inferred memories in bounded batches (`origin = 'inferred'`
+/// with an elapsed TTL); asserted rows are exempt from TTL expiry. Each batch
+/// commits independently so a large cleanup never holds one long write lock.
+fn cleanup_expired_connection(
+	connection: &mut Connection,
+	batch_size: usize,
+) -> MemoryResult<usize> {
+	let now = now_seconds();
+	let mut removed = 0usize;
+	loop {
+		let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+		let ids: Vec<String> = {
+			let mut statement = transaction.prepare(
+				"SELECT id FROM memories WHERE origin = 'inferred' AND ttl_secs IS NOT NULL AND \
+				 created_at + ttl_secs <= ?1 LIMIT ?2",
+			)?;
+			let rows = statement
+				.query_map(params![now, i64::try_from(batch_size).unwrap_or(i64::MAX)], |row| {
+					row.get::<_, String>(0)
+				})?;
+			let mut ids = Vec::new();
+			for row in rows {
+				ids.push(row?);
+			}
+			ids
+		};
+		if ids.is_empty() {
+			transaction.commit()?;
+			break;
+		}
+		let batch = ids.len();
+		for id in &ids {
+			// Embedding rows follow the memories row via ON DELETE CASCADE.
+			transaction.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+		}
+		transaction.commit()?;
+		removed = removed.saturating_add(batch);
+		if batch < batch_size {
+			break;
+		}
+	}
+	if removed > 0 {
+		let _ = connection.query_row("PRAGMA incremental_vacuum(64)", [], |_| Ok(()));
+	}
+	Ok(removed)
 }
 
 /// Process-local per-path lock serializing opens/mutations of one database.
@@ -1542,8 +1619,9 @@ mod tests {
 	}
 
 	#[test]
-	fn recall_bump_is_atomic_when_update_fails() {
-		// Abort on record 2 must roll back record 1's bump.
+	fn recall_does_not_write_access_stats() {
+		// Recall is read-only now: any UPDATE (including a bump) would trip
+		// the sabotage trigger, so a successful recall proves no write runs.
 		let store = MemoryStore::open_in_memory().expect("memory store");
 		let first = store
 			.add(&input(Scope::User, None, "rocket launch window alpha"))
@@ -1554,26 +1632,115 @@ mod tests {
 		{
 			let connection = store.lock();
 			connection
-				.execute_batch(&format!(
-					"CREATE TRIGGER sabotage_recall BEFORE UPDATE ON memories WHEN NEW.id = '{}' BEGIN \
-					 SELECT RAISE(ABORT, 'sabotaged'); END;",
-					second.id
-				))
+				.execute_batch(
+					"CREATE TRIGGER sabotage_update BEFORE UPDATE ON memories BEGIN SELECT \
+					 RAISE(ABORT, 'sabotaged'); END;",
+				)
 				.expect("install sabotage trigger");
 		}
-		let outcome = store.recall("rocket launch", None, Some(2));
-		assert!(outcome.is_err(), "recall must fail when a bump aborts: {outcome:?}");
+		let hits = store
+			.recall("rocket launch", None, Some(2))
+			.expect("recall succeeds");
+		assert_eq!(hits.len(), 2);
 		let connection = store.lock();
 		for record in [&first, &second] {
-			let count: i64 = connection
+			let (count, last): (i64, Option<i64>) = connection
 				.query_row(
-					"SELECT access_count FROM memories WHERE id = ?1",
+					"SELECT access_count, last_accessed_at FROM memories WHERE id = ?1",
 					params![record.id],
-					|row| row.get(0),
+					|row| Ok((row.get(0)?, row.get(1)?)),
 				)
-				.expect("read access_count");
-			assert_eq!(count, 0, "bump for {} must roll back with the transaction", record.id);
+				.expect("read access stats");
+			assert_eq!(count, 0, "recall must not bump access_count for {}", record.id);
+			assert_eq!(last, None, "recall must not stamp last_accessed_at for {}", record.id);
 		}
+	}
+
+	#[test]
+	fn cleanup_expired_deletes_inferred_in_batches_and_keeps_asserted() {
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		let expired_a = store
+			.add(&input(Scope::User, None, "expiring alpha note"))
+			.expect("add a");
+		let expired_b = store
+			.add(&input(Scope::User, None, "expiring beta note"))
+			.expect("add b");
+		let asserted = store
+			.add(&input(Scope::User, None, "expiring asserted note"))
+			.expect("add asserted");
+		let past = now_seconds() - 1_000;
+		{
+			let connection = store.lock();
+			connection
+				.execute(
+					"UPDATE memories SET ttl_secs = 1, created_at = ?1 WHERE id IN (?2, ?3)",
+					params![past, expired_a.id, expired_b.id],
+				)
+				.expect("expire inferred rows");
+			connection
+				.execute(
+					"UPDATE memories SET ttl_secs = 1, created_at = ?1, origin = 'asserted' WHERE id = \
+					 ?2",
+					params![past, asserted.id],
+				)
+				.expect("asserted row with elapsed ttl");
+		}
+		// Batch size 1 forces two independent cleanup transactions.
+		assert_eq!(store.cleanup_expired(1).expect("cleanup"), 2);
+		let connection = store.lock();
+		let remaining: i64 = connection
+			.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+			.expect("count rows");
+		assert_eq!(remaining, 1, "only the asserted row survives");
+		let id: String = connection
+			.query_row("SELECT id FROM memories", [], |row| row.get(0))
+			.expect("survivor id");
+		assert_eq!(id, asserted.id);
+		assert!(
+			store
+				.recall("expiring asserted", None, None)
+				.expect("recall asserted")
+				.len() == 1
+		);
+		assert_eq!(
+			store
+				.cleanup_expired(0)
+				.unwrap_err()
+				.to_string()
+				.contains("batch"),
+			true
+		);
+	}
+
+	#[test]
+	fn close_checkpoints_and_truncates_wal() {
+		let dir = std::env::temp_dir().join(format!("aragent-memory-{}", unique_id("t")));
+		fs::create_dir_all(&dir).expect("temp dir");
+		let path = dir.join("memory.db");
+		let store = MemoryStore::open_at(&path).expect("open store");
+		let auto_vacuum: i64 = store
+			.lock()
+			.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))
+			.expect("auto_vacuum");
+		assert_eq!(auto_vacuum, 2, "INCREMENTAL auto_vacuum enabled on a fresh store");
+		store
+			.add(&input(Scope::User, None, "durable close note"))
+			.expect("add");
+		drop(store);
+		let wal = dir.join("memory.db-wal");
+		if wal.exists() {
+			assert_eq!(fs::metadata(&wal).expect("wal meta").len(), 0, "WAL truncated on close");
+		}
+		let reopened = MemoryStore::open_at(&path).expect("reopen");
+		assert_eq!(
+			reopened
+				.recall("durable", None, None)
+				.expect("recall")
+				.len(),
+			1
+		);
+		drop(reopened);
+		let _ = fs::remove_dir_all(&dir);
 	}
 
 	#[test]

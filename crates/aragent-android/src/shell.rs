@@ -399,20 +399,32 @@ impl TextChunk {
 	}
 }
 
-/// Rolling string buffer that keeps the TAIL of long output past `cap`.
-/// Adapted from `crates/pi-agent/src/tools/mod.rs` (`BoundedText`), using a
-/// deque of bounded UTF-8 chunks so continuous pushes never shift the whole
-/// retained tail.
+/// Rolling string buffer keeping HEAD and TAIL of long output past `cap`,
+/// omitting the middle. The head holds the leading `cap/2` bytes and a deque
+/// of bounded UTF-8 chunks holds the retained suffix, so continuous pushes
+/// never shift the whole retained tail. All cuts land on char boundaries and
+/// `omitted_bytes` is the exact byte count missing between head and tail.
 struct BoundedText {
-	chunks:  VecDeque<TextChunk>,
-	len:     usize,
-	dropped: usize,
-	cap:     usize,
+	head:       String,
+	chunks:     VecDeque<TextChunk>,
+	len:        usize,
+	dropped:    usize,
+	cap:        usize,
+	head_limit: usize,
+}
+
+fn truncated_marker(omitted: usize) -> String {
+	format!("[output truncated: {omitted} bytes omitted; showing head and tail]\n")
 }
 
 impl BoundedText {
 	fn new(cap: usize) -> Self {
-		Self { chunks: VecDeque::new(), len: 0, dropped: 0, cap }
+		let head_limit = cap / 2;
+		Self { head: String::new(), chunks: VecDeque::new(), len: 0, dropped: 0, cap, head_limit }
+	}
+
+	fn tail_len(&self) -> usize {
+		self.chunks.iter().map(TextChunk::len).sum()
 	}
 
 	fn push(&mut self, chunk: &str) {
@@ -420,6 +432,20 @@ impl BoundedText {
 			return;
 		}
 		let mut incoming = chunk;
+		// Fill the retained head first, never splitting a UTF-8 character.
+		if self.head.len() < self.head_limit {
+			let room = self.head_limit - self.head.len();
+			let cut = if incoming.len() <= room {
+				incoming.len()
+			} else {
+				floor_char_boundary(incoming, room)
+			};
+			if cut > 0 {
+				self.head.push_str(&incoming[..cut]);
+				self.len += cut;
+				incoming = &incoming[cut..];
+			}
+		}
 		let mut overflow = self
 			.len
 			.saturating_add(incoming.len())
@@ -474,9 +500,66 @@ impl BoundedText {
 		}
 	}
 
+	/// Bytes retained if head keeps at most `budget/2` and tail keeps the
+	/// largest char-boundary suffix fitting the remainder.
+	fn retained_within(&self, budget: usize) -> (usize, usize) {
+		let head_keep = floor_char_boundary(&self.head, self.head.len().min(budget / 2));
+		let tail_budget = budget - head_keep;
+		let tail_total = self.tail_len();
+		if tail_total <= tail_budget {
+			return (head_keep, tail_total);
+		}
+		let mut excess = tail_total - tail_budget;
+		let mut dropped = 0usize;
+		for chunk in &self.chunks {
+			if excess == 0 {
+				break;
+			}
+			let len = chunk.len();
+			if excess >= len {
+				dropped += len;
+				excess -= len;
+			} else {
+				dropped += ceil_char_boundary(chunk.as_str(), excess);
+				break;
+			}
+		}
+		(head_keep, tail_total - dropped)
+	}
+
+	/// Drop the tail's front bytes down to at most `keep_bytes`, on char
+	/// boundaries.
+	fn trim_tail(&mut self, keep_bytes: usize) {
+		let tail_len = self.tail_len();
+		if tail_len <= keep_bytes {
+			return;
+		}
+		let mut excess = tail_len - keep_bytes;
+		while excess > 0 {
+			let Some(front_len) = self.chunks.front().map(|chunk| chunk.len()) else {
+				break;
+			};
+			if excess >= front_len {
+				self.chunks.pop_front();
+				excess -= front_len;
+			} else {
+				let cut = {
+					let front = self.chunks.front_mut().expect("front chunk");
+					let cut = ceil_char_boundary(front.as_str(), excess);
+					front.drop_prefix(cut);
+					cut
+				};
+				excess = excess.saturating_sub(cut);
+				if self.chunks.front().is_some_and(|front| front.len() == 0) {
+					self.chunks.pop_front();
+				}
+			}
+		}
+	}
+
 	fn finish(mut self) -> String {
 		if self.dropped == 0 {
-			if self.chunks.len() <= 1 {
+			if self.head.is_empty() && self.chunks.len() <= 1 {
 				return self
 					.chunks
 					.into_iter()
@@ -484,50 +567,40 @@ impl BoundedText {
 					.map_or_else(String::new, |c| c.text);
 			}
 			let mut text = String::with_capacity(self.len);
+			text.push_str(&self.head);
 			for chunk in self.chunks {
 				text.push_str(chunk.as_str());
 			}
 			return text;
 		}
-		// Reserve the marker's own length inside `cap`: the returned text
-		// (marker + retained tail) must fit `cap` so the engine's
-		// head-truncation at the same cap cannot eat the output tail.
-		// When truncating, the content budget is `cap - marker_len`;
-		// dropping more front bytes can grow the marker (more digits),
-		// so re-derive it until the retained tail fits.
-		let prefix = loop {
-			let marker =
-				format!("[output truncated: {} earlier bytes dropped; showing tail]\n", self.dropped);
-			let budget = self.cap.saturating_sub(marker.len());
-			if self.len <= budget {
-				break marker;
+		let total = self.len.saturating_add(self.dropped);
+		let mut omitted = self.dropped;
+		let mut converged = None;
+		for _ in 0..16 {
+			let marker = truncated_marker(omitted);
+			if marker.len() >= self.cap {
+				// Cap cannot even hold the marker: omit every content byte.
+				return truncated_marker(total);
 			}
-			let mut excess = self.len - budget;
-			while excess > 0 && !self.chunks.is_empty() {
-				let front_len = self.chunks.front().expect("front chunk").len();
-				if excess >= front_len {
-					let removed = self.chunks.pop_front().map_or(0, |chunk| chunk.len());
-					self.len -= removed;
-					self.dropped = self.dropped.saturating_add(removed);
-					excess -= removed;
-				} else {
-					let cut = {
-						let front = self.chunks.front_mut().expect("front chunk");
-						let cut = ceil_char_boundary(front.as_str(), excess);
-						front.drop_prefix(cut);
-						cut
-					};
-					self.len -= cut;
-					self.dropped = self.dropped.saturating_add(cut);
-					excess = excess.saturating_sub(cut);
-					if self.chunks.front().is_some_and(|front| front.len() == 0) {
-						self.chunks.pop_front();
-					}
-				}
+			let budget = self.cap - marker.len();
+			let (head_keep, tail_keep) = self.retained_within(budget);
+			let omitted_next = total.saturating_sub(head_keep + tail_keep);
+			if omitted_next == omitted {
+				converged = Some((marker, head_keep, tail_keep));
+				break;
 			}
+			omitted = omitted_next;
+		}
+		let Some((_marker, head_keep, tail_keep)) = converged else {
+			return truncated_marker(total);
 		};
-		let mut text = String::with_capacity(prefix.len() + self.len);
-		text.push_str(&prefix);
+		self.head.truncate(head_keep);
+		self.trim_tail(tail_keep);
+		let omitted_final = total.saturating_sub(self.head.len() + self.tail_len());
+		let marker = truncated_marker(omitted_final);
+		let mut text = String::with_capacity(marker.len() + self.head.len() + self.tail_len());
+		text.push_str(&marker);
+		text.push_str(&self.head);
 		for chunk in self.chunks {
 			text.push_str(chunk.as_str());
 		}
@@ -772,28 +845,48 @@ mod tests {
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 
+	fn marker_omitted(finished: &str) -> Option<usize> {
+		finished
+			.strip_prefix("[output truncated: ")?
+			.split(' ')
+			.next()?
+			.parse()
+			.ok()
+	}
+
+	fn marker_len(finished: &str) -> usize {
+		finished
+			.find('\n')
+			.map(|index| index + 1)
+			.expect("marker newline")
+	}
+
 	#[test]
-	fn bounded_text_keeps_exact_tail_and_marker() {
+	fn bounded_text_keeps_head_and_tail_with_exact_omitted_bytes() {
 		// Marker reservation: with a cap smaller than the marker itself
-		// the whole retained tail is dropped and only the marker (with
-		// the final dropped count) remains.
+		// the whole retained content is dropped and only the marker (with
+		// the final omitted count) remains.
 		let mut bounded = BoundedText::new(10);
 		bounded.push("0123456789");
 		bounded.push("abc");
 		assert_eq!(bounded.dropped, 3);
 		assert_eq!(bounded.len, 10);
-		assert_eq!(bounded.finish(), "[output truncated: 13 earlier bytes dropped; showing tail]\n");
+		assert_eq!(bounded.finish(), "[output truncated: 13 bytes omitted; showing head and tail]\n");
 
-		// With room for the marker, marker + tail fits `cap` exactly and
-		// the tail end survives (engine head-truncation cannot eat it).
+		// With room for the marker, head + tail fit `cap` and the omitted
+		// byte count is exact relative to what was actually kept.
 		let mut bounded = BoundedText::new(128);
 		let input: String = (0..200)
 			.map(|index| char::from(b'a' + (index % 26) as u8))
 			.collect();
 		bounded.push(&input);
 		let finished = bounded.finish();
-		assert!(finished.len() <= 128, "marker + tail within cap: {}", finished.len());
+		assert!(finished.len() <= 128, "marker + content within cap: {}", finished.len());
 		assert!(finished.starts_with("[output truncated: "), "marker first: {finished:.60}");
+		let marker = marker_len(&finished);
+		let omitted = marker_omitted(&finished).expect("omitted count");
+		assert_eq!(omitted, input.len() - (finished.len() - marker), "exact omitted bytes");
+		assert!(finished[marker..].starts_with('a'), "head kept: {finished:.60}");
 		assert!(finished.ends_with(&input[input.len() - 10..]), "tail kept: {finished:.60}");
 
 		let mut bounded = BoundedText::new(10);
@@ -808,24 +901,29 @@ mod tests {
 		let mut bounded = BoundedText::new(3);
 		bounded.push("aé");
 		bounded.push("bc");
-		assert_eq!(bounded.dropped, 3);
-		assert_eq!(bounded.finish(), "[output truncated: 5 earlier bytes dropped; showing tail]\n");
+		assert_eq!(bounded.dropped, 2);
+		assert_eq!(bounded.len, 3);
+		assert_eq!(bounded.finish(), "[output truncated: 5 bytes omitted; showing head and tail]\n");
 
 		let mut bounded = BoundedText::new(10);
 		bounded.push("éééééé");
 		bounded.push("x");
 		assert_eq!(bounded.dropped, 4);
 		assert_eq!(bounded.len, 9);
-		assert_eq!(bounded.finish(), "[output truncated: 13 earlier bytes dropped; showing tail]\n");
+		assert_eq!(bounded.finish(), "[output truncated: 13 bytes omitted; showing head and tail]\n");
 
-		// Marker reservation drops on char boundaries too: the finished
-		// text is valid UTF-8 (String) within cap, tail intact.
+		// Marker reservation cuts on char boundaries: the finished text is
+		// valid UTF-8 within cap, head and tail both kept, accounting exact.
 		let mut bounded = BoundedText::new(128);
 		bounded.push(&"é".repeat(40));
 		bounded.push(&"x".repeat(60));
 		let finished = bounded.finish();
 		assert!(finished.len() <= 128, "within cap: {}", finished.len());
-		assert!(finished.ends_with(&"x".repeat(60)), "tail kept");
+		let marker = marker_len(&finished);
+		let omitted = marker_omitted(&finished).expect("omitted count");
+		assert_eq!(omitted, 140 - (finished.len() - marker), "exact omitted bytes");
+		assert!(finished[marker..].starts_with('é'), "head kept on char boundary");
+		assert!(finished.ends_with('x'), "tail kept");
 	}
 
 	#[test]
@@ -841,10 +939,10 @@ mod tests {
 		assert_eq!(bounded.dropped, combined.len() - 16);
 		assert_eq!(bounded.len, 16);
 		// Cap (16) < marker length: only the marker remains, counting
-		// every dropped byte.
+		// every omitted byte.
 		assert_eq!(
 			bounded.finish(),
-			format!("[output truncated: {} earlier bytes dropped; showing tail]\n", combined.len())
+			format!("[output truncated: {} bytes omitted; showing head and tail]\n", combined.len())
 		);
 
 		let mut bounded = BoundedText::new(20_000);
@@ -855,17 +953,21 @@ mod tests {
 		assert_eq!(bounded.dropped, 4_000);
 		assert_eq!(bounded.len, 20_000);
 		let finished = bounded.finish();
-		// Marker reservation drops 61 more front bytes (4061 total) so
-		// marker + tail stays within the 20_000 cap.
-		let prefix = "[output truncated: 4061 earlier bytes dropped; showing tail]\n";
+		// Marker reservation trims head and tail so marker + content fits cap.
+		let marker = marker_len(&finished);
 		assert_eq!(finished.len(), 20_000);
-		assert!(finished.starts_with(prefix));
-		assert!(finished[prefix.len()..].starts_with('a'));
-		assert!(finished.ends_with(&"b".repeat(12_000)));
+		assert!(finished.starts_with("[output truncated: "));
+		assert_eq!(
+			marker_omitted(&finished).expect("omitted count"),
+			24_000 - (finished.len() - marker),
+			"exact omitted bytes"
+		);
+		assert!(finished[marker..].starts_with('a'), "head kept");
+		assert!(finished.ends_with(&"b".repeat(1_000)), "tail kept");
 	}
 
 	#[tokio::test]
-	async fn output_is_bounded_to_tail() {
+	async fn output_is_bounded_to_head_and_tail() {
 		let workspace = temp_workspace();
 		let shell = PiShellAdapter::new(workspace.clone(), 10_000, 128).expect("shell");
 		let (_tx, rx) = watch::channel(false);
@@ -878,6 +980,8 @@ mod tests {
 		assert!(output.truncated);
 		assert!(output.stdout.len() <= 128, "bounded output: {}", output.stdout.len());
 		assert!(output.stdout.ends_with("ghij"), "keeps tail: {}", output.stdout);
+		let marker = marker_len(&output.stdout);
+		assert!(output.stdout[marker..].starts_with('a'), "keeps head: {}", output.stdout);
 		let _ = std::fs::remove_dir_all(workspace);
 	}
 

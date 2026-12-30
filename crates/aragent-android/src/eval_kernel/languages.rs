@@ -9,7 +9,7 @@
 use std::{
 	io,
 	path::{Path, PathBuf},
-	time::Duration,
+	time::{Duration, SystemTime},
 };
 
 use super::types::EvalLanguage;
@@ -20,6 +20,9 @@ pub(crate) const PY_PRELUDE_CORE: &str = include_str!("runners/prelude_core.py")
 pub(crate) const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 pub(crate) const INTERRUPT_ESCALATION: Duration = Duration::from_secs(5);
+
+/// Best-effort age bound for sweeping leftover files under `.aragent-tmp`.
+const STALE_TMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScriptAssets {
@@ -90,7 +93,77 @@ pub(crate) fn stage_runner(
 		}
 		staged?;
 	}
+	delete_stale_runners(&dir, &path, assets.extension);
+	sweep_stale_tmp_files(&root, &path);
 	Ok(path)
+}
+
+/// Remove staged runner files for other content hashes once the current
+/// runner is in place; concurrent kernels staged the same version share the
+/// current file, and older hashes are dead weight.
+fn delete_stale_runners(dir: &Path, current: &Path, extension: &str) {
+	let Some(current_name) = current.file_name() else {
+		return;
+	};
+	let Ok(entries) = std::fs::read_dir(dir) else {
+		return;
+	};
+	let suffix = format!(".{extension}");
+	for entry in entries.flatten() {
+		if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+			continue;
+		}
+		let name = entry.file_name();
+		if name == current_name {
+			continue;
+		}
+		let Some(name) = name.to_str() else {
+			continue;
+		};
+		if name.starts_with("runner-") && name.ends_with(&suffix) {
+			let _ = std::fs::remove_file(entry.path());
+		}
+	}
+}
+
+/// Best-effort recursive sweep of regular files older than 24 h under the
+/// staging root (`.aragent-tmp`), never following symlinks and never
+/// touching the freshly staged runner.
+fn sweep_stale_tmp_files(root: &Path, keep: &Path) {
+	const MAX_DEPTH: usize = 8;
+	fn descend(dir: &Path, keep: &Path, now: SystemTime, depth: usize) {
+		let Ok(entries) = std::fs::read_dir(dir) else {
+			return;
+		};
+		for entry in entries.flatten() {
+			let Ok(kind) = entry.file_type() else {
+				continue;
+			};
+			if kind.is_symlink() {
+				continue;
+			}
+			let path = entry.path();
+			if kind.is_dir() {
+				if depth < MAX_DEPTH {
+					descend(&path, keep, now, depth + 1);
+				}
+				continue;
+			}
+			if !kind.is_file() || path == keep {
+				continue;
+			}
+			let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) else {
+				continue;
+			};
+			let Some(age) = now.duration_since(modified).ok() else {
+				continue;
+			};
+			if age >= STALE_TMP_MAX_AGE {
+				let _ = std::fs::remove_file(&path);
+			}
+		}
+	}
+	descend(root, keep, SystemTime::now(), 0);
 }
 
 /// Spawn argv for the Python kernel: `python3 -u <staged runner>`.
@@ -115,6 +188,37 @@ pub(crate) fn exit_payload(_language: EvalLanguage) -> &'static str {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn stage_runner_sweeps_stale_runners_and_old_tmp_files() {
+		let root =
+			std::env::temp_dir().join(format!("aragent-langs-{}", aragent_engine::unique_id("t")));
+		let runner_dir = root.join("omp-py-runner");
+		let nested = root.join("nested");
+		std::fs::create_dir_all(&runner_dir).expect("runner dir");
+		std::fs::create_dir_all(&nested).expect("nested dir");
+		let stale_runner = runner_dir.join("runner-0000000000000000.py");
+		let old_nested = nested.join("old.tmp");
+		let fresh = root.join("fresh.tmp");
+		std::fs::write(&stale_runner, "stale").expect("stale runner");
+		std::fs::write(&old_nested, "old").expect("old nested");
+		std::fs::write(&fresh, "fresh").expect("fresh");
+		let aged = SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+		for path in [&old_nested, &stale_runner] {
+			let file = std::fs::OpenOptions::new()
+				.write(true)
+				.open(path)
+				.expect("open age");
+			file.set_modified(aged).expect("age file");
+		}
+		let current =
+			stage_runner(EvalLanguage::Py, Path::new("python3"), Some(&root)).expect("stage");
+		assert!(current.is_file(), "current runner staged");
+		assert!(!stale_runner.exists(), "stale hash runner removed after staging");
+		assert!(!old_nested.exists(), ">24h nested tmp file swept");
+		assert!(fresh.exists(), "fresh tmp file kept");
+		let _ = std::fs::remove_dir_all(&root);
+	}
 
 	#[test]
 	fn core_prelude_defines_endpoint_free_helpers_only() {
