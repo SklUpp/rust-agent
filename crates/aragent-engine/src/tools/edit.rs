@@ -913,10 +913,12 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn hashline_new_file_omission_does_not_warn() {
-		let (ctx, workspace, _tx) = test_ctx(&[]);
+	async fn hashline_empty_existing_file_omission_does_not_warn() {
+		// The before.is_empty() guard: placeholder lines in an
+		// initially-empty file warn nowhere (write-create parity).
+		let (ctx, workspace, _tx) = test_ctx(&[("src/empty.rs", "")]);
 		let ctx = hashline_ctx(&ctx, false);
-		let input = format!("[src/new.rs#{}]\nPUT 1.=1:\n+// ... existing code ...\n", tag_of(""));
+		let input = format!("[src/empty.rs#{}]\nPUT 1.=1:\n+// ... existing code ...\n", tag_of(""));
 		let result = EditTool
 			.execute(&ctx, json!({"input": input}))
 			.await
@@ -924,7 +926,22 @@ mod tests {
 		assert!(result.ok, "error: {:?}", result.error);
 		let content = result.content.expect("content");
 		assert!(!content.contains("omission placeholder"), "{content}");
-		assert_eq!(file_text(&workspace, "src/new.rs"), "// ... existing code ...\n");
+		assert_eq!(file_text(&workspace, "src/empty.rs"), "// ... existing code ...\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_absent_file_is_rejected() {
+		// Hashline has no create path: load() reports NotFound and
+		// the tool fails without touching the workspace.
+		let (ctx, workspace, _tx) = test_ctx(&[]);
+		let ctx = hashline_ctx(&ctx, false);
+		let input = format!("[src/new.rs#{}]\nPUT 1.=1:\n+// ... existing code ...\n", tag_of(""));
+		let result = EditTool
+			.execute(&ctx, json!({"input": input}))
+			.await
+			.expect("edit executes");
+		assert!(!result.ok, "hashline must reject absent files: {result:?}");
+		assert_eq!(file_text(&workspace, "src/new.rs"), "");
 	}
 
 	#[tokio::test]

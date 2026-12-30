@@ -46,12 +46,13 @@ fn is_omission_line(line: &str) -> bool {
 		&["//", "/*", "#", "--"]
 	};
 	// char_indices keeps every slice index on a char boundary even
-	// with multi-byte text outside quotes. Single quotes are not
-	// tracked: lifetimes (`&'a str`) would otherwise stick the
-	// scanner inside a phantom string and hide real trailing
-	// comments (warn-only approximation; a `'// ...'` literal can
-	// false-positive).
+	// with multi-byte text outside quotes. Single quotes toggle only
+	// when a balanced closing quote exists later on the line, so
+	// lifetimes (`&'a str`, no closing quote) never stick the scanner
+	// inside a phantom string, while `'"'` literals still hide their
+	// inner double quote correctly.
 	let mut in_double = false;
+	let mut in_single = false;
 	let mut escaped = false;
 	let mut marker_at: Option<usize> = None;
 	for (index, ch) in trimmed.char_indices() {
@@ -59,13 +60,19 @@ fn is_omission_line(line: &str) -> bool {
 			escaped = false;
 			continue;
 		}
-		if ch == '\\' && in_double {
+		if ch == '\\' && (in_single || in_double) {
 			escaped = true;
 			continue;
 		}
 		match ch {
-			'"' => in_double = !in_double,
-			_ if !in_double => {
+			'"' if !in_single => in_double = !in_double,
+			'\'' if !in_double && !in_single => {
+				if trimmed[index + 1..].contains('\'') {
+					in_single = true;
+				}
+			},
+			'\'' if in_single => in_single = false,
+			_ if !in_single && !in_double => {
 				if markers
 					.iter()
 					.any(|marker| trimmed[index..].starts_with(marker))
@@ -157,6 +164,9 @@ fn a() {
 		assert_eq!(findings.len(), 1, "{findings:?}");
 		// Lifetimes must not hide a real trailing comment.
 		let findings = find("src/a.rs", "fn f(x: &'a str) {} // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		// A double quote inside a char literal must not hide it either.
+		let findings = find("src/a.rs", "let q = '\"'; // ... rest of file ...\n");
 		assert_eq!(findings.len(), 1, "{findings:?}");
 	}
 
