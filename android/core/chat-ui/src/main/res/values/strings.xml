@@ -109,6 +109,9 @@
     <string name="message_select_close">Close selection</string>
     <string name="message_rewind_here">Rewind here</string>
     <string name="message_branch_here">Branch from here</string>
+    <string name="message_action_bar_close">Close message actions</string>
+    <string name="message_action_select">Select text</string>
+    <string name="message_action_more">More actions</string>
     <string name="tool_output_truncated">Output truncated</string>
     <string name="drill_open_child">Open subagent session</string>
     <string name="tool_copy_value">Copy value</string>

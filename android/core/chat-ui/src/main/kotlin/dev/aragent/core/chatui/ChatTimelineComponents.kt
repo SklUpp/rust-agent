@@ -22,23 +22,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
-import dev.aragent.core.ui.AragentMenuItem
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -46,7 +36,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +59,6 @@ import dev.aragent.core.ui.BlockSlot
 import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
-import dev.aragent.core.ui.formatChatTime
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
@@ -154,20 +142,10 @@ fun UserMessageBubble(
     onContextRequest: (ChatMessage) -> Unit = {},
     menuActions: MessageMenuActions? = null,
 ) {
-    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
-    var selectionOpen by rememberSaveable(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val haptic = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    val copiedLabel = stringResource(R.string.tool_copied)
-    fun copyMessageText() {
-        clipboard.setText(AnnotatedString(message.text))
-        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-    }
     // Mockup user bubble (variant A): L2 surface fill, no border,
     // 12dp corners with a 3dp tail at bottom-end; width by text,
     // right-aligned, capped at 88% of the row width. The 48dp
@@ -181,136 +159,54 @@ fun UserMessageBubble(
     )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
-        Column(
-            modifier = Modifier.align(Alignment.CenterEnd),
-            horizontalAlignment = Alignment.End,
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .widthIn(max = maxBubbleWidth)
+                .heightIn(min = 48.dp)
+                .clip(userBubbleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
+                .combinedClickable(
+                    onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onContextRequest(message)
+                    },
+                )
+                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = maxBubbleWidth)
-                    .heightIn(min = 48.dp)
-                    .clip(userBubbleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
-                    .combinedClickable(
-                        onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (menuActions != null) {
-                                menuExpanded = true
-                            } else {
-                                onContextRequest(message)
-                            }
-                        },
-                    )
-                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-                contentAlignment = Alignment.CenterStart,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                ) {
-                    ChatAttachmentThumbnails(message.attachments)
-                    if (message.text.isNotEmpty()) {
-                        if (compact) {
-                            Text(
-                                text = message.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = if (textExpanded) Int.MAX_VALUE else 4,
-                                onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
+                ChatAttachmentThumbnails(message.attachments)
+                if (message.text.isNotEmpty()) {
+                    if (compact) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = if (textExpanded) Int.MAX_VALUE else 4,
+                            onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
+                        )
+                        if (textExpanded || textOverflow) {
+                            Icon(
+                                imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                                contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clickable(role = Role.Button) { textExpanded = !textExpanded }
+                                    .padding(LocalAragentSpacingTokens.current.lg)
+                                    .size(LocalAragentDimensTokens.current.iconSmMd),
                             )
-                            if (textExpanded || textOverflow) {
-                                Icon(
-                                    imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                                    contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                        .padding(LocalAragentSpacingTokens.current.lg)
-                                        .size(LocalAragentDimensTokens.current.iconSmMd),
-                                )
-                            }
-                        } else {
-                            SelectionContainer {
-                                Text(
-                                    text = message.text,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                            }
                         }
-                    }
-                    if (!compact) {
-                        LegacyMessageFooter(message = message)
+                    } else {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
                     }
                 }
             }
-            if (menuActions != null) {
-                UserMessageActionsRow(message = message, menuActions = menuActions)
-            }
-        }
-        if (menuActions != null) {
-            MessageContextMenu(
-                expanded = menuExpanded,
-                message = message,
-                menuActions = menuActions,
-                onDismiss = { menuExpanded = false },
-                onCopy = { copyMessageText() },
-                onSelectFragment = {
-                    menuExpanded = false
-                    selectionOpen = true
-                },
-            )
-        }
-        if (selectionOpen) {
-            MessageSelectionSheet(
-                text = message.text,
-                onDismiss = { selectionOpen = false },
-            )
-        }
-    }
-}
-
-/** One line of icon-only message actions under the user bubble: copy,
- *  branch, rewind (when wired), then the plain-text time. */
-@Suppress("FunctionNaming")
-@Composable
-private fun UserMessageActionsRow(
-    message: ChatMessage,
-    menuActions: MessageMenuActions,
-) {
-    val spacing = LocalAragentSpacingTokens.current
-    val time = remember(message.createdAt) { formatChatTime(message.createdAt) }
-    Row(
-        modifier = Modifier.padding(top = spacing.xxs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-    ) {
-        if (message.text.isNotBlank()) {
-            MessageActionIconButton(
-                icon = AragentIcons.Outlined.ContentCopy,
-                description = stringResource(R.string.message_copy_text),
-                onClick = { menuActions.onCopy(message) },
-            )
-        }
-        MessageActionIconButton(
-            icon = AragentIcons.Outlined.CallSplit,
-            description = stringResource(R.string.message_branch_here),
-            onClick = { menuActions.onFork(message) },
-        )
-        menuActions.onRewind?.let { onRewind ->
-            MessageActionIconButton(
-                icon = AragentIcons.Outlined.History,
-                description = stringResource(R.string.message_rewind_here),
-                onClick = { onRewind(message) },
-            )
-        }
-        if (time != null) {
-            Text(
-                text = time,
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = spacing.xxs),
-            )
         }
     }
 }
@@ -367,8 +263,6 @@ fun AssistantMessageCard(
      *  message's streaming flag (default derivation here). */
     thinkingActive: Boolean = message.streaming,
 ) {
-    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
-    var selectionOpen by rememberSaveable(message.id) { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -398,26 +292,16 @@ fun AssistantMessageCard(
         return
     }
 
-    val longPressAction: (() -> Unit)? = when {
-        menuActions != null -> ({
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            menuExpanded = true
-        })
-        !compact -> ({ onContextRequest(message) })
-        else -> null
+    val longPressAction: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onContextRequest(message)
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (longPressAction != null) {
-                    Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = longPressAction,
-                    )
-                } else {
-                    Modifier
-                },
+            .combinedClickable(
+                onClick = {},
+                onLongClick = longPressAction,
             ),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -479,13 +363,12 @@ fun AssistantMessageCard(
                 }
 
                 if (message.thinking.isNotEmpty()) {
-                    // Thinking text is not inline-selectable when a
-                    // long-press owns the card gesture (menu path);
-                    // the menu copies message text only, so thinking
-                    // copy is not offered there (owner decision).
+                    // Thinking text is not inline-selectable in the feed:
+                    // long-press opens the contextual bar and selection
+                    // lives in the modal sheet.
                     ThinkingBlock(
                         message = message,
-                        selectable = !compact && longPressAction == null,
+                        selectable = false,
                         parts = thinkingParts ?: listOf(message.thinking),
                         active = thinkingActive && message.text.isBlank(),
                     )
@@ -499,10 +382,7 @@ fun AssistantMessageCard(
                     // formatting lands token by token instead of
                     // reflowing at finalization.
                     Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
-                        AssistantTextBlock(
-                            text = message.text,
-                            selectable = longPressAction == null,
-                        )
+                        AssistantTextBlock(text = message.text)
                     }
                 }
 
@@ -527,34 +407,9 @@ fun AssistantMessageCard(
                             .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     )
                 }
-
-                if (!compact) {
-                    Box(modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm)) {
-                        LegacyMessageFooter(message = message)
-                    }
-                }
             }
-        if (menuActions != null) {
-            MessageContextMenu(
-                expanded = menuExpanded,
-                message = message,
-                menuActions = menuActions,
-                onDismiss = { menuExpanded = false },
-                onCopy = { copyMessageText() },
-                onSelectFragment = {
-                    menuExpanded = false
-                    selectionOpen = true
-                },
-            )
-        }
-        if (selectionOpen) {
-            MessageSelectionSheet(
-                text = message.text,
-                onDismiss = { selectionOpen = false },
-            )
         }
     }
-}
 }
 
 /** Minimum output tokens before the assistant footer shows duration + tok/s. */
@@ -704,7 +559,7 @@ private fun AssistantMessageFooter(
  *  horizontally-scrolling containers within the flow. */
 @Composable
 @Suppress("FunctionNaming")
-private fun AssistantTextBlock(text: String, selectable: Boolean = true) {
+private fun AssistantTextBlock(text: String) {
     BlockSlot(
         role = BlockRole.Meta,
         contentPadding = PaddingValues(0.dp),
@@ -712,7 +567,7 @@ private fun AssistantTextBlock(text: String, selectable: Boolean = true) {
         MarkdownText(
             text = text,
             modifier = Modifier.fillMaxWidth(),
-            selectable = selectable,
+            selectable = false,
         )
     }
 }
@@ -864,227 +719,9 @@ private fun ThinkingBlock(
     }
 }
 
-@Composable
-private fun MessageContextMenu(
-    expanded: Boolean,
-    message: ChatMessage,
-    menuActions: MessageMenuActions?,
-    onDismiss: () -> Unit,
-    onCopy: () -> Unit,
-    onSelectFragment: () -> Unit,
-) {
-    // Copy routes through the wired screen action when present
-    // (snackbar + VM clipboard); the local callback is the fallback.
-    val copyAction: () -> Unit = menuActions?.onCopy?.let { act -> { act(message) } } ?: onCopy
-    DropdownMenu(
-        expanded = expanded,
-        onDismissRequest = onDismiss,
-    ) {
-        if (message.text.isNotBlank()) {
-            MenuActionItem(
-                icon = AragentIcons.Outlined.ContentCopy,
-                label = stringResource(R.string.message_copy_text),
-                onClick = {
-                    onDismiss()
-                    copyAction()
-                },
-            )
-            MenuActionItem(
-                icon = AragentIcons.Outlined.Description,
-                label = stringResource(R.string.message_copy_markdown),
-                onClick = {
-                    onDismiss()
-                    copyAction()
-                },
-            )
-            MenuActionItem(
-                icon = AragentIcons.Outlined.EditNote,
-                label = stringResource(R.string.message_select_fragment),
-                onClick = {
-                    onSelectFragment()
-                },
-            )
-            menuActions?.onQuote?.let { onQuote ->
-                MenuActionItem(
-                    icon = AragentIcons.AutoMirrored.Outlined.Chat,
-                    label = stringResource(R.string.message_quote),
-                    onClick = {
-                        onDismiss()
-                        onQuote(message)
-                    },
-                )
-            }
-        }
-        menuActions?.onRewind?.takeIf { message.role == "user" }?.let { onRewind ->
-            MenuActionItem(
-                icon = AragentIcons.Outlined.History,
-                label = stringResource(R.string.message_rewind_here),
-                onClick = {
-                    onDismiss()
-                    onRewind(message)
-                },
-            )
-        }
-        menuActions?.let { actions ->
-            MenuActionItem(
-                icon = AragentIcons.Outlined.CallSplit,
-                label = stringResource(R.string.message_branch_here),
-                onClick = {
-                    onDismiss()
-                    actions.onFork(message)
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun MessageSelectionSheet(
-    text: String,
-    onDismiss: () -> Unit,
-) {
-    val spacing = LocalAragentSpacingTokens.current
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(modifier = Modifier.padding(spacing.md)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.message_select_fragment),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onDismiss) {
-                        Text(text = stringResource(R.string.message_select_close))
-                    }
-                }
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = spacing.xs),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .heightIn(max = LocalBlockMaxHeight.current)
-                            .verticalScroll(rememberScrollState()),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MenuActionItem(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    AragentMenuItem(
-        text = label,
-        textStyle = MaterialTheme.typography.labelLarge,
-        leadingIcon = {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
-        },
-        onClick = onClick,
-        modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-    )
-}
-
-@Composable
-private fun LegacyMessageFooter(message: ChatMessage) {
-    val time = remember(message.createdAt) { formatChatTime(message.createdAt) }
-    val metrics = legacyMessageFooterMetrics(message)
-    if (time == null && metrics.isEmpty()) return
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-    ) {
-        if (time != null) {
-            Text(
-                text = time,
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (metrics.isNotEmpty()) {
-            Text(
-                text = metrics,
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-            )
-        }
-    }
-}
-
-
 /** Prompt segment value shared with the turn footer (OMP usage-row):
  *  cache writes are folded into `tokens_in` upstream, so the prompt
  *  segment is the reported input count clamped at zero; cache reads
  *  stay a separate segment. */
 internal fun messagePromptTokens(tokensIn: Long?): Long? =
     tokensIn?.coerceAtLeast(0L)
-
-@Composable
-private fun legacyMessageFooterMetrics(message: ChatMessage): String {
-    val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val isAssistant = message.role != "user" &&
-        message.role != "status" &&
-        message.role != "cancel" &&
-        message.role != "compaction"
-    val parts = ArrayList<String>(6)
-    if (isAssistant) {
-        val promptTokens = messagePromptTokens(message.tokensIn)
-        parts += stringResource(
-            R.string.chat_metrics_in,
-            promptTokens?.let { formatTokens(it) } ?: placeholder,
-        )
-        parts += stringResource(
-            R.string.chat_metrics_out,
-            message.tokensOut?.let { formatTokens(it) } ?: placeholder,
-        )
-        message.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
-            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
-        }
-    } else {
-        messagePromptTokens(message.tokensIn)?.let {
-            parts += stringResource(R.string.chat_metrics_in, formatTokens(it))
-        }
-        message.tokensOut?.let { parts += stringResource(R.string.chat_metrics_out, formatTokens(it)) }
-        message.cacheRead?.takeIf { it > 0L }?.let { cacheRead ->
-            parts += stringResource(R.string.chat_metrics_cache_read, formatTokens(cacheRead))
-        }
-    }
-    if (isAssistant) {
-        // Duration + tok/s are gated (>=5 output tokens, >=500ms);
-        // cost/premium stay out of the chat footer.
-        assistantFooterRate(message.tokensOut, message.durationMs)?.let { rate ->
-            message.durationMs?.let { duration ->
-                parts += stringResource(
-                    R.string.chat_metrics_duration,
-                    formatDuration(duration),
-                )
-            }
-            parts += stringResource(R.string.chat_metrics_rate, formatRate(rate))
-        }
-    }
-    return parts.joinToString(" ")
-}

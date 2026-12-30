@@ -43,7 +43,7 @@ data class ChatAttachment(
     val stagedPath: String = "",
 )
 
-/** Actions exposed by the anchored message menu in redesigned chat surfaces. */
+/** Actions exposed by the contextual message action bar and selection sheet. */
 data class MessageMenuActions(
     val onCopy: (ChatMessage) -> Unit,
     val onFork: (ChatMessage) -> Unit,

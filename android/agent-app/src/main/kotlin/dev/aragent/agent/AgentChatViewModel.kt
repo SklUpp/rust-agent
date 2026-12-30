@@ -14,6 +14,7 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.atToken
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.normalizeCustomThinkingLevel
+import dev.aragent.core.chatui.quoteMessageInput
 import dev.aragent.core.chatui.resolveCurrentThinkingLevel
 import dev.aragent.core.chatui.ChatStatusKind
 import dev.aragent.core.chatui.ChatTimelineItem
@@ -2038,23 +2039,8 @@ class AgentChatViewModel(
 
 
     fun quoteMessage(message: ChatMessage) {
-        val text = message.text.trim()
-        if (text.isEmpty()) return
-        val capped = if (text.length <= MAX_QUOTE_CHARS) {
-            text
-        } else {
-            text.take(MAX_QUOTE_CHARS - 1).trimEnd() + "…"
-        }
-        val quoted = capped.lineSequence().joinToString("\n") { line ->
-            if (line.isEmpty()) ">" else "> $line"
-        }
         _state.update { state ->
-            val current = state.input
-            val next = if (current.isBlank()) {
-                "$quoted\n\n"
-            } else {
-                "$quoted\n\n$current"
-            }
+            val next = quoteMessageInput(message.text, state.input) ?: return@update state
             state.copy(input = next)
         }
     }
@@ -3928,7 +3914,6 @@ class AgentChatViewModel(
         private const val POLL_INTERVAL_BACKGROUND_MS = 1000L
         private const val OVERFLOW_STALE_RUNNING_QUIET_MS = 30_000L
         private const val SESSION_STATUS_PROBE_TIMEOUT_MS = 5_000L
-        private const val MAX_QUOTE_CHARS = 2000
         private const val MAX_PARTIAL_OUTPUT_CHARS = 32_768
         private const val MAX_ARGS_PREVIEW_CHARS = 8_192
 

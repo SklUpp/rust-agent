@@ -40,7 +40,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
@@ -125,7 +124,10 @@ import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalOpenChildSession
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
+import dev.aragent.core.chatui.MessageActionBar
+import dev.aragent.core.chatui.MessageActionBarState
 import dev.aragent.core.chatui.MessageMenuActions
+import dev.aragent.core.chatui.MessageSelectionSheet
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.LocalToolInspectOnToggle
 import dev.aragent.core.chatui.ToolExecutionCard
@@ -811,6 +813,11 @@ private fun ChatContent(
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val attachScope = rememberCoroutineScope()
+    var actionBarState by remember(state.sessionId) { mutableStateOf(MessageActionBarState()) }
+    val actionBarMessage = actionBarState.message
+    BackHandler(enabled = actionBarMessage != null) {
+        actionBarState = actionBarState.dismiss()
+    }
     val currentModelForPicker = state.modelOptions.firstOrNull {
         it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
     }
@@ -1250,6 +1257,8 @@ private fun ChatContent(
         CorruptBanner(state)
         val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
             .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
+        // A targeted message swaps the TopBar for the contextual action bar.
+        if (actionBarMessage == null) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1346,6 +1355,14 @@ private fun ChatContent(
                     }
                 }
             }
+        }
+        } else {
+            MessageActionBar(
+                message = actionBarMessage,
+                menuActions = menuActions,
+                onDismiss = { actionBarState = actionBarState.dismiss() },
+                onSelect = { actionBarState = actionBarState.openSelection() },
+            )
         }
         val drillTop = state.drillStack.lastOrNull()
         if (drillTop != null) {
@@ -1599,6 +1616,7 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
+                                onLongPress = { actionBarState = actionBarState.open(it) },
                                 // Turn-meta model duplicates the status
                                 // bar pill when it is the active model;
                                 // show it only for historical turns.
@@ -2101,6 +2119,21 @@ private fun ChatContent(
             },
         )
         statusBar()
+        val selectionMessage = actionBarState.message
+        if (selectionMessage != null && actionBarState.selectionOpen) {
+            MessageSelectionSheet(
+                text = selectionMessage.text,
+                onDismiss = { actionBarState = actionBarState.closeSelection() },
+                onCopy = {
+                    menuActions.onCopy(selectionMessage)
+                    actionBarState = actionBarState.dismiss()
+                },
+                onQuote = {
+                    menuActions.onQuote?.invoke(selectionMessage)
+                    actionBarState = actionBarState.dismiss()
+                },
+            )
+        }
     }
 }
 
@@ -2203,10 +2236,12 @@ private fun PendingAttachmentStrip(
     }
 }
 
+@Suppress("FunctionNaming", "LongParameterList")
 @Composable
 private fun TimelineMessage(
     message: ChatMessage,
     menuActions: MessageMenuActions,
+    onLongPress: (ChatMessage) -> Unit,
     showTurnMeta: Boolean = false,
     modelName: String? = null,
     thinkingParts: List<String> = emptyList(),
@@ -2214,10 +2249,12 @@ private fun TimelineMessage(
     when (message.role) {
         "user" -> UserMessageBubble(
             message = message,
+            onContextRequest = onLongPress,
             menuActions = menuActions,
         )
         "assistant" -> AssistantMessageCard(
             message = message,
+            onContextRequest = onLongPress,
             menuActions = menuActions,
             showTurnMeta = showTurnMeta,
             modelName = modelName,
@@ -2226,6 +2263,7 @@ private fun TimelineMessage(
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
+            onContextRequest = onLongPress,
             menuActions = menuActions,
             showTurnMeta = showTurnMeta,
             modelName = modelName,
@@ -2279,13 +2317,12 @@ private fun TimelineNotice(message: ChatMessage) {
                 )
             }
             if (message.text.isNotBlank()) {
-                SelectionContainer(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
         return
@@ -2332,12 +2369,11 @@ private fun TimelineNotice(message: ChatMessage) {
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
             )
-            SelectionContainer(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
         }
         }
     }
