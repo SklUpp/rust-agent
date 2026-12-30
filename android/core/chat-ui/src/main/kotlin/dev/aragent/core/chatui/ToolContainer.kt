@@ -327,8 +327,7 @@ internal fun toolReadStartLine(range: String?): Int {
  * Tab index seam for the multi-file Read full view: the index of the
  * titled section/tab that corresponds to tapped [target], or 0 when
  * unmatched. Wave 1.3's FullViewSheet consumes the same index as its
- * initial tab; until then the existing FullTextDialog takes it as
- * `initialTab`.
+ * initial tab.
  */
 internal fun readFullViewTabIndex(
     sections: List<Pair<String?, List<String>>>,
