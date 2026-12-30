@@ -760,7 +760,13 @@ private fun pairClosingDelimiter(
     while (remaining > 0 && stack.isNotEmpty()) {
         val openIndex = stack.last()
         val opener = tokens[openIndex] as InlineToken.Delimiter
-        val width = if (modThreeDiscards(token.marker, opener.remaining, remaining)) {
+        // The mod-3 discard applies only when no older opener of the
+        // same marker waits below: with one, pairing proceeds and the
+        // remaining closer can still match the older opener (e.g.
+        // `*a *b**` keeps Italic over "a *b" instead of going literal).
+        val width = if (stack.size == 1 &&
+            modThreeDiscards(token.marker, opener.remaining, remaining)
+        ) {
             0
         } else {
             inlinePairWidth(token.marker, opener.remaining, remaining)
@@ -894,12 +900,7 @@ private fun appendInlineToken(token: InlineToken, nodes: MutableList<InlineNode>
 
 private fun appendInlineText(nodes: MutableList<InlineNode>, value: String) {
     if (value.isEmpty()) return
-    val last = nodes.lastOrNull()
-    if (last is InlineNode.Text) {
-        nodes[nodes.size - 1] = InlineNode.Text(last.value + value)
-    } else {
-        nodes.add(InlineNode.Text(value))
-    }
+    nodes.add(InlineNode.Text(value))
 }
 
 private const val MAX_INLINE_NESTING = 64
