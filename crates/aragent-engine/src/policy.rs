@@ -538,6 +538,34 @@ pub fn hooks_dir_write(subjects: &[CallSubject]) -> bool {
 	protected_write(subjects)
 }
 
+/// Stable `AllowAlways` cache key for one subject: path subjects
+/// key on tool+path, scheme subjects on tool+scheme, everything
+/// else on the bare tool name (exec subjects carry no path to
+/// scope by, so a remembered exec approval is per-tool).
+#[must_use]
+pub fn subject_pattern(subject: &CallSubject) -> String {
+	if let Some(path) = &subject.canonical_path {
+		format!("{}:{}", subject.tool, path)
+	} else if let Some(scheme) = &subject.scheme {
+		format!("{}:{}://*", subject.tool, scheme)
+	} else {
+		subject.tool.clone()
+	}
+}
+
+/// Deduped cache keys for a subject set, in first-seen order.
+#[must_use]
+pub fn subject_patterns(subjects: &[CallSubject]) -> Vec<String> {
+	let mut patterns: Vec<String> = Vec::new();
+	for subject in subjects {
+		let pattern = subject_pattern(subject);
+		if !patterns.contains(&pattern) {
+			patterns.push(pattern);
+		}
+	}
+	patterns
+}
+
 // "Known" means registered in the shared tool registry
 // (`crate::tools::shared_registry`): the matrix `default` applies
 // to registered tools, and only those, unless an explicit
@@ -601,19 +629,29 @@ impl PolicyConfig {
 /// the effective action under a brief read lock.
 #[derive(Debug)]
 pub struct ToolPolicy {
-	config: RwLock<PolicyConfig>,
+	config:       RwLock<PolicyConfig>,
+	/// Session-scoped `AllowAlways` pattern cache. Behind `Arc` so
+	/// clones share remembered approvals (config clones snapshot,
+	/// the cache must not reset).
+	allow_always: std::sync::Arc<RwLock<std::collections::HashSet<String>>>,
 }
 
 impl Clone for ToolPolicy {
 	fn clone(&self) -> Self {
-		Self::new(self.config())
+		Self {
+			config:       RwLock::new(self.config()),
+			allow_always: std::sync::Arc::clone(&self.allow_always),
+		}
 	}
 }
 
 impl ToolPolicy {
 	#[must_use]
 	pub fn new(config: PolicyConfig) -> Self {
-		Self { config: RwLock::new(config) }
+		Self {
+			config:       RwLock::new(config),
+			allow_always: std::sync::Arc::new(RwLock::new(std::collections::HashSet::new())),
+		}
 	}
 
 	/// Owned snapshot of the current config; mutating the returned
@@ -668,6 +706,27 @@ impl Policy for ToolPolicy {
 		Ok(())
 	}
 
+	fn record_allow_always(&self, patterns: &[String]) {
+		let mut cache = self
+			.allow_always
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		cache.extend(patterns.iter().cloned());
+	}
+
+	fn allow_always_matches(&self, subjects: &[CallSubject]) -> bool {
+		if subjects.is_empty() {
+			return false;
+		}
+		let cache = self
+			.allow_always
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		subjects
+			.iter()
+			.all(|subject| cache.contains(&subject_pattern(subject)))
+	}
+
 	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
 		// Snapshot under the read lock; the guard is dropped at the
 		// end of this statement-expression scope (never held across
@@ -720,6 +779,75 @@ mod tests {
 		let mut config = PolicyConfig::default();
 		config.overrides.insert(tool.to_string(), action);
 		config
+	}
+
+	fn path_subject(tool: &str, path: &str, capability: Capability) -> CallSubject {
+		CallSubject {
+			tool: tool.to_string(),
+			scheme: None,
+			canonical_path: Some(path.to_string()),
+			capability,
+		}
+	}
+
+	#[test]
+	fn subject_patterns_key_on_path_scheme_then_tool() {
+		let subjects = vec![
+			path_subject("write", "src/a.rs", Capability::FsWrite),
+			path_subject("write", "src/a.rs", Capability::FsWrite),
+			CallSubject {
+				tool:           "read".to_string(),
+				scheme:         Some("xd".to_string()),
+				canonical_path: None,
+				capability:     Capability::FsRead,
+			},
+			CallSubject {
+				tool:           "bash".to_string(),
+				scheme:         None,
+				canonical_path: None,
+				capability:     Capability::Exec,
+			},
+		];
+		assert_eq!(subject_patterns(&subjects), vec![
+			"write:src/a.rs".to_string(),
+			"read:xd://*".to_string(),
+			"bash".to_string()
+		]);
+	}
+
+	#[test]
+	fn allow_always_cache_matches_all_subjects_and_survives_clone() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let write_a = path_subject("write", "src/a.rs", Capability::FsWrite);
+		let write_b = path_subject("write", "src/b.rs", Capability::FsWrite);
+		assert!(!policy.allow_always_matches(&[write_a.clone()]));
+		assert!(!policy.allow_always_matches(&[]));
+
+		policy.record_allow_always(&["write:src/a.rs".to_string()]);
+		assert!(policy.allow_always_matches(&[write_a.clone()]));
+		// Every subject must be covered; one uncovered subject fails.
+		assert!(!policy.allow_always_matches(&[write_a.clone(), write_b.clone()]));
+
+		// Clones share the cache (config snapshots, cache does not).
+		let cloned = policy.clone();
+		assert!(cloned.allow_always_matches(&[write_a]));
+		cloned.record_allow_always(&["write:src/b.rs".to_string()]);
+		assert!(policy.allow_always_matches(&[write_b]));
+	}
+
+	#[test]
+	fn allow_always_cache_is_per_policy_instance() {
+		let first = ToolPolicy::new(PolicyConfig::default());
+		let second = ToolPolicy::new(PolicyConfig::default());
+		first.record_allow_always(&["bash".to_string()]);
+		let exec = CallSubject {
+			tool:           "bash".to_string(),
+			scheme:         None,
+			canonical_path: None,
+			capability:     Capability::Exec,
+		};
+		assert!(first.allow_always_matches(&[exec.clone()]));
+		assert!(!second.allow_always_matches(&[exec]));
 	}
 
 	#[test]

@@ -754,7 +754,7 @@ impl ApprovalPort for AllowApproval {
 		ApprovalDecision::Allow
 	}
 
-	fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+	fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> Result<()> {
 		Ok(())
 	}
 
@@ -901,12 +901,12 @@ pub(super) struct RecordingApproval {
 #[async_trait::async_trait]
 impl ApprovalPort for RecordingApproval {
 	async fn request(&self, prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
-		let decision = *self.decision.lock().expect("decision");
+		let decision = self.decision.lock().expect("decision").clone();
 		self.prompts.lock().expect("prompts").push(prompt);
 		decision
 	}
 
-	fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+	fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> Result<()> {
 		Ok(())
 	}
 

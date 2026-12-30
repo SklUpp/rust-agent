@@ -157,6 +157,14 @@ impl Policy for BashAwarePolicy {
 		Ok(())
 	}
 
+	fn record_allow_always(&self, patterns: &[String]) {
+		self.inner.record_allow_always(patterns);
+	}
+
+	fn allow_always_matches(&self, subjects: &[CallSubject]) -> bool {
+		self.inner.allow_always_matches(subjects)
+	}
+
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
 		if tool == "eval" {
 			return self.evaluate_eval(args);

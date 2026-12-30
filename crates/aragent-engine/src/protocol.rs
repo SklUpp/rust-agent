@@ -224,8 +224,15 @@ pub struct QueueDropParams {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalRespondParams {
-	pub request_id: String,
-	pub allow:      bool,
+	pub request_id:      String,
+	#[serde(default)]
+	pub allow:           bool,
+	/// When non-empty (with `allow`), remember these patterns.
+	#[serde(default)]
+	pub always_patterns: Vec<String>,
+	/// When present, deny with this feedback for the model/user.
+	#[serde(default)]
+	pub deny_reason:     Option<String>,
 }
 
 /// `ask.respond`: answer one `ask.requested` prompt. `answers` carries one

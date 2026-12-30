@@ -460,26 +460,38 @@ impl ApprovalPort for StdinApproval {
 			return ApprovalDecision::Deny;
 		}
 		eprintln!(
-			"\n[approval] {} {}: {}",
+			"\n[approval] {} {}: {}{}",
 			prompt.tool,
 			prompt.call_id,
-			aragent_engine::secrets::redact_secrets(&prompt.summary)
+			aragent_engine::secrets::redact_secrets(&prompt.summary),
+			if prompt.tier == aragent_engine::domain::ApprovalTier::ActionRequired {
+				" [action required]"
+			} else {
+				""
+			}
 		);
+		if let Some(origin) = &prompt.origin {
+			eprintln!("[approval] origin: subagent {origin}");
+		}
 		for line in approval_preview(&prompt) {
 			eprintln!("{line}");
 		}
-		eprintln!("Allow? [y/N]");
-		let mut read = tokio::task::spawn_blocking(read_decision);
+		if !prompt.always_patterns.is_empty() {
+			eprintln!("[approval] always scopes: {}", prompt.always_patterns.join(", "));
+		}
+		eprintln!("Allow? [y] allow, [a] allow always, [r <reason>] deny with feedback, [N] deny");
+		let patterns = prompt.always_patterns.clone();
+		let mut read = tokio::task::spawn_blocking(move || read_decision(patterns));
 		tokio::select! {
 			result = &mut read => match result {
-				Ok(true) => ApprovalDecision::Allow,
+				Ok(decision) => decision,
 				_ => ApprovalDecision::Deny,
 			},
 			_ = wait_cancelled(&mut cancel) => ApprovalDecision::Cancelled,
 		}
 	}
 
-	fn respond(&self, _request_id: &str, _allow: bool) -> aragent_engine::Result<()> {
+	fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> aragent_engine::Result<()> {
 		Err(ApiError::new(ErrorCode::NotFound, "approval request not found"))
 	}
 
@@ -504,11 +516,26 @@ fn is_loopback_url(url: &str) -> bool {
 			.is_ok_and(|ip| ip.is_loopback())
 }
 
-fn read_decision() -> bool {
+fn read_decision(always_patterns: Vec<String>) -> ApprovalDecision {
 	let mut line = String::new();
-	std::io::stdin()
-		.read_line(&mut line)
-		.is_ok_and(|_| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+	if std::io::stdin().read_line(&mut line).is_err() {
+		return ApprovalDecision::Deny;
+	}
+	let trimmed = line.trim();
+	match trimmed.to_ascii_lowercase().as_str() {
+		"y" | "yes" => ApprovalDecision::Allow,
+		"a" | "always" => ApprovalDecision::AllowAlways { patterns: always_patterns },
+		"" | "n" | "no" => ApprovalDecision::Deny,
+		_ => match trimmed
+			.strip_prefix("r ")
+			.or_else(|| trimmed.strip_prefix("r:"))
+		{
+			Some(reason) if !reason.trim().is_empty() => {
+				ApprovalDecision::DenyWithFeedback { reason: reason.trim().to_string() }
+			},
+			_ => ApprovalDecision::Deny,
+		},
+	}
 }
 
 async fn read_prompt(prompt: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
@@ -786,11 +813,14 @@ mod tests {
 	#[test]
 	fn approval_preview_redacts_pem_block_across_lines() {
 		let prompt = ApprovalPrompt {
-			session_id: "s1".to_string(),
-			call_id:    "c1".to_string(),
-			tool:       "write".to_string(),
-			summary:    "write".to_string(),
-			arguments:  json!({"path": "key.pem", "content": "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\n"}),
+			session_id:      "s1".to_string(),
+			call_id:         "c1".to_string(),
+			tool:            "write".to_string(),
+			summary:         "write".to_string(),
+			arguments:       json!({"path": "key.pem", "content": "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\n"}),
+			always_patterns: Vec::new(),
+			origin:          None,
+			tier:            aragent_engine::domain::ApprovalTier::Routine,
 		};
 		let preview = approval_preview(&prompt).join("\n");
 		assert!(!preview.contains("MIISECRETBODY123"), "pem body leaked: {preview}");
@@ -800,11 +830,14 @@ mod tests {
 	#[test]
 	fn approval_preview_handles_top_level_old_new() {
 		let prompt = ApprovalPrompt {
-			session_id: "s1".to_string(),
-			call_id:    "c1".to_string(),
-			tool:       "edit".to_string(),
-			summary:    "edit".to_string(),
-			arguments:  json!({"path": "a.rs", "old": "let x = 1;", "new": "let x = 2;"}),
+			session_id:      "s1".to_string(),
+			call_id:         "c1".to_string(),
+			tool:            "edit".to_string(),
+			summary:         "edit".to_string(),
+			arguments:       json!({"path": "a.rs", "old": "let x = 1;", "new": "let x = 2;"}),
+			always_patterns: Vec::new(),
+			origin:          None,
+			tier:            aragent_engine::domain::ApprovalTier::Routine,
 		};
 		let preview = approval_preview(&prompt);
 		assert!(preview.iter().any(|line| line == "-let x = 1;"), "{preview:?}");

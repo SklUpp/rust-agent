@@ -89,7 +89,7 @@ ALIASES = {
 
 # Domain enums emitted as Kotlin enums/sealed classes when referenced
 # (plus TimelineItem/AgentEvent, always emitted as event DTO roots).
-ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent"}
+ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent", "ApprovalTier"}
 ENUM_ROOTS = ("TimelineItem", "AgentEvent")
 
 # Hand-maintained Kotlin serializers for fields whose wire decoding must

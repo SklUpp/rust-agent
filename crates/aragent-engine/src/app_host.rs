@@ -20,8 +20,8 @@ use crate::{
 	},
 	hooks::HookPipeline,
 	ports::{
-		ARTIFACT_SCHEME, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort, CheckpointRef,
-		EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
+		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
+		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
 		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
 		RewoundJournal, SessionExportFormat, SessionHit, SessionLog, SessionSearchPort,
 		SessionWriter, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
@@ -617,7 +617,16 @@ impl AppHost {
 			},
 			"approval.respond" => {
 				let params: ApprovalRespondParams = parse_params(params)?;
-				self.approval.respond(&params.request_id, params.allow)?;
+				let decision = if let Some(reason) = params.deny_reason {
+					ApprovalDecision::DenyWithFeedback { reason }
+				} else if params.allow && !params.always_patterns.is_empty() {
+					ApprovalDecision::AllowAlways { patterns: params.always_patterns }
+				} else if params.allow {
+					ApprovalDecision::Allow
+				} else {
+					ApprovalDecision::Deny
+				};
+				self.approval.respond(&params.request_id, decision)?;
 				result_value(EmptyResult {})
 			},
 			"ask.respond" => {

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::{
 	args::{approval_prompt_text_with, summarize_tool_with},
-	domain::{AgentEvent, ApiError, ErrorCode, Result, ToolCall, now_ms},
+	domain::{AgentEvent, ApiError, ApprovalTier, ErrorCode, Result, ToolCall, now_ms},
 	edit_core::EditSettings,
 	engine::{SessionActor, elapsed_ms, prepare_depth0_call},
 	hooks::{AfterToolCall, BeforeToolCall, HookDecision, HookPipeline},
@@ -64,6 +64,28 @@ pub(crate) fn subjects_for_call(
 		}
 	}
 	subjects
+}
+
+/// Approval prompt context derived from call subjects: remembered
+/// patterns, subagent origin, and tier (protected writes and
+/// exec-capable subjects are `ActionRequired`).
+fn approval_context(
+	subjects: &[crate::policy::CallSubject],
+	session_id: &str,
+) -> (Vec<String>, Option<String>, ApprovalTier) {
+	let tier = if crate::policy::protected_write(subjects)
+		|| subjects
+			.iter()
+			.any(|subject| subject.capability == crate::policy::Capability::Exec)
+	{
+		ApprovalTier::ActionRequired
+	} else {
+		ApprovalTier::Routine
+	};
+	let origin = session_id
+		.strip_prefix("s-sub-")
+		.map(|_| crate::app_host::short_subagent_id(session_id).to_string());
+	(crate::policy::subject_patterns(subjects), origin, tier)
 }
 
 /// Buffered live-progress state for one bash call: the progress
@@ -218,21 +240,38 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
 	) -> ToolExecution {
+		let subjects =
+			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
+		// Remembered approvals skip the prompt, but protected
+		// writes always prompt regardless of the cache.
+		if !crate::policy::protected_write(&subjects) && self.policy.allow_always_matches(&subjects) {
+			tracing::info!(
+				ev = "approval.remembered",
+				turn_id = %turn_id,
+				cid = %call.id,
+				tool = %prepared.name(),
+			);
+			return self
+				.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+				.await;
+		}
+		let (always_patterns, origin, tier) = approval_context(&subjects, &self.session_id);
 		let prompt = ApprovalPrompt {
 			session_id: self.session_id.clone(),
-			call_id:    call.id.clone(),
-			tool:       prepared.name().to_string(),
-			summary:    approval_prompt_text_with(
-				&self.registry,
-				prepared.name(),
-				prepared.arguments(),
-			),
-			arguments:  prepared.arguments().clone(),
+			call_id: call.id.clone(),
+			tool: prepared.name().to_string(),
+			summary: approval_prompt_text_with(&self.registry, prepared.name(), prepared.arguments()),
+			arguments: prepared.arguments().clone(),
+			always_patterns,
+			origin,
+			tier,
 		};
 		let decision = self.approval.request(prompt, cancel.clone()).await;
 		let decision_label = match &decision {
 			ApprovalDecision::Allow => "allow",
+			ApprovalDecision::AllowAlways { .. } => "allow_always",
 			ApprovalDecision::Deny => "deny",
+			ApprovalDecision::DenyWithFeedback { .. } => "deny_with_feedback",
 			ApprovalDecision::Cancelled => "cancelled",
 		};
 		tracing::info!(
@@ -248,9 +287,19 @@ impl SessionActor {
 					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
 					.await
 			},
+			ApprovalDecision::AllowAlways { patterns } => {
+				self.policy.record_allow_always(&patterns);
+				self
+					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+					.await
+			},
 			ApprovalDecision::Deny => {
 				ToolExecution::failed(ApiError::new(ErrorCode::Denied, "approval denied"))
 			},
+			ApprovalDecision::DenyWithFeedback { reason } => ToolExecution::failed(ApiError::new(
+				ErrorCode::Denied,
+				format!("approval denied: {reason}"),
+			)),
 			ApprovalDecision::Cancelled => {
 				*cancelled = true;
 				ToolExecution::failed(ApiError::cancelled())
@@ -628,43 +677,75 @@ impl ToolInvoker for ActorToolInvoker {
 						cid = %nested_call_id,
 						tool = %name,
 					);
-					let prompt = ApprovalPrompt {
-						session_id: ctx.session_id.clone(),
-						call_id:    nested_call_id.clone(),
-						tool:       name.to_string(),
-						summary:    approval_prompt_text_with(&self.registry, name, prepared.arguments()),
-						arguments:  prepared.arguments().clone(),
-					};
-					match self.approval.request(prompt, ctx.cancel.clone()).await {
-						ApprovalDecision::Allow => {
-							tracing::info!(
-								ev = "approval.decision",
-								turn_id = %self.turn_id,
-								cid = %nested_call_id,
-								tool = %name,
-								decision = "allow",
-							);
-						},
-						ApprovalDecision::Deny => {
-							tracing::info!(
-								ev = "approval.decision",
-								turn_id = %self.turn_id,
-								cid = %nested_call_id,
-								tool = %name,
-								decision = "deny",
-							);
-							return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
-						},
-						ApprovalDecision::Cancelled => {
-							tracing::info!(
-								ev = "approval.decision",
-								turn_id = %self.turn_id,
-								cid = %nested_call_id,
-								tool = %name,
-								decision = "cancelled",
-							);
-							return Err(ApiError::cancelled());
-						},
+					let remembered = !crate::policy::protected_write(&subjects)
+						&& self.policy.allow_always_matches(&subjects);
+					if !remembered {
+						let (always_patterns, origin, tier) =
+							approval_context(&subjects, &ctx.session_id);
+						let prompt = ApprovalPrompt {
+							session_id: ctx.session_id.clone(),
+							call_id: nested_call_id.clone(),
+							tool: name.to_string(),
+							summary: approval_prompt_text_with(&self.registry, name, prepared.arguments()),
+							arguments: prepared.arguments().clone(),
+							always_patterns,
+							origin,
+							tier,
+						};
+						match self.approval.request(prompt, ctx.cancel.clone()).await {
+							ApprovalDecision::Allow => {
+								tracing::info!(
+									ev = "approval.decision",
+									turn_id = %self.turn_id,
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "allow",
+								);
+							},
+							ApprovalDecision::AllowAlways { patterns } => {
+								self.policy.record_allow_always(&patterns);
+								tracing::info!(
+									ev = "approval.decision",
+									turn_id = %self.turn_id,
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "allow_always",
+								);
+							},
+							ApprovalDecision::Deny => {
+								tracing::info!(
+									ev = "approval.decision",
+									turn_id = %self.turn_id,
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "deny",
+								);
+								return Err(ApiError::new(ErrorCode::Denied, "approval denied"));
+							},
+							ApprovalDecision::DenyWithFeedback { reason } => {
+								tracing::info!(
+									ev = "approval.decision",
+									turn_id = %self.turn_id,
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "deny_with_feedback",
+								);
+								return Err(ApiError::new(
+									ErrorCode::Denied,
+									format!("approval denied: {reason}"),
+								));
+							},
+							ApprovalDecision::Cancelled => {
+								tracing::info!(
+									ev = "approval.decision",
+									turn_id = %self.turn_id,
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "cancelled",
+								);
+								return Err(ApiError::cancelled());
+							},
+						}
 					}
 				},
 				PolicyAction::Allow => {},

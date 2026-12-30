@@ -428,6 +428,9 @@ sealed class AgentEvent {
         val tool: String,
         val summary: String,
         val arguments: JsonElement = JsonNull,
+        @SerialName("always_patterns") val alwaysPatterns: List<String> = emptyList(),
+        val origin: String? = null,
+        val tier: ApprovalTier,
         val ts: Long? = null
     ) : AgentEvent()
 
@@ -527,6 +530,14 @@ enum class ErrorCode {
 }
 
 @Serializable
+enum class ApprovalTier {
+    @SerialName("routine")
+    Routine,
+    @SerialName("action_required")
+    ActionRequired
+}
+
+@Serializable
 enum class TurnStatus {
     @SerialName("completed")
     Completed,
@@ -613,7 +624,11 @@ data class QueueDropParams(
 @Serializable
 data class ApprovalRespondParams(
     @SerialName("request_id") val requestId: String,
-    val allow: Boolean
+    val allow: Boolean = false,
+    // When non-empty (with `allow`), remember these patterns.
+    @SerialName("always_patterns") val alwaysPatterns: List<String> = emptyList(),
+    // When present, deny with this feedback for the model/user.
+    @SerialName("deny_reason") val denyReason: String? = null
 )
 
 @Serializable

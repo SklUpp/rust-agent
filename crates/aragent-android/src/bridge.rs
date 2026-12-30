@@ -902,13 +902,16 @@ mod event_batch_tests {
 
 	fn approval_event() -> aragent_engine::AgentEvent {
 		aragent_engine::AgentEvent::ApprovalRequested {
-			request_id: "r1".to_string(),
-			session_id: "s".to_string(),
-			call_id:    "c1".to_string(),
-			tool:       "bash".to_string(),
-			summary:    "run".to_string(),
-			arguments:  Default::default(),
-			ts:         None,
+			request_id:      "r1".to_string(),
+			session_id:      "s".to_string(),
+			call_id:         "c1".to_string(),
+			tool:            "bash".to_string(),
+			summary:         "run".to_string(),
+			arguments:       Default::default(),
+			always_patterns: Vec::new(),
+			origin:          None,
+			tier:            aragent_engine::domain::ApprovalTier::Routine,
+			ts:              None,
 		}
 	}
 

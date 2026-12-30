@@ -118,6 +118,17 @@ pub enum TurnStatus {
 	Failed,
 }
 
+/// Approval prompt prominence: `ActionRequired` prompts (protected
+/// writes, exec-capable tools) are styled distinctly from routine
+/// path approvals in host UIs.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalTier {
+	#[default]
+	Routine,
+	ActionRequired,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRole {
@@ -1781,15 +1792,25 @@ pub enum AgentEvent {
 	},
 	#[serde(rename = "approval.requested")]
 	ApprovalRequested {
-		request_id: String,
-		session_id: String,
-		call_id:    String,
-		tool:       String,
-		summary:    String,
+		request_id:      String,
+		session_id:      String,
+		call_id:         String,
+		tool:            String,
+		summary:         String,
 		#[serde(default)]
-		arguments:  Value,
+		arguments:       Value,
+		/// Subject-derived `AllowAlways` patterns the approval can
+		/// be remembered by (empty = one-shot only).
+		#[serde(default)]
+		always_patterns: Vec<String>,
+		/// Short subagent session id when the prompt originates
+		/// inside a subagent turn; absent at the top level.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		ts:         Option<u64>,
+		origin:          Option<String>,
+		#[serde(default)]
+		tier:            ApprovalTier,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		ts:              Option<u64>,
 	},
 	/// Ephemeral interactive `ask` prompt (OMP TS `ask.ts` dialog; legacy
 	/// `AskChannel`, crates/pi-agent/src/tools/ask.rs:103-106): the tool is
@@ -2800,13 +2821,16 @@ mod tests {
 				step_index:   3,
 			},
 			AgentEvent::ApprovalRequested {
-				request_id: "r1".to_string(),
-				session_id: "s".to_string(),
-				call_id:    "c1".to_string(),
-				tool:       "read".to_string(),
-				summary:    "ok?".to_string(),
-				arguments:  serde_json::Value::Null,
-				ts:         Some(42),
+				request_id:      "r1".to_string(),
+				session_id:      "s".to_string(),
+				call_id:         "c1".to_string(),
+				tool:            "read".to_string(),
+				summary:         "ok?".to_string(),
+				arguments:       serde_json::Value::Null,
+				always_patterns: Vec::new(),
+				origin:          None,
+				tier:            ApprovalTier::Routine,
+				ts:              Some(42),
 			},
 			AgentEvent::AskRequested {
 				request_id: "r2".to_string(),

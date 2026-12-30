@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::domain::{
-	ApiError, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
+	ApiError, ApprovalTier, ErrorCode, EventKind, JournalEvent, ModelDelta, ModelInfo, ModelRequest,
 	ModelResponse, ModelUsage, Result, SessionHeader, SessionSummary,
 };
 #[cfg(test)]
@@ -2101,24 +2101,39 @@ pub trait ModelGateway: Send + Sync {
 
 #[derive(Debug, Clone)]
 pub struct ApprovalPrompt {
-	pub session_id: String,
-	pub call_id:    String,
-	pub tool:       String,
-	pub summary:    String,
-	pub arguments:  Value,
+	pub session_id:      String,
+	pub call_id:         String,
+	pub tool:            String,
+	pub summary:         String,
+	pub arguments:       Value,
+	/// Subject-derived patterns an `AllowAlways` decision would
+	/// remember (empty = one-shot only).
+	pub always_patterns: Vec<String>,
+	/// Short subagent session id for prompts raised inside a
+	/// subagent turn; `None` at the top level.
+	pub origin:          Option<String>,
+	pub tier:            ApprovalTier,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApprovalDecision {
 	Allow,
+	/// Allow and remember `patterns` for the rest of the session
+	/// (never covers protected writes, which always prompt).
+	AllowAlways {
+		patterns: Vec<String>,
+	},
 	Deny,
+	DenyWithFeedback {
+		reason: String,
+	},
 	Cancelled,
 }
 
 #[async_trait]
 pub trait ApprovalPort: Send + Sync {
 	async fn request(&self, prompt: ApprovalPrompt, cancel: CancelSignal) -> ApprovalDecision;
-	fn respond(&self, request_id: &str, allow: bool) -> Result<()>;
+	fn respond(&self, request_id: &str, decision: ApprovalDecision) -> Result<()>;
 	fn set_foreground(&self, active: bool);
 }
 
@@ -2565,6 +2580,16 @@ pub trait Policy: Send + Sync {
 	/// Optional model-facing guidance appended to a `Deny` error.
 	fn denial_hint(&self, _tool: &str, _args: &Value) -> Option<&'static str> {
 		None
+	}
+
+	/// Learn `AllowAlways` patterns approved by the user. Default:
+	/// ignore (hosts without a cache keep prompting).
+	fn record_allow_always(&self, _patterns: &[String]) {}
+
+	/// Whether every subject is covered by previously approved
+	/// `AllowAlways` patterns. Default: never (always prompt).
+	fn allow_always_matches(&self, _subjects: &[crate::policy::CallSubject]) -> bool {
+		false
 	}
 }
 

@@ -191,7 +191,7 @@ impl<T> PendingGate<T> {
 }
 
 pub struct ApprovalQueue {
-	gate: Arc<PendingGate<bool>>,
+	gate: Arc<PendingGate<ApprovalDecision>>,
 }
 
 impl ApprovalQueue {
@@ -214,22 +214,25 @@ impl ApprovalPort for ApprovalQueue {
 					tool: prompt.tool,
 					summary: prompt.summary,
 					arguments: prompt.arguments,
+					always_patterns: prompt.always_patterns,
+					origin: prompt.origin,
+					tier: prompt.tier,
 					ts: Some(now_ms()),
 				})
 		else {
 			return ApprovalDecision::Deny;
 		};
 		match self.gate.wait(&request_id, receiver, cancel).await {
-			GateWait::Answered(true) => ApprovalDecision::Allow,
-			GateWait::Answered(false) | GateWait::Closed => ApprovalDecision::Deny,
+			GateWait::Answered(decision) => decision,
+			GateWait::Closed => ApprovalDecision::Deny,
 			GateWait::Cancelled => ApprovalDecision::Cancelled,
 		}
 	}
 
-	fn respond(&self, request_id: &str, allow: bool) -> Result<()> {
+	fn respond(&self, request_id: &str, decision: ApprovalDecision) -> Result<()> {
 		self
 			.gate
-			.respond(request_id, || allow, "approval request not found")
+			.respond(request_id, || decision, "approval request not found")
 	}
 
 	fn set_foreground(&self, active: bool) {
@@ -251,11 +254,14 @@ mod tests {
 
 	fn prompt() -> ApprovalPrompt {
 		ApprovalPrompt {
-			session_id: "s".to_string(),
-			call_id:    "c".to_string(),
-			tool:       "write".to_string(),
-			summary:    "write a".to_string(),
-			arguments:  serde_json::json!({"path": "a"}),
+			session_id:      "s".to_string(),
+			call_id:         "c".to_string(),
+			tool:            "write".to_string(),
+			summary:         "write a".to_string(),
+			arguments:       serde_json::json!({"path": "a"}),
+			always_patterns: Vec::new(),
+			origin:          None,
+			tier:            aragent_engine::domain::ApprovalTier::Routine,
 		}
 	}
 
@@ -280,7 +286,9 @@ mod tests {
 			.into_iter()
 			.next()
 			.expect("pending request");
-		queue.respond(&pending_id, true).expect("respond");
+		queue
+			.respond(&pending_id, ApprovalDecision::Allow)
+			.expect("respond");
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
@@ -311,7 +319,9 @@ mod tests {
 			.into_iter()
 			.next()
 			.expect("pending request");
-		queue.respond(&pending_id, true).expect("respond");
+		queue
+			.respond(&pending_id, ApprovalDecision::Allow)
+			.expect("respond");
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
 
@@ -332,7 +342,7 @@ mod tests {
 			.next()
 			.expect("pending request");
 		queue
-			.respond(&pending_id, true)
+			.respond(&pending_id, ApprovalDecision::Allow)
 			.expect("respond in background");
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}
@@ -355,9 +365,9 @@ mod tests {
 		let (tx, rx) = tokio::sync::oneshot::channel();
 		queue.gate.insert_test_sender("pending-id".to_string(), tx);
 		queue
-			.respond("pending-id", true)
+			.respond("pending-id", ApprovalDecision::Allow)
 			.expect("background respond");
-		assert!(rx.await.expect("decision"));
+		assert_eq!(rx.await.expect("decision"), ApprovalDecision::Allow);
 		assert!(queue.gate.pending_ids().is_empty());
 	}
 
@@ -441,7 +451,11 @@ mod tests {
 		let (done_tx, done_rx) = std::sync::mpsc::channel();
 		let responder = queue.clone();
 		std::thread::spawn(move || {
-			let _ = done_tx.send(responder.respond(&request_id, true).is_ok());
+			let _ = done_tx.send(
+				responder
+					.respond(&request_id, ApprovalDecision::Allow)
+					.is_ok(),
+			);
 		});
 		assert_eq!(
 			done_rx.recv_timeout(Duration::from_secs(2)),
@@ -475,7 +489,7 @@ mod tests {
 		sink.release();
 		// Q3: the blocked-emit request survived backgrounding.
 		queue
-			.respond(&request_id, true)
+			.respond(&request_id, ApprovalDecision::Allow)
 			.expect("respond after background");
 		assert_eq!(handle.await.expect("join"), ApprovalDecision::Allow);
 	}

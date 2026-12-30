@@ -28,7 +28,7 @@ async fn steer_skips_remaining_tools_in_batch() {
 			ApprovalDecision::Allow
 		}
 
-		fn respond(&self, _request_id: &str, _allow: bool) -> Result<()> {
+		fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> Result<()> {
 			Ok(())
 		}
 
