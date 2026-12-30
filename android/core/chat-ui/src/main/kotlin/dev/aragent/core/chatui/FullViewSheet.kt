@@ -225,9 +225,8 @@ private fun FullViewActiveBody(
         }
     } else {
         FullViewCodeBody(
+            activeTab = activeTab,
             lines = activeLines,
-            startLine = activeTab?.startLine ?: 1,
-            isDiff = activeTab?.isDiff == true,
             wrap = wrap,
             modifier = modifier,
         )
@@ -377,13 +376,22 @@ private fun rememberFullViewNowrapWidth(
 @Composable
 @Suppress("FunctionNaming")
 private fun FullViewCodeBody(
+    activeTab: FullViewTab?,
     lines: List<String>,
-    startLine: Int,
-    isDiff: Boolean,
     wrap: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
+    val startLine = activeTab?.startLine ?: 1
+    val isDiff = activeTab?.isDiff == true
+    val language = activeTab?.language?.takeIf { it.isNotBlank() }
+        ?: activeTab?.fullPath.orEmpty()
+    val bodyText = remember(lines) { lines.joinToString("\n") }
+    val highlightedLines = rememberHighlightedLines(
+        code = bodyText,
+        language = language,
+        diffLines = isDiff,
+    )
     val gutterWidth = rememberFullViewGutterWidth(startLine, lines.size)
     val hScroll = rememberScrollState()
     val nowrapContentWidth = rememberFullViewNowrapWidth(lines, gutterWidth, wrap)
@@ -404,7 +412,7 @@ private fun FullViewCodeBody(
                 ) { index, line ->
                     FullViewLineRow(
                         number = startLine + index,
-                        line = line,
+                        text = highlightedLines.getOrNull(index) ?: AnnotatedString(line),
                         wrap = wrap,
                         isDiff = isDiff,
                         gutterWidth = gutterWidth,
@@ -419,13 +427,14 @@ private fun FullViewCodeBody(
 @Suppress("FunctionNaming")
 private fun FullViewLineRow(
     number: Int,
-    line: String,
+    text: AnnotatedString,
     wrap: Boolean,
     isDiff: Boolean,
     gutterWidth: Dp,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val statusColors = LocalStatusColors.current
+    val line = text.text
     val lineColor = when {
         !isDiff -> MaterialTheme.colorScheme.onSurface
         line.startsWith("+") -> statusColors.success
@@ -457,7 +466,7 @@ private fun FullViewLineRow(
         )
         Spacer(modifier = Modifier.width(spacing.sm))
         Text(
-            text = line.ifEmpty { " " },
+            text = if (text.isNotEmpty()) text else AnnotatedString(" "),
             style = AragentMono.body,
             color = lineColor,
             softWrap = wrap,

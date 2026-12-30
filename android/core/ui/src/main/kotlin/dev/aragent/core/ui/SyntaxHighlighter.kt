@@ -79,16 +79,18 @@ internal data class SyntaxCacheKey(
  * inject the palette keeps colours theme-driven and lets the LRU cache hold
  * palette-independent token spans keyed by language and content hash.
  *
- * Texts above [MAX_LINES] lines or [MAX_CHARS] characters render plain
- * (no spans) to bound background work on very large outputs. Unknown
- * language hints also render plain.
+ * Texts above [MAX_LINES] lines or [MAX_BYTES] UTF-8 bytes render plain
+ * (no spans) to bound background work on very large outputs; a trailing
+ * newline does not add a line. Unknown language hints also render plain.
+ * Guaranteed-plain inputs return without dispatching to a background
+ * dispatcher, so callers pay no coroutine hop.
  */
 object SyntaxHighlighter {
     /** Maximum line count (inclusive) that is tokenized; larger texts stay plain. */
     const val MAX_LINES = 500
 
-    /** Maximum character count (inclusive) that is tokenized; larger texts stay plain. */
-    const val MAX_CHARS = 64 * 1024
+    /** Maximum UTF-8 byte count (inclusive) that is tokenized; larger texts stay plain. */
+    const val MAX_BYTES = 64 * 1024
 
     internal const val CACHE_CAPACITY = 64
 
@@ -106,8 +108,25 @@ object SyntaxHighlighter {
         language: String,
         palette: SyntaxPalette,
         diffLines: Boolean = false,
-    ): AnnotatedString = withContext(Dispatchers.Default) {
-        highlightSync(code, language, palette, diffLines)
+    ): AnnotatedString = if (isPlainInput(code, language, diffLines)) {
+        AnnotatedString(code)
+    } else {
+        withContext(Dispatchers.Default) {
+            highlightSync(code, language, palette, diffLines)
+        }
+    }
+
+    /** True when [highlight] returns plain text without dispatching a
+     *  coroutine: empty input, over [MAX_LINES]/[MAX_BYTES], or an unknown
+     *  language outside diff mode. Exposed internally for tests. */
+    internal fun isPlainInput(
+        code: String,
+        language: String,
+        diffLines: Boolean = false,
+    ): Boolean {
+        if (code.isEmpty() || exceedsLimit(code)) return true
+        val effectiveDiff = diffLines || isDiffHint(language)
+        return resolveLanguage(language) == SyntaxLanguage.PlainText && !effectiveDiff
     }
 
     /** Synchronous core of [highlight]; callers own the thread choice. */
@@ -157,6 +176,26 @@ object SyntaxHighlighter {
     /** Resolves a fence hint, extension or filename to a supported language. */
     internal fun resolveLanguage(hint: String): SyntaxLanguage =
         languageAliases[normalizeHint(hint)] ?: SyntaxLanguage.PlainText
+}
+
+/**
+ * Slices this annotated text into one [AnnotatedString] per `'\n'`-delimited
+ * line, rebasing each span onto the line's local offsets. A trailing `'\n'`
+ * does not add an empty final line (mirrors `splitVerbatimLines` on the
+ * String side); interior empty lines are kept. Empty input yields no lines.
+ */
+fun AnnotatedString.splitLines(): List<AnnotatedString> {
+    if (isEmpty()) return emptyList()
+    val lines = ArrayList<AnnotatedString>()
+    var start = 0
+    while (start < length) {
+        val newline = indexOf('\n', start)
+        val end = if (newline < 0) length else newline
+        lines += subSequence(start, end)
+        start = if (newline < 0) length else newline + 1
+        if (newline >= 0 && start == length) break
+    }
+    return lines
 }
 
 internal class SyntaxTokenCache(private val maxEntries: Int) {
@@ -227,9 +266,19 @@ private fun normalizeHint(hint: String): String =
 
 private fun isDiffHint(hint: String): Boolean = normalizeHint(hint) in DIFF_HINTS
 
+private fun exceedsByteLimit(code: String): Boolean =
+    // UTF-8 never encodes a char in fewer than one byte, so an over-long
+    // String needs no byte conversion to be rejected.
+    code.length > SyntaxHighlighter.MAX_BYTES ||
+        code.toByteArray(Charsets.UTF_8).size > SyntaxHighlighter.MAX_BYTES
+
+private fun lineCount(code: String): Int {
+    val newlines = code.count { it == '\n' }
+    return if (code.endsWith('\n')) newlines else newlines + 1
+}
+
 private fun exceedsLimit(code: String): Boolean =
-    code.length > SyntaxHighlighter.MAX_CHARS ||
-        code.count { it == '\n' } >= SyntaxHighlighter.MAX_LINES
+    exceedsByteLimit(code) || lineCount(code) > SyntaxHighlighter.MAX_LINES
 
 private fun tokenizeResolved(
     code: String,

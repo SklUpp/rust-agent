@@ -65,6 +65,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.snapshotFlow
@@ -1844,12 +1845,14 @@ fun ToolExecutionCard(
                                 )
                             }
                             if (!fileLines.isNullOrEmpty()) {
-                                DiffLinesView(
-                                    lines = fileLines,
-                                    foldContext = !tool.running,
-                                    softWrap = wrap,
-                                    lineNumbers = fileLineNumbers,
-                                )
+                                CompositionLocalProvider(LocalDiffLanguage provides file.path) {
+                                    DiffLinesView(
+                                        lines = fileLines,
+                                        foldContext = !tool.running,
+                                        softWrap = wrap,
+                                        lineNumbers = fileLineNumbers,
+                                    )
+                                }
                             }
                         }
                     }
@@ -1865,17 +1868,19 @@ fun ToolExecutionCard(
                         )
                     }
                     val diffLines = presentation.diffLines.orEmpty()
-                    DiffLinesView(
-                        lines = diffLines,
-                        foldContext = !tool.running,
-                        gapExpanded = diffGapExpanded,
-                        onGapExpanded = { index ->
-                            diffGapExpanded = diffGapExpanded +
-                                (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
-                        },
-                        softWrap = wrap,
-                        lineNumbers = overallLineNumbers,
-                    )
+                    CompositionLocalProvider(LocalDiffLanguage provides singleEditPath) {
+                        DiffLinesView(
+                            lines = diffLines,
+                            foldContext = !tool.running,
+                            gapExpanded = diffGapExpanded,
+                            onGapExpanded = { index ->
+                                diffGapExpanded = diffGapExpanded +
+                                    (index to ((diffGapExpanded[index] ?: 0) + DIFF_GAP_EXPAND_STEP))
+                            },
+                            softWrap = wrap,
+                            lineNumbers = overallLineNumbers,
+                        )
+                    }
                 }
                 presentation.grepGroups.isNotEmpty() -> {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1972,6 +1977,10 @@ fun ToolExecutionCard(
                     val readGutterWidth = remember(readLines.size, startLine) {
                         rememberLineNumberGutterWidth(startLine + readLines.size - 1)
                     }
+                    val readHighlighted = rememberHighlightedLines(
+                        code = readBodyText,
+                        language = readFirstTarget.orEmpty(),
+                    )
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (readBodyText.isNotBlank()) {
                             readLines.forEachIndexed { lineIndex, line ->
@@ -1981,6 +1990,7 @@ fun ToolExecutionCard(
                                     gutterWidth = readGutterWidth,
                                     wrap = wrap,
                                     color = syntax.output,
+                                    highlighted = readHighlighted.getOrNull(lineIndex),
                                 )
                             }
                         }
@@ -2044,6 +2054,9 @@ fun ToolExecutionCard(
                             }
                             val writeLines = remember(file.content) { splitVerbatimLines(file.content) }
                             val gutterWidth = rememberLineNumberGutterWidth(writeLines.size)
+                            val writeHighlighted = key(fileIndex) {
+                                rememberHighlightedLines(code = file.content, language = file.path)
+                            }
                             writeLines.forEachIndexed { index, line ->
                                 ToolGutterLine(
                                     number = (index + 1).toString(),
@@ -2051,6 +2064,7 @@ fun ToolExecutionCard(
                                     gutterWidth = gutterWidth,
                                     wrap = wrap,
                                     color = syntax.output,
+                                    highlighted = writeHighlighted.getOrNull(index),
                                 )
                             }
                         }
@@ -2060,6 +2074,10 @@ fun ToolExecutionCard(
                     val content = writeContent
                     val writeLines = remember(content) { splitVerbatimLines(content) }
                     val gutterWidth = rememberLineNumberGutterWidth(writeLines.size)
+                    val writeHighlighted = rememberHighlightedLines(
+                        code = content,
+                        language = singleWritePath.orEmpty(),
+                    )
                     Column(modifier = Modifier.fillMaxWidth()) {
                         writeLines.forEachIndexed { index, line ->
                             ToolGutterLine(
@@ -2068,6 +2086,7 @@ fun ToolExecutionCard(
                                 gutterWidth = gutterWidth,
                                 wrap = wrap,
                                 color = syntax.output,
+                                highlighted = writeHighlighted.getOrNull(index),
                             )
                         }
                     }
@@ -2436,11 +2455,23 @@ fun ToolExecutionCard(
                         .verticalScroll(rememberScrollState())
                         .padding(LocalAragentSpacingTokens.current.lg),
                 ) {
-                    if (diffWrap) {
-                        DiffLinesView(lines = lines, foldContext = false, softWrap = true, lineNumbers = lineNumbers)
-                    } else {
-                        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            DiffLinesView(lines = lines, foldContext = false, softWrap = false, lineNumbers = lineNumbers)
+                    CompositionLocalProvider(LocalDiffLanguage provides diffDialogPath.orEmpty()) {
+                        if (diffWrap) {
+                            DiffLinesView(
+                                lines = lines,
+                                foldContext = false,
+                                softWrap = true,
+                                lineNumbers = lineNumbers,
+                            )
+                        } else {
+                            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                DiffLinesView(
+                                    lines = lines,
+                                    foldContext = false,
+                                    softWrap = false,
+                                    lineNumbers = lineNumbers,
+                                )
+                            }
                         }
                     }
                 }
@@ -3053,6 +3084,31 @@ private fun rememberLineNumberGutterWidth(lineCount: Int): Dp {
     }
 }
 
+/** Language hint (file path or alias) for syntax-coloring context lines in
+ *  [DiffLinesView]; empty leaves context lines plain. */
+internal val LocalDiffLanguage = compositionLocalOf { "" }
+
+/** Diff lines joined with unified-diff signs and highlighted as one text
+ *  (diff mode: `+`/`-` rows stay single diff spans, context rows get
+ *  syntax spans), sliced back to one [AnnotatedString] per input line. */
+@Composable
+private fun rememberDiffHighlightedLines(
+    lines: List<DiffLine>,
+    language: String,
+): List<AnnotatedString> {
+    val code = remember(lines) {
+        lines.joinToString("\n") { line ->
+            val sign = when (line.kind) {
+                DiffKind.Added -> "+"
+                DiffKind.Removed -> "-"
+                DiffKind.Context -> " "
+            }
+            sign + line.text
+        }
+    }
+    return rememberHighlightedLines(code = code, language = language, diffLines = true)
+}
+
 @Composable
 private fun DiffLinesView(
     lines: List<DiffLine>,
@@ -3064,6 +3120,8 @@ private fun DiffLinesView(
     lineNumbers: List<String?>? = null,
 ) {
     if (lines.isEmpty()) return
+    val diffLanguage = LocalDiffLanguage.current
+    val highlightedLines = rememberDiffHighlightedLines(lines, diffLanguage)
     val statusColors = LocalStatusColors.current
     val syntax = LocalToolSyntaxColors.current
     val stripeColors = LocalAragentStripeColors.current
@@ -3187,25 +3245,23 @@ private fun DiffLinesView(
                             DiffKind.Removed -> MaterialTheme.colorScheme.error
                             DiffKind.Context -> syntax.output
                         }
-                        // Straight 3dp rail + light row tint on
-                        // added/removed rows (token colors at low alpha
-                        // over the surface; readable on AMOLED and
-                        // light themes); context rows stay plain. The
+                        // Straight 3dp rail on added/removed rows; rows carry
+                        // no background tint (foreground-only palette). The
                         // +/- sign still carries the kind.
                         val railColor = when (line.kind) {
                             DiffKind.Added -> stripeColors.diffAdded
                             DiffKind.Removed -> stripeColors.diffRemoved
                             DiffKind.Context -> null
                         }
-                        val rowBg = when (line.kind) {
-                            DiffKind.Added -> stripeColors.diffAdded.copy(alpha = 0.11f)
-                            DiffKind.Removed -> stripeColors.diffRemoved.copy(alpha = 0.12f)
-                            DiffKind.Context -> Color.Transparent
+                        val highlightedLine = highlightedLines.getOrNull(row.sourceIndex)
+                        val rowText = if (highlightedLine != null && highlightedLine.length > 1) {
+                            highlightedLine.subSequence(1, highlightedLine.length)
+                        } else {
+                            AnnotatedString(line.text.ifEmpty { " " })
                         }
                         Row(
                             modifier = Modifier
                                 .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .background(rowBg)
                                 .then(
                                     if (railColor != null) {
                                         Modifier.verticalStripeRail(
@@ -3247,7 +3303,7 @@ private fun DiffLinesView(
                             // rows. Sign/gutter stay fixed either way.
                             if (softWrap) {
                                 Text(
-                                    text = line.text.ifEmpty { " " },
+                                    text = rowText,
                                     style = AragentMono.label,
                                     color = semanticColor,
                                     softWrap = true,
@@ -3255,7 +3311,7 @@ private fun DiffLinesView(
                                 )
                             } else {
                                 Text(
-                                    text = line.text.ifEmpty { " " },
+                                    text = rowText,
                                     style = AragentMono.label,
                                     color = semanticColor,
                                     softWrap = false,
@@ -3284,11 +3340,15 @@ fun ApprovalArgsPreview(
     modifier: Modifier = Modifier,
 ) {
     val factsLabels = rememberDetailsFactsLabels()
-    val lines = remember(toolName, args, factsLabels) {
+    val presentation = remember(toolName, args, factsLabels) {
         buildToolPresentation(
             ToolRun(id = "", name = toolName, args = args, running = false),
             factsLabels = factsLabels,
-        ).diffLines
+        )
+    }
+    val lines = presentation.diffLines
+    val diffLanguage = remember(presentation) {
+        presentation.editFiles.firstOrNull()?.path ?: presentation.collapsedInput
     }
     var showFull by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -3343,7 +3403,7 @@ fun ApprovalArgsPreview(
                     }
                 }
             }
-        approvalArgsBody(lines = lines, args = args, markdown = markdown)
+        approvalArgsBody(lines = lines, args = args, markdown = markdown, language = diffLanguage)
         }
     }
     if (showFull && (!lines.isNullOrEmpty() || args.isNotEmpty())) {
@@ -3386,7 +3446,9 @@ fun ApprovalArgsPreview(
                         .verticalScroll(rememberScrollState())
                         .padding(LocalAragentSpacingTokens.current.lg),
                 ) {
-                    DiffLinesView(lines = lines.orEmpty(), foldContext = false)
+                    CompositionLocalProvider(LocalDiffLanguage provides diffLanguage) {
+                        DiffLinesView(lines = lines.orEmpty(), foldContext = false)
+                    }
                 }
             }
         } else {
@@ -3413,10 +3475,13 @@ private fun approvalArgsBody(
     lines: List<DiffLine>?,
     args: String,
     markdown: Boolean,
+    language: String,
 ) {
     if (!lines.isNullOrEmpty()) {
         OutputBlockSlot(nestedScrollGate = false) {
-            DiffLinesView(lines = lines.orEmpty())
+            CompositionLocalProvider(LocalDiffLanguage provides language) {
+                DiffLinesView(lines = lines.orEmpty())
+            }
         }
     } else {
         OutputBlockSlot(nestedScrollGate = false) {

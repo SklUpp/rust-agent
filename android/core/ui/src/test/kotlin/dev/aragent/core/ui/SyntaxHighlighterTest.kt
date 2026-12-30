@@ -1,6 +1,9 @@
 package dev.aragent.core.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -207,24 +210,98 @@ class SyntaxHighlighterTest {
         assertEquals(atLimit, highlighted.text)
         assertTrue(highlighted.spanStyles.isNotEmpty())
 
+        val atLimitTrailing = (1..SyntaxHighlighter.MAX_LINES).joinToString("\n", postfix = "\n") {
+            "val n$it = $it"
+        }
+        val trailingHighlighted = SyntaxHighlighter.highlightSync(atLimitTrailing, "kotlin", palette)
+        assertEquals(atLimitTrailing, trailingHighlighted.text)
+        assertTrue(trailingHighlighted.spanStyles.isNotEmpty())
+
         val overLimit = (1..(SyntaxHighlighter.MAX_LINES + 1)).joinToString("\n") { "val n$it = $it" }
         val plain = SyntaxHighlighter.highlightSync(overLimit, "kotlin", palette)
         assertEquals(overLimit, plain.text)
         assertTrue(plain.spanStyles.isEmpty())
 
-        val prefix = "val x = 1 // "
-        val atChars = prefix + "a".repeat(SyntaxHighlighter.MAX_CHARS - prefix.length)
-        assertEquals(SyntaxHighlighter.MAX_CHARS, atChars.length)
-        assertTrue(SyntaxHighlighter.highlightSync(atChars, "kotlin", palette).spanStyles.isNotEmpty())
+        val overLimitTrailing = (1..(SyntaxHighlighter.MAX_LINES + 1))
+            .joinToString("\n", postfix = "\n") { "val n$it = $it" }
+        val trailingPlain = SyntaxHighlighter.highlightSync(overLimitTrailing, "kotlin", palette)
+        assertEquals(overLimitTrailing, trailingPlain.text)
+        assertTrue(trailingPlain.spanStyles.isEmpty())
 
-        val overChars = atChars + "a"
-        val oversized = SyntaxHighlighter.highlightSync(overChars, "kotlin", palette)
-        assertEquals(overChars, oversized.text)
+        val prefix = "val x = 1 // "
+        val atBytes = prefix + "a".repeat(SyntaxHighlighter.MAX_BYTES - prefix.length)
+        assertEquals(SyntaxHighlighter.MAX_BYTES, atBytes.length)
+        assertTrue(SyntaxHighlighter.highlightSync(atBytes, "kotlin", palette).spanStyles.isNotEmpty())
+
+        val overBytes = atBytes + "a"
+        val oversized = SyntaxHighlighter.highlightSync(overBytes, "kotlin", palette)
+        assertEquals(overBytes, oversized.text)
         assertTrue(oversized.spanStyles.isEmpty())
 
         val empty = SyntaxHighlighter.highlightSync("", "kotlin", palette)
         assertEquals("", empty.text)
         assertTrue(empty.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun byteThresholdCountsUtf8BytesNotUtf16Length() {
+        val multibyte = "// " + "я".repeat(40_000)
+        assertEquals(80_003, multibyte.toByteArray(Charsets.UTF_8).size)
+        val plain = SyntaxHighlighter.highlightSync(multibyte, "kotlin", palette)
+        assertEquals(multibyte, plain.text)
+        assertTrue(plain.spanStyles.isEmpty())
+
+        val prefix = "val x = 1 //"
+        val atLimit = prefix + "я".repeat((SyntaxHighlighter.MAX_BYTES - prefix.length) / 2)
+        assertEquals(SyntaxHighlighter.MAX_BYTES, atLimit.toByteArray(Charsets.UTF_8).size)
+        assertTrue(atLimit.length < SyntaxHighlighter.MAX_BYTES)
+        val highlighted = SyntaxHighlighter.highlightSync(atLimit, "kotlin", palette)
+        assertEquals(atLimit, highlighted.text)
+        assertTrue(highlighted.spanStyles.isNotEmpty())
+
+        val overLimit = atLimit + "a"
+        assertEquals(SyntaxHighlighter.MAX_BYTES + 1, overLimit.toByteArray(Charsets.UTF_8).size)
+        val plainOver = SyntaxHighlighter.highlightSync(overLimit, "kotlin", palette)
+        assertEquals(overLimit, plainOver.text)
+        assertTrue(plainOver.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun splitLinesRebasesSpansAndMatchesVerbatimLineSplitting() {
+        val code = "ab\n\ncd\n"
+        val red = Color(0xFFFF0000)
+        val green = Color(0xFF00FF00)
+        val blue = Color(0xFF0000FF)
+        val annotated = buildAnnotatedString {
+            append(code)
+            addStyle(SpanStyle(color = red), 0, 1)
+            addStyle(SpanStyle(color = green), 1, 5)
+            addStyle(SpanStyle(color = blue), 4, 6)
+        }
+        val lines = annotated.splitLines()
+        assertEquals(listOf("ab", "", "cd"), lines.map { it.text })
+        val line0 = lines[0].spanStyles.map { Triple(it.start, it.end, it.item.color) }
+        assertEquals(listOf(Triple(0, 1, red)), line0)
+        assertTrue(lines[1].spanStyles.isEmpty())
+        val line2 = lines[2].spanStyles.map { Triple(it.start, it.end, it.item.color) }.toSet()
+        assertEquals(setOf(Triple(0, 1, green), Triple(0, 2, blue)), line2)
+        assertTrue(AnnotatedString("").splitLines().isEmpty())
+        assertEquals(listOf("x", "y"), AnnotatedString("x\ny").splitLines().map { it.text })
+    }
+
+    @Test
+    fun guaranteedPlainInputsSkipBackgroundDispatch() {
+        val oversized = "a".repeat(SyntaxHighlighter.MAX_BYTES + 1)
+        assertTrue(SyntaxHighlighter.isPlainInput("", "kotlin"))
+        assertTrue(SyntaxHighlighter.isPlainInput(oversized, "kotlin"))
+        assertTrue(SyntaxHighlighter.isPlainInput("val x = 1", ""))
+        assertTrue(SyntaxHighlighter.isPlainInput("val x = 1", "mermaid"))
+        assertFalse(SyntaxHighlighter.isPlainInput("val x = 1 // note", "kotlin"))
+        assertFalse(SyntaxHighlighter.isPlainInput("val x = 1", "diff"))
+        assertFalse(SyntaxHighlighter.isPlainInput("val x = 1", "", diffLines = true))
+        val plain = runBlocking { SyntaxHighlighter.highlight("val x = 1", "mermaid", palette) }
+        assertEquals("val x = 1", plain.text)
+        assertTrue(plain.spanStyles.isEmpty())
     }
 
     @Test

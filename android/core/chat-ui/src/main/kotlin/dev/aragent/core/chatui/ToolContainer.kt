@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -93,9 +94,13 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.LocalToolSyntaxColors
+import dev.aragent.core.ui.SyntaxHighlighter
+import dev.aragent.core.ui.SyntaxPalette
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberReduceMotion
+import dev.aragent.core.ui.splitLines
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.tnum
 import kotlinx.coroutines.delay
@@ -1142,6 +1147,45 @@ private fun rememberScrollbarFade(
     return alpha
 }
 
+/** Theme-resolved monochrome foreground palette for tool-body and diff
+ *  syntax highlighting (mirrors the CodeBlockCard / markdown wiring):
+ *  keyword/string/number onSurface, comment onSurfaceVariant, diff colours
+ *  from the stripe tokens. No background spans are ever emitted. */
+@Composable
+internal fun rememberSyntaxPalette(): SyntaxPalette {
+    val colorScheme = MaterialTheme.colorScheme
+    val stripeColors = LocalAragentStripeColors.current
+    return remember(colorScheme, stripeColors) {
+        SyntaxPalette(
+            keyword = colorScheme.onSurface,
+            string = colorScheme.onSurface,
+            comment = colorScheme.onSurfaceVariant,
+            number = colorScheme.onSurface,
+            diffAdded = stripeColors.diffAdded,
+            diffRemoved = stripeColors.diffRemoved,
+        )
+    }
+}
+
+/** Whole-text async syntax highlight sliced into one [AnnotatedString] per
+ *  verbatim line (aligned with `splitVerbatimLines`). Plain first frame;
+ *  tokenization runs on Dispatchers.Default. The key group resets state on
+ *  content change so stale output never shows. */
+@Composable
+internal fun rememberHighlightedLines(
+    code: String,
+    language: String,
+    diffLines: Boolean = false,
+): List<AnnotatedString> {
+    val palette = rememberSyntaxPalette()
+    val highlighted = key(code, language, palette, diffLines) {
+        produceState<AnnotatedString>(initialValue = AnnotatedString(code)) {
+            value = SyntaxHighlighter.highlight(code, language, palette, diffLines)
+        }
+    }.value
+    return remember(highlighted) { highlighted.splitLines() }
+}
+
 /** One numbered code line with the compact dynamic gutter shared by
  *  Read/Write outputs (Edit diffs use DiffLinesView's gutter). */
 @Composable
@@ -1153,6 +1197,7 @@ internal fun ToolGutterLine(
     wrap: Boolean,
     color: Color,
     modifier: Modifier = Modifier,
+    highlighted: AnnotatedString? = null,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val syntax = LocalToolSyntaxColors.current
@@ -1167,7 +1212,8 @@ internal fun ToolGutterLine(
         )
         Spacer(modifier = Modifier.width(spacing.dense))
         Text(
-            text = text.ifEmpty { " " },
+            text = highlighted?.takeIf { it.isNotEmpty() }
+                ?: AnnotatedString(text.ifEmpty { " " }),
             style = AragentMono.label,
             color = color,
             softWrap = wrap,
