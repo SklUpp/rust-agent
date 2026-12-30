@@ -586,3 +586,143 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   скроллит к карточке по call_id.
 - **5.2** Контрольный прогон E.3 на отдельной ветке: `--format json`,
   `--continue`, Reviewer-субагент, зелёный CI ветки.
+
+## Дополнение 5: комплексная доводка (ATT-22, 2026-12-30)
+
+Поверх `42334c1b` (ATT-19/20/21 Волны 1–4, дизайнерская партия 1 и
+параллельный CI уже в дереве — закрытое не ломать: `ctx <1%`, нет
+`[doc]`, нет `CheckCircle` в пикере, `Denied != Failed`,
+`thought_signature`, `soft == hard` в `subagents.rs`). Нормативный
+ориентир UI — `opencode serve` поверх AMOLED-монохрома и одной шапки
+«≡ Aragent · ctx <1%»; верхние вкладки Session/Changes/More и двойная
+шапка не переносятся. Инварианты и процесс — как в шапке дополнения
+(1 подпункт = 1 коммит + Reviewer + лёгкие Termux-гейты; тяжёлые
+сборки на CI после волны; engine переносим; журнал на записи не
+мутируется; токены `input + cache_read`).
+
+### Волна 1 — Безопасность, движок, CLI, 90 Гц, RAM, диагностика
+
+- **1.1** `fix(security): word boundaries and separators in Rust token
+  shape scanner`: `secrets.rs` — `is_word_boundary_before` в
+  `prefixed_run`/`jwt_at`/webhooks; коротким префиксам (`sk`/`pk`/`rk`/
+  `tok`) явный разделитель и порог тела 11; голые `key`/`secret`/
+  `token`/`password` без `=`/`:` из token-shapes убрать (их ловит
+  `redact_key_values`); паритет с `LogRedactor.kt`; тесты: идентификаторы
+  (`workspace_manager` и др.) нетронуты, токены/JWT/PEM/webhooks режутся.
+- **1.2** `fix(cli,policy,engine): promptless --compact, root-scoped
+  AllowAlways, cycle delta gate, sid logs, edit error hint`: CLI
+  `--compact` без `read_prompt`; `[a] allow always` скрывать при пустых
+  `always_patterns` + fail-closed на ввод `a`; `Policy::clear_allow_always`
+  сбрасывается при `policy.set`, удалении и смене **корневой** сессии
+  (`active_root_session_id`), не при drill-in `s-sub-*`; `Deny`/
+  `protected_write` не ослаблять; `DeltaCollector.exact_fired` ранний
+  return (как `ttsr_fired`); `sid` в `tool.result`/`tools.shared_batch`/
+  `tool.prepare_failed`; текст ошибки невалидной комбинации ключей
+  `edit` — 1 строка допустимых форм (≤13 600 Б схемы); тесты на все 5.
+- **1.3** `fix(ui,perf): eliminate scroll follow-state ping-pong and
+  filter FrameMetrics sentinels`: 3-состоянная машина; пока
+  `isScrollInProgress` — удержание `USER_INTERACTING`; `gesture_up` —
+  только флаг отрыва из `PINNED_FOLLOW`; финал (с гистерезисом ~24dp)
+  один раз при остановке; лог только при `next != prev`; FrameMetrics:
+  отбрасывать `durNs <= 0`, `Long.MAX_VALUE`, `> 60s` до порога и rollup;
+  тесты: 30 кадров свайпа = 2 перехода; фильтр sentinel.
+- **1.4** `fix(diagnostics,router): exclude SwipeUpClean from crashes,
+  cap Go router RAM, quiet cold-start models fetch`: в `crashes/` только
+  реальные аварии (не `SwipeUpClean`/`status==0`/`USER_REQUESTED`/
+  `USER_STOPPED`/`REASON_OTHER 13`; имена для `reason >= 13`); Go:
+  `debug.SetMemoryLimit(88 MiB)` (80–96, никогда <64) +
+  `SetGCPercent(50)` до HTTP-старта, уважая env-override (замер PSS
+  :router 157.5 МБ); `/v1/models` на холодном старте — ожидание порта
+  или тихий retry 100/250/500 мс на `lvl=D`, `lvl=E` после исчерпания.
+
+### Волна 2 — Markdown-парсер и inline-code
+
+- **2.1** `fix(chat-ui): CommonMark code-span precedence over bold/italic
+  in Markdown parser`: однопроходный inline-сканер, code spans в высшем
+  приоритете; поиск закрывающих `**/__/*/~~`/ссылок перепрыгивает code
+  spans; регрессии `**3. \`glob\` — \`**/*\`**`, вложенные бэктики,
+  незакрытый бэктик.
+- **2.2** `fix(chat-ui): OpenCode-style subtle inline-code pills and
+  unclipped code-block header buttons`: шапку код-блока — компактные
+  кликабельные элементы (`minHeight 34dp`, `CenterVertically`) вместо
+  Material `TextButton`; inline-code — вариант A (`drawBehind`-
+  прямоугольники по `onTextLayout`, без `background` в `SpanStyle`,
+  `0.88em` JetBrains Mono) или fallback B (мягкая подложка alpha
+  0.45–0.55); без `InlineTextContent`.
+
+### Волна 3 — OpenCode-лента и карточки тулов
+
+- **3.1** `feat(chat-ui): OpenCode-style semantic step group, dense tool
+  rows, rich Thought block, inline errors`: семантическая сводка
+  `TurnDigest` по типам вызовов (до 2 категорий + `+K`), цвет всегда
+  нейтральный, ошибки — красный бейдж `×N` справа (только `Failed`);
+  единая ось `1.5dp`, `paddingStart 12dp`, шаг `4dp`; свёрнутые строки
+  тулов 32–36dp; точечная ошибка 1–3 строки с красной полосой `2dp` и
+  копированием; блок `Мысль` (`paddingStart 12dp`, ленивый MarkdownText
+  внутри, 0 парсинга пока свёрнуто).
+- **3.2** `feat(chat-ui): two-compartment expanded Bash card, live
+  output scroll, kill FullView tap-bug, default Bash wrap off`:
+  двухсекционный контейнер (команда/вывод, копирование в каждой);
+  тап по телу никогда не открывает FullView (точки входа — `↗` и
+  «Показать полностью ↗»); `ScrollableBlockBody` — внутренний скролл
+  с отдачей жеста на границах, фейд только при `canScrollForward`,
+  сигнатуру не менять; FullView для bash/git/eval `wrap=false` по
+  умолчанию.
+- **3.3** `feat(ui): OpenCode message actions (copy/branch/rewind),
+  assistant footer with tok/s, model-change divider, bottom-right
+  scroll-down`: действия под пузырём пользователя (Копировать/
+  Ответвить/Перемотать + время 1 строкой); футер ассистента — копировать
+  слева, длительность + `ток/с` (при `output>=5`, `duration>=500ms`),
+  справа `↑/↓/кэш` без `$`; разделитель смены модели в
+  `TimelineProjector` (кэш префикса сохранить); кнопка `↓` в правом
+  нижнем углу (`36dp`), видна при отскролле `>160dp`.
+
+### Волна 4 — Композер, меню, пикер, иконки, i18n, доки
+
+- **4.1** `feat(ui): OpenCode composer with steer/stop state,
+  active-state dropdowns, aligned ModelPickerSheet`: карточка `16dp`;
+  во время хода плейсхолдер «Добавьте последующее сообщение…», пилюля
+  «■ Остановить» (с текстом — стоп+steer-отправка); точку статуса не
+  показывать при нормальном соединении; кнопка отправки приглушена
+  (`onSurface` ~88%); меню thinking/permissionMode — активный пункт
+  отмечен, подписи локализованы, thinking скрыт при `reasoning==false`;
+  `ModelPickerSheet` — иконки возможностей в метаданные справа, без
+  текстового дубля `зрение`, плейсхолдер поиска 1 строкой, спиннер
+  `16dp/2dp`.
+- **4.2** `fix(ui,docs): stroke Diagnostics icon, sidebar polish,
+  localized ages & errors, empty state, docs sync`: контурная иконка
+  диагностики; удалить `Tune`-заглушку в сайдбаре, объединить тему+
+  `AMOLED` в одну строку, `.clip` на контейнер недавних сессий,
+  приглушить `(i)`; `formatRelativeAge` локализован (EN/RU), ошибка
+  drill-in в ресурсы, пустой экран — 2-строчные элементы; синхронизация
+  `pr-d-interface-rules.md`, `PLAN.md`, `plan-execution-state.md`
+  (закрыть P3 `InMemorySessionLog::fork`).
+
+### Волна 5 — После зелёного CI Волн 1–4
+
+- **5.1** `feat(ui): manual compaction UX, FoldedApproval scroll-link,
+  360dp ApprovalCard layout`: кнопка `Сжать контекст` + баннер при
+  `ctx ≥ 85%` (single-flight, «Контекст сжат: N → M»); тап по
+  `FoldedApprovalRow` раскрывает `TurnDigest` и скроллит к `call_id`;
+  кнопки `ApprovalCard` — `FlowRow`/2 яруса (baseline обновить).
+- **5.2** `feat(rewind): 3-way rewind (both/chat_only/files_only) with
+  bounded diff preview`: `SessionRewindParams.mode` опционален
+  (`both` по умолчанию); `files_only` без обрезки журнала (+`mutation_epoch`);
+  `session.rewind_preview` ≤64 KiB через `GitPort`; 3-режимный диалог.
+- **5.3** `feat(context): estimated ContextBreakdown in ContextUsage and
+  SessionInfoSheet visual breakdown`: опциональный `ContextBreakdown
+  {system,tools,conversation,tool_results,summary, estimated:true}` +
+  DTO; счёт только на границах пересчёта `ContextUsage`, `tools_tokens`
+  кэшируется в `roster_latch`; сегмент-полоса + легенда с пометкой
+  «~оценка» рядом с авторитетным `used_tokens`.
+- **5.4** (опционально) `feat(workspace): read-only All files bottom
+  sheet`: шит дерева воркспейса через ограниченный read-only
+  `workspace.list` RPC поверх `FileSearch`/`pi-walker`, без вкладок.
+- **5.5** P3-точечно: `outline_code` skip аннотаций; salvage usage с
+  compaction/synthetic; fd lazy memory store; скан artifacts в
+  `restore_inactive_rewind_checkpoint`.
+- **5.6** Верификация: E.3 перезапуск (гейт — квота эндпоинта) и живой
+  Device Smoke (≤3 `follow_transition`/свайп, 0 `durMs>60s`, 0 крашей
+  после SwipeUpClean, PSS :router ≤100 МБ, 90 Гц, SAF, drill-in+
+  `AllowAlways`, рендер `**3. \`glob\` — \`**/*\`**`, FullView без wrap,
+  `ApprovalCard` 360dp).

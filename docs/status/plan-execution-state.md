@@ -100,6 +100,12 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   диалог ключа провайдера) — ревью SHIP, детект/ktlint зелёные.
   Остаются: остальные UI-полировки из списка исследования, дымовой
   прогон на устройстве, E.3-контрольный прогон.
+- Дополнение 5 — ATT-22 (комплексная доводка поверх `42334c1b`):
+  **in progress**. Волна 1 (secrets word-boundaries; CLI/policy/
+  turn_loop/edit; scroll ping-pong + FrameMetrics sentinel; crashes/
+  Go RAM cap/cold-start models) — в работе. Волны 2–5 — по порядку,
+  Волна 5 строго после зелёного CI Волн 1–4; E.3/Device Smoke —
+  гейт квоты эндпоинта и живого устройства (`PLAN.md` Дополнение 5).
 
 ## Отложенные модули
 
