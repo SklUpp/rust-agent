@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="context_used_title">Context used</string>
+    <string name="context_used_close">Close context details</string>
+    <string name="context_used_no_breakdown">No context breakdown yet</string>
+    <string name="context_used_treemap_scaling_footnote">Cell areas are scaled to the estimated breakdown total.</string>
+    <string name="context_used_added_over_time">Added over time</string>
+    <string name="context_used_no_activity">No turn usage yet</string>
+    <string name="context_used_chart_description">Added over time: %1$s</string>
+    <string name="context_used_section_session">Session</string>
+    <string name="context_used_section_setup_rules">Setup &amp; rules</string>
+    <string name="context_used_category_system">System</string>
+    <string name="context_used_category_tools">Tools</string>
+    <string name="context_used_category_conversation">Conversation</string>
+    <string name="context_used_category_tool_results">Tool results</string>
+    <string name="context_used_category_summary">Compaction summary</string>
+</resources>

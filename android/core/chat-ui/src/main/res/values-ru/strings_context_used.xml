@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="context_used_title">Использование контекста</string>
+    <string name="context_used_close">Закрыть сведения о контексте</string>
+    <string name="context_used_no_breakdown">Разбивка контекста пока недоступна</string>
+    <string name="context_used_treemap_scaling_footnote">Площади ячеек масштабированы к оценочной сумме разбивки.</string>
+    <string name="context_used_added_over_time">Добавлено со временем</string>
+    <string name="context_used_no_activity">Расхода по ходам пока нет</string>
+    <string name="context_used_chart_description">Добавлено со временем: %1$s</string>
+    <string name="context_used_section_session">Сессия</string>
+    <string name="context_used_section_setup_rules">Настройка и правила</string>
+    <string name="context_used_category_system">Система</string>
+    <string name="context_used_category_tools">Инструменты</string>
+    <string name="context_used_category_conversation">Диалог</string>
+    <string name="context_used_category_tool_results">Результаты инструментов</string>
+    <string name="context_used_category_summary">Сводка сжатия</string>
+</resources>
