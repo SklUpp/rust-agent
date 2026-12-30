@@ -885,5 +885,13 @@ mod tests {
 		config.hard_step_multiplier = f32::NAN;
 		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((4, 6)));
 		assert_eq!(config.caps(AgentRole::Main, 10), None);
+		// Zero budgets rescue to 1 instead of a 0-step child.
+		config.roles.explorer.soft_steps = Some(0);
+		config.hard_step_multiplier = 1.5;
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((1, 2)));
+		assert_eq!(config.caps(AgentRole::Explorer, 0), Some((1, 1)));
+		config.hard_step_multiplier = f32::INFINITY;
+		config.roles.explorer.soft_steps = Some(4);
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((4, 6)));
 	}
 }
