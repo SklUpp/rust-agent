@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1623,8 +1624,12 @@ private fun ChatContent(
                     followDetachedFromBottom = true
                 },
             ) {
+            val feedCacheWindow = remember {
+                LazyLayoutCacheWindow(ahead = 150.dp, behind = 100.dp)
+            }
             LazyColumn(
                 state = listState,
+                cacheWindow = feedCacheWindow,
                 // Chronological feed (design doc §1): oldest first,
                 // newest last. The pin effect keeps PINNED_FOLLOW at
                 // the content end with instant scrollBy.
@@ -1745,6 +1750,7 @@ private fun ChatContent(
                         when (row) {
                             is TimelineRow.Entry -> when (val entry = row.entry) {
                                 is ChatTimelineItem.Message -> when {
+                                    entry.message.role in NOTICE_ROLES -> "notice"
                                     entry.message.role == "user" -> "user"
                                     row.thinkingParts.isNotEmpty() -> "thinking"
                                     else -> "assistant"
@@ -1792,9 +1798,7 @@ private fun ChatContent(
                     if (isTurnStart && index > 0) {
                         HorizontalDivider(
                             thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = AragentAlpha.alpha45,
-                            ),
+                            color = MaterialTheme.colorScheme.outlineVariant,
                             modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.md),
                         )
                     }
@@ -1829,6 +1833,7 @@ private fun ChatContent(
                             tools = row.tools,
                             expanded = row.turnKey in expandedDigestKeys,
                             onToggle = {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                                 expandedDigestKeys = if (row.turnKey in expandedDigestKeys) {
                                     expandedDigestKeys - row.turnKey
                                 } else {
@@ -1844,6 +1849,7 @@ private fun ChatContent(
                             isLastInGroup = digestHeadByKey[row.turnKey]?.tools?.lastOrNull()?.id == row.tool.id,
                             groupToolCount = digestHeadByKey[row.turnKey]?.tools?.size ?: 0,
                             onCollapseGroup = {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                                 expandedDigestKeys = expandedDigestKeys - row.turnKey
                                 val groupToolIds = digestHeadByKey[row.turnKey]?.tools?.map { it.id }.orEmpty()
                                 openToolIds = openToolIds - groupToolIds.toSet()
@@ -2274,7 +2280,10 @@ private fun ChatContent(
             onDropQueued = { index ->
                 state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
             },
-            onAbort = viewModel::cancelTurn,
+            onAbort = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+                viewModel.cancelTurn()
+            },
             aborting = state.cancelling,
             applyImePadding = false,
             onAttachClick = if (state.connected && state.sessionId != null && modelSupportsImages) {
@@ -2441,6 +2450,8 @@ private fun PendingAttachmentStrip(
         }
     }
 }
+
+private val NOTICE_ROLES = setOf("status", "cancel", "compaction")
 
 @Suppress("FunctionNaming", "LongParameterList")
 @Composable

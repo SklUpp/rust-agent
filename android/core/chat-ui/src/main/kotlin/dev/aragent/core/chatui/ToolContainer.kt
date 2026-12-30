@@ -83,6 +83,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -642,6 +644,11 @@ private fun ToolHeader(
     val dimens = LocalAragentDimensTokens.current
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val toggleWithHaptic: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        onToggle()
+    }
     val titleStyle = MaterialTheme.typography.labelMedium.copy(
         fontWeight = normalizedFontWeight(
             if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
@@ -686,7 +693,7 @@ private fun ToolHeader(
             .fillMaxWidth()
             .heightIn(min = dimens.touchTarget)
             .combinedClickable(
-                onClick = onToggle,
+                onClick = toggleWithHaptic,
                 onLongClick = onLongClick,
                 role = Role.Button,
             )
@@ -777,7 +784,7 @@ private fun ToolHeader(
             }
         }
         IconButton(
-            onClick = onToggle,
+            onClick = toggleWithHaptic,
             modifier = Modifier
                 .size(dimens.touchTarget)
                 .semantics { contentDescription = expandDescription },

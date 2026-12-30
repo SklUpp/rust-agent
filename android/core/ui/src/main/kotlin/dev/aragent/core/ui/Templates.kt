@@ -36,8 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,9 +221,15 @@ fun AragentCopyButton(
 ) {
     val copiedState = rememberCopiedState(text, resetDelayMs)
     val copyText = rememberClipboardCopy()
+    val hapticFeedback = LocalHapticFeedback.current
     val copyDescription = contentDescription ?: stringResource(R.string.copy)
     val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
-    val onCopy = { copyText(text) { copiedState.markCopied() } }
+    val onCopy = {
+        copyText(text) {
+            copiedState.markCopied()
+            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
+        }
+    }
     val copyIcon = if (copiedState.copied) {
         AragentIcons.Outlined.Check
     } else {
