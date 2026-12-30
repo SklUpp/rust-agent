@@ -261,11 +261,16 @@ fun ListRowItem(
     onLongClickLabel: String? = null,
 ) {
     val clickable = onClick != null || onLongClick != null
+    // Selection is tonal only: the row tone steps up from the sheet/drawer
+    // background and a leading stripe meets a square start wall
+    // ([stripeAwareShape]); end corners stay rounded, no check/chevron/
+    // badge marker is drawn.
+    Box(modifier = modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = LocalAragentDimensTokens.current.row)
-            .clip(MaterialTheme.shapes.medium)
+            .clip(stripeAwareShape(selected))
             .background(
                 if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
             )
@@ -323,7 +328,7 @@ fun ListRowItem(
             if (meta != null) {
                 Text(
                     text = meta,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.tnum,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -331,6 +336,13 @@ fun ListRowItem(
             }
         }
         trailing?.invoke(this)
+    }
+    if (selected) {
+        LeftStripe(
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterStart),
+        )
+    }
     }
 }
 
@@ -399,10 +411,10 @@ fun AragentMenuItem(
 ) {
     DropdownMenuItem(
         text = {
-            val labelColor = if (destructive) {
-                MaterialTheme.colorScheme.error
-            } else {
-                LocalContentColor.current
+            val labelColor = when {
+                destructive -> MaterialTheme.colorScheme.error
+                enabled -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             if (textStyle == null) {
                 Text(

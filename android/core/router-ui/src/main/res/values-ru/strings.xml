@@ -44,6 +44,7 @@
     <string name="router_error_not_ready">Роутер не сообщил базовый URL запущенного сервиса.</string>
 
     <string name="router_opencode_key_title">Ключ OpenCode Go API</string>
+    <string name="router_close">Закрыть</string>
     <string name="router_opencode_key_present">Ключ задан; он применится при следующем запуске роутера.</string>
     <string name="router_opencode_key_absent">Ключ не задан; плагин OpenCode Go отключён.</string>
     <string name="router_opencode_key_label">Ключ oc_sk-…</string>

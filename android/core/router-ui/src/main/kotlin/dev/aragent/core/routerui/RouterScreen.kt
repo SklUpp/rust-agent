@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +77,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewClientCompat
@@ -122,6 +125,7 @@ fun RouterScreen(
     var renderEpoch by remember(panelUrl) { mutableIntStateOf(0) }
     val copiedUrl = rememberCopiedState(state.baseUrl)
     var menuOpen by remember { mutableStateOf(false) }
+    var keyDialogOpen by rememberSaveable { mutableStateOf(false) }
     val copyText = rememberClipboardCopy()
 
     LaunchedEffect(panelUrl) { canGoBack = false }
@@ -239,6 +243,23 @@ fun RouterScreen(
                             )
                         }
                     }
+                    if (onSaveOpenCodeKey != null && onClearOpenCodeKey != null) {
+                        IconButton(
+                            onClick = { keyDialogOpen = true },
+                            modifier = Modifier.size(dimens.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.Security,
+                                contentDescription = stringResource(R.string.router_opencode_key_title),
+                                tint = if (state.openCodeKeyPresent) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(dimens.iconButton),
+                            )
+                        }
+                    }
                     Box {
                         IconButton(
                             onClick = { menuOpen = true },
@@ -342,11 +363,18 @@ fun RouterScreen(
                 }
             }
         }
-        if (onSaveOpenCodeKey != null && onClearOpenCodeKey != null) {
-            OpenCodeKeyCard(
+        if (keyDialogOpen && onSaveOpenCodeKey != null && onClearOpenCodeKey != null) {
+            OpenCodeKeyDialog(
                 present = state.openCodeKeyPresent,
-                onSave = onSaveOpenCodeKey,
-                onClear = onClearOpenCodeKey,
+                onSave = { key ->
+                    onSaveOpenCodeKey(key)
+                    keyDialogOpen = false
+                },
+                onClear = {
+                    onClearOpenCodeKey()
+                    keyDialogOpen = false
+                },
+                onDismiss = { keyDialogOpen = false },
             )
         }
 
@@ -457,14 +485,17 @@ fun RouterScreen(
 }
 
 @Composable
-private fun OpenCodeKeyCard(
+private fun OpenCodeKeyDialog(
     present: Boolean,
     onSave: (String) -> Unit,
     onClear: () -> Unit,
+    onDismiss: () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    var keyInput by remember { mutableStateOf("") }
-    Surface(
+    val dimens = LocalAragentDimensTokens.current
+    var keyInput by rememberSaveable { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth(),
@@ -473,11 +504,29 @@ private fun OpenCodeKeyCard(
             modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            Text(
-                text = stringResource(R.string.router_opencode_key_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.router_opencode_key_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(dimens.touchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.router_close),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(dimens.iconButton),
+                    )
+                }
+            }
             Text(
                 text = stringResource(
                     if (present) {
@@ -522,6 +571,7 @@ private fun OpenCodeKeyCard(
                     Text(stringResource(R.string.router_opencode_key_clear))
                 }
             }
+        }
         }
     }
 }

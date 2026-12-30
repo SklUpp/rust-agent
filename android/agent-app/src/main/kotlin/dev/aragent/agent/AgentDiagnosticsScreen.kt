@@ -8,9 +8,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +33,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.diagnostics.DiagLog
+import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.LocalAragentDimensTokens
+import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.tnum
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -40,11 +49,9 @@ private const val MILLIS_PER_MINUTE = 60_000L
 private const val REMAINING_ROUNDING_MS = 59_999L
 private const val TICK_INTERVAL_MS = 1_000L
 private const val BYTES_PER_MB = 1024.0 * 1024.0
-private const val PADDING_HORIZONTAL_DP = 16
-private const val PADDING_VERTICAL_DP = 8
-private const val SECTION_SPACING_DP = 12
 private const val MIN_REMAINING_MINUTES = 1
 private const val NO_CRASHES = 0
+private const val DIAGNOSTICS_PROGRESS_STROKE_DP = 2
 
 private class DiagnosticsUiState {
     var verboseUntil by mutableLongStateOf(DiagLog.verboseUntil())
@@ -56,10 +63,10 @@ private class DiagnosticsUiState {
 }
 
 /**
- * Minimal diagnostics screen: verbose-log toggle (30 minutes, with
- * remaining minutes), log-size row, export-share button and clear-logs
- * button. Exactly those four elements; all persistence and export work
- * stays off the main thread.
+ * Minimal diagnostics screen: one card grouping the verbose-log toggle
+ * (30 minutes, with remaining minutes), the log-size/crash meta line and
+ * the export/clear icon actions. All persistence and export work stays
+ * off the main thread.
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -75,7 +82,7 @@ internal fun AgentDiagnosticsScreen(
 }
 
 @Composable
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongMethod")
 private fun DiagnosticsBody(
     state: DiagnosticsUiState,
     preferences: AgentPreferences,
@@ -90,54 +97,79 @@ private fun DiagnosticsBody(
         R.string.diagnostics_size_format,
         formatMegabytes(state.totalBytes),
     )
-    val crashesText = if (state.crashes > NO_CRASHES) {
-        " | " + stringResource(R.string.diagnostics_crashes, state.crashes)
-    } else {
-        ""
-    }
+    val spacing = LocalAragentSpacingTokens.current
     Column(
         modifier = modifier.padding(
-            horizontal = PADDING_HORIZONTAL_DP.dp,
-            vertical = PADDING_VERTICAL_DP.dp,
+            horizontal = spacing.lg,
+            vertical = spacing.sm,
         ),
-        verticalArrangement = Arrangement.spacedBy(SECTION_SPACING_DP.dp),
+        verticalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
-        VerboseLogsRow(
-            verboseActive = verboseActive,
-            remainingMinutes = remainingMinutes,
-            onToggle = { enabled ->
-                val deadline = if (enabled) {
-                    System.currentTimeMillis() + VERBOSE_DURATION_MS
-                } else {
-                    0L
-                }
-                DiagLog.setVerboseUntil(deadline)
-                state.nowMs = System.currentTimeMillis()
-                state.verboseUntil = deadline
-                scope.launch {
-                    withContext(kotlinx.coroutines.NonCancellable) {
-                        preferences.setVerboseUntilEpochMs(deadline)
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.sm),
+            ) {
+                VerboseLogsRow(
+                    verboseActive = verboseActive,
+                    remainingMinutes = remainingMinutes,
+                    onToggle = { enabled ->
+                        val deadline = if (enabled) {
+                            System.currentTimeMillis() + VERBOSE_DURATION_MS
+                        } else {
+                            0L
+                        }
+                        DiagLog.setVerboseUntil(deadline)
+                        state.nowMs = System.currentTimeMillis()
+                        state.verboseUntil = deadline
+                        scope.launch {
+                            withContext(kotlinx.coroutines.NonCancellable) {
+                                preferences.setVerboseUntilEpochMs(deadline)
+                            }
+                        }
+                    },
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = sizeText,
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.crashes > NO_CRASHES) {
+                        Text(
+                            text = stringResource(R.string.diagnostics_crashes, state.crashes),
+                            style = MaterialTheme.typography.labelSmall.tnum,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     }
                 }
-            },
-        )
-        Text(
-            text = sizeText + crashesText,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        DiagnosticsExportButton(
-            context = context,
-            activeModel = activeModel,
-            busy = state.busy,
-            onBusyChange = { state.busy = it },
-            onDone = { state.refreshToken++ },
-        )
-        DiagnosticsClearButton(
-            context = context,
-            busy = state.busy,
-            onBusyChange = { state.busy = it },
-            onDone = { state.refreshToken++ },
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    DiagnosticsExportButton(
+                        context = context,
+                        activeModel = activeModel,
+                        busy = state.busy,
+                        onBusyChange = { state.busy = it },
+                        onDone = { state.refreshToken++ },
+                    )
+                    DiagnosticsClearButton(
+                        context = context,
+                        busy = state.busy,
+                        onBusyChange = { state.busy = it },
+                        onDone = { state.refreshToken++ },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -230,7 +262,7 @@ private fun DiagnosticsExportButton(
 ) {
     val scope = rememberCoroutineScope()
     val shareTitle = stringResource(R.string.diagnostics_share_title)
-    Button(
+    IconButton(
         onClick = {
             if (!busy) {
                 onBusyChange(true)
@@ -262,15 +294,21 @@ private fun DiagnosticsExportButton(
             }
         },
         enabled = !busy,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
-        Text(
-            text = if (busy) {
-                stringResource(R.string.diagnostics_export_progress)
-            } else {
-                stringResource(R.string.diagnostics_export)
-            },
-        )
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                strokeWidth = DIAGNOSTICS_PROGRESS_STROKE_DP.dp,
+            )
+        } else {
+            Icon(
+                imageVector = AragentIcons.Outlined.FileUpload,
+                contentDescription = stringResource(R.string.diagnostics_export),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+            )
+        }
     }
 }
 
@@ -283,7 +321,7 @@ private fun DiagnosticsClearButton(
     onDone: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    OutlinedButton(
+    IconButton(
         onClick = {
             if (!busy) {
                 onBusyChange(true)
@@ -295,9 +333,14 @@ private fun DiagnosticsClearButton(
             }
         },
         enabled = !busy,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
     ) {
-        Text(text = stringResource(R.string.diagnostics_clear))
+        Icon(
+            imageVector = Icons.Outlined.Delete,
+            contentDescription = stringResource(R.string.diagnostics_clear),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+        )
     }
 }
 

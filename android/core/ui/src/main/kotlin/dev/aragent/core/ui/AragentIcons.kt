@@ -631,6 +631,51 @@ object AragentIcons {
             }
         }
 
+        /** Sun glyph for the light theme mode (same stroke family as
+         *  [Clock]): disc of radius 4 plus eight compass rays. */
+        val LightMode: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.LightMode") {
+                moveTo(16.0f, 12.0f)
+                curveTo(16.0f, 14.21f, 14.21f, 16.0f, 12.0f, 16.0f)
+                curveTo(9.79f, 16.0f, 8.0f, 14.21f, 8.0f, 12.0f)
+                curveTo(8.0f, 9.79f, 9.79f, 8.0f, 12.0f, 8.0f)
+                curveTo(14.21f, 8.0f, 16.0f, 9.79f, 16.0f, 12.0f)
+                close()
+                moveTo(12.0f, 3.4f)
+                lineTo(12.0f, 5.8f)
+                moveTo(18.08f, 5.92f)
+                lineTo(16.38f, 7.62f)
+                moveTo(20.6f, 12.0f)
+                lineTo(18.2f, 12.0f)
+                moveTo(18.08f, 18.08f)
+                lineTo(16.38f, 16.38f)
+                moveTo(12.0f, 20.6f)
+                lineTo(12.0f, 18.2f)
+                moveTo(5.92f, 18.08f)
+                lineTo(7.62f, 16.38f)
+                moveTo(3.4f, 12.0f)
+                lineTo(5.8f, 12.0f)
+                moveTo(5.92f, 5.92f)
+                lineTo(7.62f, 7.62f)
+            }
+        }
+
+        /** Crescent glyph for the dark (AMOLED) theme mode: outer edge
+         *  is the r=9 circle around (12,12) from the top tip (17.2,4.6)
+         *  the long way round to the bottom tip (17.2,19.4); the inner
+         *  edge is one cubic back up through (12.9,12). */
+        val DarkMode: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.DarkMode") {
+                moveTo(17.2f, 4.6f)
+                curveTo(14.48f, 2.69f, 10.86f, 2.49f, 7.9f, 4.0f)
+                curveTo(4.9f, 5.53f, 3.0f, 8.63f, 3.0f, 12.0f)
+                curveTo(3.0f, 15.37f, 4.9f, 18.47f, 7.9f, 20.0f)
+                curveTo(10.86f, 21.51f, 14.48f, 21.31f, 17.2f, 19.4f)
+                curveTo(11.5f, 15.0f, 11.5f, 9.0f, 17.2f, 4.6f)
+                close()
+            }
+        }
+
         /** Git branch glyph for git tool headers (mockup): fork with
          *  two nodes on the left spine and one on the right. */
         val GitBranch: ImageVector by lazy {
