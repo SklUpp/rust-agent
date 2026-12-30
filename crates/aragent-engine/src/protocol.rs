@@ -505,7 +505,7 @@ mod tests {
 			"mode": "bogus"
 		}))
 		.expect_err("unknown rewind mode must be rejected");
-		assert!(error.message.contains("mode"), "error: {}", error.message);
+		assert!(error.message.contains("bogus"), "error: {}", error.message);
 	}
 
 	#[test]
