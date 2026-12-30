@@ -44,16 +44,16 @@ pub struct ConfigKeyMeta {
 	pub hint_recommendation: &'static str,
 }
 
-const KEY: fn(
-	&'static str,
-	&'static str,
-	ApplyScope,
-	ProjectPolicy,
-	&'static str,
-	&'static str,
-) -> ConfigKeyMeta = |key, section, scope, project_policy, hint_what, hint_recommendation| {
+const fn key(
+	key: &'static str,
+	section: &'static str,
+	scope: ApplyScope,
+	project_policy: ProjectPolicy,
+	hint_what: &'static str,
+	hint_recommendation: &'static str,
+) -> ConfigKeyMeta {
 	ConfigKeyMeta { key, section, scope, project_policy, hint_what, hint_recommendation }
-};
+}
 
 use ApplyScope::{Live, NextSession};
 use ProjectPolicy::{AddOnly, Allow, Forbid};
@@ -61,7 +61,7 @@ use ProjectPolicy::{AddOnly, Allow, Forbid};
 /// Every `AppConfig` key, grouped by section. Order matters only
 /// for template rendering; parsing is order-independent.
 pub static CONFIG_META: &[ConfigKeyMeta] = &[
-	KEY(
+	key(
 		"permissions.mode",
 		"permissions",
 		Live,
@@ -69,7 +69,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Preset permission matrix: yolo, accept, prompt, readonly.",
 		"yolo allows everything except deny_commands; accept asks before writes and commands.",
 	),
-	KEY(
+	key(
 		"permissions.tool_overrides",
 		"permissions",
 		Live,
@@ -77,7 +77,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Per-tool action overrides: { bash = \"ask\" }.",
 		"Use for one-off exceptions; disabled tools belong in tools.disabled instead.",
 	),
-	KEY(
+	key(
 		"permissions.deny_commands",
 		"permissions",
 		Live,
@@ -85,7 +85,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Command prefixes always denied in bash/eval, matched on token boundaries.",
 		"Empty list disables the guard entirely; projects may only add entries.",
 	),
-	KEY(
+	key(
 		"permissions.protected_paths",
 		"permissions",
 		Live,
@@ -93,7 +93,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Glob paths whose writes are protected (Ask outside yolo).",
 		"Projects may only add paths; removing protection requires the global file.",
 	),
-	KEY(
+	key(
 		"tools.disabled",
 		"tools",
 		NextSession,
@@ -101,7 +101,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Tool names removed from the model roster at session start.",
 		"Saves prefix tokens and stops useless calls; unknown names warn with a suggestion.",
 	),
-	KEY(
+	key(
 		"tools.bash_timeout_secs",
 		"tools",
 		Live,
@@ -109,7 +109,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Default bash timeout in seconds when the model omits timeout.",
 		"300 covers most builds; raise for long test suites on slow devices.",
 	),
-	KEY(
+	key(
 		"tools.eval_timeout_secs",
 		"tools",
 		Live,
@@ -117,7 +117,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Default eval timeout in seconds when the model omits timeout.",
 		"30 is enough for snippets; raise only for batch computations.",
 	),
-	KEY(
+	key(
 		"tools.git_bin",
 		"tools",
 		Live,
@@ -125,7 +125,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Explicit git binary path for the host git port.",
 		"Leave unset to use the bundled git; projects must not redirect it.",
 	),
-	KEY(
+	key(
 		"execution.max_steps",
 		"execution",
 		Live,
@@ -133,7 +133,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Tool/model steps per turn before the turn fails.",
 		"100 suits long investigations; lower to bound runaway loops.",
 	),
-	KEY(
+	key(
 		"execution.stream_retries",
 		"execution",
 		Live,
@@ -141,7 +141,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Retries of a failed model stream before the turn fails.",
 		"5 absorbs transient provider errors; values above 10 rarely help.",
 	),
-	KEY(
+	key(
 		"execution.read_only_window",
 		"execution",
 		Live,
@@ -149,7 +149,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Max concurrent read-only tool calls in one batch.",
 		"4 balances speed and memory on phones; 1..=8.",
 	),
-	KEY(
+	key(
 		"execution.retry_sleep_cap_secs",
 		"execution",
 		Live,
@@ -157,7 +157,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Upper bound of a single retry sleep between stream attempts.",
 		"Keep near 60 so a wedged provider cannot stall a turn for minutes.",
 	),
-	KEY(
+	key(
 		"execution.thinking_level",
 		"execution",
 		Live,
@@ -165,7 +165,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Default reasoning level name forwarded to the model (None = provider default).",
 		"Model-specific strings; leave unset unless your provider names levels.",
 	),
-	KEY(
+	key(
 		"subagents.max_depth",
 		"subagents",
 		Live,
@@ -173,7 +173,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"How deep subagents may nest (0 = no task tool for children).",
 		"2 keeps recursion bounded; 0 disables delegation entirely.",
 	),
-	KEY(
+	key(
 		"subagents.max_concurrent",
 		"subagents",
 		Live,
@@ -181,7 +181,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Max simultaneously running subagents; overflow waits (Queue).",
 		"4 fits phone memory; raising it trades RAM for parallelism.",
 	),
-	KEY(
+	key(
 		"subagents.explorer_steps",
 		"subagents",
 		Live,
@@ -189,7 +189,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Soft step budget for explorer subagents.",
 		"40 covers most read-only sweeps.",
 	),
-	KEY(
+	key(
 		"subagents.reviewer_steps",
 		"subagents",
 		Live,
@@ -197,7 +197,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Soft step budget for reviewer subagents.",
 		"50 leaves room for a full diff review pass.",
 	),
-	KEY(
+	key(
 		"subagents.finish_timeout_secs",
 		"subagents",
 		NextSession,
@@ -205,7 +205,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Wall-clock budget for one subagent spawn before it is abandoned.",
 		"300 matches one long build; the child keeps running detached.",
 	),
-	KEY(
+	key(
 		"compaction.threshold_percent",
 		"compaction",
 		NextSession,
@@ -213,7 +213,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Context percent at which history auto-compacts.",
 		"85 leaves a 15% reserve; lower values compact earlier and cheaper.",
 	),
-	KEY(
+	key(
 		"compaction.keep_recent_tokens",
 		"compaction",
 		NextSession,
@@ -221,7 +221,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Estimated tokens of recent history kept verbatim across compaction.",
 		"20000 keeps the working tail readable after summarization.",
 	),
-	KEY(
+	key(
 		"compaction.max_output_tokens",
 		"compaction",
 		NextSession,
@@ -229,7 +229,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Output reserve subtracted from the usable context window.",
 		"4096 matches typical completion caps.",
 	),
-	KEY(
+	key(
 		"compaction.fast_model",
 		"compaction",
 		Live,
@@ -237,7 +237,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Model used for compaction summaries instead of the turn model.",
 		"A small fast model cuts compaction cost; projects must not redirect spend.",
 	),
-	KEY(
+	key(
 		"edit.mode",
 		"edit",
 		NextSession,
@@ -245,7 +245,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Edit payload style: replace, apply_patch, or hashline.",
 		"replace is the safe default; hashline needs seen-line tracking.",
 	),
-	KEY(
+	key(
 		"edit.enforce_seen_lines",
 		"edit",
 		NextSession,
@@ -253,7 +253,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Hashline edits must target lines recorded as seen this session.",
 		"True prevents blind edits at the cost of occasional retries.",
 	),
-	KEY(
+	key(
 		"edit.syntax_check",
 		"edit",
 		Live,
@@ -261,7 +261,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Run the syntax checker after edits and report breakage.",
 		"Keep true; it is cheap insurance against broken files.",
 	),
-	KEY(
+	key(
 		"context.context_files",
 		"context",
 		NextSession,
@@ -269,7 +269,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Load project context files (AGENTS.md et al.) into the prompt.",
 		"Disable only for benchmark runs; files carry project rules.",
 	),
-	KEY(
+	key(
 		"context.max_file_bytes",
 		"context",
 		NextSession,
@@ -277,7 +277,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Per-file byte cap for loaded context files.",
 		"16384 keeps one huge file from eating the prompt.",
 	),
-	KEY(
+	key(
 		"context.max_total_bytes",
 		"context",
 		NextSession,
@@ -285,7 +285,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Total byte cap across all loaded context files.",
 		"65536 bounds the whole context-files block.",
 	),
-	KEY(
+	key(
 		"context.skills_index_bytes",
 		"context",
 		NextSession,
@@ -293,7 +293,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Byte cap for the available-skills index in the prompt.",
 		"4096 fits ~40 skill names; raise with large skill libraries.",
 	),
-	KEY(
+	key(
 		"context.memory_index_bytes",
 		"context",
 		NextSession,
@@ -301,7 +301,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Byte cap for the passive memory index in the prompt.",
 		"4096 keeps recalled-memory headers compact.",
 	),
-	KEY(
+	key(
 		"context.append_system_prompt",
 		"context",
 		NextSession,
@@ -309,7 +309,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Extra system prompt text appended after the built-in prompt.",
 		"Global only: a repository must not inject system-level instructions.",
 	),
-	KEY(
+	key(
 		"checkpoints.per_turn",
 		"checkpoints",
 		Live,
@@ -317,7 +317,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Write a git checkpoint after every turn.",
 		"Enables rewind; disable on CLI batch runs to save disk.",
 	),
-	KEY(
+	key(
 		"memory.enabled",
 		"memory",
 		Live,
@@ -325,7 +325,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Passive memory index injection and memory tools.",
 		"False also removes the memory index from the prompt.",
 	),
-	KEY(
+	key(
 		"memory.recall_limit",
 		"memory",
 		Live,
@@ -333,7 +333,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Max hits returned by one memory recall.",
 		"20 is a good default; larger values flood the result.",
 	),
-	KEY(
+	key(
 		"web.search_fallback_ddg",
 		"web",
 		Live,
@@ -341,7 +341,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Fall back to DuckDuckGo when the primary search provider fails.",
 		"Keep true for resilience; disable for strict provider-only setups.",
 	),
-	KEY(
+	key(
 		"web.fetch_allow_local",
 		"web",
 		Live,
@@ -349,7 +349,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Allow web_fetch to reach loopback/private addresses.",
 		"False blocks SSRF to a local router; projects must not enable it.",
 	),
-	KEY(
+	key(
 		"discovery.skills",
 		"discovery",
 		NextSession,
@@ -357,7 +357,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Skill discovery: index skills and resolve skill:// reads.",
 		"False removes both the index and skill:// URL reads.",
 	),
-	KEY(
+	key(
 		"discovery.project_config",
 		"discovery",
 		Live,
