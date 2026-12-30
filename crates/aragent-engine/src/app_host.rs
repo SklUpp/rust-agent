@@ -900,10 +900,11 @@ impl AppHost {
 		session_id: &str,
 		seq: u64,
 	) -> Result<SessionRewindPreviewResult> {
-		// Validate against the journal for inactive sessions so a stale
-		// or rewound-away seq fails with the rewind contract instead of
-		// diffing an orphaned checkpoint ref. Active sessions own their
-		// writer lock; their seq is validated again at rewind time.
+		// Validate against the journal so a stale or rewound-away seq
+		// fails with the rewind contract instead of diffing an orphaned
+		// checkpoint ref: active sessions validate via the actor's
+		// tracker (their writer lock is actor-owned), inactive ones via
+		// a fresh writer read.
 		let active_tracker = {
 			let guard = self.active.lock().await;
 			guard
@@ -1135,7 +1136,14 @@ impl AppHost {
 		} else {
 			next_session_id.to_string()
 		};
-		if root_switch_clears_allow_always(previous_root.as_deref(), &next_root) {
+		let should_clear = root_switch_clears_allow_always(previous_root.as_deref(), &next_root);
+		// Join the previous actor before clearing: an AllowAlways
+		// decision still in flight in the old session (answered into
+		// the oneshot but not yet recorded) must not record a pattern
+		// that survives into the new root. The handlers' subsequent
+		// `close_active()` then no-ops.
+		self.close_active().await;
+		if should_clear {
 			self.policy.clear_allow_always();
 		}
 	}
@@ -1401,6 +1409,7 @@ impl AppHost {
 				}
 			}
 		}
+		let rewind_tracker = actor.rewind_tracker.clone();
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession {
 			session_id: session_id.to_string(),
@@ -1408,7 +1417,7 @@ impl AppHost {
 			join,
 			cancel_slot,
 			git,
-			rewind_tracker: actor.rewind_tracker.clone(),
+			rewind_tracker,
 		};
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)

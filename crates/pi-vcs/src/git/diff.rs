@@ -800,6 +800,9 @@ impl gix::diff::blob::unified_diff::ConsumeHunk for GitHunks<'_> {
 		}
 		self.out.push('\n');
 		for &(kind, content) in lines {
+			if self.out.len() >= self.limit {
+				break;
+			}
 			self.out.push(kind.to_prefix());
 			self.out.push_str(&String::from_utf8_lossy(content));
 			// Tokens carry their terminator; a token without one is the

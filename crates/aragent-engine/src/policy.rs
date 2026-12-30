@@ -697,8 +697,11 @@ impl ToolPolicy {
 	/// Install a [`PermissionMode`] preset as the live matrix and
 	/// drop remembered `AllowAlways` patterns.
 	pub fn apply_mode(&self, mode: PermissionMode) {
-		self.replace_config(mode.config());
+		// Clear first: a call evaluated between install and clear would
+		// otherwise execute under the new mode using old remembered
+		// patterns without a fresh prompt.
 		self.clear_allow_always();
+		self.replace_config(mode.config());
 	}
 }
 
