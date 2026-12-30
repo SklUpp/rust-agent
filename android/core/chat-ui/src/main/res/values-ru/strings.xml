@@ -91,7 +91,6 @@
     <string name="tool_copy_changes">Копировать изменения</string>
     <string name="tool_copy_output">Копировать результат команды</string>
     <string name="tool_copy_input">Копировать исходную команду</string>
-    <string name="tool_menu_open_full">Открыть целиком</string>
     <string name="full_text_copy">Копировать текст</string>
     <string name="digest_collapse_group">Свернуть (%1$d)</string>
     <string name="message_copy_text">Копировать текст</string>

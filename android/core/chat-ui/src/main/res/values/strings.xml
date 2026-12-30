@@ -91,7 +91,6 @@
     <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy tool result</string>
     <string name="tool_copy_input">Copy source command</string>
-    <string name="tool_menu_open_full">Open full text</string>
     <string name="full_text_copy">Copy text</string>
     <string name="digest_collapse_group">Collapse (%1$d)</string>
     <string name="message_copy_text">Copy text</string>

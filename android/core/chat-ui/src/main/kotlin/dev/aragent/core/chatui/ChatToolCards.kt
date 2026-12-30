@@ -440,6 +440,37 @@ internal const val LONG_OUTPUT_PREVIEW_LINES = 12
 internal fun isLongOutputPreview(text: String): Boolean =
     text.lineSequence().count() > LONG_OUTPUT_PREVIEW_LINES
 
+/** Command/code tool families whose FullView body defaults to no-wrap
+ *  (`wrap = false`): bash/shell, git and eval keep their original line
+ *  grid; everything else still opens wrapped. Pure for unit tests. */
+private val FULL_VIEW_NO_WRAP_TOOLS = setOf("bash", "shell", "git", "eval")
+
+internal fun fullViewDefaultsNoWrap(toolName: String): Boolean =
+    toolName.trim().lowercase() in FULL_VIEW_NO_WRAP_TOOLS
+
+/** Whether an expanded tool card renders the two-compartment command card
+ *  (command compartment + output compartment, each with its own icon-only
+ *  copy action): shell-family commands only (bash/shell); eval and every
+ *  other renderer keep their single input body. Pure for unit tests. */
+internal fun usesCommandCompartments(toolName: String): Boolean =
+    ToolRendererRegistry.specFor(toolName).commandMode == ToolCommandMode.Shell
+
+/** Output-copy payload shared by the overflow menu and the output
+ *  compartment: live partial output while running, else final output
+ *  falling back to the synthesized full text, noise stripped. Pure. */
+internal fun toolOutputCopyText(
+    running: Boolean,
+    partialOutput: String,
+    output: String,
+    fallback: String,
+): String = stripOutputNoise(
+    if (running && partialOutput.isNotEmpty()) {
+        partialOutput
+    } else {
+        output.ifBlank { fallback }
+    },
+)
+
 /** Bash slot-3 text (§6): settled duration only (`131ms`),
  *  `×1   131ms` on failure (three-space air, no dot join); no duration
  *  fact → no slot text. */
@@ -784,9 +815,10 @@ private fun FullTextDialog(
     initialTab: Int = 0,
     stackedPair: Boolean = false,
     headerAction: (@Composable () -> Unit)? = null,
+    defaultWrap: Boolean = true,
     onDismiss: () -> Unit,
 ) {
-    var wrap by rememberSaveable { mutableStateOf(true) }
+    var wrap by rememberSaveable(defaultWrap) { mutableStateOf(defaultWrap) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
@@ -1665,15 +1697,75 @@ internal fun TextBlockBody(
     }
 }
 
+/** Expanded Bash command compartment: rounded tonal container holding the
+ *  verbatim command (bounded vertical scroll) with its own icon-only copy
+ *  action. The output compartment below renders its own copy action via
+ *  [OutputBlockSlot] `copyText`; together they form the two-compartment
+ *  expanded command card. */
+@Composable
+@Suppress("FunctionNaming", "NestedBlockDepth")
+private fun BashCommandCompartment(
+    command: String,
+    copyDescription: String,
+    stateKey: Any?,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val fill = MaterialTheme.colorScheme.surfaceContainerLow
+    BlockSlot(
+        role = BlockRole.Output,
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(
+            start = spacing.md,
+            end = spacing.xs,
+            top = spacing.xs,
+            bottom = spacing.sm,
+        ),
+        containerFill = fill,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            SelectionContainer(modifier = Modifier.weight(1f)) {
+                ScrollableBlockBody(
+                    modifier = Modifier.fillMaxWidth(),
+                    maxHeight = LocalBlockMaxHeight.current,
+                    fadeColor = fill,
+                    stateKey = stateKey,
+                ) {
+                    Text(
+                        text = command,
+                        style = AragentMono.body,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            AragentCopyButton(
+                text = command,
+                contentDescription = copyDescription,
+                copiedDescription = stringResource(R.string.tool_copied),
+                modifier = Modifier.size(dimens.chip),
+            )
+        }
+    }
+}
+
 /** One Output slot: [BlockSlot] (Output) + [ScrollableBlockBody]
  *  around arbitrary expanded content (diff, grep groups, todo list,
  *  ask answers, …). The slot paints the visible tonal
  *  `surfaceContainerHigh` background by default (callers pass
- *  [containerFill] transparent explicitly). The viewer button
- *  draws top-end when the content overflows or [forceViewer] is set
- *  (read cards always offer the external-open control). */
+ *  [containerFill] transparent explicitly). When [copyText] is non-empty
+ *  an icon-only copy action renders in the compartment's top-end header
+ *  row (the command-card output compartment). The viewer button draws
+ *  top-end when the content overflows or [forceViewer] is set (read
+ *  cards always offer the external-open control); tapping the body never
+ *  opens it. */
 @Composable
-@Suppress("LongParameterList", "FunctionNaming")
+@Suppress("LongParameterList", "FunctionNaming", "LongMethod")
 internal fun OutputBlockSlot(
     modifier: Modifier = Modifier,
     followTail: Boolean = false,
@@ -1689,9 +1781,12 @@ internal fun OutputBlockSlot(
     onPreviewClick: (() -> Unit)? = null,
     stateKey: Any? = null,
     failed: Boolean = false,
+    copyText: String? = null,
+    copyDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
     // Package 9 (owner): failed output paints errSurface; body text
     // stays primary (header red per package 3).
     val slotFill = containerFill ?: if (failed) {
@@ -1707,9 +1802,29 @@ internal fun OutputBlockSlot(
     BlockSlot(
         role = BlockRole.Output,
         modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = spacing.md, end = spacing.md, top = spacing.md, bottom = spacing.md),
+        contentPadding = PaddingValues(
+            start = spacing.md,
+            end = spacing.md,
+            top = if (copyText.isNullOrEmpty()) spacing.md else spacing.xs,
+            bottom = spacing.md,
+        ),
         containerFill = slotFill,
     ) {
+        if (!copyText.isNullOrEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = spacing.xxs),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                AragentCopyButton(
+                    text = copyText,
+                    contentDescription = copyDescription ?: stringResource(R.string.tool_copy_output),
+                    copiedDescription = stringResource(R.string.tool_copied),
+                    modifier = Modifier.size(dimens.chip),
+                )
+            }
+        }
         ScrollableBlockBody(
             modifier = Modifier.fillMaxWidth(),
             expanded = true,
@@ -2069,6 +2184,7 @@ fun ToolExecutionCard(
         }
     }
     val isCommandOutput = spec.commandMode != ToolCommandMode.None
+    val isShellCard = usesCommandCompartments(canonicalToolName)
     val collapsedText = collapsedContainerText(canonicalToolName, presentation)
         .let { if (isCommandOutput) stripCommandPseudoPrompt(it) else it }
     val expandedText = expandedInputText(canonicalToolName, presentation)
@@ -2236,14 +2352,15 @@ fun ToolExecutionCard(
         tool.output,
         outputFullText,
     ) {
-        stripOutputNoise(
-            if (tool.running && tool.partialOutput.isNotEmpty()) {
-                tool.partialOutput
-            } else {
-                tool.output.ifBlank { outputFullText }
-            },
+        toolOutputCopyText(
+            running = tool.running,
+            partialOutput = tool.partialOutput,
+            output = tool.output,
+            fallback = outputFullText,
         )
     }
+    val outputCopyDescription = stringResource(R.string.tool_copy_output)
+    val shellOutputCopyText = if (isShellCard) menuOutputText.takeIf { it.isNotEmpty() } else null
     val hasOutput = (when {
         denied -> errorText.isNotBlank()
         isAsk -> presentation.primaryText.isNotBlank()
@@ -2428,6 +2545,13 @@ fun ToolExecutionCard(
             }
         })
         isSingleWrite -> ({ singleWritePathRow(Modifier.fillMaxWidth()) })
+        isShellCard && expandedText.isNotBlank() -> ({
+            BashCommandCompartment(
+                command = expandedText,
+                copyDescription = stringResource(R.string.tool_copy_input),
+                stateKey = tool.id,
+            )
+        })
         hasGenericInput && expandedText.isNotBlank() -> ({
             TextBlockBody(
                 text = expandedText,
@@ -2483,6 +2607,8 @@ fun ToolExecutionCard(
                         previewOnly = previewLong,
                         onPreviewClick = { showOutputFull = true },
                         stateKey = tool.id,
+                        copyText = shellOutputCopyText,
+                        copyDescription = outputCopyDescription,
                     ) {
                         Text(
                             text = errorText.ifEmpty { " " },
@@ -2554,6 +2680,8 @@ fun ToolExecutionCard(
                             previewOnly = previewLong,
                             onPreviewClick = { showOutputFull = true },
                             stateKey = tool.id,
+                            copyText = shellOutputCopyText,
+                            copyDescription = outputCopyDescription,
                         ) {
                             Text(
                                 text = errorText.ifEmpty { " " },
@@ -2879,6 +3007,8 @@ fun ToolExecutionCard(
                         previewOnly = previewLong,
                         onPreviewClick = { showOutputFull = true },
                         stateKey = tool.id,
+                        copyText = shellOutputCopyText,
+                        copyDescription = outputCopyDescription,
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             taskReportBody(
@@ -3123,25 +3253,6 @@ fun ToolExecutionCard(
                 enabled = menuOutputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
-            if (outputFullText.isNotBlank()) {
-                AragentMenuItem(
-                    text = stringResource(R.string.tool_menu_open_full),
-                    textStyle = MaterialTheme.typography.labelLarge,
-                    onClick = {
-                        menuExpanded = false
-                        when {
-                            failed -> showOutputFull = true
-                            useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
-                            isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
-                            isSingleWrite && writeContent != null -> writeFullContent = writeContent
-                            isRead -> showReadFull = true
-                            presentation.grepGroups.size > 1 -> showGrepFull = true
-                            else -> showOutputFull = true
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-                )
-            }
         }
         if (multiDiffPath != null) {
             val path = multiDiffPath.orEmpty()
@@ -3197,6 +3308,7 @@ fun ToolExecutionCard(
                 pair = pair,
                 initialTab = if (openedFromOutput) 1 else 0,
                 stackedPair = true,
+                defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
             ) {
                 showInputFull = false
                 showOutputFull = false
@@ -4272,6 +4384,7 @@ fun ApprovalArgsPreview(
                 title = fullTitle,
                 text = args,
                 markdown = markdown,
+                defaultWrap = !fullViewDefaultsNoWrap(toolName),
             ) { showFull = false }
         }
     }

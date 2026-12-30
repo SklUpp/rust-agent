@@ -545,6 +545,45 @@ class ChatUiMachinesTest {
     }
 
     @Test
+    fun fullViewDefaultsToNoWrapForCommandToolFamilies() {
+        assertTrue(fullViewDefaultsNoWrap("bash"))
+        assertTrue(fullViewDefaultsNoWrap("shell"))
+        assertTrue(fullViewDefaultsNoWrap("git"))
+        assertTrue(fullViewDefaultsNoWrap("eval"))
+        // Case/whitespace normalized through identity.
+        assertTrue(fullViewDefaultsNoWrap(" BASH "))
+        assertFalse(fullViewDefaultsNoWrap("read"))
+        assertFalse(fullViewDefaultsNoWrap("edit"))
+        assertFalse(fullViewDefaultsNoWrap("grep"))
+        assertFalse(fullViewDefaultsNoWrap("write"))
+        assertFalse(fullViewDefaultsNoWrap(""))
+    }
+
+    @Test
+    fun commandCompartmentsApplyOnlyToShellFamily() {
+        assertTrue(usesCommandCompartments("bash"))
+        assertTrue(usesCommandCompartments("shell"))
+        assertTrue(usesCommandCompartments("BASH"))
+        assertFalse(usesCommandCompartments("eval"))
+        assertFalse(usesCommandCompartments("git"))
+        assertFalse(usesCommandCompartments("read"))
+        assertFalse(usesCommandCompartments("custom_tool"))
+    }
+
+    @Test
+    fun outputCopyTextPrefersLivePartialThenFinalThenFallback() {
+        // Streaming: live partial output wins over stale final output.
+        assertEquals("line 1\nline 2", toolOutputCopyText(true, "line 1\nline 2", "old", "fallback"))
+        // Running without partial: falls back to the final output.
+        assertEquals("done", toolOutputCopyText(true, "", "done", "fallback"))
+        // Settled: final output, else the synthesized full text.
+        assertEquals("done", toolOutputCopyText(false, "partial", "done", "fallback"))
+        assertEquals("full", toolOutputCopyText(false, "", "", "full"))
+        // Leading blank/"ok"/Note noise is stripped from the copy payload.
+        assertEquals("result", toolOutputCopyText(false, "", "\nok\nNote: ignored\n\nresult\n", "fallback"))
+    }
+
+    @Test
     fun stepKeyComposesTurnIdAndStepIndex() {
         val steps = listOf(
             Step(index = 1, items = emptyList(), turnId = "turn-1"),

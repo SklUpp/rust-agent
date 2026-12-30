@@ -8,10 +8,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -21,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,11 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,26 +43,18 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import kotlinx.coroutines.flow.collect
-import kotlin.math.abs
 
 /** Semantic role of one block slot: input is the prompt/tool
  *  arguments, output the result body, error the failure text, meta the
  *  footer facts. Only [Output] carries a container fill; the rest render
  *  transparent (no role-tinted fills). */
 enum class BlockRole { Input, Output, Error, Meta }
-
-/** Drag distance a [ScrollableBlockBody] absorbs before the outer timeline
- *  starts scrolling (mirrors the thinking preview gate in chat-ui). */
-private val BlockScrollParentThreshold = 120.dp
 
 /** Height of the soft edge fade drawn over clipped scroll-body lines. */
 private val BlockFadeHeight = 24.dp
@@ -80,11 +64,17 @@ private val BlockFadeHeight = 24.dp
  *  in the caller's `contentPadding` (10dp horizontal / 8dp vertical). */
 val BlockOutputShape: RoundedCornerShape = RoundedCornerShape(6.dp)
 
-/** Which clipped edges of a scroll body need a soft fade: top while
- *  scrolled away from the start, bottom while content remains below.
- *  Pure so the clipping decision stays unit-testable. */
-internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean, Boolean> =
-    (scrollValuePx > 0) to (scrollValuePx < scrollMaxPx.coerceAtLeast(0))
+/** Which clipped edges of a scroll body need a soft fade while the body
+ *  can still scroll forward (`canScrollForward`): bottom while content
+ *  remains below, top only once scrolled away from the start. At the end
+ *  (or when content does not overflow) no gradient draws at all, so the
+ *  live tail line stays fully opaque. Pure so the clipping decision stays
+ *  unit-testable. */
+internal fun scrollFadeEdges(scrollValuePx: Int, scrollMaxPx: Int): Pair<Boolean, Boolean> {
+    val max = scrollMaxPx.coerceAtLeast(0)
+    if (scrollValuePx >= max) return false to false
+    return (scrollValuePx > 0) to true
+}
 
 /** Whether [role] paints the container fill (`surfaceContainerHigh`):
  *  only the Output role does (prototype `.tool-output`); Input stays
@@ -297,25 +287,30 @@ fun BlockSlot(
 /**
  * Expanded body of a block: bounded to [maxHeight] with vertical scrolling
  * (short content keeps its natural height — the cap is a maximum, never a
- * forced height) and a nested-scroll threshold gate so a drag first scrolls
- * the body and only yields to the outer timeline after ~120 dp.
+ * forced height). Inner scroll owns the gesture between min and max; at
+ * either boundary the leftover delta hands off to the outer timeline via
+ * the nested-scroll boundary connection ([boundedScrollConsumption]). A
+ * drag never leaks to the outer timeline mid-scroll.
  *
  * When [expanded] is false nothing is emitted (callers normally gate with
  * their own fold visibility; staying safe when the flag reaches here).
  *  When [onViewerClick] is non-null the [BlockViewerButton] renders as a
  *  pure top-end overlay only when the content actually overflows (see
  *  [blockViewerShouldShow]); the body content keeps its full width (no
- *  end padding reserved). A non-consuming final-pass tap observer opens
- *  the same viewer when the overflowing body is tapped (child-consumed
- *  taps and drag/selection gestures still win). Overflowing edges get a
- *  soft fade in [fadeColor] (see [scrollFadeEdges]) so lines clipped at
- *  the cap boundary do not cut mid-glyph; the fade overlay draws only and
- *  never consumes touches.
+ *  end padding reserved). Tapping the body NEVER opens the viewer — the
+ *  icon button is the only entry. Overflowing edges get a soft fade in
+ *  [fadeColor] only while the body can scroll forward (see
+ *  [scrollFadeEdges]) so lines clipped at the cap boundary do not cut
+ *  mid-glyph and the tail line stays opaque at the end; the fade overlay
+ *  draws only and never consumes touches.
  *
- *  [softFollow] keeps the inner scroll pinned to the bottom while content
- *  grows (user scrolls up disable it; scrolling back to the end re-enables
- *  it). [previewOnly] shows a compact 12-line clipped preview with a
- *  bottom draw-fade and an optional tap-to-open action instead of scrolling.
+ *  [softFollow]/[followTail] keep the inner scroll pinned to the bottom
+ *  while content grows; a user scroll-back suspends following (see
+ *  [TailFollowState]) until the user scrolls back to the end, so live
+ *  streaming output never fights a manual scroll-back. [previewOnly] shows
+ *  a compact 12-line clipped preview with a bottom draw-fade and an
+ *  icon-only [BlockViewerButton] (from [onPreviewClick]) instead of
+ *  scrolling.
  */
 @Composable
 fun ScrollableBlockBody(
@@ -340,6 +335,7 @@ fun ScrollableBlockBody(
     val density = LocalDensity.current
     val viewerClick = onViewerClick
     if (previewOnly) {
+        val previewViewer = viewerClick ?: onPreviewClick
         val textStyle = LocalTextStyle.current
         val previewHeight = remember(textStyle.lineHeight, textStyle.fontSize, density) {
             val lineHeight = textStyle.lineHeight.takeIf { it.isSpecified }?.value ?: 0f
@@ -351,7 +347,7 @@ fun ScrollableBlockBody(
             )
         }
         val showViewer = blockViewerShouldShow(
-            hasViewerAction = viewerClick != null,
+            hasViewerAction = previewViewer != null,
             scrollMaxValue = 0,
             truncated = truncated || previewOnly,
             forceShow = forceViewer,
@@ -376,18 +372,13 @@ fun ScrollableBlockBody(
                                 size = Size(size.width, fadePx),
                             )
                         }
-                    }
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = onPreviewClick != null,
-                    ) { onPreviewClick?.invoke() },
+                    },
             ) {
                 Column(modifier = Modifier.fillMaxWidth(), content = content)
             }
-            if (showViewer && viewerClick != null) {
+            if (showViewer && previewViewer != null) {
                 BlockViewerButton(
-                    onClick = viewerClick,
+                    onClick = previewViewer,
                     modifier = Modifier.align(Alignment.TopEnd),
                     contentDescription = viewerContentDescription,
                 )
@@ -396,44 +387,25 @@ fun ScrollableBlockBody(
         return
     }
     val scrollState = remember(stateKey) { ScrollState(0) }
-    val scrollGate = remember(density) {
-        ThresholdScrollGate(with(density) { BlockScrollParentThreshold.toPx() })
-    }
-    var initialPositionApplied by remember(stateKey) { mutableStateOf(false) }
-    val softFollowEnabled = remember(stateKey) { mutableStateOf(true) }
-    LaunchedEffect(scrollState.maxValue, followTail, initialScrollToBottom) {
-        val shouldFollow = followTail || (initialScrollToBottom && !initialPositionApplied)
-        if (shouldFollow) {
-            scrollState.scrollTo(scrollState.maxValue)
-            // Only consume the initial positioning once content actually
-            // overflows; a not-yet-measured or short body retries on growth.
-            if (scrollState.maxValue > 0) initialPositionApplied = true
-        }
-    }
-    LaunchedEffect(scrollState, softFollow, stateKey) {
-        if (!softFollow) return@LaunchedEffect
-        softFollowEnabled.value = true
-        var lastValue = scrollState.value
-        var lastMax = -1
+    val followState = remember(stateKey) { TailFollowState() }
+    val tracking = softFollow || followTail
+    LaunchedEffect(scrollState, followState, softFollow, followTail, initialScrollToBottom) {
+        if (!tracking && !initialScrollToBottom) return@LaunchedEffect
         snapshotFlow {
             Triple(scrollState.value, scrollState.maxValue, scrollState.isScrollInProgress)
         }.collect { (value, max, scrolling) ->
-            if (scrolling && value < lastValue) {
-                softFollowEnabled.value = false
-            } else if (max > 0 && value >= max) {
-                softFollowEnabled.value = true
-            }
-            if (max > lastMax && max > 0 && softFollowEnabled.value) {
-                scrollState.scrollTo(max)
-                lastValue = max
-            } else {
-                lastValue = value
-            }
-            lastMax = max
+            val target = followState.onFrame(
+                value = value,
+                maxValue = max,
+                isScrollInProgress = scrolling,
+                tracking = tracking,
+                initialScrollToBottom = initialScrollToBottom,
+            )
+            if (target != null) scrollState.scrollTo(target)
         }
     }
     val scrollModifier = if (nestedScrollGate) {
-        Modifier.nestedScroll(rememberThresholdScrollConnection(scrollGate))
+        Modifier.nestedScroll(rememberBoundaryScrollConnection(scrollState))
     } else {
         Modifier
     }
@@ -449,29 +421,14 @@ fun ScrollableBlockBody(
                 .fillMaxWidth()
                 .heightIn(max = maxHeight)
                 .then(scrollModifier)
-                .verticalScroll(scrollState)
-                .then(
-                    if (showViewer && viewerClick != null) {
-                        Modifier.pointerInput(viewerClick) {
-                            awaitEachGesture {
-                                awaitFirstDown(
-                                    requireUnconsumed = false,
-                                    pass = PointerEventPass.Final,
-                                )
-                                val up = waitForUpOrCancellation(pass = PointerEventPass.Final)
-                                if (up != null && !up.isConsumed) viewerClick()
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                .verticalScroll(scrollState),
             content = content,
         )
         if (scrollState.maxValue > 0) {
             // Draw-only overlay: softens lines clipped mid-glyph at the
             // cap boundary without consuming touches, so selection and
-            // scrolling gestures on the content stay uncontested.
+            // scrolling gestures on the content stay uncontested. Fades
+            // draw only while the body can scroll forward.
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -546,55 +503,91 @@ fun BlockViewerButton(
     }
 }
 
-/** Pure threshold gate for nested scrolling inside a capped body: the drag
- *  distance actually scrolled inside accumulates (signed px) and the
- *  leftover delta is absorbed while the accumulated distance stays below
- *  the threshold; beyond it the leftover passes to the outer timeline. A
- *  direction change restarts accumulation, and [reset] (wired to both
- *  fling boundaries) zeroes it. Fling-driven (`SideEffect`) deltas never
- *  feed the gate. Adapted from chat-ui's thinking-preview gate. */
-internal class ThresholdScrollGate(private val thresholdPx: Float) {
-    var accumulatedPx: Float = 0f
+/** Pure follow-tail state machine for [ScrollableBlockBody]: the viewport
+ *  follows the bottom while the body tracks live output (`softFollow` /
+ *  `followTail`), but a user scroll-back (`value` decreasing during an
+ *  active scroll) suspends following so new output never fights the user.
+ *  Scrolling back to the end re-enables following; [initialPositionApplied]
+ *  records the one-shot initial jump once content actually overflows. */
+internal class TailFollowState {
+    var following: Boolean = true
         private set
+    var initialPositionApplied: Boolean = false
+        private set
+    private var lastValue: Int = 0
+    private var lastMaxValue: Int = 0
 
-    fun onPostScrollY(consumedY: Float, availableY: Float): Float {
-        val delta = consumedY + availableY
-        accumulatedPx = when {
-            delta == 0f -> accumulatedPx
-            accumulatedPx == 0f || (delta > 0f) == (accumulatedPx > 0f) -> accumulatedPx + delta
-            else -> delta
+    /** Observe one scroll frame; returns the scroll target to jump to, or
+     *  null when the viewport should stay put. */
+    fun onFrame(
+        value: Int,
+        maxValue: Int,
+        isScrollInProgress: Boolean,
+        tracking: Boolean,
+        initialScrollToBottom: Boolean,
+    ): Int? {
+        if (tracking) updateFollowing(value, maxValue, isScrollInProgress)
+        val target = targetFor(maxValue, tracking, initialScrollToBottom)
+        lastValue = target ?: value
+        lastMaxValue = maxValue
+        return target
+    }
+
+    private fun updateFollowing(value: Int, maxValue: Int, isScrollInProgress: Boolean) {
+        following = when {
+            maxValue <= 0 -> true
+            isScrollInProgress && value < lastValue -> false
+            value >= maxValue -> true
+            else -> following
         }
-        return if (abs(accumulatedPx) < thresholdPx) availableY else 0f
     }
 
-    fun reset() {
-        accumulatedPx = 0f
-    }
+    private fun targetFor(maxValue: Int, tracking: Boolean, initialScrollToBottom: Boolean): Int? =
+        when {
+            initialScrollToBottom && !initialPositionApplied && maxValue > 0 -> {
+                initialPositionApplied = true
+                maxValue
+            }
+            tracking && following && maxValue > 0 && maxValue > lastMaxValue -> maxValue
+            else -> null
+        }
 }
 
-internal fun thresholdScrollConnectionFor(gate: ThresholdScrollGate) =
+/** Leftover inner scroll delta a bounded body absorbs before handing the
+ *  gesture to its parent: only a non-zero delta while the body can still
+ *  scroll in that direction (strictly between min and max) is absorbed.
+ *  At either boundary it returns 0, so the outer timeline takes over the
+ *  remaining drag/fling. Pure so boundary hand-off stays unit-testable. */
+internal fun boundedScrollConsumption(
+    availableY: Float,
+    scrollValue: Int,
+    scrollMaxValue: Int,
+): Float = when {
+    availableY > 0f && scrollValue > 0 -> availableY
+    availableY < 0f && scrollValue < scrollMaxValue -> availableY
+    else -> 0f
+}
+
+internal fun boundaryScrollConnectionFor(scrollState: ScrollState) =
     object : NestedScrollConnection {
         override fun onPostScroll(
             consumed: Offset,
             available: Offset,
             source: NestedScrollSource,
         ): Offset = if (source == NestedScrollSource.UserInput) {
-            Offset(0f, gate.onPostScrollY(consumed.y, available.y))
+            Offset(
+                0f,
+                boundedScrollConsumption(
+                    availableY = available.y,
+                    scrollValue = scrollState.value,
+                    scrollMaxValue = scrollState.maxValue,
+                ),
+            )
         } else {
             Offset.Zero
-        }
-
-        override suspend fun onPreFling(available: Velocity): Velocity {
-            gate.reset()
-            return Velocity.Zero
-        }
-
-        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-            gate.reset()
-            return Velocity.Zero
         }
     }
 
 @Composable
-internal fun rememberThresholdScrollConnection(gate: ThresholdScrollGate) =
-    remember(gate) { thresholdScrollConnectionFor(gate) }
+internal fun rememberBoundaryScrollConnection(scrollState: ScrollState) =
+    remember(scrollState) { boundaryScrollConnectionFor(scrollState) }

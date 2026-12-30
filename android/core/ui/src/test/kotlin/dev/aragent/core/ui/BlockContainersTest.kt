@@ -1,13 +1,14 @@
 package dev.aragent.core.ui
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -109,63 +110,43 @@ class BlockContainersTest {
     }
 
     @Test
-    fun gateAbsorbsLeftoverBelowThreshold() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        assertEquals(-30f, gate.onPostScrollY(consumedY = -50f, availableY = -30f))
-        assertEquals(-80f, gate.accumulatedPx)
+    fun boundedScrollConsumptionHoldsOnlyBetweenMinAndMax() {
+        // Mid-scroll, leftover in either direction stays with the inner body.
+        assertEquals(-10f, boundedScrollConsumption(-10f, scrollValue = 50, scrollMaxValue = 100), 0f)
+        assertEquals(10f, boundedScrollConsumption(10f, scrollValue = 50, scrollMaxValue = 100), 0f)
+        assertEquals(0f, boundedScrollConsumption(0f, scrollValue = 50, scrollMaxValue = 100), 0f)
     }
 
     @Test
-    fun gatePassesLeftoverOnceThresholdCrossed() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -50f, availableY = -30f)
-        assertEquals(0f, gate.onPostScrollY(consumedY = -30f, availableY = -30f))
-        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
+    fun boundedScrollConsumptionHandsOffAtBoundaries() {
+        // At the start, a downward drag (positive leftover) goes to the parent.
+        assertEquals(0f, boundedScrollConsumption(25f, scrollValue = 0, scrollMaxValue = 100), 0f)
+        // At the end, an upward drag (negative leftover) goes to the parent.
+        assertEquals(0f, boundedScrollConsumption(-25f, scrollValue = 100, scrollMaxValue = 100), 0f)
+        // No overflow: both directions hand off.
+        assertEquals(0f, boundedScrollConsumption(25f, scrollValue = 0, scrollMaxValue = 0), 0f)
+        assertEquals(0f, boundedScrollConsumption(-25f, scrollValue = 0, scrollMaxValue = 0), 0f)
     }
 
     @Test
-    fun gatePassesAtExactlyThreshold() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        assertEquals(0f, gate.onPostScrollY(consumedY = -120f, availableY = -5f))
-    }
-
-    @Test
-    fun gateRestartsAccumulationOnDirectionChange() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -100f, availableY = 0f)
-        assertEquals(-100f, gate.accumulatedPx)
-        assertEquals(10f, gate.onPostScrollY(consumedY = 10f, availableY = 10f))
-        assertEquals(20f, gate.accumulatedPx)
-    }
-
-    @Test
-    fun gateResetRestoresAbsorption() {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        gate.onPostScrollY(consumedY = -200f, availableY = -10f)
-        assertEquals(0f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
-        gate.reset()
-        assertEquals(0f, gate.accumulatedPx)
-        assertEquals(-10f, gate.onPostScrollY(consumedY = -10f, availableY = -10f))
-    }
-
-    @Test
-    fun connectionIgnoresSideEffectDeltasAndResetsOnPostFling() = runBlocking {
-        val gate = ThresholdScrollGate(thresholdPx = 120f)
-        val connection = thresholdScrollConnectionFor(gate)
-        val absorbed = connection.onPostScroll(
-            Offset(0f, -50f), Offset(0f, -10f), NestedScrollSource.UserInput,
+    fun boundaryConnectionHoldsWithinBoundsAndHandsOffAtEdge() {
+        // No layout yet: maxValue is 0, so value 50 has room back toward the
+        // start (positive leftover held) but no room forward (negative
+        // leftover handed to the parent). SideEffect flings pass through.
+        val state = ScrollState(initial = 50)
+        val connection = boundaryScrollConnectionFor(state)
+        val held = connection.onPostScroll(
+            Offset(0f, 10f), Offset(0f, 10f), NestedScrollSource.UserInput,
         )
-        assertEquals(Offset(0f, -10f), absorbed)
+        assertEquals(Offset(0f, 10f), held)
+        val handedOff = connection.onPostScroll(
+            Offset(0f, -10f), Offset(0f, -10f), NestedScrollSource.UserInput,
+        )
+        assertEquals(Offset.Zero, handedOff)
         val fling = connection.onPostScroll(
             Offset(0f, -500f), Offset(0f, -500f), NestedScrollSource.SideEffect,
         )
         assertEquals(Offset.Zero, fling)
-        assertEquals(-60f, gate.accumulatedPx)
-        connection.onPostFling(
-            androidx.compose.ui.unit.Velocity(0f, -100f),
-            androidx.compose.ui.unit.Velocity(0f, -100f),
-        )
-        assertEquals(0f, gate.accumulatedPx)
     }
 
     @Test
@@ -175,13 +156,101 @@ class BlockContainersTest {
     }
 
     @Test
-    fun fadeEdgesBottomOnlyWhileContentRemainsBelow() {
-        assertEquals(true to false, scrollFadeEdges(scrollValuePx = 100, scrollMaxPx = 100))
+    fun fadeEdgesNoneAtEndOrWithoutOverflow() {
+        // canScrollForward is false at the end: no gradient hides the tail.
+        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 100, scrollMaxPx = 100))
+        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = 0))
+        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = -1))
     }
 
     @Test
-    fun fadeEdgesNoneWhenContentDoesNotOverflow() {
-        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = 0))
-        assertEquals(false to false, scrollFadeEdges(scrollValuePx = 0, scrollMaxPx = -1))
+    fun tailFollowPinsBottomOnGrowthWhileTracking() {
+        val state = TailFollowState()
+        // First overflow: initial jump runs once, then growth pins to tail.
+        assertEquals(
+            100,
+            state.onFrame(
+                value = 0, maxValue = 100,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertTrue(state.initialPositionApplied)
+        assertEquals(
+            140,
+            state.onFrame(
+                value = 100, maxValue = 140,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        // No growth: no jump.
+        assertNull(
+            state.onFrame(
+                value = 140, maxValue = 140,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+    }
+
+    @Test
+    fun tailFollowYieldsToUserScrollBackUntilReturnedToEnd() {
+        val state = TailFollowState()
+        state.onFrame(
+            value = 0, maxValue = 100,
+            isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+        )
+        // Drag session starts without moving yet.
+        assertNull(
+            state.onFrame(
+                value = 100, maxValue = 100,
+                isScrollInProgress = true, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        // User drags back up: following suspends, so streaming growth does
+        // not yank the viewport down.
+        assertNull(
+            state.onFrame(
+                value = 40, maxValue = 100,
+                isScrollInProgress = true, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertFalse(state.following)
+        assertNull(
+            state.onFrame(
+                value = 40, maxValue = 160,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        // Scrolling back to the end re-enables following.
+        assertNull(
+            state.onFrame(
+                value = 160, maxValue = 160,
+                isScrollInProgress = true, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertTrue(state.following)
+        assertEquals(
+            200,
+            state.onFrame(
+                value = 160, maxValue = 200,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+    }
+
+    @Test
+    fun tailFollowDoesNothingWhenNotTracking() {
+        val state = TailFollowState()
+        assertNull(
+            state.onFrame(
+                value = 0, maxValue = 100,
+                isScrollInProgress = false, tracking = false, initialScrollToBottom = false,
+            ),
+        )
+        assertNull(
+            state.onFrame(
+                value = 50, maxValue = 100,
+                isScrollInProgress = true, tracking = false, initialScrollToBottom = false,
+            ),
+        )
     }
 }
