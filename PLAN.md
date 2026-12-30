@@ -508,11 +508,13 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   (+парсинг в router при раздельном input/output); порог
   `usable = input_limit - min(20_000, max_output)`,
   `min(percent_trigger, usable_trigger)` в инварианте input+cache_read
-  (атрибуция opencode `overflow.ts`, MIT); RPC `session.compact`
+  (формула из ТЗ волны; opencode `overflow.ts` локально недоступен);
+  RPC `session.compact`
   single-flight + CLI `--compact`; тесты.
 - **1.3** `feat(compaction): KV-safe pre-pass collapse of superseded tool
-  results inside compact_history`: projection-only
-  `collapse_superseded_for_summary` строго внутри `compact_history`;
+  results inside compact_history`: projection-only pre-pass
+  (`superseded_read_results` в сборке summarizer-входа) строго внутри
+  `compact_history`;
   superseded read-выводы → маркер; хвост/todo/skill не трогать; журнал
   не мутировать (fold parity); атрибуция omp-ts `pruning.ts` (MIT); тесты.
 - **1.4** `feat(engine): classify EmptyCompletion kinds and wire capped

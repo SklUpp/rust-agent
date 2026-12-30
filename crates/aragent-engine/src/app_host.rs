@@ -1031,7 +1031,13 @@ impl AppHost {
 							.ok()
 							.and_then(|cache| cache.get(id).copied())
 					});
-				Some(ContextUsage::from_usage(&usage, window))
+				let mut context = ContextUsage::from_usage(&usage, window);
+				if let Some(id) = model_id.as_deref().filter(|id| !id.is_empty()) {
+					context.input_limit = self.model.known_model_input_limits().get(id).copied();
+					context.max_output_tokens =
+						self.model.known_model_max_output_tokens().get(id).copied();
+				}
+				Some(context)
 			},
 			None => None,
 		};
