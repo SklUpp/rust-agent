@@ -21,6 +21,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +43,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -109,6 +113,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Date
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
@@ -119,6 +124,9 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatSlashCommand
 import dev.aragent.core.chatui.chatThinkingMenuLevels
 import dev.aragent.core.chatui.effectiveThinkingLevels
+import dev.aragent.core.chatui.ContextTurnUsage
+import dev.aragent.core.chatui.ContextUsedBreakdown
+import dev.aragent.core.chatui.ContextUsedPopup
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
@@ -157,6 +165,8 @@ import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 
 /** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
 private const val JUMP_TO_LATEST_ANIMATION_MS = 120
@@ -175,9 +185,20 @@ private val RewindModeChoices = listOf(
 /** TopBar ctx pill thresholds (owner): amber at 65%, error red at 85%. */
 private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
 private const val TOPBAR_CONTEXT_ERROR_PERCENT = 85
+private const val TOPBAR_CONTEXT_PERCENT_MAX = 100
 
-private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 36.dp
-private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 4.dp
+private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 64.dp
+private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 6.dp
+private val TOPBAR_CONTEXT_MIN_VISIBLE_FILL = 2.dp
+private const val TOPBAR_CONTEXT_BAR_CORNER_PERCENT = 50
+
+/** TopBar scrim below the bar while the feed can scroll back to older
+ *  rows: hairline plus a 10dp fade from the theme scrim token. */
+private val TOPBAR_SCROLL_SCRIM_HEIGHT = 10.dp
+
+/** Compact confirmation popover anchored under the TopBar action. */
+private val COMPACT_CONFIRM_MAX_WIDTH = 280.dp
+private val COMPACT_CONFIRM_SHADOW_ELEVATION = 6.dp
 
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
@@ -796,6 +817,61 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
 private fun ChatModelOption?.supportsImagesOrNullModelPermit(): Boolean =
     this == null || supportsVision
 
+/** Real-scale TopBar context bar: fill tracks [percent] of the window
+ *  track (minimum 2dp tick for any non-zero usage) and dims the cached
+ *  prefix when latest-turn cache reads cover part of the used tokens. */
+@Composable
+@Suppress("FunctionNaming")
+private fun TopBarContextMeter(
+    percent: Int,
+    usedTokens: Long,
+    cacheReadTokens: Long?,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    BoxWithConstraints(
+        modifier = modifier
+            .height(TOPBAR_CONTEXT_BREAKDOWN_HEIGHT)
+            .clip(RoundedCornerShape(percent = TOPBAR_CONTEXT_BAR_CORNER_PERCENT))
+            .background(trackColor),
+    ) {
+        val hasUsage = percent > 0 || usedTokens > 0L
+        if (!hasUsage) return@BoxWithConstraints
+        val fillFraction = percent.coerceIn(0, TOPBAR_CONTEXT_PERCENT_MAX) /
+            TOPBAR_CONTEXT_PERCENT_MAX.toFloat()
+        val fillWidth = maxOf(maxWidth * fillFraction, TOPBAR_CONTEXT_MIN_VISIBLE_FILL)
+            .coerceAtMost(maxWidth)
+        val cacheFraction = cacheReadTokens
+            ?.takeIf { it > 0L && usedTokens > 0L }
+            ?.let { (it.toFloat() / usedTokens.toFloat()).coerceIn(0f, 1f) }
+            ?: 0f
+        Row(
+            modifier = Modifier
+                .width(fillWidth)
+                .fillMaxHeight(),
+        ) {
+            if (cacheFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .weight(cacheFraction)
+                        .fillMaxHeight()
+                        .background(color.copy(alpha = AragentAlpha.alpha55)),
+                )
+            }
+            val freshFraction = 1f - cacheFraction
+            if (freshFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .weight(freshFraction)
+                        .fillMaxHeight()
+                        .background(color),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ChatContent(
     state: AgentChatUiState,
@@ -808,6 +884,10 @@ private fun ChatContent(
     otherSheetOpen: Boolean = false,
 ) {
     val listState = rememberLazyListState()
+    // Context Used popup and compact confirmation stay hoisted so neither
+    // is reset by recomposition of the conditional TopBar action.
+    var contextUsedExpanded by remember(state.sessionId) { mutableStateOf(false) }
+    var compactConfirmVisible by remember(state.sessionId) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val attachScope = rememberCoroutineScope()
@@ -1250,6 +1330,29 @@ private fun ChatContent(
         CorruptBanner(state)
         val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
             .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
+        val contextUsedBreakdown = remember(state.contextBreakdown) {
+            state.contextBreakdown?.let {
+                ContextUsedBreakdown(
+                    system = it.system,
+                    tools = it.tools,
+                    conversation = it.conversation,
+                    toolResults = it.toolResults,
+                    summary = it.summary,
+                )
+            }
+        }
+        val contextUsedTurnUsages = remember(state.turnSummaries) {
+            state.turnSummaries.map {
+                ContextTurnUsage(
+                    turnId = it.turnId,
+                    startedAt = it.startedAt ?: 0L,
+                    inputTokens = it.tokensIn,
+                    outputTokens = it.tokensOut,
+                    cacheReadTokens = it.cacheReadTokens,
+                )
+            }
+        }
+        val latestCacheReadTokens = state.turnSummaries.lastOrNull()?.cacheReadTokens
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1301,21 +1404,26 @@ private fun ChatContent(
                 }
                 Row(
                     modifier = Modifier
-                        .padding(horizontal = LocalAragentSpacingTokens.current.sm)
-                        .semantics { contentDescription = ctxFullDescription },
+                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = ctxDescription,
+                            onClick = { contextUsedExpanded = true },
+                        )
+                        .semantics { contentDescription = ctxFullDescription }
+                        .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(
                         LocalAragentSpacingTokens.current.xs,
                     ),
                 ) {
-                    if (ctxBreakdown != null) {
-                        ContextBreakdownMeter(
-                            breakdown = ctxBreakdown,
-                            modifier = Modifier.width(TOPBAR_CONTEXT_BREAKDOWN_WIDTH),
-                            barHeight = TOPBAR_CONTEXT_BREAKDOWN_HEIGHT,
-                            showLegend = false,
-                        )
-                    }
+                    TopBarContextMeter(
+                        percent = ctxPercent,
+                        usedTokens = state.contextUsedTokens,
+                        cacheReadTokens = latestCacheReadTokens,
+                        color = ctxColor,
+                        modifier = Modifier.width(TOPBAR_CONTEXT_BREAKDOWN_WIDTH),
+                    )
                     Text(
                         text = ctxText,
                         style = MaterialTheme.typography.labelSmall.tnum,
@@ -1326,26 +1434,105 @@ private fun ChatContent(
             }
             if (state.connected && state.sessionId != null) {
                 val compactDescription = stringResource(R.string.context_compact_action)
-                IconButton(
-                    onClick = viewModel::compactContext,
-                    enabled = canRequestManualCompaction(state),
-                ) {
-                    if (state.compactionInFlight) {
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .size(LocalAragentDimensTokens.current.iconSmMd)
-                                .semantics { contentDescription = compactDescription },
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.History,
-                            contentDescription = compactDescription,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
+                Box {
+                    IconButton(
+                        onClick = { compactConfirmVisible = true },
+                        enabled = canRequestManualCompaction(state),
+                    ) {
+                        if (state.compactionInFlight) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(LocalAragentDimensTokens.current.iconSmMd)
+                                    .semantics { contentDescription = compactDescription },
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.History,
+                                contentDescription = compactDescription,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                        }
+                    }
+                    if (compactConfirmVisible) {
+                        val popoverAnchor = LocalAragentDimensTokens.current.touchTarget +
+                            LocalAragentSpacingTokens.current.xs
+                        val compactPopoverOffset = with(density) { popoverAnchor.roundToPx() }
+                        Popup(
+                            alignment = Alignment.TopEnd,
+                            offset = IntOffset(x = 0, y = compactPopoverOffset),
+                            onDismissRequest = { compactConfirmVisible = false },
+                            properties = PopupProperties(focusable = true),
+                        ) {
+                            Surface(
+                                modifier = Modifier.widthIn(max = COMPACT_CONFIRM_MAX_WIDTH),
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shadowElevation = COMPACT_CONFIRM_SHADOW_ELEVATION,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(LocalAragentSpacingTokens.current.md),
+                                    verticalArrangement = Arrangement.spacedBy(
+                                        LocalAragentSpacingTokens.current.sm,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.context_compact_confirm_title),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.context_compact_confirm_message),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = { compactConfirmVisible = false },
+                                            modifier = Modifier.heightIn(
+                                                min = LocalAragentDimensTokens.current.touchTarget,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.context_compact_confirm_cancel,
+                                                ),
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                compactConfirmVisible = false
+                                                viewModel.compactContext()
+                                            },
+                                            modifier = Modifier.heightIn(
+                                                min = LocalAragentDimensTokens.current.touchTarget,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    R.string.context_compact_confirm_action,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+        Box(modifier = Modifier.fillMaxWidth()) {
+            ContextUsedPopup(
+                expanded = contextUsedExpanded,
+                onDismissRequest = { contextUsedExpanded = false },
+                breakdown = contextUsedBreakdown,
+                turnUsages = contextUsedTurnUsages,
+            )
         }
         val drillTop = state.drillStack.lastOrNull()
         if (drillTop != null) {
@@ -1658,6 +1845,33 @@ private fun ChatContent(
                     }
                 }
             }
+            }
+            // TopBar scrim appears only once the feed can scroll back to
+            // older rows: hairline plus a 10dp fade from the scrim token.
+            if (listState.canScrollBackward) {
+                Column(modifier = Modifier.align(Alignment.TopCenter)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(LocalAragentSpacingTokens.current.hairline)
+                            .background(MaterialTheme.colorScheme.outlineVariant),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(TOPBAR_SCROLL_SCRIM_HEIGHT)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.scrim.copy(
+                                            alpha = AragentAlpha.alpha45,
+                                        ),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
             }
             // Continuous fade at the feed/composer boundary: 36dp tall,
             // peak alpha exactly on the boundary (no offset step — an
