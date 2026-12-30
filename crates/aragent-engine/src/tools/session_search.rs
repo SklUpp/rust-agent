@@ -440,7 +440,7 @@ mod tests {
 				seq:        3,
 				ts:         9,
 				kind:       "user.message".to_string(),
-				snippet:    "the password is supersecretvalue123 ok".to_string(),
+				snippet:    "the password=supersecretvalue123 ok".to_string(),
 			}])
 		}
 

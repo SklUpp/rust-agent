@@ -685,6 +685,9 @@ mod tests {
 			"token_count: 42",
 			"token_type = bearer",
 			"secretary = note",
+			// Natural-language credential mentions are intentionally
+			// not matched (no key separator / known token shape).
+			"the password is supersecretvalue123 ok",
 			"{\"token_count\": 42}",
 			"{\"token_type\": \"read\"}",
 		] {
