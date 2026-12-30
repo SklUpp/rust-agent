@@ -69,9 +69,6 @@ object LogRedactor {
     private val doTokenRegex = Regex("""\bdop_v1_[A-Za-z0-9]{20,}""")
     private val gcpKeyRegex = Regex("""\bAIza[A-Za-z0-9_-]{30,}""")
     private val ghTokenRegex = Regex("""\bgh[pousr]_[A-Za-z0-9]{20,}""")
-    private val jsonContainerRegex = Regex(
-        """(?i)("$JSON_SECRET_KEYS"\s*:\s*)(\[(?:[^\[\]"]|"(?:\\.|[^"\\])*")*\]|\{(?:[^{}"']|"(?:\\.|[^"\\])*")*\})""",
-    )
     private val jsonScalarRegex = Regex("""(?i)("$JSON_SECRET_KEYS"\s*:\s*)([^\s"',;\]}]+)""")
 
     private val sensitiveKeyNames = setOf(
@@ -97,6 +94,9 @@ object LogRedactor {
         var result = jsonSecretRegex.replace(text) { match ->
             "${match.groupValues[G1]}$REDACTED${match.groupValues[G3]}"
         }
+        // Container values collapse before the plain key/value regexes
+        // can partially consume their first element.
+        result = redactJsonContainers(result)
         result = bearerRegex.replace(result) { match ->
             "${match.groupValues[G1]}$REDACTED"
         }
@@ -140,9 +140,6 @@ object LogRedactor {
         result = doTokenRegex.replace(result, REDACTED)
         result = gcpKeyRegex.replace(result, REDACTED)
         result = ghTokenRegex.replace(result, REDACTED)
-        result = jsonContainerRegex.replace(result) { match ->
-            "${match.groupValues[G1]}$REDACTED"
-        }
         result = jsonScalarRegex.replace(result) { match ->
             "${match.groupValues[G1]}$REDACTED"
         }
@@ -153,6 +150,74 @@ object LogRedactor {
             }
         }
         return result
+    }
+
+    private fun consumeQuoted(text: String, start: Int): Int {
+        var index = start + 1
+        while (index < text.length) {
+            index = when (text[index]) {
+                '\\' -> index + 2
+                '"' -> return index + 1
+                else -> index + 1
+            }
+        }
+        return -1
+    }
+
+    private fun consumeContainer(text: String, start: Int): Int {
+        var depth = 0
+        var index = start
+        while (index < text.length) {
+            index = when (text[index]) {
+                '"' -> {
+                    val end = consumeQuoted(text, index)
+                    if (end < 0) text.length else end
+                }
+                '{', '[' -> {
+                    depth++
+                    index + 1
+                }
+                '}', ']' -> {
+                    depth--
+                    index++
+                    if (depth == 0) return index
+                    index
+                }
+                else -> index + 1
+            }
+        }
+        return text.length
+    }
+
+    private fun redactJsonContainers(text: String): String {
+        val out = StringBuilder(text.length)
+        var index = 0
+        while (index < text.length) {
+            val keyEnd = if (text[index] == '"') consumeQuoted(text, index) else -1
+            var replaced = false
+            if (keyEnd > index) {
+                val key = text.substring(index + 1, keyEnd - 1)
+                var colon = keyEnd
+                while (colon < text.length && text[colon].isWhitespace()) colon++
+                var value = colon + 1
+                while (value < text.length && text[value].isWhitespace()) value++
+                if (
+                    colon < text.length && text[colon] == ':' &&
+                    value < text.length && (text[value] == '{' || text[value] == '[') &&
+                    !key.contains('\\') && isSensitiveKey(key)
+                ) {
+                    out.append(text, index, value)
+                    out.append(REDACTED)
+                    index = consumeContainer(text, value)
+                    replaced = true
+                }
+            }
+            if (!replaced) {
+                out.append(text[index])
+                index++
+            }
+        }
+        return out.toString()
     }
 
     /** Redacts [text] and truncates it to at most [max] characters. */
