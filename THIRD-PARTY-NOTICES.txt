@@ -9866,3 +9866,24 @@ attribution retained):
   (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the walk was
   narrowed to read results and applied only while assembling the
   summarizer prompt inside compaction (journal untouched).
+
+----------------------------------------------------------------------
+Compaction usable-input reserve math (MIT, attribution retained):
+- crates/aragent-engine/src/compaction.rs — `usable_input_cap`
+  (input limit minus min(20_000, max output tokens) reserve) and the
+  percent-or-usable trigger, reimplemented from opencode
+  (github.com/anomalyco/opencode, MIT, Copyright (c) 2025 opencode)
+  packages/opencode/src/session/overflow.ts @ ec3ae17e
+  (`COMPACTION_BUFFER`, `reserved`, `usable` limit.input branch).
+  The configurable `compaction.reserved` override and the
+  context-only fallback branch are not ported.
+
+----------------------------------------------------------------------
+Secret-shape redaction heuristics (MIT, attribution retained):
+- crates/aragent-engine/src/secrets.rs — unified shape scanner
+  (sensitive key/value pairs, bearer tokens, token prefixes, JWTs,
+  PEM private-key blocks, URL userinfo passwords, Slack/Discord
+  webhook URLs). Shape list informed by the default rule shapes of
+  gitleaks (github.com/gitleaks/gitleaks, MIT) and the in-tree
+  donor scanners (aragent memory_store/log); implemented
+  clean-room as hand-rolled byte scanners, no gitleaks code copied.

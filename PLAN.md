@@ -508,7 +508,8 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
   (+парсинг в router при раздельном input/output); порог
   `usable = input_limit - min(20_000, max_output)`,
   `min(percent_trigger, usable_trigger)` в инварианте input+cache_read
-  (формула из ТЗ волны; opencode `overflow.ts` локально недоступен);
+  (формула opencode `overflow.ts` @ec3ae17e, MIT, реимплементация
+  ветки `limit.input`; атрибуция в `THIRD-PARTY-NOTICES.txt`);
   RPC `session.compact`
   single-flight + CLI `--compact`; тесты.
 - **1.3** `feat(compaction): KV-safe pre-pass collapse of superseded tool

@@ -213,6 +213,9 @@ impl Tool for SessionExportTool {
 				.session_search
 				.export(&session_id, format, ctx.cancel.clone())
 				.await?;
+			// Redaction lives strictly on the export path: the
+			// working journal stays verbatim (KV/replay parity).
+			let rendered = crate::secrets::redact_secrets(&rendered);
 			let (content, truncated) = crate::output_sink::bound_output(
 				&rendered,
 				&crate::output_sink::OutputLimits::from_budget(ctx.limits.max_output_bytes),
@@ -436,6 +439,32 @@ mod tests {
 		) -> Result<crate::ports::ReadRangesResult> {
 			Err(ApiError::internal("unused"))
 		}
+	}
+
+	#[tokio::test]
+	async fn export_redacts_secret_shapes_on_export_path_only() {
+		let rendered = "journal line api_key=supersecretvalue123 tail".to_string();
+		let store =
+			std::sync::Arc::new(FakeArtifactStore { puts: std::sync::Mutex::new(Vec::new()) });
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(cancel_tx);
+		let mut ctx = ToolContext::new(
+			std::sync::Arc::new(crate::edit_core::r#virtual::test_support::MemoryWorkspace::new(&[])),
+			std::sync::Arc::new(StubFileSearch),
+			cancel_rx,
+			crate::ports::ToolLimits::new(120, 4096),
+		);
+		ctx.session_id = "owner-session".to_string();
+		ctx.session_search = std::sync::Arc::new(LongExportPort { rendered });
+		ctx.artifact_store = store;
+
+		let result = SessionExportTool
+			.execute(&ctx, json!({"session_id": "target-session"}))
+			.await
+			.expect("export executes");
+		let content = result.content.expect("content");
+		assert!(!content.contains("supersecretvalue123"), "export redacts: {content}");
+		assert!(content.contains("<redacted>"), "export marker: {content}");
 	}
 
 	#[tokio::test]

@@ -9,14 +9,12 @@ use std::{
 use aragent_engine::{
 	ApiError, CancelSignal, DeltaCallback, ErrorCode, Message, MessageRole, ModelCost, ModelGateway,
 	ModelInfo, ModelRequest, ModelResponse, Result, ToolDefinition, is_cancelled,
-	roster_fingerprint, tool_definitions, wait_cancelled,
+	roster_fingerprint, secrets::redact_secrets, tool_definitions, wait_cancelled,
 };
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use reqwest::Url;
 use serde_json::{Value, json};
-
-use crate::memory_store::redact_secrets;
 
 mod sse;
 pub(crate) mod tls;
@@ -2580,7 +2578,7 @@ mod tests {
 		let detail = sanitize_error_detail(body.as_bytes(), "own-router-secret").expect("detail");
 		assert!(!detail.contains(foreign_sk), "sk- shape redacted: {detail}");
 		assert!(!detail.contains(foreign_ghp), "ghp_ shape redacted: {detail}");
-		assert!(detail.contains("[REDACTED]"), "{detail}");
+		assert!(detail.contains("<redacted>"), "{detail}");
 	}
 
 	#[test]

@@ -1,0 +1,583 @@
+//! Shape-based secret redaction shared by hosts: router error details,
+//! memory text injection, NDJSON logs, and session export rendering.
+//! Hand-rolled byte scanners (no regex dependency): sensitive
+//! `key=value` pairs (bare and JSON), standalone bearer tokens,
+//! well-known token prefixes, JWTs, PEM private-key blocks, URL
+//! userinfo passwords, and chat webhook URLs. Shape heuristics only —
+//! hosts apply this on display/export paths; the working journal is
+//! never rewritten at write time (KV/replay parity).
+
+/// Replacement marker emitted for every redacted span.
+pub const REDACTED: &str = "<redacted>";
+
+const SENSITIVE_KEYS: &[&str] = &[
+	"http.extraheader",
+	"managementsecret",
+	"authorization",
+	"x-api-key",
+	"api_key",
+	"api-key",
+	"management_secret",
+	"apikey",
+	"access_token",
+	"refresh_token",
+	"id_token",
+	"password",
+	"passwd",
+	"secret",
+	"bearer",
+	"token",
+	"private_key",
+];
+
+/// Whether `name` (a JSON field name or bare key) denotes a credential:
+/// normalized (lowercased, `_`/`-`/`.` stripped) exact-set membership
+/// or a credential suffix.
+#[must_use]
+pub fn is_sensitive_key(name: &str) -> bool {
+	let normalized: String = name
+		.to_ascii_lowercase()
+		.chars()
+		.filter(|c| *c != '_' && *c != '-' && *c != '.')
+		.collect();
+	!normalized.is_empty()
+		&& ([
+			"authorization",
+			"xapikey",
+			"httpextraheader",
+			"apikey",
+			"managementsecret",
+			"password",
+			"passwd",
+			"privatekey",
+		]
+		.contains(&normalized.as_str())
+			|| normalized.ends_with("apikey")
+			|| normalized.ends_with("secret")
+			|| normalized.ends_with("token")
+			|| normalized.ends_with("password")
+			|| normalized.ends_with("passwd"))
+}
+
+/// Redact secrets from `text` in one unified pass order: sensitive
+/// key/value pairs, standalone bearer tokens, PEM blocks, URL
+/// userinfo passwords, webhook URLs, then well-known token shapes.
+#[must_use]
+pub fn redact_secrets(text: &str) -> String {
+	let keyed = redact_key_values(text);
+	let bearer = redact_standalone_bearer(&keyed);
+	let pem = redact_pem_blocks(&bearer);
+	let urls = redact_url_userinfo(&pem);
+	let webhooks = redact_webhooks(&urls);
+	redact_token_shapes(&webhooks)
+}
+
+fn redact_key_values(text: &str) -> String {
+	let bytes_all = text.as_bytes();
+	let mut out = String::with_capacity(text.len());
+	let mut index = 0usize;
+	let mut copied = 0usize;
+	while index < text.len() {
+		if bytes_all[index] == b'"'
+			&& let Some((value_start, value_end)) = match_json_sensitive_value(text, index)
+		{
+			out.push_str(&text[copied..value_start]);
+			out.push_str(REDACTED);
+			index = value_end;
+			copied = value_end;
+			continue;
+		}
+		if is_word_boundary_before(text, index)
+			&& let Some((value_start, value_end)) = match_sensitive_key(text, index)
+		{
+			out.push_str(&text[copied..value_start]);
+			out.push_str(REDACTED);
+			index = value_end;
+			copied = value_end;
+			continue;
+		}
+		let char_len = text[index..].chars().next().map_or(1, char::len_utf8);
+		index += char_len;
+	}
+	out.push_str(&text[copied..]);
+	out
+}
+
+fn redact_standalone_bearer(text: &str) -> String {
+	let bytes = text.as_bytes();
+	let mut out = String::with_capacity(text.len());
+	let mut index = 0usize;
+	let mut copied = 0usize;
+	while index < text.len() {
+		if is_word_boundary_before(text, index)
+			&& index + 6 <= text.len()
+			&& bytes[index..index + 6].eq_ignore_ascii_case(b"bearer")
+		{
+			let after = index + 6;
+			let boundary_after =
+				after == text.len() || (!bytes[after].is_ascii_alphanumeric() && bytes[after] != b'_');
+			if boundary_after && after < text.len() && (bytes[after] == b' ' || bytes[after] == b'\t')
+			{
+				let mut token_start = after;
+				while token_start < text.len()
+					&& (bytes[token_start] == b' ' || bytes[token_start] == b'\t')
+				{
+					token_start += 1;
+				}
+				let token_end = consume_plain(text, token_start);
+				if token_end > token_start && !text[token_start..].starts_with(REDACTED) {
+					out.push_str(&text[copied..token_start]);
+					out.push_str(REDACTED);
+					index = token_end;
+					copied = token_end;
+					continue;
+				}
+				if token_end > token_start {
+					index = token_end;
+					continue;
+				}
+			}
+		}
+		let char_len = text[index..].chars().next().map_or(1, char::len_utf8);
+		index += char_len;
+	}
+	out.push_str(&text[copied..]);
+	out
+}
+
+fn redact_pem_blocks(text: &str) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut index = 0usize;
+	while index < text.len() {
+		if text[index..].starts_with("-----BEGIN ")
+			&& let Some(header_rel) = text[index + 11..].find("-----")
+		{
+			let header_end = index + 11 + header_rel;
+			let label = &text[index + 11..header_end];
+			if label.contains("PRIVATE KEY") {
+				let end_marker = format!("-----END {label}-----");
+				let tail = &text[header_end..];
+				let span_end = match tail.find(&end_marker) {
+					Some(rel) => header_end + rel + end_marker.len(),
+					None => match tail.find("-----END ") {
+						Some(rel) => {
+							let after = header_end + rel;
+							text[after..]
+								.find("-----")
+								.map_or(text.len(), |end| after + end + 5)
+						},
+						None => text.len(),
+					},
+				};
+				out.push_str(REDACTED);
+				index = span_end;
+				continue;
+			}
+		}
+		let char_len = text[index..].chars().next().map_or(1, char::len_utf8);
+		out.push_str(&text[index..index + char_len]);
+		index += char_len;
+	}
+	out
+}
+
+fn redact_url_userinfo(text: &str) -> String {
+	let bytes = text.as_bytes();
+	let mut out = String::with_capacity(text.len());
+	let mut index = 0usize;
+	let mut copied = 0usize;
+	while index < text.len() {
+		if text[index..].starts_with("://") {
+			let auth_start = index + 3;
+			let mut auth_end = auth_start;
+			while auth_end < text.len() {
+				let byte = bytes[auth_end];
+				if byte.is_ascii_whitespace()
+					|| matches!(byte, b'/' | b'?' | b'#' | b'"' | b'\'' | b'<' | b'>' | b']' | b')')
+				{
+					break;
+				}
+				auth_end += 1;
+			}
+			if let Some(at_rel) = text[auth_start..auth_end].rfind('@') {
+				let at = auth_start + at_rel;
+				if let Some(colon_rel) = text[auth_start..at].find(':') {
+					let password_start = auth_start + colon_rel + 1;
+					if password_start < at {
+						out.push_str(&text[copied..password_start]);
+						out.push_str(REDACTED);
+						copied = at;
+						index = at;
+						continue;
+					}
+				}
+			}
+		}
+		let char_len = text[index..].chars().next().map_or(1, char::len_utf8);
+		index += char_len;
+	}
+	out.push_str(&text[copied..]);
+	out
+}
+
+fn redact_webhooks(text: &str) -> String {
+	let slack = redact_with(text, slack_webhook_at);
+	redact_with(&slack, discord_webhook_at)
+}
+
+fn slack_webhook_at(text: &str, i: usize) -> Option<usize> {
+	let prefix = "hooks.slack.com/services/";
+	let rest = text.get(i..)?.strip_prefix(prefix)?;
+	let run = run_len(rest.as_bytes(), 0, &|b| {
+		b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-')
+	});
+	(run >= 20).then_some(prefix.len() + run)
+}
+
+fn discord_webhook_at(text: &str, i: usize) -> Option<usize> {
+	for prefix in ["discord.com/api/webhooks/", "discordapp.com/api/webhooks/"] {
+		let Some(rest) = text.get(i..).and_then(|tail| tail.strip_prefix(prefix)) else {
+			continue;
+		};
+		let bytes = rest.as_bytes();
+		let digits = run_len(bytes, 0, &|b| b.is_ascii_digit());
+		if digits < 5 || bytes.get(digits) != Some(&b'/') {
+			continue;
+		}
+		let token =
+			run_len(bytes, digits + 1, &|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+		if token >= 20 {
+			return Some(prefix.len() + digits + 1 + token);
+		}
+	}
+	None
+}
+
+fn redact_token_shapes(text: &str) -> String {
+	let mut out = redact_with(text, |s, i| {
+		prefixed_run(
+			s,
+			i,
+			&["sk", "pk", "rk", "tok", "key", "secret", "token", "password"],
+			12,
+			is_ident,
+		)
+	});
+	out = redact_with(&out, jwt_at);
+	out = redact_with(&out, |s, i| {
+		prefixed_run(s, i, &["AKIA", "ASIA"], 16, |b| b.is_ascii_uppercase() || b.is_ascii_digit())
+	});
+	out = redact_with(&out, |s, i| {
+		prefixed_run(s, i, &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"], 20, is_alnum)
+	});
+	out = redact_with(&out, |s, i| prefixed_run(s, i, &["github_pat_"], 20, is_alnum_or_underscore));
+	out = redact_with(&out, |s, i| prefixed_run(s, i, &["npm_"], 30, is_alnum));
+	out = redact_with(&out, |s, i| {
+		prefixed_run(s, i, &["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-"], 10, is_alnum_or_dash)
+	});
+	out =
+		redact_with(&out, |s, i| prefixed_run(s, i, &["glpat-"], 20, is_alnum_or_dash_or_underscore));
+	out = redact_with(&out, |s, i| prefixed_run(s, i, &["dop_v1_"], 20, is_alnum));
+	redact_with(&out, |s, i| prefixed_run(s, i, &["AIza"], 30, is_alnum_or_dash_or_underscore))
+}
+
+fn is_word_boundary_before(text: &str, index: usize) -> bool {
+	if index == 0 {
+		return true;
+	}
+	let Some(previous) = text[..index].chars().next_back() else {
+		return true;
+	};
+	!(previous.is_ascii_alphanumeric() || previous == '_')
+}
+
+fn is_value_delimiter(byte: u8) -> bool {
+	matches!(byte, b',' | b';' | b'&' | b'"' | b'\'' | b'}' | b']' | b')')
+}
+
+fn consume_quoted(text: &str, start: usize, quote: u8) -> usize {
+	let bytes = text.as_bytes();
+	let mut index = start + 1;
+	while index < text.len() {
+		if bytes[index] == b'\\' && index + 1 < text.len() {
+			index += 2;
+			continue;
+		}
+		if bytes[index] == quote {
+			return index + 1;
+		}
+		index += 1;
+	}
+	text.len()
+}
+
+fn consume_plain(text: &str, start: usize) -> usize {
+	let bytes = text.as_bytes();
+	let mut index = start;
+	while index < text.len() {
+		let byte = bytes[index];
+		if byte.is_ascii_whitespace() || byte == b'\r' || byte == b'\n' || is_value_delimiter(byte) {
+			break;
+		}
+		index += 1;
+	}
+	index
+}
+
+fn consume_to_line_end(text: &str, start: usize) -> usize {
+	let bytes = text.as_bytes();
+	let mut index = start;
+	while index < text.len() {
+		let byte = bytes[index];
+		if byte == b'\n' || byte == b'\r' || byte == b'"' || byte == b'\'' {
+			break;
+		}
+		index += 1;
+	}
+	index
+}
+
+fn consume_secret_value(text: &str, start: usize, header_key: bool) -> usize {
+	if start >= text.len() {
+		return start;
+	}
+	let bytes = text.as_bytes();
+	let first = bytes[start];
+	if first == b'"' || first == b'\'' {
+		return consume_quoted(text, start, first);
+	}
+	if header_key {
+		return consume_to_line_end(text, start);
+	}
+	let word_end = consume_plain(text, start);
+	let word = &text[start..word_end];
+	if matches!(word.to_ascii_lowercase().as_str(), "bearer" | "basic" | "token" | "digest")
+		&& word_end < text.len()
+		&& bytes[word_end].is_ascii_whitespace()
+	{
+		let mut next = word_end;
+		while next < text.len()
+			&& bytes[next] != b'\r'
+			&& bytes[next] != b'\n'
+			&& bytes[next].is_ascii_whitespace()
+		{
+			next += 1;
+		}
+		let token_end = consume_plain(text, next);
+		if token_end > next {
+			return token_end;
+		}
+	}
+	word_end.max(start)
+}
+
+fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
+	let bytes = text.as_bytes();
+	for key in SENSITIVE_KEYS {
+		let key_len = key.len();
+		if start + key_len > text.len() {
+			continue;
+		}
+		if !bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()) {
+			continue;
+		}
+		let mut sep = start + key_len;
+		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
+			sep += 1;
+		}
+		if sep >= text.len() || (bytes[sep] != b':' && bytes[sep] != b'=') {
+			continue;
+		}
+		sep += 1;
+		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
+			sep += 1;
+		}
+		let header_key =
+			key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("http.extraheader");
+		let value_end = consume_secret_value(text, sep, header_key);
+		return Some((sep, value_end));
+	}
+	None
+}
+
+fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)> {
+	let key_end = consume_quoted(text, start, b'"');
+	if key_end < start + 2 || key_end > text.len() {
+		return None;
+	}
+	let key = &text[start + 1..key_end - 1];
+	if key.contains('\\') || !is_sensitive_key(key) {
+		return None;
+	}
+	let bytes = text.as_bytes();
+	let mut sep = key_end;
+	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
+		sep += 1;
+	}
+	if sep >= text.len() || bytes[sep] != b':' {
+		return None;
+	}
+	sep += 1;
+	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
+		sep += 1;
+	}
+	if sep >= text.len() || bytes[sep] != b'"' {
+		return None;
+	}
+	let value_end = consume_quoted(text, sep, b'"');
+	if value_end > text.len() || value_end < sep + 2 {
+		return None;
+	}
+	Some((sep + 1, value_end - 1))
+}
+
+fn is_ident(b: u8) -> bool {
+	is_alnum(b) || matches!(b, b'-' | b'_')
+}
+
+fn is_alnum(b: u8) -> bool {
+	b.is_ascii_alphanumeric()
+}
+
+fn is_alnum_or_underscore(b: u8) -> bool {
+	is_alnum(b) || b == b'_'
+}
+
+fn is_alnum_or_dash(b: u8) -> bool {
+	is_alnum(b) || b == b'-'
+}
+
+fn is_alnum_or_dash_or_underscore(b: u8) -> bool {
+	is_alnum(b) || matches!(b, b'-' | b'_')
+}
+
+fn prefixed_run(
+	text: &str,
+	i: usize,
+	prefixes: &[&str],
+	min: usize,
+	class: impl Fn(u8) -> bool,
+) -> Option<usize> {
+	let bytes = text.as_bytes();
+	for prefix in prefixes {
+		if !text[i..].starts_with(prefix) {
+			continue;
+		}
+		let start = i + prefix.len();
+		let run = run_len(bytes, start, &class);
+		if run >= min {
+			return Some(prefix.len() + run);
+		}
+	}
+	None
+}
+
+fn jwt_at(text: &str, i: usize) -> Option<usize> {
+	let bytes = text.as_bytes();
+	let first = run_len(bytes, i, &is_ident);
+	if first < 16 || bytes.get(i + first) != Some(&b'.') {
+		return None;
+	}
+	let second_start = i + first + 1;
+	let second = run_len(bytes, second_start, &is_ident);
+	if second < 16 || bytes.get(second_start + second) != Some(&b'.') {
+		return None;
+	}
+	let third_start = second_start + second + 1;
+	let third = run_len(bytes, third_start, &is_ident);
+	if third < 16 {
+		return None;
+	}
+	Some(third_start + third - i)
+}
+
+fn run_len(bytes: &[u8], start: usize, class: &impl Fn(u8) -> bool) -> usize {
+	let mut len = 0;
+	while let Some(&byte) = bytes.get(start + len) {
+		if !class(byte) {
+			break;
+		}
+		len += 1;
+	}
+	len
+}
+
+fn redact_with(text: &str, find: impl Fn(&str, usize) -> Option<usize>) -> String {
+	let mut out = String::with_capacity(text.len());
+	let mut i = 0;
+	while i < text.len() {
+		if let Some(len) = find(text, i) {
+			out.push_str(REDACTED);
+			i += len;
+			continue;
+		}
+		let ch = text[i..].chars().next().unwrap_or(' ');
+		out.push(ch);
+		i += ch.len_utf8();
+	}
+	out
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{REDACTED, redact_secrets};
+
+	fn assert_redacted(input: &str, needle: &str) {
+		let out = redact_secrets(input);
+		assert!(out.contains(REDACTED), "expected marker in {out:?} for {input:?}");
+		assert!(!out.contains(needle), "secret leaked in {out:?} for {input:?}");
+	}
+
+	#[test]
+	fn key_value_and_json_secrets_are_redacted() {
+		assert_redacted("api_key=supersecretvalue123", "supersecretvalue123");
+		assert_redacted(r#"{"password":"hunter2hunter2"}"#, "hunter2hunter2");
+		assert_redacted(r#"{"private_key":"-----BEGIN PRIVATE KEY-----"}"#, "BEGIN PRIVATE KEY");
+		assert_redacted("Authorization: Bearer abcdefghijklmnop", "abcdefghijklmnop");
+	}
+
+	#[test]
+	fn token_shapes_are_redacted() {
+		assert_redacted("key sk-1234567890abcdefXYZ end", "1234567890abcdefXYZ");
+		assert_redacted("ghp_1234567890abcdefghij", "1234567890abcdefghij");
+		assert_redacted("AKIAIOSFODNN7EXAMPLE", "IOSFODNN7EXAMPLE");
+		assert_redacted("glpat-1234567890abcdefghij", "1234567890abcdefghij");
+		assert_redacted(
+			"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.\
+			 SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
+			"SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
+		);
+	}
+
+	#[test]
+	fn pem_url_and_webhook_secrets_are_redacted() {
+		assert_redacted(
+			"-----BEGIN PRIVATE KEY-----\nMIISECRETBODY\n-----END PRIVATE KEY-----",
+			"MIISECRETBODY",
+		);
+		let url = redact_secrets("postgres://user:s3cr3tpass@db.internal:5432/app");
+		assert_eq!(url, "postgres://user:<redacted>@db.internal:5432/app");
+		// Assembled at runtime so push protection does not flag the
+		// fictional fixture as a real webhook credential.
+		let slack_url = format!(
+			"https://hooks.slack.com/services/{}/{}/{}",
+			"T00000000", "B00000000", "XXXXXXXXXXXXXXXXXXXXXXXX"
+		);
+		assert_redacted(&slack_url, "XXXXXXXXXXXXXXXXXXXXXXXX");
+		assert_redacted(
+			"https://discord.com/api/webhooks/123456789012345678/abcDEF1234567890abcDEF1234",
+			"abcDEF1234567890abcDEF1234",
+		);
+	}
+
+	#[test]
+	fn benign_text_is_unchanged() {
+		let benign = "the token bucket algorithm is documented at https://example.com/docs";
+		assert_eq!(redact_secrets(benign), benign);
+		assert_eq!(
+			redact_secrets("https://user@host.internal/path"),
+			"https://user@host.internal/path"
+		);
+		assert_eq!(redact_secrets("short sk-abc stays"), "short sk-abc stays");
+	}
+}

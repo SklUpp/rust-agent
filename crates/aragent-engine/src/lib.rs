@@ -35,6 +35,7 @@ pub(crate) mod ports;
 pub mod protocol;
 pub(crate) mod queue;
 pub(crate) mod repetition;
+pub mod secrets;
 pub(crate) mod session_actor;
 pub(crate) mod todo;
 pub(crate) mod tool_scheduler;

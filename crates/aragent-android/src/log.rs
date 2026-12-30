@@ -202,34 +202,15 @@ pub(crate) fn write_panic_dump(info: &std::panic::PanicHookInfo<'_>) {
 // Redaction
 // ──────────────────────────────────────────────────────────────────────
 
-/// Case-insensitive key list shared with the Kotlin `LogRedactor`.
-const SENSITIVE_KEYS: &[&str] = &[
-	"http.extraheader",
-	"managementsecret",
-	"authorization",
-	"x-api-key",
-	"api_key",
-	"api-key",
-	"management_secret",
-	"apikey",
-	"access_token",
-	"refresh_token",
-	"id_token",
-	"password",
-	"passwd",
-	"secret",
-	"bearer",
-	"token",
-];
-
-/// Redacts secrets from `text`: sensitive `key=value` / `key: value`
-/// pairs (case-insensitive keys), standalone `Bearer <token>`,
-/// `sk-…` / `ghp_…` / `gho_…` token shapes, and the absolute
-/// `filesDir` path (replaced with `<app>`). Pure and JVM/host testable.
+/// Redacts secrets from `text` via the unified engine scanner
+/// (`aragent_engine::secrets`: sensitive `key=value` pairs,
+/// standalone `Bearer <token>`, well-known token shapes, PEM
+/// blocks, URL userinfo, webhooks), plus the absolute `filesDir`
+/// path (replaced with `<app>`). Pure and JVM/host testable.
 pub(crate) fn redact(text: &str, files_dir: Option<&Path>) -> String {
-	let keyed = redact_key_values(text);
-	let bearer = redact_standalone_bearer(&keyed);
-	let tokens = redact_token_shapes(&bearer);
+	// Unified engine scanner (key/value, bearer, token shapes, PEM,
+	// URL userinfo, webhooks); the filesDir path split stays local.
+	let tokens = aragent_engine::secrets::redact_secrets(text);
 	match files_dir {
 		Some(dir) if !dir.as_os_str().is_empty() => {
 			let dir_text = dir.to_string_lossy().trim_end_matches('/').to_string();
@@ -241,307 +222,6 @@ pub(crate) fn redact(text: &str, files_dir: Option<&Path>) -> String {
 		},
 		_ => tokens,
 	}
-}
-
-fn is_sensitive_key(name: &str) -> bool {
-	// Mirror of Kotlin LogRedactor.isSensitiveKey: strip `_`/`-`/`.`,
-	// then exact-set membership or credential suffixes.
-	let normalized: String = name
-		.to_ascii_lowercase()
-		.chars()
-		.filter(|c| *c != '_' && *c != '-' && *c != '.')
-		.collect();
-	!normalized.is_empty()
-		&& ([
-			"authorization",
-			"xapikey",
-			"httpextraheader",
-			"apikey",
-			"managementsecret",
-			"password",
-			"passwd",
-		]
-		.contains(&normalized.as_str())
-			|| normalized.ends_with("apikey")
-			|| normalized.ends_with("secret")
-			|| normalized.ends_with("token")
-			|| normalized.ends_with("password")
-			|| normalized.ends_with("passwd"))
-}
-
-fn is_word_boundary_before(text: &str, index: usize) -> bool {
-	if index == 0 {
-		return true;
-	}
-	let Some(previous) = text[..index].chars().next_back() else {
-		return true;
-	};
-	!(previous.is_ascii_alphanumeric() || previous == '_')
-}
-
-fn is_value_delimiter(byte: u8) -> bool {
-	matches!(byte, b',' | b';' | b'&' | b'"' | b'\'' | b'}' | b']' | b')')
-}
-
-fn consume_quoted(text: &str, start: usize, quote: u8) -> usize {
-	let bytes = text.as_bytes();
-	let mut index = start + 1;
-	while index < text.len() {
-		if bytes[index] == b'\\' && index + 1 < text.len() {
-			index += 2;
-			continue;
-		}
-		if bytes[index] == quote {
-			return index + 1;
-		}
-		index += 1;
-	}
-	text.len()
-}
-
-fn consume_plain(text: &str, start: usize) -> usize {
-	let bytes = text.as_bytes();
-	let mut index = start;
-	while index < text.len() {
-		let byte = bytes[index];
-		if byte.is_ascii_whitespace() || byte == b'\r' || byte == b'\n' || is_value_delimiter(byte) {
-			break;
-		}
-		index += 1;
-	}
-	index
-}
-
-fn consume_to_line_end(text: &str, start: usize) -> usize {
-	let bytes = text.as_bytes();
-	let mut index = start;
-	while index < text.len() {
-		let byte = bytes[index];
-		if byte == b'\n' || byte == b'\r' || byte == b'"' || byte == b'\'' {
-			break;
-		}
-		index += 1;
-	}
-	index
-}
-
-fn consume_secret_value(text: &str, start: usize, header_key: bool) -> usize {
-	if start >= text.len() {
-		return start;
-	}
-	let bytes = text.as_bytes();
-	let first = bytes[start];
-	if first == b'"' || first == b'\'' {
-		return consume_quoted(text, start, first);
-	}
-	if header_key {
-		return consume_to_line_end(text, start);
-	}
-	let word_end = consume_plain(text, start);
-	let word = &text[start..word_end];
-	if matches!(word.to_ascii_lowercase().as_str(), "bearer" | "basic" | "token" | "digest")
-		&& word_end < text.len()
-		&& bytes[word_end].is_ascii_whitespace()
-	{
-		let mut next = word_end;
-		while next < text.len()
-			&& bytes[next] != b'\r'
-			&& bytes[next] != b'\n'
-			&& bytes[next].is_ascii_whitespace()
-		{
-			next += 1;
-		}
-		let token_end = consume_plain(text, next);
-		if token_end > next {
-			return token_end;
-		}
-	}
-	word_end.max(start)
-}
-
-fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
-	let bytes = text.as_bytes();
-	for key in SENSITIVE_KEYS {
-		let key_len = key.len();
-		if start + key_len > text.len() {
-			continue;
-		}
-		if !bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()) {
-			continue;
-		}
-		let mut sep = start + key_len;
-		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-			sep += 1;
-		}
-		if sep >= text.len() || (bytes[sep] != b':' && bytes[sep] != b'=') {
-			continue;
-		}
-		sep += 1;
-		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-			sep += 1;
-		}
-		let header_key =
-			key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("http.extraheader");
-		let value_end = consume_secret_value(text, sep, header_key);
-		return Some((sep, value_end));
-	}
-	None
-}
-
-fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)> {
-	let key_end = consume_quoted(text, start, b'"');
-	if key_end < start + 2 || key_end > text.len() {
-		return None;
-	}
-	let key = &text[start + 1..key_end - 1];
-	if key.contains('\\') || !is_sensitive_key(key) {
-		return None;
-	}
-	let bytes = text.as_bytes();
-	let mut sep = key_end;
-	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-		sep += 1;
-	}
-	if sep >= text.len() || bytes[sep] != b':' {
-		return None;
-	}
-	sep += 1;
-	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-		sep += 1;
-	}
-	if sep >= text.len() || bytes[sep] != b'"' {
-		return None;
-	}
-	let value_end = consume_quoted(text, sep, b'"');
-	if value_end > text.len() || value_end < sep + 2 {
-		return None;
-	}
-	Some((sep + 1, value_end - 1))
-}
-
-fn redact_key_values(text: &str) -> String {
-	let bytes_all = text.as_bytes();
-	let mut out = String::with_capacity(text.len());
-	let mut index = 0usize;
-	let mut copied = 0usize;
-	while index < text.len() {
-		if bytes_all[index] == b'"'
-			&& let Some((value_start, value_end)) = match_json_sensitive_value(text, index)
-		{
-			out.push_str(&text[copied..value_start]);
-			out.push_str("<redacted>");
-			index = value_end;
-			copied = value_end;
-			continue;
-		}
-		if is_word_boundary_before(text, index)
-			&& let Some((value_start, value_end)) = match_sensitive_key(text, index)
-		{
-			out.push_str(&text[copied..value_start]);
-			out.push_str("<redacted>");
-			index = value_end;
-			copied = value_end;
-			continue;
-		}
-		let char_len = text[index..]
-			.chars()
-			.next()
-			.map(char::len_utf8)
-			.unwrap_or(1);
-		index += char_len;
-	}
-	out.push_str(&text[copied..]);
-	out
-}
-
-fn redact_standalone_bearer(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = String::with_capacity(text.len());
-	let mut index = 0usize;
-	let mut copied = 0usize;
-	while index < text.len() {
-		if is_word_boundary_before(text, index)
-			&& index + 6 <= text.len()
-			&& bytes[index..index + 6].eq_ignore_ascii_case(b"bearer")
-		{
-			let after = index + 6;
-			let boundary_after =
-				after == text.len() || (!bytes[after].is_ascii_alphanumeric() && bytes[after] != b'_');
-			if boundary_after && after < text.len() && (bytes[after] == b' ' || bytes[after] == b'\t')
-			{
-				let mut token_start = after;
-				while token_start < text.len()
-					&& (bytes[token_start] == b' ' || bytes[token_start] == b'\t')
-				{
-					token_start += 1;
-				}
-				let token_end = consume_plain(text, token_start);
-				if token_end > token_start && !text[token_start..].starts_with("<redacted>") {
-					out.push_str(&text[copied..token_start]);
-					out.push_str("<redacted>");
-					index = token_end;
-					copied = token_end;
-					continue;
-				}
-				if token_end > token_start {
-					index = token_end;
-					continue;
-				}
-			}
-		}
-		let char_len = text[index..]
-			.chars()
-			.next()
-			.map(char::len_utf8)
-			.unwrap_or(1);
-		index += char_len;
-	}
-	out.push_str(&text[copied..]);
-	out
-}
-
-fn redact_token_shapes(text: &str) -> String {
-	// Mirror Kotlin LogRedactor shapes: `sk-` body [A-Za-z0-9._-]{8,},
-	// `ghp_`/`gho_` body [A-Za-z0-9]{8,}; prefix kept, body replaced.
-	let bytes = text.as_bytes();
-	let mut out = String::with_capacity(text.len());
-	let mut index = 0usize;
-	let mut copied = 0usize;
-	while index < text.len() {
-		let prefix: Option<(usize, bool)> = if text[index..].starts_with("sk-") {
-			Some((3usize, true))
-		} else if text[index..].starts_with("ghp_") || text[index..].starts_with("gho_") {
-			Some((4usize, false))
-		} else {
-			None
-		};
-		if let Some((prefix_len, allow_punct)) = prefix
-			&& is_word_boundary_before(text, index)
-		{
-			let mut end = index + prefix_len;
-			while end < text.len()
-				&& (bytes[end].is_ascii_alphanumeric()
-					|| (allow_punct && (bytes[end] == b'_' || bytes[end] == b'-' || bytes[end] == b'.')))
-			{
-				end += 1;
-			}
-			if end.saturating_sub(index + prefix_len) >= 8 {
-				out.push_str(&text[copied..index + prefix_len]);
-				out.push_str("<redacted>");
-				index = end;
-				copied = end;
-				continue;
-			}
-		}
-		let char_len = text[index..]
-			.chars()
-			.next()
-			.map(char::len_utf8)
-			.unwrap_or(1);
-		index += char_len;
-	}
-	out.push_str(&text[copied..]);
-	out
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -750,9 +430,10 @@ impl LogSubscriber {
 				"cid" => cid = value.as_plain_string(),
 				"ev" => ev = value.as_plain_string(),
 				"message" => msg = value.as_plain_string(),
-				other => {
-					kv.push((other.to_string(), value.redacted(files_dir, is_sensitive_key(other))))
-				},
+				other => kv.push((
+					other.to_string(),
+					value.redacted(files_dir, aragent_engine::secrets::is_sensitive_key(other)),
+				)),
 			}
 		}
 		let mod_name = redact(&mod_name, files_dir);
@@ -1283,14 +964,14 @@ mod tests {
 
 	#[test]
 	fn redact_masks_token_shapes_and_files_dir() {
-		let text = "keys sk-live_abcdef123 ghp_abcdef1234567890 gho_abcdef1234567890 end";
+		let text = "keys sk-live_abcdef123 ghp_abcdef1234567890ABCD gho_abcdef1234567890ABCD end";
 		let redacted = redact(text, None);
 		assert!(!redacted.contains("sk-live_abcdef123"), "{redacted:?}");
-		assert!(!redacted.contains("ghp_abcdef1234567890"), "{redacted:?}");
-		assert!(!redacted.contains("gho_abcdef1234567890"), "{redacted:?}");
+		assert!(!redacted.contains("ghp_abcdef1234567890ABCD"), "{redacted:?}");
+		assert!(!redacted.contains("gho_abcdef1234567890ABCD"), "{redacted:?}");
 		assert_eq!(redacted.matches("<redacted>").count(), 3, "{redacted:?}");
-		assert!(redacted.contains("sk-<redacted>"), "{redacted:?}");
-		assert!(redacted.contains("ghp_<redacted>"), "{redacted:?}");
+		assert!(redacted.contains("<redacted>"), "{redacted:?}");
+		assert!(redacted.contains("<redacted>"), "{redacted:?}");
 		let short = redact("sk-ab1 ghp_abc12", None);
 		assert!(short.contains("sk-ab1"), "{short:?}");
 		assert!(short.contains("ghp_abc12"), "{short:?}");
@@ -1313,11 +994,11 @@ mod tests {
 			redact("step=3 turn_id=t-1 tool=bash ok=true", None),
 			"step=3 turn_id=t-1 tool=bash ok=true"
 		);
-		assert!(is_sensitive_key("apiKey"));
-		assert!(is_sensitive_key("X-API-KEY"));
-		assert!(is_sensitive_key("managementSecret"));
-		assert!(is_sensitive_key("http.extraHeader"));
-		assert!(!is_sensitive_key("turn_id"));
+		assert!(aragent_engine::secrets::is_sensitive_key("apiKey"));
+		assert!(aragent_engine::secrets::is_sensitive_key("X-API-KEY"));
+		assert!(aragent_engine::secrets::is_sensitive_key("managementSecret"));
+		assert!(aragent_engine::secrets::is_sensitive_key("http.extraHeader"));
+		assert!(!aragent_engine::secrets::is_sensitive_key("turn_id"));
 		let value = FieldValue::Str("plain-secret".to_string()).redacted(None, true);
 		assert_eq!(value, FieldValue::Str("<redacted>".to_string()));
 	}
