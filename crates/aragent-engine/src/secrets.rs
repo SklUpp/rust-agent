@@ -564,17 +564,17 @@ fn prefixed_run(
 fn jwt_at(text: &str, i: usize) -> Option<usize> {
 	let bytes = text.as_bytes();
 	let first = run_len(bytes, i, &is_ident);
-	if first < 16 || bytes.get(i + first) != Some(&b'.') {
+	if first < 8 || !text[i..].starts_with("eyJ") || bytes.get(i + first) != Some(&b'.') {
 		return None;
 	}
 	let second_start = i + first + 1;
 	let second = run_len(bytes, second_start, &is_ident);
-	if second < 16 || bytes.get(second_start + second) != Some(&b'.') {
+	if second < 8 || bytes.get(second_start + second) != Some(&b'.') {
 		return None;
 	}
 	let third_start = second_start + second + 1;
 	let third = run_len(bytes, third_start, &is_ident);
-	if third < 16 {
+	if third < 8 {
 		return None;
 	}
 	Some(third_start + third - i)
@@ -634,6 +634,11 @@ mod tests {
 		assert_redacted(
 			"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.\
 			 SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
+			"SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
+		);
+		// Minimal-claims HS256: 15-char payload segment still counts.
+		assert_redacted(
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
 			"SflKxwRJSMeKKF2QT4fwpMeJf3fXy",
 		);
 	}

@@ -28,6 +28,15 @@ object LogRedactor {
         """(?i)("$JSON_SECRET_KEYS"\s*:\s*")((?:\\.|[^"\\])*)(")""",
     )
 
+    // Suffix-compound keys (`auth_token`, `token_secret`, `my_token`)
+    // that the listed-spelling regexes cannot reach past the underscore.
+    private val jsonSuffixRegex = Regex(
+        """(?i)("([\w.-]*?(?:token|secret|apikey|password|passwd))"\s*:\s*")((?:\\.|[^"\\])*)(")""",
+    )
+    private val suffixKeyValueRegex = Regex(
+        """(?i)\b([\w.-]*?(?:token|secret|apikey|password|passwd))(["']?\s*[:=]\s*)(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s,;}\]]+))""",
+    )
+
     private val bearerRegex = Regex("""(?i)\b(bearer\s+)([^\s"',;}\]]+)""")
 
     private val authorizationHeaderRegex = Regex(
@@ -94,6 +103,9 @@ object LogRedactor {
         var result = jsonSecretRegex.replace(text) { match ->
             "${match.groupValues[G1]}$REDACTED${match.groupValues[G3]}"
         }
+        result = jsonSuffixRegex.replace(result) { match ->
+            "${match.groupValues[G1]}$REDACTED${match.groupValues[G4]}"
+        }
         // Container values collapse before the plain key/value regexes
         // can partially consume their first element.
         result = redactJsonContainers(result)
@@ -115,6 +127,13 @@ object LogRedactor {
             }
         }
         result = keyValueSecretRegex.replace(result) { match ->
+            when {
+                match.groups[G3] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}\"$REDACTED\""
+                match.groups[G4] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}'$REDACTED'"
+                else -> "${match.groupValues[G1]}${match.groupValues[G2]}$REDACTED"
+            }
+        }
+        result = suffixKeyValueRegex.replace(result) { match ->
             when {
                 match.groups[G3] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}\"$REDACTED\""
                 match.groups[G4] != null -> "${match.groupValues[G1]}${match.groupValues[G2]}'$REDACTED'"

@@ -407,7 +407,10 @@ impl EventSink for StdoutSink {
 				}
 			},
 			AgentEvent::ToolStarted { name, args_summary, .. } => {
-				eprintln!("[tool] {name} {}", args_summary.trim());
+				eprintln!(
+					"[tool] {name} {}",
+					aragent_engine::secrets::redact_secrets(args_summary.trim())
+				);
 			},
 			AgentEvent::ToolResult { call_id, ok, error, .. } => {
 				let status = if ok { "ok" } else { "error" };
@@ -415,7 +418,7 @@ impl EventSink for StdoutSink {
 				eprintln!("[tool] {call_id} {status}{detail}");
 			},
 			AgentEvent::ToolUpdate { call_id, text, .. } => {
-				eprintln!("[tool] {call_id} {text}");
+				eprintln!("[tool] {call_id} {}", aragent_engine::secrets::redact_secrets(&text));
 			},
 			AgentEvent::TurnFinished { status, error, reason, summary, .. } => {
 				if self.streamed.swap(false, Ordering::Relaxed) {
@@ -796,8 +799,11 @@ fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
 			.and_then(Value::as_str)
 			.unwrap_or("");
 		let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-		let truncated: String = collapsed.chars().take(60).collect();
-		return if collapsed.chars().count() > 60 {
+		// Redact before truncating: a fragment straddling the cap
+		// must not leak a below-minimum partial secret shape.
+		let redacted = aragent_engine::secrets::redact_secrets(&collapsed);
+		let truncated: String = redacted.chars().take(60).collect();
+		return if redacted.chars().count() > 60 {
 			format!("{truncated}…")
 		} else {
 			truncated

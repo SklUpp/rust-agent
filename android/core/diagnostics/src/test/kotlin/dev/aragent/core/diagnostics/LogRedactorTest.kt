@@ -180,4 +180,18 @@ class LogRedactorTest {
         assertTrue(LogRedactor.isSensitiveKey("bearer"))
         assertFalse(LogRedactor.isSensitiveKey("token_count"))
     }
+
+    @Test
+    fun redactsUnderscoreCompoundSuffixKeys() {
+        val bare = LogRedactor.redact("auth_token=abc123secret")
+        assertFalse("auth_token leaked: $bare", bare.contains("abc123secret"))
+        val json = LogRedactor.redact("""{"my_token":"abc123secret"}""")
+        assertFalse("my_token leaked: $json", json.contains("abc123secret"))
+        val colon = LogRedactor.redact("token_secret: abc123secret")
+        assertFalse("token_secret leaked: $colon", colon.contains("abc123secret"))
+        // Keys merely starting with a sensitive word stay untouched.
+        val benign = LogRedactor.redact("token_count=42 secretary=note")
+        assertTrue(benign.contains("42"))
+        assertTrue(benign.contains("note"))
+    }
 }

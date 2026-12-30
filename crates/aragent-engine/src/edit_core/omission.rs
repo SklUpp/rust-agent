@@ -78,7 +78,14 @@ fn is_omission_line(line: &str) -> bool {
 				let close = rest.find('\'');
 				let opens = match (close, rest.chars().next()) {
 					(Some(_), Some(ch)) if !ch.is_alphanumeric() && ch != '_' => true,
-					(Some(close), Some(_)) => rest.find('"').is_none_or(|open| close < open),
+					(Some(close), Some(_)) => {
+						// A real closing quote is followed by a
+						// non-identifier char; an apostrophe inside a
+						// word (`don't`) cannot close a literal.
+						let after_close = rest[close + 1..].chars().next();
+						rest.find('"').is_none_or(|open| close < open)
+							&& after_close.is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+					},
 					_ => false,
 				};
 				if opens {
@@ -185,6 +192,10 @@ fn a() {
 		// Lifetime + apostrophe inside a later string must not pair.
 		let findings =
 			find("src/a.rs", "fn f(x: &'a str) { let s = \"it's\"; } // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		// Apostrophe inside a trailing comment's word must not pair
+		// with the lifetime quote either.
+		let findings = find("src/a.rs", "fn f(x: &'a str) {} // don't ... rest of file ...\n");
 		assert_eq!(findings.len(), 1, "{findings:?}");
 	}
 
