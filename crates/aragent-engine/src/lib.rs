@@ -45,10 +45,15 @@ pub(crate) mod tools;
 pub(crate) mod turn_loop;
 
 pub use args::floor_char_boundary;
+pub use config::{
+	AppConfig, AppConfigPatch, ConfigProvenance, ConfigReloadReport, ConfigWarning, ParsedConfig,
+	PermissionsParseFailure, diff_configs, parse_config_text, preset_patch,
+	render_commented_template, sanitize_project_patch, union_add_only_lists,
+};
 pub use domain::*;
 pub use edit_core::{EditMode, EditSettings};
 pub use engine::{
-	AppHost, EngineConfig, SubagentConfig, SubagentRoleBudget, SubagentRoleOverrides,
+	AppHost, EngineConfig, LatchedConfig, SubagentConfig, SubagentRoleBudget, SubagentRoleOverrides,
 };
 pub use hooks::{
 	AfterToolCall, BeforeModelCall, BeforeToolCall, GateHook, HookDecision, HookPipeline,

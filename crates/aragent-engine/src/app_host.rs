@@ -184,10 +184,12 @@ impl AppHost {
 		sink: Arc<dyn EventSink>,
 		config: EngineConfig,
 	) -> Arc<Self> {
-		let subagent_semaphore = Arc::new(SubagentSemaphore::with_policy(
-			config.subagents.max_concurrent,
-			config.subagents.semaphore_policy,
-		));
+		let subagent_semaphore =
+			Arc::new(std::sync::RwLock::new(Arc::new(SubagentSemaphore::with_policy(
+				config.subagents.max_concurrent,
+				config.subagents.semaphore_policy,
+			))));
+		let live_config = Arc::new(std::sync::RwLock::new(config.app_config.clone()));
 		Arc::new(Self {
 			store,
 			model,
@@ -225,6 +227,40 @@ impl AppHost {
 	/// afterwards snapshot the pipeline at `session.create`/`session.open`
 	/// (same lifetime rule as `set_eval_kernel`); existing actors keep
 	/// the pipeline they were opened with.
+	/// Current effective config (host view; actors latch their own
+	/// Class-K snapshot at open).
+	#[must_use]
+	pub fn app_config(&self) -> crate::config::AppConfig {
+		*self
+			.live_config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	/// Replace the effective config: live keys reach running
+	/// actors on their next use; next-session keys latch only for
+	/// newly opened actors. When `subagents.max_concurrent`
+	/// changes, a fresh semaphore replaces the old one for new
+	/// spawns (in-flight children keep their permits on the old
+	/// gate, which drains naturally).
+	pub fn reload_config(&self, new: crate::config::AppConfig) {
+		let old = self.app_config();
+		if old.subagents_max_concurrent != new.subagents_max_concurrent {
+			*self
+				.subagent_semaphore
+				.write()
+				.unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(SubagentSemaphore::with_policy(
+				new.subagents_max_concurrent,
+				crate::tools::SubagentSemaphorePolicy::Queue,
+			));
+		}
+		*self
+			.live_config
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = new;
+	}
+
 	pub fn set_hooks(&self, hooks: Arc<HookPipeline>) {
 		*self
 			.hooks
@@ -1676,6 +1712,7 @@ impl SessionSearchPort for FilteredSessionSearchPort {
 /// UI; only `[<child-id>] <tool>` progress lines reach the parent
 /// `ToolProgress`.
 struct AppHostSpawner {
+	live_config:   Arc<std::sync::RwLock<crate::config::AppConfig>>,
 	model:         Arc<dyn ModelGateway>,
 	policy:        Arc<dyn Policy>,
 	approval:      Arc<dyn ApprovalPort>,

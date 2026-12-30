@@ -14,6 +14,31 @@ pub(crate) const MAX_CONTEXT_FILES: usize = 8;
 pub(crate) const MAX_CONTEXT_FILE_BYTES: usize = 16 * 1024;
 const MAX_CONTEXT_TOTAL_BYTES: usize = 64 * 1024;
 
+/// Context caps resolved from the latched config (NextSession)
+/// with the historical constants as the floor for zero values.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ContextCaps {
+	pub max_file_bytes:     usize,
+	pub max_total_bytes:    usize,
+	pub skills_index_bytes: usize,
+	pub memory_index_bytes: usize,
+}
+
+impl ContextCaps {
+	/// Caps from the actor's latched config; zero falls back to the
+	/// built-in constants so a zeroed host config cannot blank the
+	/// prompt.
+	#[must_use]
+	pub fn from_latched(latched: &crate::engine::LatchedConfig) -> Self {
+		Self {
+			max_file_bytes:     latched.context_max_file_bytes.max(1),
+			max_total_bytes:    latched.context_max_total_bytes.max(1),
+			skills_index_bytes: latched.context_skills_index_bytes.max(1),
+			memory_index_bytes: latched.context_memory_index_bytes.max(1),
+		}
+	}
+}
+
 /// SHA-256 digest of one context band's rendered blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BandHash(pub [u8; 32]);
@@ -224,6 +249,31 @@ fn assemble_context_bands(
 	workspace_name: &str,
 	model: &str,
 ) -> BandSet {
+	assemble_context_bands_with_caps(
+		frozen,
+		stable,
+		files,
+		append,
+		skills_index,
+		memory_index,
+		workspace_name,
+		model,
+		4 * 1024,
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assemble_context_bands_with_caps(
+	frozen: Vec<String>,
+	mut stable: Vec<String>,
+	files: Vec<(String, String)>,
+	append: Option<String>,
+	skills_index: &str,
+	memory_index: &str,
+	workspace_name: &str,
+	model: &str,
+	memory_cap_bytes: usize,
+) -> BandSet {
 	let skills_index = skills_index.trim();
 	let dynamic = memory_band_with_cap(memory_index, memory_cap_bytes);
 	let has_workspace_block = !frozen.is_empty()
@@ -301,6 +351,63 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		skills_index: &str,
 		memory_index: &str,
+	) -> BandSet {
+		build_bands_with_caps(
+			workspace,
+			config,
+			workspace_name,
+			model,
+			cancel,
+			skills_index,
+			memory_index,
+			&ContextCaps::from_latched(&LatchedConfig::from_app_config(&config.app_config)),
+		)
+		.await
+	}
+
+	/// Class-K-aware band builder: file caps and the append prompt
+	/// come from the latched snapshot, everything else from the
+	/// engine config. Kept separate so live reloads never mutate
+	/// latched bands mid-session.
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) async fn build_bands_with_caps(
+		workspace: Arc<dyn Workspace>,
+		config: &EngineConfig,
+		workspace_name: &str,
+		model: &str,
+		cancel: &CancelSignal,
+		skills_index: &str,
+		memory_index: &str,
+		caps: &ContextCaps,
+	) -> BandSet {
+		build_bands_with_caps_and_latched(
+			workspace,
+			config,
+			workspace_name,
+			model,
+			cancel,
+			skills_index,
+			memory_index,
+			caps,
+			&LatchedConfig::from_app_config(&config.app_config),
+		)
+		.await
+	}
+
+	/// [`Self::build_bands_with_caps`] with the actor's latched
+	/// snapshot: `context_files` gating and the append prompt come
+	/// from the latched (next-session) values, never the live ones.
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) async fn build_bands_with_caps_and_latched(
+		workspace: Arc<dyn Workspace>,
+		config: &EngineConfig,
+		workspace_name: &str,
+		model: &str,
+		cancel: &CancelSignal,
+		skills_index: &str,
+		memory_index: &str,
+		caps: &ContextCaps,
+		latched: &LatchedConfig,
 	) -> BandSet {
 		let system_prompt = config.system_prompt.clone();
 		let context_files = latched.context_context_files;

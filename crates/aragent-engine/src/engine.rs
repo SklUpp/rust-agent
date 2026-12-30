@@ -238,10 +238,99 @@ impl Default for EngineConfig {
 	}
 }
 
+/// Class-K (next-session) snapshot of an actor: latched at open
+/// next to `LatchedBands`/`RosterLatch`. Live keys are NOT read
+/// from here (they go through `EngineConfig::live_config`).
+#[derive(Debug, Clone)]
+pub struct LatchedConfig {
+	pub edit_mode:                     EditMode,
+	pub enforce_seen_lines:            bool,
+	pub tools_disabled:                Vec<String>,
+	pub subagents_finish_timeout_secs: u64,
+	pub compaction_threshold_percent:  u32,
+	pub compaction_keep_recent_tokens: u64,
+	pub compaction_max_output_tokens:  u64,
+	pub context_context_files:         bool,
+	pub context_max_file_bytes:        usize,
+	pub context_max_total_bytes:       usize,
+	pub context_skills_index_bytes:    usize,
+	pub context_memory_index_bytes:    usize,
+	pub context_append_system_prompt:  Option<String>,
+	pub discovery_skills:              bool,
+}
+
+impl LatchedConfig {
+	/// Snapshot the Class-K fields of `app` verbatim.
+	#[must_use]
+	pub fn from_app_config(app: &crate::config::AppConfig) -> Self {
+		Self {
+			edit_mode:                     app.edit_mode,
+			enforce_seen_lines:            app.edit_enforce_seen_lines,
+			tools_disabled:                app.tools_disabled.clone(),
+			subagents_finish_timeout_secs: app.subagents_finish_timeout_secs,
+			compaction_threshold_percent:  app.compaction_threshold_percent,
+			compaction_keep_recent_tokens: app.compaction_keep_recent_tokens,
+			compaction_max_output_tokens:  app.compaction_max_output_tokens,
+			context_context_files:         app.context_context_files,
+			context_max_file_bytes:        app.context_max_file_bytes,
+			context_max_total_bytes:       app.context_max_total_bytes,
+			context_skills_index_bytes:    app.context_skills_index_bytes,
+			context_memory_index_bytes:    app.context_memory_index_bytes,
+			context_append_system_prompt:  app.context_append_system_prompt.clone(),
+			discovery_skills:              app.discovery_skills,
+		}
+	}
+}
+
 impl EngineConfig {
 	#[must_use]
 	pub fn tool_limits(&self) -> ToolLimits {
 		ToolLimits::new(self.max_output_bytes, self.max_text_bytes)
+	}
+
+	/// Overlay an effective `AppConfig` onto this engine config:
+	/// every mapped field takes the AppConfig value (owner table
+	/// wins over legacy engine defaults). Fields with no config
+	/// counterpart (byte caps, workspace, prompt) stay untouched.
+	/// `snapshot_cap_bytes` has no config key and stays as set.
+	pub fn apply_app_config(&mut self, app: &crate::config::AppConfig) {
+		self.max_steps = app.execution_max_steps.max(1);
+		self.stream_retries = app.execution_stream_retries;
+		self.max_concurrent_read_only_tools = app.execution_read_only_window;
+		self.compaction_threshold_percent = app.compaction_threshold_percent;
+		self.compaction_keep_recent_tokens = app.compaction_keep_recent_tokens;
+		self.fast_model.clone_from(&app.compaction_fast_model);
+		self.edit_mode = app.edit_mode;
+		self.enforce_seen_lines = app.edit_enforce_seen_lines;
+		self.context_files = app.context_context_files;
+		self
+			.append_system_prompt
+			.clone_from(&app.context_append_system_prompt);
+		self.subagents.max_spawn_depth = app.subagents_max_depth;
+		self.subagents.max_concurrent = app.subagents_max_concurrent;
+		self.subagents.semaphore_policy = crate::tools::SubagentSemaphorePolicy::Queue;
+		self.subagents.soft_steps = app.subagents_explorer_steps;
+		self.subagents.roles.explorer.soft_steps = Some(app.subagents_explorer_steps);
+		self.subagents.roles.reviewer.soft_steps = Some(app.subagents_reviewer_steps);
+		self.app_config.clone_from(app);
+	}
+
+	/// Current live config snapshot (poison-tolerant read).
+	#[must_use]
+	pub fn live_app_config(&self) -> crate::config::AppConfig {
+		self
+			.live_config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	/// Replace the live config (host reload path).
+	pub fn set_live_app_config(&self, app: crate::config::AppConfig) {
+		*self
+			.live_config
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app;
 	}
 }
 

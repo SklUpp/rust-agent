@@ -1238,9 +1238,12 @@ impl SessionActor {
 		if breakdown.tools == 0 {
 			// Roster latch builds only on the first turn; estimate the
 			// roster directly so the snapshot tools segment is not zero.
-			breakdown.tools = crate::domain::estimate_tools_tokens(
-				&crate::turn_loop::roster_definitions(&self.registry, self.config.edit_mode),
-			);
+			breakdown.tools =
+				crate::domain::estimate_tools_tokens(&crate::turn_loop::roster_definitions_filtered(
+					&self.registry,
+					self.latched.edit_mode,
+					&self.latched.tools_disabled,
+				));
 		}
 		Some(breakdown)
 	}
@@ -1721,17 +1724,26 @@ impl SessionActor {
 	/// per-turn Volatile model line move.
 	async fn turn_context_blocks(&mut self, model: &str, cancel: &CancelSignal) -> Vec<String> {
 		if self.latched_bands.is_none() {
-			let skills_index = self
-				.skills
-				.read()
-				.map_or_else(|_| String::new(), |snapshot| snapshot.render_index());
+			let live = self.config.live_app_config();
+			let skills_index = if !live.discovery_skills || !self.latched.discovery_skills {
+				String::new()
+			} else {
+				self
+					.skills
+					.read()
+					.map_or_else(|_| String::new(), |snapshot| snapshot.render_index())
+			};
 			// Reviewer F3: bounded memory index (empty when no store/fails).
 			let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
-			let memory_index = self
-				.memory
-				.index(memory_root.as_deref(), cancel.clone())
-				.await
-				.unwrap_or_default();
+			let memory_index = if live.memory_enabled {
+				self
+					.memory
+					.index(memory_root.as_deref(), cancel.clone())
+					.await
+					.unwrap_or_default()
+			} else {
+				String::new()
+			};
 			if is_cancelled(cancel) {
 				// A cancelled turn must not latch bands: leave
 				// `latched_bands` empty so the next turn rebuilds the
@@ -1791,7 +1803,10 @@ impl SessionActor {
 		.and_then(Result::ok)
 		.unwrap_or_default();
 		if let Some(latched) = self.latched_bands.as_mut() {
-			Arc::make_mut(latched).refresh_dynamic(&memory_index);
+			Arc::make_mut(latched).refresh_dynamic_with_cap(
+				&memory_index,
+				self.latched.context_memory_index_bytes.max(1),
+			);
 		}
 	}
 

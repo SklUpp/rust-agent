@@ -1,0 +1,396 @@
+//! Declarative metadata for every `AppConfig` key: scope (when a
+//! change takes effect), project-file policy (what a cloned
+//! repository may set), and the hint shown in generated templates
+//! and UIs. The parser walks this registry, so a key without a row
+//! here is unreachable from `config.toml` — and a field without a
+//! row fails the coverage test in `config.rs`.
+
+/// When a config change becomes effective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApplyScope {
+	/// Applies to the next tool call / turn step without reopening
+	/// the session. Stored behind a shared lock and re-read per use.
+	Live,
+	/// Latched at session open (KV-cache sensitive): applies from
+	/// the next session only.
+	NextSession,
+}
+
+/// What `<workspace>/.aragent/config.toml` may do with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectPolicy {
+	/// Project file may set the key freely.
+	Allow,
+	/// Project file may only append to the global list; it can
+	/// never remove or replace entries.
+	AddOnly,
+	/// Project file may not set the key at all; attempts are cut
+	/// with a `ConfigWarning`.
+	Forbid,
+}
+
+/// One config key: dotted TOML path, scope, project policy, hints.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfigKeyMeta {
+	/// Dotted path, e.g. `tools.disabled`.
+	pub key:                 &'static str,
+	/// Owning TOML section, e.g. `tools`.
+	pub section:             &'static str,
+	pub scope:               ApplyScope,
+	pub project_policy:      ProjectPolicy,
+	/// What the knob controls (one line).
+	pub hint_what:           &'static str,
+	/// Recommended setting / trade-off (one line).
+	pub hint_recommendation: &'static str,
+}
+
+const KEY: fn(
+	&'static str,
+	&'static str,
+	ApplyScope,
+	ProjectPolicy,
+	&'static str,
+	&'static str,
+) -> ConfigKeyMeta = |key, section, scope, project_policy, hint_what, hint_recommendation| {
+	ConfigKeyMeta { key, section, scope, project_policy, hint_what, hint_recommendation }
+};
+
+use ApplyScope::{Live, NextSession};
+use ProjectPolicy::{AddOnly, Allow, Forbid};
+
+/// Every `AppConfig` key, grouped by section. Order matters only
+/// for template rendering; parsing is order-independent.
+pub static CONFIG_META: &[ConfigKeyMeta] = &[
+	KEY(
+		"permissions.mode",
+		"permissions",
+		Live,
+		Forbid,
+		"Preset permission matrix: yolo, accept, prompt, readonly.",
+		"yolo allows everything except deny_commands; accept asks before writes and commands.",
+	),
+	KEY(
+		"permissions.tool_overrides",
+		"permissions",
+		Live,
+		Forbid,
+		"Per-tool action overrides: { bash = \"ask\" }.",
+		"Use for one-off exceptions; disabled tools belong in tools.disabled instead.",
+	),
+	KEY(
+		"permissions.deny_commands",
+		"permissions",
+		Live,
+		AddOnly,
+		"Command prefixes always denied in bash/eval, matched on token boundaries.",
+		"Empty list disables the guard entirely; projects may only add entries.",
+	),
+	KEY(
+		"permissions.protected_paths",
+		"permissions",
+		Live,
+		AddOnly,
+		"Glob paths whose writes are protected (Ask outside yolo).",
+		"Projects may only add paths; removing protection requires the global file.",
+	),
+	KEY(
+		"tools.disabled",
+		"tools",
+		NextSession,
+		AddOnly,
+		"Tool names removed from the model roster at session start.",
+		"Saves prefix tokens and stops useless calls; unknown names warn with a suggestion.",
+	),
+	KEY(
+		"tools.bash_timeout_secs",
+		"tools",
+		Live,
+		Allow,
+		"Default bash timeout in seconds when the model omits timeout.",
+		"300 covers most builds; raise for long test suites on slow devices.",
+	),
+	KEY(
+		"tools.eval_timeout_secs",
+		"tools",
+		Live,
+		Allow,
+		"Default eval timeout in seconds when the model omits timeout.",
+		"30 is enough for snippets; raise only for batch computations.",
+	),
+	KEY(
+		"tools.git_bin",
+		"tools",
+		Live,
+		Forbid,
+		"Explicit git binary path for the host git port.",
+		"Leave unset to use the bundled git; projects must not redirect it.",
+	),
+	KEY(
+		"execution.max_steps",
+		"execution",
+		Live,
+		Allow,
+		"Tool/model steps per turn before the turn fails.",
+		"100 suits long investigations; lower to bound runaway loops.",
+	),
+	KEY(
+		"execution.stream_retries",
+		"execution",
+		Live,
+		Allow,
+		"Retries of a failed model stream before the turn fails.",
+		"5 absorbs transient provider errors; values above 10 rarely help.",
+	),
+	KEY(
+		"execution.read_only_window",
+		"execution",
+		Live,
+		Allow,
+		"Max concurrent read-only tool calls in one batch.",
+		"4 balances speed and memory on phones; 1..=8.",
+	),
+	KEY(
+		"execution.retry_sleep_cap_secs",
+		"execution",
+		Live,
+		Allow,
+		"Upper bound of a single retry sleep between stream attempts.",
+		"Keep near 60 so a wedged provider cannot stall a turn for minutes.",
+	),
+	KEY(
+		"execution.thinking_level",
+		"execution",
+		Live,
+		Allow,
+		"Default reasoning level name forwarded to the model (None = provider default).",
+		"Model-specific strings; leave unset unless your provider names levels.",
+	),
+	KEY(
+		"subagents.max_depth",
+		"subagents",
+		Live,
+		Allow,
+		"How deep subagents may nest (0 = no task tool for children).",
+		"2 keeps recursion bounded; 0 disables delegation entirely.",
+	),
+	KEY(
+		"subagents.max_concurrent",
+		"subagents",
+		Live,
+		Allow,
+		"Max simultaneously running subagents; overflow waits (Queue).",
+		"4 fits phone memory; raising it trades RAM for parallelism.",
+	),
+	KEY(
+		"subagents.explorer_steps",
+		"subagents",
+		Live,
+		Allow,
+		"Soft step budget for explorer subagents.",
+		"40 covers most read-only sweeps.",
+	),
+	KEY(
+		"subagents.reviewer_steps",
+		"subagents",
+		Live,
+		Allow,
+		"Soft step budget for reviewer subagents.",
+		"50 leaves room for a full diff review pass.",
+	),
+	KEY(
+		"subagents.finish_timeout_secs",
+		"subagents",
+		NextSession,
+		Allow,
+		"Wall-clock budget for one subagent spawn before it is abandoned.",
+		"300 matches one long build; the child keeps running detached.",
+	),
+	KEY(
+		"compaction.threshold_percent",
+		"compaction",
+		NextSession,
+		Allow,
+		"Context percent at which history auto-compacts.",
+		"85 leaves a 15% reserve; lower values compact earlier and cheaper.",
+	),
+	KEY(
+		"compaction.keep_recent_tokens",
+		"compaction",
+		NextSession,
+		Allow,
+		"Estimated tokens of recent history kept verbatim across compaction.",
+		"20000 keeps the working tail readable after summarization.",
+	),
+	KEY(
+		"compaction.max_output_tokens",
+		"compaction",
+		NextSession,
+		Allow,
+		"Output reserve subtracted from the usable context window.",
+		"4096 matches typical completion caps.",
+	),
+	KEY(
+		"compaction.fast_model",
+		"compaction",
+		Live,
+		Forbid,
+		"Model used for compaction summaries instead of the turn model.",
+		"A small fast model cuts compaction cost; projects must not redirect spend.",
+	),
+	KEY(
+		"edit.mode",
+		"edit",
+		NextSession,
+		Allow,
+		"Edit payload style: replace, apply_patch, or hashline.",
+		"replace is the safe default; hashline needs seen-line tracking.",
+	),
+	KEY(
+		"edit.enforce_seen_lines",
+		"edit",
+		NextSession,
+		Allow,
+		"Hashline edits must target lines recorded as seen this session.",
+		"True prevents blind edits at the cost of occasional retries.",
+	),
+	KEY(
+		"edit.syntax_check",
+		"edit",
+		Live,
+		Allow,
+		"Run the syntax checker after edits and report breakage.",
+		"Keep true; it is cheap insurance against broken files.",
+	),
+	KEY(
+		"context.context_files",
+		"context",
+		NextSession,
+		Allow,
+		"Load project context files (AGENTS.md et al.) into the prompt.",
+		"Disable only for benchmark runs; files carry project rules.",
+	),
+	KEY(
+		"context.max_file_bytes",
+		"context",
+		NextSession,
+		Allow,
+		"Per-file byte cap for loaded context files.",
+		"16384 keeps one huge file from eating the prompt.",
+	),
+	KEY(
+		"context.max_total_bytes",
+		"context",
+		NextSession,
+		Allow,
+		"Total byte cap across all loaded context files.",
+		"65536 bounds the whole context-files block.",
+	),
+	KEY(
+		"context.skills_index_bytes",
+		"context",
+		NextSession,
+		Allow,
+		"Byte cap for the available-skills index in the prompt.",
+		"4096 fits ~40 skill names; raise with large skill libraries.",
+	),
+	KEY(
+		"context.memory_index_bytes",
+		"context",
+		NextSession,
+		Allow,
+		"Byte cap for the passive memory index in the prompt.",
+		"4096 keeps recalled-memory headers compact.",
+	),
+	KEY(
+		"context.append_system_prompt",
+		"context",
+		NextSession,
+		Forbid,
+		"Extra system prompt text appended after the built-in prompt.",
+		"Global only: a repository must not inject system-level instructions.",
+	),
+	KEY(
+		"checkpoints.per_turn",
+		"checkpoints",
+		Live,
+		Allow,
+		"Write a git checkpoint after every turn.",
+		"Enables rewind; disable on CLI batch runs to save disk.",
+	),
+	KEY(
+		"memory.enabled",
+		"memory",
+		Live,
+		Allow,
+		"Passive memory index injection and memory tools.",
+		"False also removes the memory index from the prompt.",
+	),
+	KEY(
+		"memory.recall_limit",
+		"memory",
+		Live,
+		Allow,
+		"Max hits returned by one memory recall.",
+		"20 is a good default; larger values flood the result.",
+	),
+	KEY(
+		"web.search_fallback_ddg",
+		"web",
+		Live,
+		Allow,
+		"Fall back to DuckDuckGo when the primary search provider fails.",
+		"Keep true for resilience; disable for strict provider-only setups.",
+	),
+	KEY(
+		"web.fetch_allow_local",
+		"web",
+		Live,
+		Forbid,
+		"Allow web_fetch to reach loopback/private addresses.",
+		"False blocks SSRF to a local router; projects must not enable it.",
+	),
+	KEY(
+		"discovery.skills",
+		"discovery",
+		NextSession,
+		Allow,
+		"Skill discovery: index skills and resolve skill:// reads.",
+		"False removes both the index and skill:// URL reads.",
+	),
+	KEY(
+		"discovery.project_config",
+		"discovery",
+		Live,
+		Forbid,
+		"Honor <workspace>/.aragent/config.toml.",
+		"Global kill-switch for project config; projects cannot set it.",
+	),
+];
+
+/// All meta rows for one section, in registry order.
+pub fn section_meta(section: &str) -> impl Iterator<Item = &'static ConfigKeyMeta> {
+	CONFIG_META
+		.iter()
+		.filter(move |meta| meta.section == section)
+}
+
+/// Meta row for a dotted key, when registered.
+pub fn key_meta(key: &str) -> Option<&'static ConfigKeyMeta> {
+	CONFIG_META.iter().find(|meta| meta.key == key)
+}
+
+/// Whether `key` is a registered config key.
+pub fn is_known_key(key: &str) -> bool {
+	key_meta(key).is_some()
+}
+
+/// Every registered section name.
+pub fn known_sections() -> impl Iterator<Item = &'static str> {
+	let mut seen: Vec<&'static str> = Vec::new();
+	for meta in CONFIG_META {
+		if !seen.contains(&meta.section) {
+			seen.push(meta.section);
+		}
+	}
+	seen.into_iter()
+}
