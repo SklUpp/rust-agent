@@ -464,7 +464,7 @@ class ChatToolCardsTurnDigestTest {
     // ---- slice 3.1: semantic summary, error badge, inline errors ----
 
     @Test
-    fun digestSummaryCapsAtTwoCategoriesAndCountsOverflow() {
+    fun digestGroupEntriesGroupMixedCallsByCategory() {
         val digest = summarizeTurnDigest(
             listOf(
                 tool(id = "1", name = "bash", args = """{"command":"ls"}"""),
@@ -474,24 +474,19 @@ class ChatToolCardsTurnDigestTest {
                 tool(id = "5", name = "todo", args = """{"op":"view"}"""),
             ),
         )
-        val entries = digestSummaryEntries(digest)
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
-                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
-                DigestSummaryEntry(DigestSummaryKind.Searches, 1),
-                DigestSummaryEntry(DigestSummaryKind.Other, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 2),
+                DigestGroupEntry(DigestGroupKind.Ran, 1),
+                DigestGroupEntry(DigestGroupKind.Edited, 1),
+                DigestGroupEntry(DigestGroupKind.Todo, 1),
             ),
-            entries,
+            digestGroupEntries(digest),
         )
-        val selection = selectDigestSummary(entries)
-        assertEquals(entries.take(2), selection.visible)
-        assertEquals(3, selection.overflow)
     }
 
     @Test
-    fun digestSummaryOverflowCountsHiddenCallsNotCategories() {
+    fun digestGroupOverflowCountsHiddenCallsNotCategories() {
         val runs = mutableListOf<ToolRun>()
         repeat(2) { i -> runs += tool(id = "b$i", name = "bash", args = """{"command":"ls"}""") }
         runs += tool(id = "r", name = "read", args = """{"path":"a.kt"}""")
@@ -499,44 +494,57 @@ class ChatToolCardsTurnDigestTest {
             runs += tool(id = "g$i", name = "grep", args = """{"pattern":"TODO"}""", output = "a.kt:1: TODO")
         }
         repeat(3) { i -> runs += tool(id = "t$i", name = "todo", args = """{"op":"view"}""") }
-        val selection = selectDigestSummary(digestSummaryEntries(summarizeTurnDigest(runs)))
+        val entries = digestGroupEntries(summarizeTurnDigest(runs))
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Commands, 2),
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 6),
+                DigestGroupEntry(DigestGroupKind.Ran, 2),
+                DigestGroupEntry(DigestGroupKind.Todo, 3),
             ),
-            selection.visible,
+            entries,
         )
-        // 5 hidden searches + 3 hidden others = 8 hidden calls, not 2 categories.
-        assertEquals(8, selection.overflow)
+        val selection = selectDigestGroups(
+            entries = entries,
+            availableWidthPx = 200,
+            labelWidthPx = { 80 },
+            separatorWidthPx = 10,
+            overflowWidthPx = { ops -> 20 + ops },
+        )
+        assertEquals(listOf(DigestGroupEntry(DigestGroupKind.Explored, 6)), selection.visible)
+        // Hidden Ran(2) + Todo(3) = 5 hidden calls, not 2 categories.
+        assertEquals(5, selection.overflowOps)
     }
 
     @Test
-    fun digestSummaryChangesCountsDistinctFiles() {
+    fun digestGroupEntriesCountDistinctEditedFiles() {
         val runs = listOf(
             tool(id = "1", name = "edit", args = """{"path":"b.kt","oldText":"x","newText":"y"}"""),
             tool(id = "2", name = "edit", args = """{"path":"b.kt","oldText":"p","newText":"q"}"""),
             tool(id = "3", name = "edit", args = """{"path":"c.kt","oldText":"m","newText":"n"}"""),
         )
-        val entries = digestSummaryEntries(summarizeTurnDigest(runs))
-        // Count is distinct files (2); callCount is invocations (3 edits),
-        // which is what a hidden Changes overflow must report.
+        val entries = digestGroupEntries(summarizeTurnDigest(runs))
+        // Count is distinct files (2); ops is invocations (3 edits),
+        // which is what a hidden Edited group must add to the fold.
         assertEquals(
-            listOf(DigestSummaryEntry(DigestSummaryKind.Changes, 2, callCount = 3)),
+            listOf(DigestGroupEntry(DigestGroupKind.Edited, count = 2, ops = 3)),
             entries,
         )
     }
 
     @Test
-    fun digestSummaryOverflowCountsHiddenChangeCallsNotFiles() {
-        val selection = selectDigestSummary(
-            listOf(
-                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
-                DigestSummaryEntry(DigestSummaryKind.Changes, 1, callCount = 5),
+    fun digestGroupOverflowCountsHiddenEditCallsNotFiles() {
+        val selection = selectDigestGroups(
+            entries = listOf(
+                DigestGroupEntry(DigestGroupKind.Explored, 1),
+                DigestGroupEntry(DigestGroupKind.Ran, 1),
+                DigestGroupEntry(DigestGroupKind.Edited, 1, ops = 5),
             ),
+            availableWidthPx = 150,
+            labelWidthPx = { 60 },
+            separatorWidthPx = 5,
+            overflowWidthPx = { ops -> 10 + ops },
         )
-        assertEquals(5, selection.overflow)
+        assertEquals(5, selection.overflowOps)
     }
 
     @Test

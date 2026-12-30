@@ -241,18 +241,23 @@ class ChatUiMachinesTest {
         )
         assertTrue(live.isRunning)
         assertEquals("Edit", live.currentToolName)
-        val entries = digestSummaryEntries(live)
+        val entries = digestGroupEntries(live)
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
-                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
-                DigestSummaryEntry(DigestSummaryKind.Searches, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 2),
+                DigestGroupEntry(DigestGroupKind.Edited, 1),
             ),
             entries,
         )
-        val selection = selectDigestSummary(entries)
-        assertEquals(entries.take(2), selection.visible)
-        assertEquals(1, selection.overflow)
+        val selection = selectDigestGroups(
+            entries = entries,
+            availableWidthPx = 1_000,
+            labelWidthPx = { 50 },
+            separatorWidthPx = 5,
+            overflowWidthPx = { ops -> 20 + ops },
+        )
+        assertEquals(entries, selection.visible)
+        assertEquals(0, selection.overflowOps)
         val done = summarizeTurnDigest(listOf(run("1", "read", false), run("2", "glob", false)))
         assertFalse(done.isRunning)
         assertEquals("Glob", done.currentToolName)
@@ -278,10 +283,10 @@ class ChatUiMachinesTest {
         assertTrue(noFiles.changedFiles.isEmpty())
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 1),
+                DigestGroupEntry(DigestGroupKind.Ran, 1),
             ),
-            digestSummaryEntries(noFiles),
+            digestGroupEntries(noFiles),
         )
         val withFiles = summarizeTurnDigest(
             listOf(
@@ -292,16 +297,26 @@ class ChatUiMachinesTest {
         assertEquals(listOf("src/Foo.kt"), withFiles.changedFiles)
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
-                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 1),
+                DigestGroupEntry(DigestGroupKind.Edited, 1),
             ),
-            digestSummaryEntries(withFiles),
+            digestGroupEntries(withFiles),
         )
-        assertEquals(0, selectDigestSummary(digestSummaryEntries(withFiles)).overflow)
+        val withFilesEntries = digestGroupEntries(withFiles)
+        assertEquals(
+            0,
+            selectDigestGroups(
+                entries = withFilesEntries,
+                availableWidthPx = 1_000,
+                labelWidthPx = { 50 },
+                separatorWidthPx = 5,
+                overflowWidthPx = { ops -> 20 + ops },
+            ).overflowOps,
+        )
         val other = summarizeTurnDigest(listOf(done("3", "todo", """{"op":"view"}""")))
         assertEquals(
-            listOf(DigestSummaryEntry(DigestSummaryKind.Other, 1)),
-            digestSummaryEntries(other),
+            listOf(DigestGroupEntry(DigestGroupKind.Todo, 1)),
+            digestGroupEntries(other),
         )
     }
 

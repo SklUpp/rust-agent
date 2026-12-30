@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,14 +32,22 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberStripePulse
 import dev.aragent.core.ui.systemFontWeightAdjustment
+import dev.aragent.core.ui.tnum
 
 /** Width of the shared semantic-group vertical guide (digest group +
  *  thought rail): one guide axis for every nested row. */
@@ -72,78 +81,128 @@ internal data class TurnDigest(
     /** Display name of the current (last running, else last) tool; ""
      *  for an empty turn. Drives the one-word running digest header. */
     val currentToolName: String = "",
-    /** Total shell/eval calls (semantic summary bucket). */
-    val commandCount: Int = 0,
-    /** Total edit/write calls (semantic summary bucket); [changedFiles]
-     *  is used for the file count when it parsed at least one path. */
-    val changedCallCount: Int = 0,
-    /** Calls outside the primary semantic buckets (todo/ask/web/…). */
-    val otherCount: Int = 0,
+    /** Operation count per semantic group category (all recognized calls
+     *  including aliases, wave 2.2); zero-count categories are absent. */
+    val groupOps: Map<DigestGroupKind, Int> = emptyMap(),
 )
 
-/** Semantic call-type buckets shown in the digest header. */
-internal enum class DigestSummaryKind { Commands, Reads, Changes, Searches, Other }
+/** Semantic group categories of the digest header (PLAN.md Supplement 6
+ *  wave 2.2), in fixed display priority order. */
+internal enum class DigestGroupKind {
+    Explored,
+    Ran,
+    Edited,
+    WebSearches,
+    Fetched,
+    Subagents,
+    Memory,
+    Todo,
+    Asked,
+}
 
+/** One digest group: [count] is displayed (distinct files for Edited),
+ *  [ops] is the tool-call count behind it for the `+K` overflow fold. */
 @Immutable
-internal data class DigestSummaryEntry(
-    val kind: DigestSummaryKind,
+internal data class DigestGroupEntry(
+    val kind: DigestGroupKind,
     val count: Int,
-    /** Tool invocations behind [count]; differs only for Changes, where
-     *  [count] is distinct files but overflow must count hidden calls. */
-    val callCount: Int = count,
+    val ops: Int = count,
 )
 
+/** Whole-category fit for the single header line: [visible] categories
+ *  stay, [overflowOps] tool calls fold into `+K` (0 when all fit). */
 @Immutable
-internal data class DigestSummarySelection(
-    val visible: List<DigestSummaryEntry>,
-    val overflow: Int,
+internal data class DigestGroupSelection(
+    val visible: List<DigestGroupEntry>,
+    val overflowOps: Int,
 )
 
-/** At most this many call-type categories fit the header line; the rest
- *  collapse into a compact "+K" overflow count. */
-internal const val DIGEST_SUMMARY_MAX_CATEGORIES = 2
+/** Semantic category of one tool call, honoring [toolIdentity]
+ *  normalization (case, xd:// device aliases) and host tool-name
+ *  aliases. Unrecognized tools (think/custom) return null. */
+internal fun digestGroupKindOf(
+    toolName: String,
+    args: Map<String, JsonValue>? = null,
+): DigestGroupKind? =
+    digestGroupKindOfCanonical(toolIdentity(toolName, args).canonicalName)
 
-/** Semantic summary breakdown in fixed priority order with zero buckets
- *  dropped. Pure so the header computation stays unit-testable. */
-internal fun digestSummaryEntries(digest: TurnDigest): List<DigestSummaryEntry> {
-    val entries = ArrayList<DigestSummaryEntry>()
-    if (digest.commandCount > 0) {
-        entries += DigestSummaryEntry(DigestSummaryKind.Commands, digest.commandCount)
-    }
-    if (digest.readCount > 0) {
-        entries += DigestSummaryEntry(DigestSummaryKind.Reads, digest.readCount)
-    }
-    val changed = if (digest.changedFiles.isNotEmpty()) {
-        digest.changedFiles.size
-    } else {
-        digest.changedCallCount
-    }
-    if (changed > 0) {
-        entries += DigestSummaryEntry(
-            DigestSummaryKind.Changes,
-            changed,
-            callCount = digest.changedCallCount.takeIf { it > 0 } ?: changed,
-        )
-    }
-    if (digest.searchCount > 0) {
-        entries += DigestSummaryEntry(DigestSummaryKind.Searches, digest.searchCount)
-    }
-    if (digest.otherCount > 0) {
-        entries += DigestSummaryEntry(DigestSummaryKind.Other, digest.otherCount)
+private fun digestGroupKindOfCanonical(canonicalName: String): DigestGroupKind? = when (canonicalName) {
+    "read", "read_file", "grep", "ast_grep", "glob", "find" -> DigestGroupKind.Explored
+    "bash", "shell", "eval", "git" -> DigestGroupKind.Ran
+    "edit", "write", "apply_patch", "patch", "ast_edit" -> DigestGroupKind.Edited
+    "web_search", "websearch" -> DigestGroupKind.WebSearches
+    "web_fetch", "webfetch" -> DigestGroupKind.Fetched
+    "task", "subagent" -> DigestGroupKind.Subagents
+    "memory", "recall", "retain", "reflect", "memory_edit", "session_search" -> DigestGroupKind.Memory
+    "todo" -> DigestGroupKind.Todo
+    "ask" -> DigestGroupKind.Asked
+    else -> null
+}
+
+/** Semantic group breakdown in fixed priority order with zero groups
+ *  dropped. Edited shows distinct changed files when parsed, else its
+ *  call count; [DigestGroupEntry.ops] always stays the call count. */
+internal fun digestGroupEntries(digest: TurnDigest): List<DigestGroupEntry> {
+    val entries = ArrayList<DigestGroupEntry>()
+    DigestGroupKind.entries.forEach { kind ->
+        val ops = digest.groupOps[kind] ?: 0
+        if (kind == DigestGroupKind.Edited) {
+            if (ops > 0) {
+                val files = digest.changedFiles.size.takeIf { it > 0 } ?: ops
+                entries += DigestGroupEntry(kind, count = files, ops = ops)
+            }
+        } else if (ops > 0) {
+            entries += DigestGroupEntry(kind, count = ops, ops = ops)
+        }
     }
     return entries
 }
 
-/** First [maxCategories] semantic categories plus the hidden-call
- *  overflow: the badge counts calls the collapsed header hides, not
- *  hidden categories, so "+K" matches what expansion reveals. */
-internal fun selectDigestSummary(
-    entries: List<DigestSummaryEntry>,
-    maxCategories: Int = DIGEST_SUMMARY_MAX_CATEGORIES,
-): DigestSummarySelection {
-    val visible = entries.take(maxCategories)
-    val overflow = entries.drop(visible.size).sumOf { it.callCount }
-    return DigestSummarySelection(visible = visible, overflow = overflow)
+/** Choose the longest prefix of whole categories that fits
+ *  [availableWidthPx] together with the trailing `+K` overflow badge;
+ *  K is the sum of [DigestGroupEntry.ops] hidden by the fold. Widths are
+ *  measured by the caller (TextMeasurer) and injected, so the decision
+ *  stays pure and unit-testable. A category is included only whole —
+ *  never cut mid-word; when even the badge alone exceeds the width the
+ *  selection keeps zero categories and reports the full fold. */
+internal fun selectDigestGroups(
+    entries: List<DigestGroupEntry>,
+    availableWidthPx: Int,
+    labelWidthPx: (DigestGroupEntry) -> Int,
+    separatorWidthPx: Int,
+    overflowWidthPx: (Int) -> Int,
+): DigestGroupSelection {
+    if (entries.isEmpty()) return DigestGroupSelection(emptyList(), 0)
+    val widths = IntArray(entries.size) { labelWidthPx(entries[it]) }
+    val available = availableWidthPx.coerceAtLeast(0)
+    fun rowWidth(count: Int): Int {
+        var sum = 0
+        for (index in 0 until count) sum += widths[index]
+        return if (count <= 0) sum else sum + separatorWidthPx * (count - 1)
+    }
+    val allFit = rowWidth(entries.size) <= available
+    var selection: DigestGroupSelection? = if (allFit) {
+        DigestGroupSelection(entries, 0)
+    } else {
+        null
+    }
+    if (selection == null) {
+        for (visibleCount in entries.size - 1 downTo 0) {
+            val hiddenOps = entries.drop(visibleCount).sumOf { it.ops }
+            if (hiddenOps <= 0) continue
+            val overflowWidth = overflowWidthPx(hiddenOps)
+            val total = if (visibleCount == 0) {
+                overflowWidth
+            } else {
+                rowWidth(visibleCount) + separatorWidthPx + overflowWidth
+            }
+            if (total <= available) {
+                selection = DigestGroupSelection(entries.take(visibleCount), hiddenOps)
+                break
+            }
+        }
+    }
+    return selection ?: DigestGroupSelection(emptyList(), entries.sumOf { it.ops })
 }
 
 // Changed/read/grep/eval/shell classification and the failure-key
@@ -231,9 +290,7 @@ internal fun summarizeTurnDigestWithPresentations(
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
-    var commandCalls = 0
-    var changedCalls = 0
-    var otherCalls = 0
+    val groupOps = LinkedHashMap<DigestGroupKind, Int>()
     val changedFiles = LinkedHashSet<String>()
     val studiedFiles = LinkedHashSet<String>()
     var added = 0
@@ -286,9 +343,10 @@ internal fun summarizeTurnDigestWithPresentations(
         when (spec.digestBucket) {
             ToolDigestBucket.Read -> reads++
             ToolDigestBucket.Grep, ToolDigestBucket.SearchContext -> searches++
-            ToolDigestBucket.Shell, ToolDigestBucket.Eval -> commandCalls++
-            ToolDigestBucket.Changed -> changedCalls++
-            ToolDigestBucket.None -> otherCalls++
+            else -> Unit
+        }
+        digestGroupKindOfCanonical(name)?.let { kind ->
+            groupOps[kind] = (groupOps[kind] ?: 0) + 1
         }
         val changedInput = presentation?.collapsedInput?.takeIf { it.isNotBlank() }
         if (spec.digestBucket == ToolDigestBucket.Changed && changedInput != null) {
@@ -359,9 +417,7 @@ internal fun summarizeTurnDigestWithPresentations(
                     val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
                     identity.xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(tool.name)
                 }.orEmpty(),
-            commandCount = commandCalls,
-            changedCallCount = changedCalls,
-            otherCount = otherCalls,
+            groupOps = groupOps,
         ),
         presentations = presentations,
     )
@@ -483,14 +539,15 @@ private fun Modifier.digestGroupStripe(
 }
 
 /**
- * Digest header row for a run of 2+ tools: one semantic summary line
- * by call type (max 2 categories plus "+K" overflow), an error badge
- * (failed calls only) and the chevron. The text stays neutral
- * `onSurfaceVariant`; failures surface through the badge, never a red
- * header. Running state pulses the shared 1.5dp group guide.
- * Flat LazyColumn item (key `digest-header-<turnKey>`); the run's
- * tools are separate [DigestToolRow] items below it, shown only while
- * [expanded] (collapsed by default).
+ * Digest header row for a run of 2+ tools: semantic category groups
+ * (Explored/Ran/Edited/Web searches/Fetched/Subagents/Memory/Todo/Asked)
+ * on one line, whole categories fitted by TextMeasurer with the hidden
+ * calls folded into `+K`, plus the error badge and chevron. The header
+ * carries no vertical stripe — the group guide runs only along the
+ * nested cards below — and sits on the same left feed axis as them.
+ * Failures surface through the badge, never a red header. Flat
+ * LazyColumn item (key `digest-header-<turnKey>`); the run's tools are
+ * separate [DigestToolRow] items below it, shown only while [expanded].
  */
 @Composable
 fun TurnDigestHeaderRow(
@@ -509,106 +566,257 @@ fun TurnDigestHeaderRow(
             factsLabels = labels.factsLabels,
         )
     }.digest
-    val summarySelection = remember(digest) {
-        selectDigestSummary(digestSummaryEntries(digest))
+    val entries = remember(digest) { digestGroupEntries(digest) }
+    val entryLabels = ArrayList<DigestGroupLabel>(entries.size)
+    entries.forEach { entry -> entryLabels += digestGroupLabel(entry.kind, entry.count) }
+    val emptySummary = if (entries.isEmpty()) {
+        pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount)
+    } else {
+        ""
     }
-    val summaryText = digestSummaryLine(summarySelection)
     val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val measurer = rememberTextMeasurer()
+    val resources = LocalContext.current.resources
     val digestSemiBold = normalizedFontWeight(
         FontWeight.SemiBold, systemFontWeightAdjustment(),
     )
-    val stripeColors = LocalAragentStripeColors.current
-    val activeStripe = tools.any { it.running }
-    val spacing = LocalAragentSpacingTokens.current
+    val textStyle = MaterialTheme.typography.labelMedium
+        .copy(fontWeight = digestSemiBold)
+        .tnum
+    val verbColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val detailColor = MaterialTheme.colorScheme.onSurface
+    val textSpec = remember(textStyle, verbColor, detailColor, measurer, resources) {
+        DigestGroupTextSpec(
+            style = textStyle,
+            verbColor = verbColor,
+            detailColor = detailColor,
+            measure = { text -> measureDigestText(measurer, text, textStyle) },
+            overflowLabel = { ops -> resources.getString(R.string.turn_digest_overflow, ops) },
+        )
+    }
     val expandStateDescription = stringResource(
         if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
     )
-    // §1.5: the header carries no fill and no border — only the 1.5dp
-    // guide at its left edge, continuous across the flat rows.
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .digestGroupStripe(
-                activeColor = stripeColors.listActive,
-                idleColor = stripeColors.listIdle,
-                active = activeStripe,
-                extendTop = false,
-                extendBottom = expanded,
-                roundTop = true,
-                roundBottom = !expanded,
-            )
             .padding(start = spacing.md, end = spacing.sm),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = spacing.xxl)
+                .heightIn(min = dimens.touchTarget)
                 .clickable(onClick = onToggle)
-                .semantics { stateDescription = expandStateDescription }
-                .padding(vertical = spacing.xs),
+                .semantics { stateDescription = expandStateDescription },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            Text(
-                text = summaryText,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-                modifier = Modifier.weight(1f),
-            )
+            if (entries.isEmpty()) {
+                Text(
+                    text = emptySummary,
+                    style = textStyle,
+                    color = verbColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                digestGroupSummaryText(
+                    entries = entries,
+                    entryLabels = entryLabels,
+                    spec = textSpec,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (failedLabel != null) {
                 SoftErrorBadge(text = failedLabel)
             }
-            ChevronGlyph(expanded = expanded)
+            // Group chevron reads at onSurface brightness; nested card
+            // chevrons keep onSurfaceVariant, so they read dimmer.
+            MaterialTheme(
+                colorScheme = MaterialTheme.colorScheme.copy(
+                    onSurfaceVariant = MaterialTheme.colorScheme.onSurface,
+                ),
+            ) {
+                ChevronGlyph(expanded = expanded)
+            }
         }
     }
 }
 
-/** Localized semantic summary line: visible categories joined by a
- *  middot plus the compact "+K" overflow, e.g.
- *  "1 command completed · 1 file read · +1". */
+private const val DIGEST_GROUP_SEPARATOR = " · "
+
+/** Text styling and measuring closures shared by the group summary
+ *  composable so its parameter list stays small. */
+private data class DigestGroupTextSpec(
+    val style: TextStyle,
+    val verbColor: Color,
+    val detailColor: Color,
+    val measure: (AnnotatedString) -> Int,
+    val overflowLabel: (Int) -> String,
+)
+
+/** Measured single-line semantic summary: measures each whole category
+ *  label, the separator and the `+K` badge with the spec's measurer,
+ *  then renders only the longest whole-category prefix that fits. */
 @Composable
-private fun digestSummaryLine(selection: DigestSummarySelection): String {
-    val labels = ArrayList<String>(selection.visible.size + 1)
-    selection.visible.forEach { entry ->
-        labels += digestSummaryCategoryLabel(entry)
+private fun digestGroupSummaryText(
+    entries: List<DigestGroupEntry>,
+    entryLabels: List<DigestGroupLabel>,
+    spec: DigestGroupTextSpec,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = modifier) {
+        val availablePx = with(density) { maxWidth.roundToPx() }
+        val summaryText = remember(entries, entryLabels, spec, availablePx) {
+            buildDigestGroupSummaryText(entries, entryLabels, spec, availablePx)
+        }
+        Text(
+            text = summaryText,
+            style = spec.style,
+            color = spec.verbColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+        )
     }
-    if (selection.overflow > 0) {
-        labels += stringResource(R.string.turn_digest_overflow, selection.overflow)
-    }
-    return labels.joinToString(" · ")
 }
 
-@Composable
-private fun digestSummaryCategoryLabel(entry: DigestSummaryEntry): String = when (entry.kind) {
-    DigestSummaryKind.Commands -> pluralStringResource(
-        R.plurals.turn_digest_commands_completed,
-        entry.count,
-        entry.count,
+/** Measure every whole category label, separator and `+K` badge with
+ *  [DigestGroupTextSpec.measure] and build the fitted summary text. */
+private fun buildDigestGroupSummaryText(
+    entries: List<DigestGroupEntry>,
+    entryLabels: List<DigestGroupLabel>,
+    spec: DigestGroupTextSpec,
+    availablePx: Int,
+): AnnotatedString {
+    val labelByEntry = entries.zip(entryLabels).toMap()
+    val annotatedByEntry = entryLabels.map { label ->
+        digestGroupAnnotated(label, spec.verbColor, spec.detailColor)
+    }
+    val labelWidths = entries.indices.associate { index ->
+        entries[index] to spec.measure(annotatedByEntry[index])
+    }
+    val separatorWidth = spec.measure(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = spec.verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
+        },
     )
-    DigestSummaryKind.Reads -> pluralStringResource(
-        R.plurals.turn_digest_reads_completed,
-        entry.count,
-        entry.count,
+    val selection = selectDigestGroups(
+        entries = entries,
+        availableWidthPx = availablePx,
+        labelWidthPx = { entry -> labelWidths.getValue(entry) },
+        separatorWidthPx = separatorWidth,
+        overflowWidthPx = { ops ->
+            spec.measure(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = spec.detailColor)) {
+                        append(spec.overflowLabel(ops))
+                    }
+                },
+            )
+        },
     )
-    DigestSummaryKind.Changes -> pluralStringResource(
-        R.plurals.turn_digest_files_changed,
-        entry.count,
-        entry.count,
-    )
-    DigestSummaryKind.Searches -> pluralStringResource(
-        R.plurals.turn_digest_searches_count,
-        entry.count,
-        entry.count,
-    )
-    DigestSummaryKind.Other -> pluralStringResource(
-        R.plurals.turn_digest_actions_count,
-        entry.count,
-        entry.count,
+    return digestGroupSummaryAnnotated(
+        selection = selection,
+        labelByEntry = labelByEntry,
+        verbColor = spec.verbColor,
+        detailColor = spec.detailColor,
+        overflowLabel = spec.overflowLabel,
     )
 }
+
+/** Localized parts of one semantic group label: [verb] renders at the
+ *  dim tool-name tone, [detail] (count + unit) at normal brightness. */
+@Immutable
+private data class DigestGroupLabel(val verb: String, val detail: String)
+
+@Composable
+private fun digestGroupLabel(kind: DigestGroupKind, count: Int): DigestGroupLabel {
+    val verb = stringResource(
+        when (kind) {
+            DigestGroupKind.Explored -> R.string.turn_digest_group_explored
+            DigestGroupKind.Ran -> R.string.turn_digest_group_ran
+            DigestGroupKind.Edited -> R.string.turn_digest_group_edited
+            DigestGroupKind.WebSearches -> R.string.turn_digest_group_web_searches
+            DigestGroupKind.Fetched -> R.string.turn_digest_group_fetched
+            DigestGroupKind.Subagents -> R.string.turn_digest_group_subagents
+            DigestGroupKind.Memory -> R.string.turn_digest_group_memory
+            DigestGroupKind.Todo -> R.string.turn_digest_group_todo
+            DigestGroupKind.Asked -> R.string.turn_digest_group_asked
+        },
+    )
+    val detail = when (kind) {
+        DigestGroupKind.Explored -> pluralStringResource(
+            R.plurals.turn_digest_group_explored_count, count, count,
+        )
+        DigestGroupKind.Ran -> pluralStringResource(
+            R.plurals.turn_digest_group_ran_count, count, count,
+        )
+        DigestGroupKind.Edited -> pluralStringResource(
+            R.plurals.turn_digest_group_edited_count, count, count,
+        )
+        DigestGroupKind.Fetched -> pluralStringResource(
+            R.plurals.turn_digest_group_fetched_count, count, count,
+        )
+        DigestGroupKind.WebSearches,
+        DigestGroupKind.Subagents,
+        DigestGroupKind.Memory,
+        DigestGroupKind.Todo,
+        DigestGroupKind.Asked -> stringResource(R.string.turn_digest_group_count, count)
+    }
+    return DigestGroupLabel(verb = verb, detail = detail)
+}
+
+private fun digestGroupAnnotated(
+    label: DigestGroupLabel,
+    verbColor: Color,
+    detailColor: Color,
+): AnnotatedString = buildAnnotatedString {
+    withStyle(SpanStyle(color = verbColor)) { append(label.verb) }
+    append(" ")
+    withStyle(SpanStyle(color = detailColor)) { append(label.detail) }
+}
+
+private fun digestGroupSummaryAnnotated(
+    selection: DigestGroupSelection,
+    labelByEntry: Map<DigestGroupEntry, DigestGroupLabel>,
+    verbColor: Color,
+    detailColor: Color,
+    overflowLabel: (Int) -> String,
+): AnnotatedString = buildAnnotatedString {
+    selection.visible.forEachIndexed { index, entry ->
+        if (index > 0) {
+            withStyle(SpanStyle(color = verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
+        }
+        val label = labelByEntry.getValue(entry)
+        withStyle(SpanStyle(color = verbColor)) { append(label.verb) }
+        append(" ")
+        withStyle(SpanStyle(color = detailColor)) { append(label.detail) }
+    }
+    if (selection.overflowOps > 0) {
+        if (selection.visible.isNotEmpty()) {
+            withStyle(SpanStyle(color = verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
+        }
+        withStyle(SpanStyle(color = detailColor)) { append(overflowLabel(selection.overflowOps)) }
+    }
+}
+
+private fun measureDigestText(
+    measurer: TextMeasurer,
+    text: AnnotatedString,
+    style: TextStyle,
+): Int = measurer.measure(
+    text = text,
+    style = style,
+    overflow = TextOverflow.Clip,
+    softWrap = false,
+    maxLines = 1,
+).size.width
 
 /**
  * Standalone single tool card (run of exactly 1 — prototype

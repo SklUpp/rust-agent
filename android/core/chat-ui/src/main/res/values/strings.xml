@@ -137,10 +137,21 @@
     <string name="tool_show_less">Show less</string>
     <string name="tool_truncated">Truncated</string>
     <string name="chat_status_stopped">Stopped</string>
-    <plurals name="turn_digest_files_changed"><item quantity="one">%1$d file changed</item><item quantity="other">%1$d files changed</item></plurals>
-    <plurals name="turn_digest_files_studied"><item quantity="one">%1$d file studied</item><item quantity="other">%1$d files studied</item></plurals>
-    <plurals name="turn_digest_completed_count"><item quantity="one">%1$d action completed</item><item quantity="other">%1$d actions completed</item></plurals>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d action</item><item quantity="other">%1$d actions</item></plurals>
+    <string name="turn_digest_group_explored">Explored</string>
+    <string name="turn_digest_group_ran">Ran</string>
+    <string name="turn_digest_group_edited">Edited</string>
+    <string name="turn_digest_group_web_searches">Web searches</string>
+    <string name="turn_digest_group_fetched">Fetched</string>
+    <string name="turn_digest_group_subagents">Subagents</string>
+    <string name="turn_digest_group_memory">Memory</string>
+    <string name="turn_digest_group_todo">Todo</string>
+    <string name="turn_digest_group_asked">Asked</string>
+    <string name="turn_digest_group_count">%1$d</string>
+    <plurals name="turn_digest_group_explored_count"><item quantity="one">%1$d search</item><item quantity="other">%1$d searches</item></plurals>
+    <plurals name="turn_digest_group_ran_count"><item quantity="one">%1$d command</item><item quantity="other">%1$d commands</item></plurals>
+    <plurals name="turn_digest_group_edited_count"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
+    <plurals name="turn_digest_group_fetched_count"><item quantity="one">%1$d page</item><item quantity="other">%1$d pages</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
     <plurals name="tool_write_lines_count"><item quantity="one">%1$d line</item><item quantity="other">%1$d lines</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d match</item><item quantity="other">%1$d matches</item></plurals>
@@ -168,9 +179,6 @@
     <string name="tool_details_failed_count">failed %1$d</string>
 
     <plurals name="tool_details_replacements"><item quantity="one">%1$d replacement</item><item quantity="other">%1$d replacements</item></plurals>
-    <plurals name="turn_digest_commands_completed"><item quantity="one">%1$d command completed</item><item quantity="other">%1$d commands completed</item></plurals>
-    <plurals name="turn_digest_reads_completed"><item quantity="one">%1$d file read</item><item quantity="other">%1$d files read</item></plurals>
-    <plurals name="turn_digest_searches_count"><item quantity="one">%1$d search</item><item quantity="other">%1$d searches</item></plurals>
     <string name="turn_digest_overflow">+%1$d</string>
     <string name="thinking_thought_label">Thought</string>
     <string name="thinking_streaming_label">Thinking …</string>

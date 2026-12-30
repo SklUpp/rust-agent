@@ -137,10 +137,21 @@
     <string name="tool_show_less">Показать меньше</string>
     <string name="tool_truncated">Обрезано</string>
     <string name="chat_status_stopped">Остановлено</string>
-    <plurals name="turn_digest_files_changed"><item quantity="one">%1$d файл изменён</item><item quantity="few">%1$d файла изменены</item><item quantity="many">%1$d файлов изменены</item><item quantity="other">%1$d файла изменены</item></plurals>
-    <plurals name="turn_digest_files_studied"><item quantity="one">%1$d файл изучен</item><item quantity="few">%1$d файла изучены</item><item quantity="many">%1$d файлов изучены</item><item quantity="other">%1$d файла изучены</item></plurals>
-    <plurals name="turn_digest_completed_count"><item quantity="one">%1$d действие завершено</item><item quantity="few">%1$d действия завершены</item><item quantity="many">%1$d действий завершено</item><item quantity="other">%1$d действия завершены</item></plurals>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d действие</item><item quantity="few">%1$d действия</item><item quantity="many">%1$d действий</item><item quantity="other">%1$d действия</item></plurals>
+    <string name="turn_digest_group_explored">Изучено</string>
+    <string name="turn_digest_group_ran">Выполнено</string>
+    <string name="turn_digest_group_edited">Изменено</string>
+    <string name="turn_digest_group_web_searches">Веб-поиск</string>
+    <string name="turn_digest_group_fetched">Загружено</string>
+    <string name="turn_digest_group_subagents">Субагенты</string>
+    <string name="turn_digest_group_memory">Память</string>
+    <string name="turn_digest_group_todo">Задачи</string>
+    <string name="turn_digest_group_asked">Вопросы</string>
+    <string name="turn_digest_group_count">%1$d</string>
+    <plurals name="turn_digest_group_explored_count"><item quantity="one">%1$d поиск</item><item quantity="few">%1$d поиска</item><item quantity="many">%1$d поисков</item><item quantity="other">%1$d поиска</item></plurals>
+    <plurals name="turn_digest_group_ran_count"><item quantity="one">%1$d команда</item><item quantity="few">%1$d команды</item><item quantity="many">%1$d команд</item><item quantity="other">%1$d команды</item></plurals>
+    <plurals name="turn_digest_group_edited_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
+    <plurals name="turn_digest_group_fetched_count"><item quantity="one">%1$d страница</item><item quantity="few">%1$d страницы</item><item quantity="many">%1$d страниц</item><item quantity="other">%1$d страницы</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
     <plurals name="tool_write_lines_count"><item quantity="one">%1$d строка</item><item quantity="few">%1$d строки</item><item quantity="many">%1$d строк</item><item quantity="other">%1$d строки</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d совпадение</item><item quantity="few">%1$d совпадения</item><item quantity="many">%1$d совпадений</item><item quantity="other">%1$d совпадения</item></plurals>
@@ -167,9 +178,6 @@
     <string name="tool_details_applied_count">применено %1$d</string>
     <string name="tool_details_failed_count">не удалось %1$d</string>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d замена</item><item quantity="few">%1$d замены</item><item quantity="many">%1$d замен</item><item quantity="other">%1$d замены</item></plurals>
-    <plurals name="turn_digest_commands_completed"><item quantity="one">%1$d команда выполнена</item><item quantity="few">%1$d команды выполнены</item><item quantity="many">%1$d команд выполнено</item><item quantity="other">%1$d команды выполнены</item></plurals>
-    <plurals name="turn_digest_reads_completed"><item quantity="one">%1$d файл прочитан</item><item quantity="few">%1$d файла прочитано</item><item quantity="many">%1$d файлов прочитано</item><item quantity="other">%1$d файла прочитано</item></plurals>
-    <plurals name="turn_digest_searches_count"><item quantity="one">%1$d поиск</item><item quantity="few">%1$d поиска</item><item quantity="many">%1$d поисков</item><item quantity="other">%1$d поиска</item></plurals>
     <string name="turn_digest_overflow">+%1$d</string>
     <string name="thinking_thought_label">Мысль</string>
     <string name="thinking_streaming_label">Размышление …</string>

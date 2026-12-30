@@ -479,10 +479,10 @@ class ToolCardQaTest {
         val digest = summarizeTurnDigest(listOf(ok, bad))
         assertEquals(
             listOf(
-                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
-                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestGroupEntry(DigestGroupKind.Explored, 1),
+                DigestGroupEntry(DigestGroupKind.Ran, 1),
             ),
-            digestSummaryEntries(digest),
+            digestGroupEntries(digest),
         )
         assertEquals("×1", digestFailedCountLabel(listOf(ok, bad)))
     }
