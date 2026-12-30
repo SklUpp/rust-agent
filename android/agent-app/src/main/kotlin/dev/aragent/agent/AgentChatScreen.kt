@@ -175,6 +175,7 @@ fun AgentChatScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     var modelPickerOpen by rememberSaveable { mutableStateOf(false) }
     var sessionInfoOpen by rememberSaveable { mutableStateOf(false) }
+    var sessionInfoSessionId by rememberSaveable { mutableStateOf<String?>(null) }
     // Persist the VM destination across process death (the VM has no
     // SavedStateHandle; rotation already survives via the VM). The
     // restored guard is plain remember, not saveable, so a fresh
@@ -300,6 +301,22 @@ fun AgentChatScreen(
                         drawerState.close()
                         viewModel.openDiagnostics()
                     }
+                },
+                onNewSession = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.newSession()
+                    }
+                },
+                onOpenRecentSession = { session ->
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openSession(session.id)
+                    }
+                },
+                onOpenSessionInfo = { session ->
+                    sessionInfoSessionId = session.id
+                    sessionInfoOpen = true
                 },
             )
         },
@@ -462,7 +479,10 @@ fun AgentChatScreen(
                             scope.launch { drawerState.open() }
                         },
                         onOpenModelPicker = { modelPickerOpen = true },
-                        onOpenSessionInfo = { sessionInfoOpen = true },
+                        onOpenSessionInfo = {
+                            sessionInfoSessionId = null
+                            sessionInfoOpen = true
+                        },
                         otherSheetOpen = modelPickerOpen || sessionInfoOpen,
                         statusBar = {
                             val contextPercent = state.contextPercent
@@ -482,7 +502,10 @@ fun AgentChatScreen(
                                 } else {
                                     null
                                 },
-                                onSessionInfoClick = { sessionInfoOpen = true },
+                                onSessionInfoClick = {
+                                    sessionInfoSessionId = null
+                                    sessionInfoOpen = true
+                                },
                                 permissionMode = state.permissionMode,
                                 thinkingLevel = state.thinkingLevel,
                                 customThinkingLevel = state.customThinkingLevel,
@@ -506,8 +529,10 @@ fun AgentChatScreen(
             SessionsSheet(
                 state = state,
                 viewModel = viewModel,
-                onOpenSessionInfo = {
-                    viewModel.closeSessions()
+                onOpenSessionInfo = { session ->
+                    // Info opens above the sessions sheet; dismissing it
+                    // returns to the sessions list, not the chat.
+                    sessionInfoSessionId = session.id
                     sessionInfoOpen = true
                 },
             )
@@ -515,7 +540,13 @@ fun AgentChatScreen(
         if (sessionInfoOpen) {
             SessionInfoSheet(
                 state = state,
-                onDismiss = { sessionInfoOpen = false },
+                onDismiss = {
+                    sessionInfoOpen = false
+                    sessionInfoSessionId = null
+                },
+                session = sessionInfoSessionId?.let { id ->
+                    state.sessions.firstOrNull { it.id == id }
+                },
             )
         }
         if (modelPickerOpen) {

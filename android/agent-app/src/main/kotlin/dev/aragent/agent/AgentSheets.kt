@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +32,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
@@ -1383,7 +1382,7 @@ private fun InlineApprovalRow(
 internal fun SessionsSheet(
     state: AgentChatUiState,
     viewModel: AgentChatViewModel,
-    onOpenSessionInfo: () -> Unit,
+    onOpenSessionInfo: (UiSession) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var currentFolderOnly by rememberSaveable { mutableStateOf(false) }
@@ -1427,11 +1426,16 @@ internal fun SessionsSheet(
     ModalBottomSheet(
         onDismissRequest = viewModel::closeSessions,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         val error = state.error
+        // Fixed tall height: switching the folder filter with few matches
+        // keeps the sheet pinned at the top and shows empty space where
+        // the missing rows would be, instead of shrinking the sheet down.
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(SESSIONS_SHEET_HEIGHT_FRACTION)
                 .imePadding(),
             contentPadding = PaddingValues(
                 start = LocalAragentSpacingTokens.current.md,
@@ -1469,16 +1473,6 @@ internal fun SessionsSheet(
                                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onOpenSessionInfo,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.session_info_title),
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                        )
                     }
                     TextButton(
                         onClick = viewModel::newSession,
@@ -1602,6 +1596,7 @@ internal fun SessionsSheet(
                                     },
                                     onRename = { renameTargetId = session.id },
                                     onDelete = { deleteTargetId = session.id },
+                                    onInfo = { onOpenSessionInfo(session) },
                                 )
                                 if (isCurrent && pendingApprovalHead != null) {
                                     InlineApprovalRow(
@@ -1661,6 +1656,7 @@ private fun SessionRow(
     canRename: Boolean,
     canDelete: Boolean,
     onOpen: () -> Unit,
+    onInfo: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1668,7 +1664,10 @@ private fun SessionRow(
     val title = session.title.trim().ifBlank {
         workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
     }
-    val path = workspace.ifBlank { stringResource(R.string.sessions_workspace_unknown) }
+    // Short workspace name in the row; the full path is only in the
+    // session-info block opened from the row menu (`onInfo`).
+    val subtitle = workspaceDisplayName(workspace)
+        .ifBlank { stringResource(R.string.sessions_workspace_unknown) }
     val age = formatRelativeAge(session.lastActivityAt ?: session.createdAt)
         ?: stringResource(R.string.sessions_unknown_time)
     val size = session.fileSizeBytes?.let { formatSessionSize(it) }
@@ -1677,108 +1676,96 @@ private fun SessionRow(
     }
     var menuOpen by remember(session.id) { mutableStateOf(false) }
     val statusColors = LocalStatusColors.current
-    val fontWeightAdjustment = systemFontWeightAdjustment()
     val openDescription = stringResource(R.string.sessions_open_description, title)
-    Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
-        ListRowItem(
-            title = title,
-            subtitle = path,
-            meta = listOfNotNull(age, size, rawModel.takeIf { it.isNotBlank() }).joinToString(" | "),
-            selected = isCurrent,
-            enabled = canOpen,
-            onClick = onOpen,
-            onLongClick = { menuOpen = true },
-            onClickLabel = openDescription,
-            onLongClickLabel = stringResource(R.string.sessions_actions_label),
-            leading = {
-                Box(
-                    modifier = Modifier.width(LocalAragentSpacingTokens.current.md),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (isCurrent) {
-                        Text(
-                            text = "›",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                            color = LocalStatusColors.current.warning,
-                        )
-                    }
-                }
-            },
-            trailing = {
-                val badges = listOfNotNull(
-                    if (session.corrupt) {
-                        stringResource(R.string.sessions_corrupt) to MaterialTheme.colorScheme.error
-                    } else {
-                        null
-                    },
-                    if (needsYou) {
-                        stringResource(R.string.sessions_needs_you) to statusColors.warning
-                    } else {
-                        null
-                    },
-                    if (isCurrent) {
-                        stringResource(R.string.sessions_current) to statusColors.warning
-                    } else {
-                        null
-                    },
+    // Current session is shown by tone + stripe only (ListRowItem):
+    // no "current" badge, no chevron marker.
+    ListRowItem(
+        title = title,
+        subtitle = subtitle,
+        meta = rawModel.takeIf { it.isNotBlank() },
+        selected = isCurrent,
+        enabled = canOpen,
+        onClick = onOpen,
+        onLongClick = { menuOpen = true },
+        onClickLabel = openDescription,
+        onLongClickLabel = stringResource(R.string.sessions_actions_label),
+        trailing = {
+            Column(horizontalAlignment = Alignment.End) {
+                // Age and size sit at the top right of the block.
+                Text(
+                    text = listOfNotNull(age, size).joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall.tnum,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
-                for ((text, color) in badges) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = color,
-                        maxLines = 1,
-                    )
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = stringResource(R.string.sessions_actions_label),
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (session.corrupt) {
+                        Text(
+                            text = stringResource(R.string.sessions_corrupt),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                    ) {
-                        AragentMenuItem(
-                            text = stringResource(R.string.sessions_action_open),
-                            enabled = canOpen,
-                            onClick = {
-                                menuOpen = false
-                                onOpen()
-                            },
-                        )
-                        AragentMenuItem(
-                            text = stringResource(R.string.sessions_rename_title),
-                            enabled = canRename,
-                            onClick = {
-                                menuOpen = false
-                                onRename()
-                            },
-                        )
-                        AragentMenuItem(
-                            text = stringResource(R.string.sessions_delete_confirm),
-                            enabled = canDelete,
-                            destructive = true,
-                            onClick = {
-                                menuOpen = false
-                                onDelete()
-                            },
+                    if (needsYou) {
+                        Text(
+                            text = stringResource(R.string.sessions_needs_you),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColors.warning,
+                            maxLines = 1,
                         )
                     }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Outlined.MoreVert,
+                                contentDescription = stringResource(R.string.sessions_actions_label),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            AragentMenuItem(
+                                text = stringResource(R.string.sessions_action_open),
+                                enabled = canOpen,
+                                onClick = {
+                                    menuOpen = false
+                                    onOpen()
+                                },
+                            )
+                            AragentMenuItem(
+                                text = stringResource(R.string.session_info_title),
+                                enabled = true,
+                                onClick = {
+                                    menuOpen = false
+                                    onInfo()
+                                },
+                            )
+                            AragentMenuItem(
+                                text = stringResource(R.string.sessions_rename_title),
+                                enabled = canRename,
+                                onClick = {
+                                    menuOpen = false
+                                    onRename()
+                                },
+                            )
+                            AragentMenuItem(
+                                text = stringResource(R.string.sessions_delete_confirm),
+                                enabled = canDelete,
+                                destructive = true,
+                                onClick = {
+                                    menuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
                 }
-            },
-        )
-        if (isCurrent) {
-            LeftStripe(
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-        }
-    }
+            }
+        },
+    )
 }
 
 @Composable
@@ -1853,11 +1840,13 @@ private fun DeleteSessionDialog(
 internal fun SessionInfoSheet(
     state: AgentChatUiState,
     onDismiss: () -> Unit,
+    session: UiSession? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         Column(
             modifier = Modifier
@@ -1898,7 +1887,14 @@ internal fun SessionInfoSheet(
                 )
             }
             val sessionId = state.sessionId?.takeIf { it.isNotBlank() }
-            if (sessionId == null) {
+            val sessionEntry = state.sessions.firstOrNull { it.id == sessionId }
+            // A non-current session picked in the sessions list shows its
+            // own list-entry facts; the current session keeps the full
+            // transcript/context/usage blocks below.
+            val otherSession = session?.takeIf { it.id != sessionId }
+            if (otherSession != null) {
+                OtherSessionInfoBlock(otherSession)
+            } else if (sessionId == null) {
                 EmptySheetMessage(
                     title = stringResource(R.string.session_info_empty_title),
                     body = stringResource(R.string.session_info_empty_body),
@@ -1912,12 +1908,16 @@ internal fun SessionInfoSheet(
                         copyDescription = stringResource(R.string.session_info_copy_id),
                         monospace = true,
                     )
+                    InfoRow(
+                        label = stringResource(R.string.session_info_name),
+                        value = sessionEntry?.title?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: workspaceDisplayName(state.sessionInfo.workspace)
+                                .ifBlank { stringResource(R.string.session_info_not_recorded) },
+                    )
                     val workspace = state.sessionInfo.workspace
                     CopyableInfoRow(
                         label = stringResource(R.string.session_info_workspace),
-                        value = if (workspace.isNotBlank()) {
-                            workspaceDisplayName(workspace)
-                        } else {
+                        value = workspace.ifBlank {
                             stringResource(R.string.session_info_not_recorded)
                         },
                         copyValue = workspace.takeIf { it.isNotBlank() },
@@ -1929,6 +1929,17 @@ internal fun SessionInfoSheet(
                         value = formatSessionTime(state.sessionInfo.createdAt)
                             ?: stringResource(R.string.session_info_not_recorded),
                     )
+                    sessionEntry?.lastActivityAt?.let { updatedAt ->
+                        formatSessionTime(updatedAt)?.let { value ->
+                            InfoRow(label = stringResource(R.string.chat_stats_updated), value = value)
+                        }
+                    }
+                    sessionEntry?.fileSizeBytes?.let { bytes ->
+                        InfoRow(
+                            label = stringResource(R.string.chat_stats_size),
+                            value = formatSessionSize(bytes) ?: "$bytes B",
+                        )
+                    }
                     InfoRow(
                         label = stringResource(R.string.session_info_last_seq),
                         value = if (state.sessionInfo.lastSeq >= 0L) {
@@ -1979,7 +1990,7 @@ internal fun SessionInfoSheet(
                     )
                 }
                 val usageStats = state.sessionStats
-                val currentSessionStats = state.sessions.firstOrNull { it.id == sessionId }
+                val currentSessionStats = sessionEntry
                 val contextModel = state.model.takeIf { it.isNotBlank() }
                     ?: currentSessionStats?.model?.takeIf { it.isNotBlank() }
                 val contextWindow = state.modelOptions.firstOrNull { option ->
@@ -2075,23 +2086,80 @@ internal fun SessionInfoSheet(
                                 value = formatCompactCount(counts.tools.toLong()),
                             )
                         }
-                        currentSessionStats?.fileSizeBytes?.let { bytes ->
-                            InfoRow(
-                                label = stringResource(R.string.chat_stats_size),
-                                value = formatSessionSize(bytes) ?: "$bytes B",
-                            )
-                        }
-                        currentSessionStats?.lastActivityAt?.let { updatedAt ->
-                            formatSessionTime(updatedAt)?.let { value ->
-                                InfoRow(label = stringResource(R.string.chat_stats_updated), value = value)
-                            }
-                        }
                     }
                 }
             }
         }
     }
 }
+
+/** Info block for a non-current session picked from the sessions list:
+ *  only the facts the list entry carries, in the same session block
+ *  shape as the current session; the full workspace path is shown
+ *  here (copyable), never in the list row. */
+@Composable
+@Suppress("FunctionNaming")
+private fun OtherSessionInfoBlock(session: UiSession) {
+    val workspace = session.workspace.trim()
+    SheetSection(title = stringResource(R.string.session_info_session_section)) {
+        if (session.corrupt) {
+            InfoRow(
+                label = stringResource(R.string.session_info_status),
+                value = stringResource(R.string.sessions_corrupt),
+            )
+        }
+        CopyableInfoRow(
+            label = stringResource(R.string.session_info_session_id),
+            value = session.id,
+            copyValue = session.id,
+            copyDescription = stringResource(R.string.session_info_copy_id),
+            monospace = true,
+        )
+        InfoRow(
+            label = stringResource(R.string.session_info_name),
+            value = session.title.trim().ifBlank {
+                workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
+            },
+        )
+        CopyableInfoRow(
+            label = stringResource(R.string.session_info_workspace),
+            value = workspace.ifBlank { stringResource(R.string.session_info_not_recorded) },
+            copyValue = workspace.takeIf { it.isNotBlank() },
+            copyDescription = stringResource(R.string.session_info_copy_workspace),
+            monospace = true,
+        )
+        InfoRow(
+            label = stringResource(R.string.chat_stats_model),
+            value = session.model.trim().ifBlank {
+                stringResource(R.string.session_info_not_recorded)
+            },
+        )
+        InfoRow(
+            label = stringResource(R.string.session_info_created),
+            value = formatSessionTime(session.createdAt)
+                ?: stringResource(R.string.session_info_not_recorded),
+        )
+        InfoRow(
+            label = stringResource(R.string.chat_stats_updated),
+            value = session.lastActivityAt?.let { formatSessionTime(it) }
+                ?: stringResource(R.string.session_info_not_recorded),
+        )
+        InfoRow(
+            label = stringResource(R.string.chat_stats_size),
+            value = session.fileSizeBytes?.let { formatSessionSize(it) ?: "$it B" }
+                ?: stringResource(R.string.session_info_not_recorded),
+        )
+        InfoRow(
+            label = stringResource(R.string.session_info_message_count),
+            value = session.messageCount?.let { formatCompactCount(it) }
+                ?: stringResource(R.string.session_info_not_recorded),
+        )
+    }
+}
+
+/** Pinned sessions-sheet height: the sheet stays near-full instead of
+ *  shrinking onto the list when a folder filter matches few sessions. */
+private const val SESSIONS_SHEET_HEIGHT_FRACTION = 0.92f
 
 private const val CACHE_HIT_PERCENT_WHOLE = 100L
 

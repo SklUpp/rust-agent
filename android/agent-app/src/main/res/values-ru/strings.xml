@@ -54,6 +54,7 @@
     <string name="model_pill_description">Модель: %1$s</string>
     <string name="menu_sessions">Сессии</string>
     <string name="menu_new_session">Новая сессия</string>
+    <string name="menu_settings">Настройки</string>
     <string name="menu_session_info">Информация о сессии</string>
     <string name="menu_refresh_models">Обновить модели</string>
     <string name="connecting_content_description">Подключение к роутеру и серверу</string>
@@ -101,7 +102,6 @@
     <string name="sessions_workspace_unknown">Рабочая папка не указана</string>
     <string name="sessions_created_meta">Создана %1$s</string>
     <string name="sessions_unknown_time">неизвестно</string>
-    <string name="sessions_current">Текущая</string>
     <string name="sessions_corrupt">Повреждена</string>
     <string name="sessions_group_right_now">Сейчас</string>
     <string name="sessions_group_earlier">Ранее</string>
@@ -120,6 +120,7 @@
     <string name="session_info_disconnected">Отключено</string>
     <string name="session_info_session_section">Сессия</string>
     <string name="session_info_session_id">ID сессии</string>
+    <string name="session_info_name">Название</string>
     <string name="session_info_workspace">Рабочая папка</string>
     <string name="session_info_created">Создана</string>
     <string name="session_info_last_seq">Последняя позиция журнала</string>
@@ -188,7 +189,6 @@
     <string name="sessions_actions_label">Действия с сессией</string>
 
     <string name="diagnostics_title">Диагностика</string>
-    <string name="appearance_title">Внешний вид</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_under_one">ctx &lt;1%</string>
     <string name="theme_dark">AMOLED</string>

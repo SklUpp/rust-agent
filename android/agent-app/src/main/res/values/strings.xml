@@ -57,6 +57,7 @@
     <string name="model_pill_description">Model: %1$s</string>
     <string name="menu_sessions">Sessions</string>
     <string name="menu_new_session">New session</string>
+    <string name="menu_settings">Settings</string>
     <string name="menu_session_info">Session info</string>
     <string name="menu_refresh_models">Refresh models</string>
 
@@ -108,7 +109,6 @@
     <string name="sessions_workspace_unknown">Workspace not recorded</string>
     <string name="sessions_created_meta">Created %1$s</string>
     <string name="sessions_unknown_time">unknown time</string>
-    <string name="sessions_current">Current</string>
     <string name="sessions_corrupt">Corrupt</string>
     <string name="sessions_group_right_now">Right now</string>
     <string name="sessions_group_earlier">Earlier</string>
@@ -128,6 +128,7 @@
     <string name="session_info_disconnected">Disconnected</string>
     <string name="session_info_session_section">Session</string>
     <string name="session_info_session_id">Session ID</string>
+    <string name="session_info_name">Name</string>
     <string name="session_info_workspace">Workspace</string>
     <string name="session_info_created">Created</string>
     <string name="session_info_last_seq">Last journal seq</string>
@@ -197,7 +198,6 @@
     <string name="sessions_actions_label">Session actions</string>
 
     <string name="diagnostics_title">Diagnostics</string>
-    <string name="appearance_title">Appearance</string>
     <string name="chat_status_context">ctx %1$d%%</string>
     <string name="chat_status_context_under_one">ctx &lt;1%</string>
     <string name="theme_dark">AMOLED</string>
