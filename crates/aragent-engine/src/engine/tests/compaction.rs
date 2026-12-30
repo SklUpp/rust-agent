@@ -562,6 +562,123 @@ async fn input_limit_absent_keeps_percent_trigger_only() {
 }
 
 #[tokio::test]
+async fn superseded_read_results_collapse_only_in_summarizer_input() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let read_call = |id: &str, path: &str| ToolCall {
+		id:                id.to_string(),
+		name:              "read".to_string(),
+		arguments:         json!({"path": path}),
+		thought_signature: None,
+	};
+	let assistant = |text: &str, calls: Vec<ToolCall>| Message {
+		tool_calls: calls,
+		..Message::assistant(text.to_string(), Vec::new())
+	};
+	let big = |marker: &str| format!("{marker}{}", "x".repeat(4000));
+	let history = vec![
+		Message::user("first ask".to_string()),
+		assistant("", vec![read_call("c1", "a.txt")]),
+		Message::tool("c1".to_string(), big("OLD-A-CONTENT")),
+		Message::user("second ask".to_string()),
+		assistant("", vec![read_call("c2", "a.txt")]),
+		Message::tool("c2".to_string(), big("NEW-A-CONTENT")),
+		Message::user("third ask".to_string()),
+		assistant("", vec![read_call("c3", "b.txt")]),
+		Message::tool("c3".to_string(), big("B-CONTENT")),
+		assistant("", vec![ToolCall {
+			id:                "c4".to_string(),
+			name:              "todo".to_string(),
+			arguments:         json!({"op": "list"}),
+			thought_signature: None,
+		}]),
+		Message::tool("c4".to_string(), big("TODO-STATE")),
+		Message::user("fourth ask".to_string()),
+		Message::assistant("tail answer".to_string(), Vec::new()),
+	];
+	let model = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
+			text:          "## Goals\nship the thing".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         None,
+			finish_reason: None,
+		}])),
+		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let recorded = Arc::clone(&model.recorded);
+	let mut actor = SessionActor::new(
+		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
+		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 20 }),
+		history_entries(history, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+		HashMap::new(),
+		Some(ContextUsage {
+			used_tokens:       900,
+			window:            Some(1000),
+			percent:           Some(90),
+			input_limit:       None,
+			max_output_tokens: None,
+		}),
+		Vec::new(),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		"test".to_string(),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::new(std::sync::RwLock::new(HashMap::new())),
+		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
+	);
+	let (_cancel_tx, cancel_rx) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
+		.await;
+	// Journal gained exactly the compaction event — the pre-pass is
+	// projection-only and never rewrites recorded history.
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 1, "only the compaction event is journaled: {journaled:?}");
+	assert!(matches!(journaled[0].kind, EventKind::ContextCompacted { .. }));
+	drop(journaled);
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 1, "one summarizer request");
+	let summarizer_text = recorded[0]
+		.messages
+		.iter()
+		.map(|message| message.text.as_str())
+		.collect::<Vec<_>>()
+		.join("\n");
+	assert!(
+		summarizer_text.contains("[Superseded by a newer read of this file]"),
+		"superseded read collapses to the marker: {summarizer_text}"
+	);
+	assert!(!summarizer_text.contains("OLD-A-CONTENT"), "stale copy dropped: {summarizer_text}");
+	assert!(summarizer_text.contains("NEW-A-CONTENT"), "newest read kept: {summarizer_text}");
+	// The other read and the todo output sit in the kept tail: never
+	// part of the summarizer prefix, so the pre-pass cannot touch them.
+	assert!(!summarizer_text.contains("B-CONTENT"), "tail read not summarized: {summarizer_text}");
+	assert!(
+		actor
+			.history
+			.iter()
+			.any(|entry| entry.message.text.contains("B-CONTENT")),
+		"tail read survives compaction in history"
+	);
+	assert!(
+		actor
+			.history
+			.iter()
+			.any(|entry| entry.message.text.contains("TODO-STATE")),
+		"todo output survives compaction in history"
+	);
+}
+
+#[tokio::test]
 async fn manual_compact_journals_and_rejects_parallel_call() {
 	let writer_events = Arc::new(Mutex::new(Vec::new()));
 	let context = ContextUsage {

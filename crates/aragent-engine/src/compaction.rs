@@ -1,10 +1,13 @@
 use std::{
+	collections::{HashMap, HashSet},
 	sync::{
 		Arc,
 		atomic::{AtomicBool, Ordering},
 	},
 	time::{Duration, Instant},
 };
+
+use serde_json::Value;
 
 use crate::{
 	domain::{
@@ -170,6 +173,81 @@ fn find_compaction_cut(
 	None
 }
 
+/// Marker replacing superseded `read` results in summarizer input
+/// (omp-ts `pruning.ts` `SUPERSEDED_NOTICE`, MIT — see
+/// THIRD-PARTY-NOTICES.txt). Projection-only: the journal and the
+/// in-memory history are never rewritten by the pre-pass.
+const SUPERSEDED_READ_MARKER: &str = "[Superseded by a newer read of this file]";
+
+fn read_supersede_key(arguments: &Value) -> Option<String> {
+	let path = arguments.get("path")?.as_str()?.trim();
+	let path = path.strip_prefix("./").unwrap_or(path);
+	let offset = arguments
+		.get("offset")
+		.and_then(Value::as_str)
+		.unwrap_or("");
+	let limit = arguments.get("limit").and_then(Value::as_str).unwrap_or("");
+	let summarize = arguments
+		.get("summarize")
+		.and_then(Value::as_bool)
+		.unwrap_or(false);
+	Some(format!("{path}\u{1f}{offset}\u{1f}{limit}\u{1f}{summarize}"))
+}
+
+fn is_failed_tool_text(text: &str) -> bool {
+	text.starts_with("Error (") || text == "Tool failed"
+}
+
+/// Indexes (into `prefix`) of `read` tool results superseded by a
+/// newer read of the same normalized target, walking newest→oldest
+/// (omp-ts `pruning.ts` `collectSupersededResults`, MIT, narrowed to
+/// read results): the newest result per key always survives; an
+/// older result is superseded when a newer same-key success exists,
+/// and an older failure additionally when a newer failure exists
+/// (a newer failure alone never hides an older success).
+fn superseded_read_results(prefix: &[HistoryEntry]) -> HashSet<usize> {
+	let mut calls: HashMap<&str, Option<String>> = HashMap::new();
+	for entry in prefix {
+		for call in &entry.message.tool_calls {
+			if call.name == "read" {
+				calls.insert(call.id.as_str(), read_supersede_key(&call.arguments));
+			}
+		}
+	}
+	let mut seen_success: HashSet<&str> = HashSet::new();
+	let mut seen_failure: HashSet<&str> = HashSet::new();
+	let mut superseded = HashSet::new();
+	for (index, entry) in prefix.iter().enumerate().rev() {
+		let message = &entry.message;
+		if message.role != MessageRole::Tool {
+			continue;
+		}
+		let Some(key) = message
+			.tool_call_id
+			.as_deref()
+			.and_then(|call_id| calls.get(call_id))
+			.and_then(Option::as_deref)
+		else {
+			continue;
+		};
+		let failed = is_failed_tool_text(&message.text);
+		let is_superseded = if failed {
+			seen_success.contains(key) || seen_failure.contains(key)
+		} else {
+			seen_success.contains(key)
+		};
+		if is_superseded {
+			superseded.insert(index);
+		}
+		if failed {
+			seen_failure.insert(key);
+		} else {
+			seen_success.insert(key);
+		}
+	}
+	superseded
+}
+
 impl SessionActor {
 	/// Automatic history compaction, run only at step boundaries (loop
 	/// top before a model request and the no-tool-calls stop boundary),
@@ -265,7 +343,10 @@ impl SessionActor {
 					"session.compact requires a model (none passed and no fast_model configured)",
 				)
 			})?;
-		let turn_id = unique_id("t");
+		// Prefer the last real turn so billed-usage fallback rows fold
+		// into it instead of minting a phantom turn; synthetic only
+		// before the first turn.
+		let turn_id = self.last_turn_id.clone().unwrap_or_else(|| unique_id("t"));
 		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
 		Ok(self
 			.force_compact_history(&model_id, &turn_id, &cancel, 0)
@@ -376,8 +457,17 @@ impl SessionActor {
 		// Collect the summarizer input as chunks, then truncate from
 		// the HEAD (fresh tail kept) to the cap.
 		let mut chunks: Vec<String> = Vec::new();
-		for entry in &self.history[..cut_idx] {
+		// KV-safe pre-pass (projection-only, inside the summarizer
+		// input assembly): superseded `read` results in the dropped
+		// prefix collapse to a marker; the kept tail, todo/skill
+		// outputs, and the journal are untouched.
+		let superseded = superseded_read_results(&self.history[..cut_idx]);
+		for (index, entry) in self.history[..cut_idx].iter().enumerate() {
 			let message = &entry.message;
+			if superseded.contains(&index) {
+				chunks.push(format!("[tool] {SUPERSEDED_READ_MARKER}\n"));
+				continue;
+			}
 			if message.text.starts_with(COMPACTION_SUMMARY_PREFIX) {
 				previous_summary = Some(Self::unwrap_summary_fence(
 					message.text[COMPACTION_SUMMARY_PREFIX.len()..].trim(),
