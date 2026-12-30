@@ -47,8 +47,7 @@ pub(crate) mod turn_loop;
 pub use args::floor_char_boundary;
 pub use config::{
 	AppConfig, AppConfigPatch, ConfigProvenance, ConfigReloadReport, ConfigWarning, ParsedConfig,
-	PermissionsParseFailure, diff_configs, mark_edited, parse_config_text, preset_patch,
-	render_commented_template, sanitize_project_patch, union_add_only_lists,
+	PermissionsParseFailure, default_deny_commands, default_protected_paths, diff_configs,
 };
 pub use domain::*;
 pub use edit_core::{EditMode, EditSettings};
