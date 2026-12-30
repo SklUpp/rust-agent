@@ -460,4 +460,53 @@ class ChatToolCardsTurnDigestTest {
         assertEquals(7_500L, withParam.durationMs)
         assertEquals("7.5s", turnPillLabelOf(withParam))
     }
+
+    // ---- slice 3.1: semantic summary, error badge, inline errors ----
+
+    @Test
+    fun digestSummaryCapsAtTwoCategoriesAndCountsOverflow() {
+        val digest = summarizeTurnDigest(
+            listOf(
+                tool(id = "1", name = "bash", args = """{"command":"ls"}"""),
+                tool(id = "2", name = "read", args = """{"path":"a.kt"}"""),
+                tool(id = "3", name = "edit", args = """{"path":"b.kt","oldText":"x","newText":"y"}"""),
+                tool(id = "4", name = "grep", args = """{"pattern":"TODO"}""", output = "a.kt:1: TODO"),
+                tool(id = "5", name = "todo", args = """{"op":"view"}"""),
+            ),
+        )
+        val entries = digestSummaryEntries(digest)
+        assertEquals(
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
+                DigestSummaryEntry(DigestSummaryKind.Searches, 1),
+                DigestSummaryEntry(DigestSummaryKind.Other, 1),
+            ),
+            entries,
+        )
+        val selection = selectDigestSummary(entries)
+        assertEquals(entries.take(2), selection.visible)
+        assertEquals(3, selection.overflow)
+    }
+
+    @Test
+    fun digestErrorBadgeCountsOnlyRealFailures() {
+        val denied = tool(id = "d", name = "bash", isError = true, errorCode = "Denied")
+        val cancelled = tool(id = "c", name = "bash", isError = true, errorCode = "Cancelled")
+        val failed = tool(id = "f", name = "bash", isError = true, errorCode = "CommandFailed")
+        val ok = tool(id = "o", name = "bash")
+        assertNull(digestFailedCountLabel(listOf(denied, cancelled, ok)))
+        assertEquals("×1", digestFailedCountLabel(listOf(denied, cancelled, failed)))
+        assertEquals("×2", digestFailedCountLabel(listOf(failed, failed.copy(id = "f2"))))
+    }
+
+    @Test
+    fun errorExcerptTakesFirstThreeNonBlankLines() {
+        assertEquals(
+            listOf("boom", "line two", "line three"),
+            errorExcerptLines("\n  boom  \nline two\n\nline three\nline four\n"),
+        )
+        assertEquals(emptyList<String>(), errorExcerptLines("  \n \n"))
+    }
 }

@@ -160,4 +160,11 @@
     <string name="tool_details_failed_count">failed %1$d</string>
 
     <plurals name="tool_details_replacements"><item quantity="one">%1$d replacement</item><item quantity="other">%1$d replacements</item></plurals>
+    <plurals name="turn_digest_commands_completed"><item quantity="one">%1$d command completed</item><item quantity="other">%1$d commands completed</item></plurals>
+    <plurals name="turn_digest_reads_completed"><item quantity="one">%1$d file read</item><item quantity="other">%1$d files read</item></plurals>
+    <plurals name="turn_digest_searches_count"><item quantity="one">%1$d search</item><item quantity="other">%1$d searches</item></plurals>
+    <string name="turn_digest_overflow">+%1$d</string>
+    <string name="thinking_thought_label">Thought</string>
+    <string name="thinking_streaming_label">Thinking …</string>
+    <string name="tool_copy_error">Copy error</string>
 </resources>

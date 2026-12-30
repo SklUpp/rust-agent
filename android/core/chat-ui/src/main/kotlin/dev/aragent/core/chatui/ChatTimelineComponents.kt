@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
-import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -62,7 +61,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -84,9 +82,8 @@ import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.pulsingVerticalStripeRail
 
 // Thinking renders on the shared block template (see ThinkingBlock):
-// collapsed = header row with the one-line ellipsized preview in the
-// same row; expanded = body directly under the header, full-width
-// scrollable bounded by LocalBlockMaxHeight.
+// collapsed = one plain-text Thought line; expanded = lazily composed
+// scrollable MarkdownText bounded by LocalBlockMaxHeight.
 
 
 /** Bounded thumbnail decode for a base64 image attachment: bounds-first
@@ -523,31 +520,63 @@ private fun AssistantStatusPill(message: ChatMessage) {
 
 /** Formatted thinking duration, or null when no thinking-specific duration
  *  is known. [ChatMessage] carries only `createdAt` plus the whole-request
- *  `durationMs` (usage `duration_ms`) — no thinking start/finish stamps —
- *  so callers pass null today and the header drops the old char-count
- *  suffix instead of mislabeling request time as thinking time. */
+ *  `durationMs` (usage `duration_ms`) — the header shows it once expanded. */
 internal fun thinkingDurationLabel(durationMs: Long?): String? =
     durationMs?.takeIf { it > 0L }?.let { formatDuration(it) }
 
+/** Max characters kept from the reasoning text for the collapsed topic. */
+internal const val THINKING_TOPIC_MAX_CHARS = 48
+
+/** Cheap plain-text topic for the collapsed Thought line: the first
+ *  logical line of the first thinking part with common markdown markers
+ *  stripped and whitespace collapsed. Plain string work only — never
+ *  touches the markdown parser while collapsed. */
+internal fun thinkingTopic(parts: List<String>): String {
+    val raw = thinkingPreviewLine(parts)
+    val stripped = if (raw.isBlank()) {
+        ""
+    } else {
+        raw
+            .replace("**", "")
+            .replace("__", "")
+            .replace("`", "")
+            .trimStart('#', '-', '>', ' ')
+            .trimEnd('*', ' ', '-')
+    }
+    val collapsed = collapseThinkingWhitespace(stripped)
+    return if (collapsed.length <= THINKING_TOPIC_MAX_CHARS) {
+        collapsed
+    } else {
+        collapsed.take(THINKING_TOPIC_MAX_CHARS).trimEnd() + "…"
+    }
+}
+
+private fun collapseThinkingWhitespace(text: String): String {
+    val out = StringBuilder(text.length)
+    var pendingSpace = false
+    for (ch in text) {
+        if (ch.isWhitespace()) {
+            pendingSpace = out.isNotEmpty()
+        } else {
+            if (pendingSpace) {
+                out.append(' ')
+                pendingSpace = false
+            }
+            out.append(ch)
+        }
+    }
+    return out.toString()
+}
+
 /**
- * Thinking on the shared tool-block template ([UnifiedBlockCard]):
- * the header row matches tool headers exactly (same geometry and
- * typography — `Icon + Name`) with the fixed label `Thinking`; no
- * title is ever generated from the thinking text. The collapsed
- * one-line preview shares the header row (ellipsized, italic) and
- * previews the first logical line of the agent's thinking content
- * (`parts.first()`). Expanded, the body sits directly under the
- * header (no divider) at full width, wraps by width, and shows all
- * merged parts (blank line + divider between parts) in a vertical
- * scroll bounded by [LocalBlockMaxHeight] — no full-screen viewer
- * for thinking. Everything renders italic (title, preview, body).
- * Header tap and the chevron both toggle, in a compact header that
- * keeps the block's vertical footprint small. Streaming-active
- * renders bright, settled renders dim; a 4dp gray stripe (active
- * while streaming, idle once settled) runs the full height at the
- * left, with an 8dp gap after it (12dp total inset, as in the
- * prototype). The card border is transparent and its slots carry no
- * fill (§1.5).
+ * Thought block on the shared tool-block template ([UnifiedBlockCard]),
+ * padded 12dp from its 1.5dp guide so the rail never touches the label.
+ * Collapsed is one muted line: "Thought <topic>" (or the streaming
+ * label while active) with the chevron; expanded adds the duration fact
+ * and renders the merged parts as a scrollable, lazily composed
+ * [MarkdownText] (headings + soft inline code) bounded by
+ * [LocalBlockMaxHeight]. Collapsed never invokes the markdown parser
+ * and extracts its topic with plain string work.
  */
 @Composable
 private fun ThinkingBlock(
@@ -557,20 +586,36 @@ private fun ThinkingBlock(
     active: Boolean = message.streaming && message.text.isBlank(),
 ) {
     var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-
-    val preview = thinkingPreviewLine(parts)
-    // Title + preview stay muted italic (§1.5); only the expanded
-    // body brightens while streaming.
-    val headerColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val previewColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
+    val spacing = LocalAragentSpacingTokens.current
     val stripeColors = LocalAragentStripeColors.current
-    val partsBody: @Composable () -> Unit = {
-        // Cards+Cleanup (owner/mockup): parts render back-to-back
-        // with no divider lines between them.
-        Column {
-            parts.forEach { part ->
-                ThinkingText(text = part, modifier = Modifier.fillMaxWidth())
-            }
+    val thoughtLabel = stringResource(R.string.thinking_thought_label)
+    val streamingLabel = stringResource(R.string.thinking_streaming_label)
+    val topic = remember(parts, active) {
+        if (active) "" else thinkingTopic(parts)
+    }
+    val title = when {
+        active -> streamingLabel
+        topic.isBlank() -> thoughtLabel
+        else -> "$thoughtLabel $topic"
+    }
+    val durationLabel = if (expanded) thinkingDurationLabel(message.durationMs) else null
+    val expandedBody: @Composable () -> Unit = {
+        val bodyText = remember(parts) {
+            parts.filter { it.isNotBlank() }.joinToString("\n\n")
+        }
+        ScrollableBlockBody(
+            modifier = Modifier.fillMaxWidth(),
+            expanded = true,
+            maxHeight = LocalBlockMaxHeight.current,
+            fadeColor = MaterialTheme.colorScheme.background,
+            softFollow = active,
+            stateKey = message.id,
+        ) {
+            MarkdownText(
+                text = bodyText,
+                modifier = Modifier.fillMaxWidth(),
+                selectable = selectable,
+            )
         }
     }
     Box(
@@ -580,7 +625,9 @@ private fun ThinkingBlock(
                 activeColor = stripeColors.thinkingActive,
                 idleColor = stripeColors.thinkingIdle,
                 active = active,
-            ),
+                width = CHAT_GUIDE_WIDTH,
+            )
+            .padding(start = spacing.md, end = spacing.sm),
     ) {
         UnifiedBlockCard(
             modifier = Modifier.fillMaxWidth(),
@@ -588,59 +635,19 @@ private fun ThinkingBlock(
             bordered = false,
             compactHeader = true,
             expanded = expanded,
-        onToggle = { expanded = !expanded },
-        title = stringResource(R.string.thinking_label),
-        headerSpinner = active,
-        titleItalic = true,
-        titleColor = headerColor,
-        expandStateDescription = stringResource(
-            if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
-        ),
-        collapsedInput = if (preview.isNotBlank()) {
-            ({
-                OneLinePreviewText(
-                    text = preview,
-                    color = previewColor,
-                    style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-                )
-            })
-        } else {
-            null
-        },
-        expandedInput = ({
-            val scrollBody: @Composable () -> Unit = {
-                ScrollableBlockBody(
-                    modifier = Modifier.fillMaxWidth(),
-                    expanded = true,
-                    maxHeight = LocalBlockMaxHeight.current,
-                    fadeColor = MaterialTheme.colorScheme.background,
-                    softFollow = active,
-                    stateKey = message.id,
-                ) {
-                    partsBody()
-                }
-            }
-            if (selectable) {
-                SelectionContainer { scrollBody() }
-            } else {
-                scrollBody()
-            }
-        }),
-        expandedOutput = null,
-    )
+            onToggle = { expanded = !expanded },
+            title = title,
+            titleItalic = true,
+            titleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            factsText = durationLabel,
+            expandStateDescription = stringResource(
+                if (expanded) R.string.chat_thinking_collapse else R.string.chat_thinking_expand,
+            ),
+            collapsedInput = null,
+            expandedInput = expandedBody,
+            expandedOutput = null,
+        )
     }
-
-}
-
-@Composable
-private fun ThinkingText(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium.copy(fontStyle = FontStyle.Italic),
-        // Package 5: muted italic in both states (mockup .thinking).
-        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75),
-        modifier = modifier,
-    )
 }
 
 @Composable

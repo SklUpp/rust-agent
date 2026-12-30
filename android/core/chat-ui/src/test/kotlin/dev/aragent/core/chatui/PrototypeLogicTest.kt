@@ -269,4 +269,14 @@ class PrototypeLogicTest {
         assertNull(thinkingDurationLabel(0L))
         assertNull(thinkingDurationLabel(-1L))
     }
+
+    @Test
+    fun thinkingTopicStripsMarkdownAndCapsLength() {
+        assertEquals("Plan the fix", thinkingTopic(listOf("## Plan the fix\nsecond line")))
+        assertEquals("Analyze code now", thinkingTopic(listOf("\n  **Analyze** `code`   now  \n")))
+        assertEquals("", thinkingTopic(listOf("   ", "\n\n")))
+        assertEquals("", thinkingTopic(emptyList()))
+        val long = "a".repeat(THINKING_TOPIC_MAX_CHARS + 10)
+        assertEquals("a".repeat(THINKING_TOPIC_MAX_CHARS) + "…", thinkingTopic(listOf(long)))
+    }
 }

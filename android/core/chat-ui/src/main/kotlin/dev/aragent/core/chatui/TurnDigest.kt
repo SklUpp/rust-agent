@@ -1,14 +1,12 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
@@ -17,12 +15,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.LayoutDirection
-import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
@@ -36,18 +29,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import dev.aragent.core.ui.LocalAragentSpacingTokens
-import dev.aragent.core.ui.AragentAlpha
-import dev.aragent.core.ui.ExpandableChevronVariant
-import dev.aragent.core.ui.ExpandableSection
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.LocalAragentStripeColors
-import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberStripePulse
 import dev.aragent.core.ui.systemFontWeightAdjustment
+
+/** Width of the shared semantic-group vertical guide (digest group +
+ *  thought rail): one guide axis for every nested row. */
+internal val CHAT_GUIDE_WIDTH = 1.5.dp
 
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
@@ -77,41 +72,65 @@ internal data class TurnDigest(
     /** Display name of the current (last running, else last) tool; ""
      *  for an empty turn. Drives the one-word running digest header. */
     val currentToolName: String = "",
+    /** Total shell/eval calls (semantic summary bucket). */
+    val commandCount: Int = 0,
+    /** Total edit/write calls (semantic summary bucket); [changedFiles]
+     *  is used for the file count when it parsed at least one path. */
+    val changedCallCount: Int = 0,
+    /** Calls outside the primary semantic buckets (todo/ask/web/…). */
+    val otherCount: Int = 0,
 )
 
-/** One header segment: plain [text], or a fact carrying a leading
- *  vector [icon] (Cards+Cleanup owner: processed-files/duration in
- *  the group header render with Folder/Clock vector icons). */
-internal data class DigestHeaderSegment(
-    val text: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+/** Semantic call-type buckets shown in the digest header. */
+internal enum class DigestSummaryKind { Commands, Reads, Changes, Searches, Other }
+
+@Immutable
+internal data class DigestSummaryEntry(val kind: DigestSummaryKind, val count: Int)
+
+@Immutable
+internal data class DigestSummarySelection(
+    val visible: List<DigestSummaryEntry>,
+    val overflow: Int,
 )
 
-/**
- * Digest header segments from already-pluralized resource segments:
- * collapsed shows "N actions", <last tool> ([TurnDigest.currentToolName]);
- * expanded shows "N actions" plus the files-changed segment only when
- * [filesChangedLabel] is non-null (filesChanged > 0). Optional
- * [facts] follow the summary segments in both states; icon-bearing
- * facts render their [DigestHeaderSegment.icon] before the text.
- * The composable renders MetaDivider between adjacent segments
- * (no dot/pipe joins).
- */
-internal fun turnDigestHeaderSegments(
-    digest: TurnDigest,
-    actionsLabel: String,
-    filesChangedLabel: String?,
-    expanded: Boolean,
-    facts: List<DigestHeaderSegment?> = emptyList(),
-): List<DigestHeaderSegment> {
-    val actions = actionsLabel.takeIf { it.isNotBlank() }?.let { DigestHeaderSegment(it) }
-    val factSegments = facts.filterNotNull().filter { it.text.isNotBlank() }
-    val headline = if (!expanded && digest.currentToolName.isNotBlank()) {
-        listOfNotNull(actions, DigestHeaderSegment(digest.currentToolName))
-    } else {
-        listOfNotNull(actions, filesChangedLabel?.takeIf { it.isNotBlank() }?.let { DigestHeaderSegment(it) })
+/** At most this many call-type categories fit the header line; the rest
+ *  collapse into a compact "+K" overflow count. */
+internal const val DIGEST_SUMMARY_MAX_CATEGORIES = 2
+
+/** Semantic summary breakdown in fixed priority order with zero buckets
+ *  dropped. Pure so the header computation stays unit-testable. */
+internal fun digestSummaryEntries(digest: TurnDigest): List<DigestSummaryEntry> {
+    val entries = ArrayList<DigestSummaryEntry>()
+    if (digest.commandCount > 0) {
+        entries += DigestSummaryEntry(DigestSummaryKind.Commands, digest.commandCount)
     }
-    return headline + factSegments
+    if (digest.readCount > 0) {
+        entries += DigestSummaryEntry(DigestSummaryKind.Reads, digest.readCount)
+    }
+    val changed = if (digest.changedFiles.isNotEmpty()) {
+        digest.changedFiles.size
+    } else {
+        digest.changedCallCount
+    }
+    if (changed > 0) {
+        entries += DigestSummaryEntry(DigestSummaryKind.Changes, changed)
+    }
+    if (digest.searchCount > 0) {
+        entries += DigestSummaryEntry(DigestSummaryKind.Searches, digest.searchCount)
+    }
+    if (digest.otherCount > 0) {
+        entries += DigestSummaryEntry(DigestSummaryKind.Other, digest.otherCount)
+    }
+    return entries
+}
+
+/** First [maxCategories] semantic categories plus the overflow count. */
+internal fun selectDigestSummary(
+    entries: List<DigestSummaryEntry>,
+    maxCategories: Int = DIGEST_SUMMARY_MAX_CATEGORIES,
+): DigestSummarySelection {
+    val visible = entries.take(maxCategories)
+    return DigestSummarySelection(visible = visible, overflow = entries.size - visible.size)
 }
 
 // Changed/read/grep/eval/shell classification and the failure-key
@@ -199,6 +218,9 @@ internal fun summarizeTurnDigestWithPresentations(
 ): TurnDigestResult {
     var reads = 0
     var searches = 0
+    var commandCalls = 0
+    var changedCalls = 0
+    var otherCalls = 0
     val changedFiles = LinkedHashSet<String>()
     val studiedFiles = LinkedHashSet<String>()
     var added = 0
@@ -251,7 +273,9 @@ internal fun summarizeTurnDigestWithPresentations(
         when (spec.digestBucket) {
             ToolDigestBucket.Read -> reads++
             ToolDigestBucket.Grep, ToolDigestBucket.SearchContext -> searches++
-            else -> Unit
+            ToolDigestBucket.Shell, ToolDigestBucket.Eval -> commandCalls++
+            ToolDigestBucket.Changed -> changedCalls++
+            ToolDigestBucket.None -> otherCalls++
         }
         val changedInput = presentation?.collapsedInput?.takeIf { it.isNotBlank() }
         if (spec.digestBucket == ToolDigestBucket.Changed && changedInput != null) {
@@ -322,6 +346,9 @@ internal fun summarizeTurnDigestWithPresentations(
                     val identity = toolIdentity(tool.name, parseToolArgs(tool.args))
                     identity.xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(tool.name)
                 }.orEmpty(),
+            commandCount = commandCalls,
+            changedCallCount = changedCalls,
+            otherCount = otherCalls,
         ),
         presentations = presentations,
     )
@@ -353,15 +380,16 @@ private fun accumulateFailureFix(
 }
 
 /** Failed-tool count label for the digest header (`×N`), null when no
- *  tool in the group failed (§8). Policy denials are not failures and
- *  never enter the count. Ordering in the header facts places it last. */
+ *  tool in the group failed (§8). Policy denials and benign/cancelled
+ *  skips are not failures and never enter the error badge count. */
 internal fun digestFailedCountLabel(tools: List<ToolRun>): String? =
-    tools.count { toolStatusKind(it) == ToolStatusKind.Failed }.takeIf { it > 0 }?.let { "×$it" }
+    tools.count { toolStatusKind(it) == ToolStatusKind.Failed && !it.isBenignSkip() }
+        .takeIf { it > 0 }
+        ?.let { "×$it" }
 
 /** Turn-duration pill label: null while running (the live exec pill
- *  ticks; a second ticking pill would flicker). Pure helper kept
- *  for its tests; the header renders duration as a plain text fact,
- *  not a pill. */
+ *  ticks; a second ticking pill would flicker). Pure helper kept for
+ *  its tests; the semantic header no longer renders a duration chip. */
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
 
@@ -390,12 +418,12 @@ private fun rememberDigestLabels(): DigestLabels {
 }
 
 /**
- * One segment of the digest group's single continuous 4dp stripe
+ * One segment of the digest group's single continuous 1.5dp guide
  * (prototype `.cluster.is-list::before`): each flat row draws its
  * segment extended across the LazyColumn spacing gap toward its
  * neighbours (all segments same group color, so joints are
  * invisible), with corner rounding only at the true group ends.
- * RTL-aware start edge, same tokens as `verticalStripeRail`.
+ * RTL-aware start edge.
  */
 @Composable
 private fun Modifier.digestGroupStripe(
@@ -407,7 +435,7 @@ private fun Modifier.digestGroupStripe(
     roundTop: Boolean,
     roundBottom: Boolean,
 ): Modifier {
-    val stripeWidth = LocalAragentDimensTokens.current.stripeRailWidth
+    val stripeWidth = CHAT_GUIDE_WIDTH
     val cornerRadius = LocalAragentDimensTokens.current.stripeRailCornerRadius
     val spacingPx = with(LocalDensity.current) {
         LocalAragentSpacingTokens.current.md.toPx()
@@ -442,27 +470,15 @@ private fun Modifier.digestGroupStripe(
 }
 
 /**
- * Digest header row for a run of 2+ tools: summary text
- * (collapsed "N actions" + last-tool segment, expanded
- * "N actions" + files-changed segment, joined by MetaDivider),
- * processed-files and duration
- * facts, and chevron. Failed runs use the error stripe color;
- * running/active state uses the active stripe color.
- * Flat LazyColumn item (key `digest-header-<turnKey>`); the
- * run's tools are separate [DigestToolRow] items below it,
- * shown only while [expanded] (collapsed by default).
- * No nested tool bodies and no [FoldVisibility] group wrap here.
+ * Digest header row for a run of 2+ tools: one semantic summary line
+ * by call type (max 2 categories plus "+K" overflow), an error badge
+ * (failed calls only) and the chevron. The text stays neutral
+ * `onSurfaceVariant`; failures surface through the badge, never a red
+ * header. Running state pulses the shared 1.5dp group guide.
+ * Flat LazyColumn item (key `digest-header-<turnKey>`); the run's
+ * tools are separate [DigestToolRow] items below it, shown only while
+ * [expanded] (collapsed by default).
  */
-// Expanded: processed-files segment (union incl. changed) replaces
-// the changed-only segment — showing both restates the changed subset.
-@Composable
-private fun digestFilesChangedLabel(expanded: Boolean, changedFiles: List<String>): String? =
-    if (expanded || changedFiles.isEmpty()) {
-        null
-    } else {
-        pluralStringResource(R.plurals.turn_digest_files_changed, changedFiles.size, changedFiles.size)
-    }
-
 @Composable
 fun TurnDigestHeaderRow(
     tools: List<ToolRun>,
@@ -480,22 +496,22 @@ fun TurnDigestHeaderRow(
             factsLabels = labels.factsLabels,
         )
     }.digest
-    val digestKind = remember(tools) { aggregateToolStatusKind(tools) }
+    val summarySelection = remember(digest) {
+        selectDigestSummary(digestSummaryEntries(digest))
+    }
+    val summaryText = digestSummaryLine(summarySelection)
+    val failedLabel = remember(tools) { digestFailedCountLabel(tools) }
     val digestSemiBold = normalizedFontWeight(
         FontWeight.SemiBold, systemFontWeightAdjustment(),
     )
-    // Total duration is rendered as a plain header text segment (not a
-    // pill), matching the processed-files fact; no leading icon.
-    // §1.5: the header carries no fill and no border — only the 4dp
-    // stripe at its left edge: error color when the run failed, active
-    // blue while any tool runs, idle once settled. The stripe is one
-    // continuous segment per flat row (extended across the gaps, see
-    // [digestGroupStripe]) so header and tools read as one list.
     val stripeColors = LocalAragentStripeColors.current
-    // Outer group stripe is one color family (§8): active while any tool
-    // runs, idle otherwise; failures show only via the ×N fact / red title
-    // and the expanded tool's internal 2dp error rail.
     val activeStripe = tools.any { it.running }
+    val spacing = LocalAragentSpacingTokens.current
+    val expandStateDescription = stringResource(
+        if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
+    )
+    // §1.5: the header carries no fill and no border — only the 1.5dp
+    // guide at its left edge, continuous across the flat rows.
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -508,104 +524,77 @@ fun TurnDigestHeaderRow(
                 roundTop = true,
                 roundBottom = !expanded,
             )
-            .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
+            .padding(start = spacing.md, end = spacing.sm),
     ) {
-        val expandStateDescription = stringResource(if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details)
-        ExpandableSection(
-            expanded = expanded,
-            onToggle = onToggle,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)),
-            chevronVariant = ExpandableChevronVariant.Hidden,
-            stateDescription = expandStateDescription,
-            contentPadding = PaddingValues(horizontal = LocalAragentSpacingTokens.current.sm),
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                .heightIn(min = spacing.xxl)
+                .clickable(onClick = onToggle)
+                .semantics { stateDescription = expandStateDescription }
+                .padding(vertical = spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
-            val processedFilesCount = (digest.changedFiles + digest.studiedFiles).distinct().size
-            val processedFilesLabel = if (processedFilesCount > 0) {
-                pluralStringResource(R.plurals.tool_read_files_count, processedFilesCount, processedFilesCount)
-            } else {
-                null
-            }
-            val durationLabel = digest.durationMs?.let { formatDuration(it) }
-            // Package 6 (owner): warn (failed count) only when collapsed.
-            val failedLabel = if (expanded) null else remember(tools) { digestFailedCountLabel(tools) }
-            val headerSegments = turnDigestHeaderSegments(
-                digest = digest,
-                actionsLabel = pluralStringResource(R.plurals.turn_digest_actions_count, digest.toolCount, digest.toolCount),
-                filesChangedLabel = digestFilesChangedLabel(expanded, digest.changedFiles),
-                expanded = expanded,
-                facts = listOf(
-                    processedFilesLabel?.let {
-                        DigestHeaderSegment(text = it, icon = AragentIcons.Outlined.Folder)
-                    },
-                    durationLabel?.let {
-                        DigestHeaderSegment(text = it, icon = AragentIcons.Outlined.Clock)
-                    },
-                    failedLabel?.let { DigestHeaderSegment(text = it) },
-                ),
-            )
-            // Status colors: failed rows red text only; running and
-            // pending render normal/dim text — no warning/error fills.
-            val digestNameColor = when (digestKind) {
-                ToolStatusKind.Failed -> MaterialTheme.colorScheme.error
-                ToolStatusKind.Denied -> MaterialTheme.colorScheme.onSurfaceVariant
-                ToolStatusKind.Pending ->
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            // Weighted segments own the flexible width (ellipsize);
-            // the chevron sits at the far end (prototype
-            // margin-left:auto), always visible.
-            DigestHeaderSegmentsRow(
-                segments = headerSegments,
-                color = digestNameColor,
-                semiBold = digestSemiBold,
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = digestSemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
                 modifier = Modifier.weight(1f),
             )
+            if (failedLabel != null) {
+                SoftErrorBadge(text = failedLabel)
+            }
             ChevronGlyph(expanded = expanded)
         }
     }
 }
 
-/** Segment strip of the digest header: MetaDivider-joined segments;
- *  icon-bearing facts render their vector before the text
- *  (Cards+Cleanup: Folder/Clock). Extracted to keep
- *  [TurnDigestHeaderRow] under the complexity gate. */
+/** Localized semantic summary line: visible categories joined by a
+ *  middot plus the compact "+K" overflow, e.g.
+ *  "1 command completed · 1 file read · +1". */
 @Composable
-@Suppress("FunctionNaming")
-private fun DigestHeaderSegmentsRow(
-    segments: List<DigestHeaderSegment>,
-    color: Color,
-    semiBold: FontWeight,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        segments.forEachIndexed { index, segment ->
-            if (index > 0) MetaDivider()
-            if (segment.icon != null) {
-                Icon(
-                    imageVector = segment.icon,
-                    contentDescription = null,
-                    tint = color,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-                Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.xxs))
-            }
-            Text(
-                text = segment.text,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = semiBold),
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                softWrap = false,
-            )
-        }
+private fun digestSummaryLine(selection: DigestSummarySelection): String {
+    val labels = ArrayList<String>(selection.visible.size + 1)
+    selection.visible.forEach { entry ->
+        labels += digestSummaryCategoryLabel(entry)
     }
+    if (selection.overflow > 0) {
+        labels += stringResource(R.string.turn_digest_overflow, selection.overflow)
+    }
+    return labels.joinToString(" · ")
+}
+
+@Composable
+private fun digestSummaryCategoryLabel(entry: DigestSummaryEntry): String = when (entry.kind) {
+    DigestSummaryKind.Commands -> pluralStringResource(
+        R.plurals.turn_digest_commands_completed,
+        entry.count,
+        entry.count,
+    )
+    DigestSummaryKind.Reads -> pluralStringResource(
+        R.plurals.turn_digest_reads_completed,
+        entry.count,
+        entry.count,
+    )
+    DigestSummaryKind.Changes -> pluralStringResource(
+        R.plurals.turn_digest_files_changed,
+        entry.count,
+        entry.count,
+    )
+    DigestSummaryKind.Searches -> pluralStringResource(
+        R.plurals.turn_digest_searches_count,
+        entry.count,
+        entry.count,
+    )
+    DigestSummaryKind.Other -> pluralStringResource(
+        R.plurals.turn_digest_actions_count,
+        entry.count,
+        entry.count,
+    )
 }
 
 /**
@@ -695,25 +684,16 @@ fun DigestToolRow(
                 .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-                ) {
-                    ToolExecutionCard(
-                        tool = tool,
-                        showTimestamp = false,
-                    )
-                }
+                ToolExecutionCard(
+                    tool = tool,
+                    showTimestamp = false,
+                )
                 if (isLastInGroup && groupToolCount >= DIGEST_COLLAPSE_MIN_TOOL_COUNT) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(onClick = onCollapseGroup)
-                            .padding(
-                                horizontal = LocalAragentSpacingTokens.current.sm,
-                                vertical = LocalAragentSpacingTokens.current.xs,
-                            ),
+                            .padding(vertical = LocalAragentSpacingTokens.current.xs),
                     ) {
                         Text(
                             text = stringResource(R.string.digest_collapse_group, groupToolCount),

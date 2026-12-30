@@ -31,6 +31,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
@@ -158,6 +159,7 @@ import kotlin.math.roundToInt
 private const val FULLTEXT_ASCII_LIMIT = 128
 private const val FULLTEXT_MEASURE_CANDIDATES = 3
 private const val WIDE_GLYPH_WEIGHT = 2
+private const val ERROR_EXCERPT_MAX_LINES = 3
 
 
 /**
@@ -345,6 +347,21 @@ internal fun aggregateToolStatusKind(tools: List<ToolRun>): ToolStatusKind = whe
         toolStatusKind(it) == ToolStatusKind.Succeeded || toolStatusKind(it) == ToolStatusKind.Denied
     } -> ToolStatusKind.Denied
     else -> ToolStatusKind.Pending
+}
+
+/** First [maxLines] non-blank trimmed lines of a failed call's error
+ *  output for the inline collapsed excerpt; lazy over long outputs. */
+internal fun errorExcerptLines(
+    text: String,
+    maxLines: Int = ERROR_EXCERPT_MAX_LINES,
+): List<String> = if (maxLines <= 0) {
+    emptyList()
+} else {
+    text.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .take(maxLines)
+        .toList()
 }
 
 
@@ -1223,6 +1240,84 @@ private fun FullTextPairRow(
  *  nested body rail) unless a caller passes an explicit fill. */
 internal val LocalBlockFlatBody = staticCompositionLocalOf { false }
 
+/** Non-button soft-red status badge (digest ×N, collapsed row error):
+ *  text stays visible per the icon-only-buttons directive. */
+@Composable
+@Suppress("FunctionNaming")
+internal fun SoftErrorBadge(text: String, modifier: Modifier = Modifier) {
+    val spacing = LocalAragentSpacingTokens.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        maxLines = 1,
+        softWrap = false,
+        modifier = modifier
+            .background(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = AragentAlpha.alpha75),
+                shape = RoundedCornerShape(spacing.xs),
+            )
+            .padding(horizontal = spacing.dense, vertical = spacing.xxs),
+    )
+}
+
+/** Inline error excerpt under a collapsed failed tool row: 2dp red
+ *  rail, up to three error lines, and an icon-only copy action. */
+@Composable
+@Suppress("FunctionNaming")
+private fun InlineErrorExcerpt(
+    lines: List<String>,
+    copyDescription: String,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = spacing.xs, end = spacing.xs)
+            .height(IntrinsicSize.Min),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(spacing.xxs)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.error.copy(alpha = AragentAlpha.alpha75)),
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+        ) {
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = AragentMono.label,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        IconButton(
+            onClick = onCopy,
+            modifier = Modifier.size(dimens.chip),
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.ContentCopy,
+                contentDescription = copyDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(dimens.iconSm),
+            )
+        }
+    }
+}
+
 /**
  * Shared block-card template for tool cards and the thinking block.
  * One header row (icon + bold title, no colon, + [headerExtra] + fixed
@@ -1260,6 +1355,7 @@ internal fun UnifiedBlockCard(
     factsIcon: ImageVector? = null,
     factsColor: Color? = null,
     warningBadge: Int = 0,
+    trailingBadge: (@Composable () -> Unit)? = null,
     headerExternalAction: (() -> Unit)? = null,
     expandStateDescription: String? = null,
     collapsedInput: (@Composable () -> Unit)? = null,
@@ -1326,7 +1422,7 @@ internal fun UnifiedBlockCard(
                     color = resolvedTitleColor,
                 ),
                 softWrap = false,
-                overflow = TextOverflow.Clip,
+                overflow = TextOverflow.Ellipsis,
                 maxLines = 1,
             )
             headerExtra()
@@ -1386,6 +1482,9 @@ internal fun UnifiedBlockCard(
                         maxLines = 1,
                     )
                 }
+            }
+            if (trailingBadge != null) {
+                trailingBadge.invoke()
             }
             if (hasExpandable) {
                 // Chevron carries its own content description; the
@@ -1901,6 +2000,7 @@ fun ToolExecutionCard(
     // A policy denial is not a tool failure: no red border/error fill,
     // while the refusal reason still renders in monochrome below.
     val failed = (tool.isError || presentation.detailsFailed) && !denied
+    val showErrorBadge = failed && !tool.isBenignSkip()
     val statusKind = toolStatusKind(tool, presentation.detailsFailed)
     val canonicalToolName = presentation.canonicalToolName.ifBlank { tool.name.lowercase() }
     // Report expansion synchronously from the toggle (before the
@@ -1918,6 +2018,7 @@ fun ToolExecutionCard(
     val spacing = LocalAragentSpacingTokens.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
+    val errorBadgeText = stringResource(R.string.tool_error)
     val context = LocalContext.current
     val copiedLabel = stringResource(R.string.tool_copied)
     fun copyText(text: String, onDone: () -> Unit) {
@@ -2081,6 +2182,10 @@ fun ToolExecutionCard(
     } else {
         ""
     }
+    val errorExcerptSource = if (showErrorBadge && !expanded) errorText.ifBlank { tool.output } else ""
+    val collapsedErrorLines = remember(errorExcerptSource) {
+        errorExcerptLines(errorExcerptSource)
+    }
     // Ask renders ONE read-only card: [ToolPresentation.primaryText]
     // already carries questions + hints + marked selected options +
     // the custom-answer line (see askCardText); the raw engine
@@ -2189,13 +2294,7 @@ fun ToolExecutionCard(
                         softWrap = false,
                         maxLines = 1,
                     )
-                    failed -> Text(
-                        text = "×",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        softWrap = false,
-                        maxLines = 1,
-                    )
+                    failed -> Unit
                     overallStats.added > 0 || overallStats.removed > 0 -> DiffStatsText(
                         stats = overallStats,
                         staged = showsStagedDiffChip(presentation.isStaged, overallStats),
@@ -2809,7 +2908,7 @@ fun ToolExecutionCard(
             }
         })
     }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         UnifiedBlockCard(
             // Prototype rail chrome: transparent card, no outer
             // border; the straight nested body rail is neutral,
@@ -2818,6 +2917,7 @@ fun ToolExecutionCard(
             bordered = false,
             containerFill = null,
             bodyRailColor = null,
+            compactHeader = true,
             expanded = expanded,
             onToggle = {
                 val next = !expanded
@@ -2834,7 +2934,7 @@ fun ToolExecutionCard(
             headerSpinner = tool.running,
             titleItalic = spec.titleItalic,
             titleColor = titleColor,
-            factsText = factsText,
+            factsText = if (showErrorBadge) null else factsText,
             factsIcon = if (canonicalToolName == "grep" || canonicalToolName == "ast_grep") {
                 AragentIcons.Outlined.MatchRing
             } else {
@@ -2842,6 +2942,11 @@ fun ToolExecutionCard(
             },
             factsColor = MaterialTheme.colorScheme.onSurface,
             warningBadge = presentation.warnings.badgeCount,
+            trailingBadge = if (showErrorBadge) {
+                { SoftErrorBadge(text = errorBadgeText) }
+            } else {
+                null
+            },
             // Single external-open affordance lives in the header;
             // output slots below carry no floating viewer button.
             headerExternalAction = if (expanded) {
@@ -2879,13 +2984,7 @@ fun ToolExecutionCard(
                                 softWrap = false,
                                 maxLines = 1,
                             )
-                            failed -> Text(
-                                text = "×",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                softWrap = false,
-                                maxLines = 1,
-                            )
+                            failed -> Unit
                             overallStats.added > 0 || overallStats.removed > 0 -> DiffStatsText(
                                 stats = overallStats,
                                 staged = showsStagedDiffChip(presentation.isStaged, overallStats),
@@ -2999,6 +3098,13 @@ fun ToolExecutionCard(
             expandedInput = expandedInputContent,
             expandedOutput = expandedOutputContent,
         )
+        if (collapsedErrorLines.isNotEmpty()) {
+            InlineErrorExcerpt(
+                lines = collapsedErrorLines,
+                copyDescription = stringResource(R.string.tool_copy_error),
+                onCopy = { copyText(errorExcerptSource) {} },
+            )
+        }
         DropdownMenu(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false },

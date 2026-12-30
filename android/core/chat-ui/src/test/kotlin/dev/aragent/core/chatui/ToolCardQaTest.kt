@@ -517,18 +517,13 @@ class ToolCardQaTest {
         assertEquals(null, digestFailedCountLabel(listOf(ok)))
         val digest = summarizeTurnDigest(listOf(ok, bad))
         assertEquals(
-            listOf("2 actions", "1 file changed", "5ms", "×1").map { DigestHeaderSegment(it) },
-            turnDigestHeaderSegments(
-                digest = digest,
-                actionsLabel = "2 actions",
-                filesChangedLabel = "1 file changed",
-                expanded = true,
-                facts = listOf(
-                    DigestHeaderSegment("5ms"),
-                    digestFailedCountLabel(listOf(ok, bad))?.let { DigestHeaderSegment(it) },
-                ),
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
             ),
+            digestSummaryEntries(digest),
         )
+        assertEquals("×1", digestFailedCountLabel(listOf(ok, bad)))
     }
 
     @Test

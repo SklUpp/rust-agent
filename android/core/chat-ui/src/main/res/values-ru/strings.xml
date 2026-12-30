@@ -159,4 +159,11 @@
     <string name="tool_details_applied_count">применено %1$d</string>
     <string name="tool_details_failed_count">не удалось %1$d</string>
     <plurals name="tool_details_replacements"><item quantity="one">%1$d замена</item><item quantity="few">%1$d замены</item><item quantity="many">%1$d замен</item><item quantity="other">%1$d замены</item></plurals>
+    <plurals name="turn_digest_commands_completed"><item quantity="one">%1$d команда выполнена</item><item quantity="few">%1$d команды выполнены</item><item quantity="many">%1$d команд выполнено</item><item quantity="other">%1$d команды выполнены</item></plurals>
+    <plurals name="turn_digest_reads_completed"><item quantity="one">%1$d файл прочитан</item><item quantity="few">%1$d файла прочитано</item><item quantity="many">%1$d файлов прочитано</item><item quantity="other">%1$d файла прочитано</item></plurals>
+    <plurals name="turn_digest_searches_count"><item quantity="one">%1$d поиск</item><item quantity="few">%1$d поиска</item><item quantity="many">%1$d поисков</item><item quantity="other">%1$d поиска</item></plurals>
+    <string name="turn_digest_overflow">+%1$d</string>
+    <string name="thinking_thought_label">Мысль</string>
+    <string name="thinking_streaming_label">Размышление …</string>
+    <string name="tool_copy_error">Копировать ошибку</string>
 </resources>

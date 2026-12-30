@@ -233,7 +233,7 @@ class ChatUiMachinesTest {
     // ---- turn digest live header ----
 
     @Test
-    fun digestLiveHeaderShowsLastRunningToolName() {
+    fun digestLiveSummaryCountsCurrentToolAndBuckets() {
         fun run(id: String, name: String, running: Boolean) =
             ToolRun(id = id, name = name, args = "{}", running = running)
         val live = summarizeTurnDigest(
@@ -241,15 +241,18 @@ class ChatUiMachinesTest {
         )
         assertTrue(live.isRunning)
         assertEquals("Edit", live.currentToolName)
+        val entries = digestSummaryEntries(live)
         assertEquals(
-            listOf("3 actions", "Edit").map { DigestHeaderSegment(it) },
-            turnDigestHeaderSegments(
-                live,
-                actionsLabel = "3 actions",
-                filesChangedLabel = "1 file changed",
-                expanded = false,
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
+                DigestSummaryEntry(DigestSummaryKind.Searches, 1),
             ),
+            entries,
         )
+        val selection = selectDigestSummary(entries)
+        assertEquals(entries.take(2), selection.visible)
+        assertEquals(1, selection.overflow)
         val done = summarizeTurnDigest(listOf(run("1", "read", false), run("2", "glob", false)))
         assertFalse(done.isRunning)
         assertEquals("Glob", done.currentToolName)
@@ -267,15 +270,18 @@ class ChatUiMachinesTest {
     }
 
     @Test
-    fun digestFinalHeaderCountsActionsAndChangedFilesOnly() {
+    fun digestFinalSummaryOrdersCategoriesAndChangedFiles() {
         fun done(id: String, name: String, args: String = "{}") =
             ToolRun(id = id, name = name, args = args, running = false)
         val noFiles = summarizeTurnDigest(listOf(done("1", "read"), done("2", "bash")))
         assertEquals(2, noFiles.toolCount)
         assertTrue(noFiles.changedFiles.isEmpty())
         assertEquals(
-            listOf("2 actions").map { DigestHeaderSegment(it) },
-            turnDigestHeaderSegments(noFiles, actionsLabel = "2 actions", filesChangedLabel = null, expanded = true),
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Commands, 1),
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+            ),
+            digestSummaryEntries(noFiles),
         )
         val withFiles = summarizeTurnDigest(
             listOf(
@@ -285,13 +291,17 @@ class ChatUiMachinesTest {
         )
         assertEquals(listOf("src/Foo.kt"), withFiles.changedFiles)
         assertEquals(
-            listOf("2 actions", "1 file changed").map { DigestHeaderSegment(it) },
-            turnDigestHeaderSegments(
-                withFiles,
-                actionsLabel = "2 actions",
-                filesChangedLabel = "1 file changed",
-                expanded = true,
+            listOf(
+                DigestSummaryEntry(DigestSummaryKind.Reads, 1),
+                DigestSummaryEntry(DigestSummaryKind.Changes, 1),
             ),
+            digestSummaryEntries(withFiles),
+        )
+        assertEquals(0, selectDigestSummary(digestSummaryEntries(withFiles)).overflow)
+        val other = summarizeTurnDigest(listOf(done("3", "todo", """{"op":"view"}""")))
+        assertEquals(
+            listOf(DigestSummaryEntry(DigestSummaryKind.Other, 1)),
+            digestSummaryEntries(other),
         )
     }
 
