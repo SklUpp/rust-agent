@@ -964,8 +964,8 @@ private fun ToolOutputCompartment(
                     ToolWrapButton(wrap = wrap, onToggle = onToggleWrap, enabled = wrapAlpha > 0.5f)
                 }
             },
-        ) { activeWrap ->
-            content(activeWrap)
+        ) {
+            content(wrap)
         }
     }
 }
@@ -1130,10 +1130,10 @@ private fun rememberScrollbarFade(
                 horizontalState.isScrollInProgress,
             )
         }.map { snapshot ->
-            val vertical = snapshot[0]
-            val verticalMoving = snapshot[1]
-            val horizontal = snapshot[2]
-            val horizontalMoving = snapshot[snapshot.lastIndex]
+            val vertical = snapshot[0] as Float
+            val verticalMoving = snapshot[1] as Boolean
+            val horizontal = snapshot[2] as Float
+            val horizontalMoving = snapshot[snapshot.lastIndex] as Boolean
             val active = vertical != lastVertical || horizontal != lastHorizontal ||
                 verticalMoving || horizontalMoving
             lastVertical = vertical

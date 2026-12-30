@@ -1979,9 +1979,8 @@ fun ToolExecutionCard(
                     val startLine = remember(readFirstTarget) {
                         toolReadStartLine(toolReadTargetRange(readFirstTarget.orEmpty()))
                     }
-                    val readGutterWidth = remember(readLines.size, startLine) {
+                    val readGutterWidth =
                         rememberLineNumberGutterWidth(startLine + readLines.size - 1)
-                    }
                     val readHighlighted = rememberHighlightedLines(
                         code = readBodyText,
                         language = readFirstTarget.orEmpty(),
@@ -2161,6 +2160,7 @@ fun ToolExecutionCard(
     }
     val headerMeasurer = rememberTextMeasurer()
     val headerDensity = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val collapsedOutputOverflow = remember(
         outputFullText,
         tool.truncated,
@@ -2171,7 +2171,7 @@ fun ToolExecutionCard(
         // fontScale 1.3x must count as the visual lines they render as,
         // not as one fixed-height logical line.
         val contentWidthPx = with(headerDensity) {
-            (LocalConfiguration.current.screenWidthDp.dp - spacing.md * 2).toPx()
+            (screenWidthDp.dp - spacing.md * 2).toPx()
         }
         val visualLines = splitVerbatimLines(outputFullText).sumOf { line ->
             headerMeasurer.measure(
