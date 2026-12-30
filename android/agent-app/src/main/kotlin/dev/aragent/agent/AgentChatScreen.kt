@@ -1181,11 +1181,15 @@ private fun ChatContent(
                             }
                             recentSessions.forEach { session ->
                                 val workspace = session.workspace.trim()
-                                val recentTitle = session.title.trim().ifBlank {
-                                    workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
+                                val workspaceName = workspaceDisplayName(workspace)
+                                val explicitTitle = session.title.trim()
+                                val recentTitle = explicitTitle.ifBlank {
+                                    workspaceName.ifBlank { shortSessionId(session.id) }
                                 }
                                 val recentMeta = listOfNotNull(
-                                    workspaceDisplayName(workspace).takeIf { it.isNotBlank() },
+                                    workspaceName.takeIf {
+                                        it.isNotBlank() && explicitTitle.isNotBlank()
+                                    },
                                     modelDisplayName(session.model.trim()).takeIf { it.isNotBlank() },
                                     formatRelativeAge(
                                         resources,
