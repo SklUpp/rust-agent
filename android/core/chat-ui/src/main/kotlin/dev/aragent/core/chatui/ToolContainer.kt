@@ -1130,9 +1130,9 @@ private fun rememberScrollbarFade(
                 horizontalState.isScrollInProgress,
             )
         }.map { snapshot ->
-            val vertical = snapshot[0] as Float
+            val vertical = snapshot[0] as Int
             val verticalMoving = snapshot[1] as Boolean
-            val horizontal = snapshot[2] as Float
+            val horizontal = snapshot[2] as Int
             val horizontalMoving = snapshot[snapshot.lastIndex] as Boolean
             val active = vertical != lastVertical || horizontal != lastHorizontal ||
                 verticalMoving || horizontalMoving
