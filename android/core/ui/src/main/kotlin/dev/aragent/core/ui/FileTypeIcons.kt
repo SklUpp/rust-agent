@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 /** Side of the 24x24 icon viewport in dp and viewport units. */
@@ -126,7 +127,7 @@ private const val TABLE_ARGB = 0xFF2F7D4Fu
 private const val TXT_ARGB = 0xFF7A8794u
 
 /** Dark glyph color that stays legible on a yellow sheet. */
-private val DARK_GLYPH = Color(DARK_GLYPH_ARGB)
+private val DARK_GLYPH = Color(DARK_GLYPH_ARGB.toULong())
 
 /** Darkens [color] for the folded corner. */
 private fun darken(color: Color): Color = Color(
@@ -144,7 +145,7 @@ private fun darken(color: Color): Color = Color(
  */
 private fun fileSheetIcon(
     name: String,
-    bodyArgb: ULong,
+    bodyArgb: UInt,
     glyphColor: Color = Color.White,
     drawGlyph: PathBuilder.() -> Unit,
 ): ImageVector = ImageVector.Builder(
@@ -154,7 +155,7 @@ private fun fileSheetIcon(
     viewportWidth = VIEWPORT_DIMENSION,
     viewportHeight = VIEWPORT_DIMENSION,
 ).apply {
-    path(fill = SolidColor(Color(bodyArgb))) {
+    path(fill = SolidColor(Color(bodyArgb.toULong()))) {
         moveTo(SHEET_LEFT, SHEET_TOP)
         lineTo(FOLD_START_X, SHEET_TOP)
         lineTo(SHEET_RIGHT, FOLD_END_Y)
@@ -162,7 +163,7 @@ private fun fileSheetIcon(
         lineTo(SHEET_LEFT, SHEET_BOTTOM)
         close()
     }
-    path(fill = SolidColor(darken(Color(bodyArgb)))) {
+    path(fill = SolidColor(darken(Color(bodyArgb.toULong())))) {
         moveTo(FOLD_START_X, SHEET_TOP)
         lineTo(SHEET_RIGHT, FOLD_END_Y)
         lineTo(FOLD_START_X, FOLD_END_Y)
@@ -181,7 +182,7 @@ private fun fileSheetIcon(
 /** Builds a sheet icon whose emblem is a pixel monogram. */
 private fun monogramIcon(
     name: String,
-    bodyArgb: ULong,
+    bodyArgb: UInt,
     text: String,
     cell: Float = GLYPH_CELL,
     glyphColor: Color = Color.White,
