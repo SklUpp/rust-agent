@@ -1234,7 +1234,7 @@ mod parser_tests {
 		assert!(chunk.is_done);
 		assert!(chunk.usage.is_some());
 		let chunk = parse_completion_json(
-			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1},"extra_content":{"google":{"thought_signature":"sig-9"}}}]}},"finish_reason":"tool_calls"}]}"#,
+			br#"{"choices":[{"message":{"content":[{"text":"a"}],"tool_calls":[{"id":"c1","function":{"name":"read","arguments":{"p":1}},"extra_content":{"google":{"thought_signature":"sig-9"}}}]},"finish_reason":"tool_calls"}]}"#,
 		)
 		.expect("chunk");
 		assert_eq!(chunk.content.as_deref(), Some("a"));
