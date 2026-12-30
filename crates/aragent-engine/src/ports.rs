@@ -1706,7 +1706,10 @@ pub trait SessionSearchPort: Send + Sync {
 		limit: usize,
 		cancel: CancelSignal,
 	) -> Result<Vec<SessionHit>>;
-	/// Render one session journal as Markdown or raw JSONL event lines.
+	/// Render one session journal as Markdown or JSONL event lines.
+	/// Both forms are secret-redacted by the tool on the export path
+	/// (Markdown whole-text, JSONL structurally per line), so
+	/// implementations may return raw journal lines.
 	async fn export(
 		&self,
 		session_id: &str,

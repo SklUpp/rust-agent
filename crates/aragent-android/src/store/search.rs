@@ -223,22 +223,7 @@ fn render_markdown_event(out: &mut String, value: &Value) {
 }
 
 fn redact_export_value(value: Value) -> Value {
-	match value {
-		Value::String(text) => Value::String(aragent_engine::secrets::redact_secrets(&text)),
-		Value::Array(items) => Value::Array(items.into_iter().map(redact_export_value).collect()),
-		Value::Object(map) => Value::Object(
-			map.into_iter()
-				.map(|(key, item)| {
-					if aragent_engine::secrets::is_sensitive_key(&key) {
-						(key, Value::String("<redacted>".to_string()))
-					} else {
-						(key, redact_export_value(item))
-					}
-				})
-				.collect(),
-		),
-		other => other,
-	}
+	aragent_engine::secrets::redact_json_value(value)
 }
 
 fn export_sync(

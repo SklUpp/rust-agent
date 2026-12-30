@@ -122,6 +122,15 @@ impl Tool for SessionSearchTool {
 				.session_search
 				.search(&query, limit, ctx.cancel.clone())
 				.await?;
+			// Snippets come from other sessions' journals: redact
+			// before they reach the model (content and details).
+			let hits: Vec<SessionHit> = hits
+				.into_iter()
+				.map(|mut hit| {
+					hit.snippet = crate::secrets::redact_secrets(&hit.snippet);
+					hit
+				})
+				.collect();
 			let body = format_hits(&query, &hits);
 			let max = ctx.limits.max_output_bytes;
 			let (content, truncated) = crate::output_sink::bound_output(
@@ -137,6 +146,21 @@ impl Tool for SessionSearchTool {
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
+}
+
+fn redact_jsonl_lines(rendered: &str) -> String {
+	if rendered.is_empty() {
+		return String::new();
+	}
+	let mut out = String::with_capacity(rendered.len());
+	for line in rendered.lines() {
+		match serde_json::from_str::<Value>(line) {
+			Ok(value) => out.push_str(&crate::secrets::redact_json_value(value).to_string()),
+			Err(_) => out.push_str(&crate::secrets::redact_secrets(line)),
+		}
+		out.push('\n');
+	}
+	out
 }
 
 fn parse_export_args(args: &Value) -> Result<(String, SessionExportFormat)> {
@@ -219,7 +243,7 @@ impl Tool for SessionExportTool {
 			// stays valid JSON); Markdown takes the whole-text pass.
 			let rendered = match format {
 				SessionExportFormat::Markdown => crate::secrets::redact_secrets(&rendered),
-				SessionExportFormat::Jsonl => rendered,
+				SessionExportFormat::Jsonl => redact_jsonl_lines(&rendered),
 			};
 			let (content, truncated) = crate::output_sink::bound_output(
 				&rendered,
@@ -401,6 +425,35 @@ mod tests {
 		}
 	}
 
+	struct SecretHitPort;
+
+	#[async_trait::async_trait]
+	impl SessionSearchPort for SecretHitPort {
+		async fn search(
+			&self,
+			_query: &str,
+			_limit: usize,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<Vec<SessionHit>> {
+			Ok(vec![SessionHit {
+				session_id: "other-session".to_string(),
+				seq:        3,
+				ts:         9,
+				kind:       "user.message".to_string(),
+				snippet:    "the password is supersecretvalue123 ok".to_string(),
+			}])
+		}
+
+		async fn export(
+			&self,
+			_session_id: &str,
+			_format: SessionExportFormat,
+			_cancel: crate::ports::CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+	}
+
 	struct FakeArtifactStore {
 		puts: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 	}
@@ -470,6 +523,61 @@ mod tests {
 		let content = result.content.expect("content");
 		assert!(!content.contains("supersecretvalue123"), "export redacts: {content}");
 		assert!(content.contains("<redacted>"), "export marker: {content}");
+	}
+
+	#[tokio::test]
+	async fn export_jsonl_redacts_structurally_from_raw_port() {
+		let rendered =
+			"{\"seq\":1,\"data\":{\"api_key\":\"supersecretvalue123\",\"text\":\"hi\"}}\n".to_string();
+		let store =
+			std::sync::Arc::new(FakeArtifactStore { puts: std::sync::Mutex::new(Vec::new()) });
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(cancel_tx);
+		let mut ctx = ToolContext::new(
+			std::sync::Arc::new(crate::edit_core::r#virtual::test_support::MemoryWorkspace::new(&[])),
+			std::sync::Arc::new(StubFileSearch),
+			cancel_rx,
+			crate::ports::ToolLimits::new(120, 4096),
+		);
+		ctx.session_id = "owner-session".to_string();
+		ctx.session_search = std::sync::Arc::new(LongExportPort { rendered });
+		ctx.artifact_store = store;
+
+		let result = SessionExportTool
+			.execute(&ctx, json!({"session_id": "target-session", "format": "jsonl"}))
+			.await
+			.expect("export executes");
+		let content = result.content.expect("content");
+		assert!(!content.contains("supersecretvalue123"), "jsonl export redacts: {content}");
+		for line in content.lines() {
+			serde_json::from_str::<Value>(line).expect("jsonl line stays valid");
+		}
+	}
+
+	#[tokio::test]
+	async fn search_snippets_and_details_are_redacted() {
+		let store =
+			std::sync::Arc::new(FakeArtifactStore { puts: std::sync::Mutex::new(Vec::new()) });
+		let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(cancel_tx);
+		let mut ctx = ToolContext::new(
+			std::sync::Arc::new(crate::edit_core::r#virtual::test_support::MemoryWorkspace::new(&[])),
+			std::sync::Arc::new(StubFileSearch),
+			cancel_rx,
+			crate::ports::ToolLimits::new(120, 4096),
+		);
+		ctx.session_id = "owner-session".to_string();
+		ctx.session_search = std::sync::Arc::new(SecretHitPort);
+		ctx.artifact_store = store;
+
+		let result = SessionSearchTool
+			.execute(&ctx, json!({"query": "password"}))
+			.await
+			.expect("search executes");
+		let content = result.content.expect("content");
+		assert!(!content.contains("supersecretvalue123"), "search content redacts: {content}");
+		let details = serde_json::to_string(&result.details).expect("details serialize");
+		assert!(!details.contains("supersecretvalue123"), "search details redact: {details}");
 	}
 
 	#[tokio::test]
