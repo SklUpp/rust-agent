@@ -40,7 +40,6 @@ domain: meta
 |---|---|
 | `status/unified-continuation-plan.md` | **historical**: мастер-план PR 2.4 → Core hardening → External tracks (2026-12-27); действующий forward-план — корневой `PLAN.md`, факт исполнения — `status/plan-execution-state.md` |
 | `status/go-router-ram-measurement-a3.md` | A3: процедура замера RAM Go-роутера (`dumpsys meminfo` + `GODEBUG=gctrace=1`) и пороги решения по GOMEMLIMIT; лимит не меняется до данных |
-
 | `decisions/architecture-decisions.md` | действующие цели, исторические решения, факты и отложенные вопросы D01–D83, D97 |
 | `decisions/omp-discussion-2026-11-29.md` | журнал целевых решений пользователя по `arag`/OMP; при расхождении со старыми целевыми пунктами действует журнал |
 | `architecture/minimal-agent-router-implementation.md` | нормативная спецификация текущего стека (engine/android, JNI, UI) и живой журнал отступлений §14 |
@@ -57,8 +56,9 @@ domain: meta
 | `status/final-audit-2026-12-30.md` | **historical**: финальный аудит HEAD `cd3cf477`: верификация 8 блоков (brush-дубль, overflow-классификатор отсутствует, Denied≠Failed, CLI-блокеры E.3), отбор DO-NOW/LATER/STRIKE и roadmap фазами 0–3 с гейтами; roadmap исполнен как ATT-20 (Дополнение 3 в `PLAN.md`) |
 | `status/deep-audit-att22-2026-12-30.md` | **active**: глубокий аудит после ATT-22 (HEAD `0dcfd3f1`): ядро/UI vs доноры, blind spots (checkpoint GC, мёртвые hooks, artifact budget), переоценка отложенного, roadmap и решения владельца; верификация скаутов родителем |
 | `status/deep-audit-att22-scouts-raw-2026-12-30.md` | **active**: сырые выходы шести скаутов этого аудита целиком без сжатия (PlanScout, ScoutBase, A, B, C, D); тела дословны, проверены sentinel-extract diff |
-| `status/plan-execution-state.md` | живой реестр исполнения `PLAN.md`: блоки A–E и дополнения 1–3 по коммитам, остатки (E.3, Фаза 3), отложенные модули, унаследованные P3-риски |
-| `status/project-history.md` | обзор и история проекта: архитектура трёх процессов, инварианты, хронология вех (2026-11 → блоки A–E → ATT-21), порядок чтения доков; живое состояние — в `plan-execution-state.md` |
+| `status/deep-audit-att23-scouts-raw-2026-12-30.md` | **active**: сырые выходы скаутов ATT-23 целиком без сжатия (Трек 1 проверки 1–12, Трек 2 omp-ts/omp2+codex+goose/opencode UI); тела дословны, проверены sentinel-extract diff |
+| `status/plan-execution-state.md` | живой реестр исполнения `PLAN.md`: блоки A–E и дополнения 1–5 (ATT-19…ATT-22) по коммитам, остатки (5.6 E.3/Device Smoke), отложенные модули, унаследованные P3-риски |
+| `status/project-history.md` | обзор и история проекта: архитектура трёх процессов, инварианты, хронология вех (2026-11 → блоки A–E → ATT-22), порядок чтения доков; живое состояние — в `plan-execution-state.md` |
 | `status/pr-d-hybrid-monochrome-mockup.html` | мокап дизайн-системы (приоритет 1): поведение/паттерны, не значения; токены L0–L4, 3 темы, слот-шапки, FullTextDialog-вкладки |
 
 ## Действующие проекты, исследования и статус
@@ -72,13 +72,13 @@ domain: meta
 | `status/behavior-ux-architecture-audit-2026-12-29.md` | **historical**: поведенческий/UX аудит (band/slot промпт и KV-латч, state machines, event contract, функциональная карта UI); verbatim-отчёты — `archive/scout-behavior-{a,b}.md` |
 | `status/qa-eval-architecture-audit-2026-12-29.md` | **historical**: QA/eval аудит доноров и 4-уровневый тестовый контур; verbatim — `archive/scout-qa-block{1,2,3}.md` |
 | `status/reuse-first-donor-audit-2026-12-29.md` | **historical**: Reuse-First аудит доноров (omp2/blyzer, OMP TS, legacy @ тег): D83-инвентарь, матрица A/B/C; verbatim — `archive/scout-reuse-*.md` |
-| `status/pr23-pre-merge-re-audit.md` | re-audit утверждений ревью перед merge PR 2.3: HookPipeline × parallel batches, validate-once vs typed parse-once, seams, rollback (2026-12-27) |
-| `status/router-cpa-update-2026-12-27.md` | CPA `v8.1.17 → v8.1.38` (6 патчей применились, `convertModelToMap` всё ещё без cost/thinking/modalities) + router model refresh/retry и SSE token/usage нормализация; изменения на `main` (`bbb1207f`) |
-| `status/opencode-settings-analysis.md` | разбор страницы настроек OpenCode web: табы, секции, поля, дефолты, сохранение/API и релевантность rust-agent (2026-12-27) |
-| `status/omp-settings-ui-reference-2026-12-27.md` | концизный референс каталога настроек OMP 19.8.14 (728 зарегистрировано / 510 в UI): вкладки, контролы, условная видимость, следствия для `settings.catalog` PR 4.6 (expert mode, Global/Project scopes); полные таблицы — в `~/tmp/omp-settings-ui-19.8.14.md` |
-| `status/omp-ts-version-diff-2026-12-27.md` | дифф версий OMP: TS hashline 18.0.9→18.1.5 без изменений `src/` (заморожен на 18.1.5); Rust hashline v19.8.14 ≡ main (изменился только `sloppy/apply.rs`); SHA-факты: tag `b5d5c078…`, main `a5437f9f…`; задачи владельцам портов |
-| `status/agent-registry.md` | реестр всех субагентов и ревьюеров проекта с коммитами и вердиктами |
-| `status/review-registry.md` | сводный реестр находок аудита по крейтам/модулям; обновляется при закрытии находки |
+| `status/pr23-pre-merge-re-audit.md` | **historical**: re-audit утверждений ревью перед merge PR 2.3: HookPipeline × parallel batches, validate-once vs typed parse-once, seams, rollback (2026-12-27) |
+| `status/router-cpa-update-2026-12-27.md` | **historical**: CPA `v8.1.17 → v8.1.38` (6 патчей применились, `convertModelToMap` всё ещё без cost/thinking/modalities) + router model refresh/retry и SSE token/usage нормализация; изменения на `main` (`bbb1207f`) |
+| `status/opencode-settings-analysis.md` | **historical**: разбор страницы настроек OpenCode web: табы, секции, поля, дефолты, сохранение/API и релевантность rust-agent (2026-12-27) |
+| `status/omp-settings-ui-reference-2026-12-27.md` | **historical**: концизный референс каталога настроек OMP 19.8.14 (728 зарегистрировано / 510 в UI): вкладки, контролы, условная видимость, следствия для `settings.catalog` PR 4.6 (expert mode, Global/Project scopes); полные таблицы — в `~/tmp/omp-settings-ui-19.8.14.md` |
+| `status/omp-ts-version-diff-2026-12-27.md` | **historical**: дифф версий OMP: TS hashline 18.0.9→18.1.5 без изменений `src/` (заморожен на 18.1.5); Rust hashline v19.8.14 ≡ main (изменился только `sloppy/apply.rs`); SHA-факты: tag `b5d5c078…`, main `a5437f9f…`; задачи владельцам портов |
+| `status/agent-registry.md` | **historical**: реестр субагентов и ревьюеров (снимок до PR 2.3; ATT-19…23 здесь не отражены — факты в git log и аудитех) |
+| `status/review-registry.md` | **historical**: сводный реестр находок аудита по крейтам/модулям (хвост — находки pre-ATT-19; новые находки — в аудитех и плане) |
 
 ## Закрытые решения и исторические записи
 

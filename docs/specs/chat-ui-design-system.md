@@ -38,7 +38,7 @@ domain: android
 
 | Состояние | Вход | Выход |
 |---|---|---|
-| `PINNED_FOLLOW` | старт сессии (scroll к концу), отправка (`turn.prompt`), тап FAB, пользователь сам докрутил до `!canScrollForward`, stick-enter (drag отпущен ≤160dp от низа) | жест вверх (`onPreScroll available.y > 0`) → `USER_INSPECTING`; меню открыто → `USER_INTERACTING` |
+| `PINNED_FOLLOW` | старт сессии (scroll к концу), отправка (`turn.prompt`), тап FAB, пользователь сам докрутил до `!canScrollForward`, stick-enter (drag отпущен ≤24dp от низа — `FOLLOW_BOTTOM_HYSTERESIS_DP` в `FollowScrollMachine.kt`; FAB-порог показа — `JUMP_TO_LATEST_THRESHOLD_DP`, 160dp, в `ChatScrollPolicy.kt`) | жест вверх (`onPreScroll available.y > 0`) → `USER_INSPECTING`; меню открыто → `USER_INTERACTING` |
 | `USER_INSPECTING` | физический жест вверх (nestedScroll onPreScroll, `available.y > 0f`) | докрутка до `!canScrollForward` или stick-enter → `PINNED_FOLLOW`; отправка/FAB → `PINNED_FOLLOW` |
 | `USER_INTERACTING` | открыто контекстное меню или сразу после тапа по карточке | закрытие меню / тайм-аут паузы → предыдущее |
 

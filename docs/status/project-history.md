@@ -102,6 +102,14 @@ domain: cross-platform
   дочерние сессии и drill-in UI (волна 4), полировка UI/UX и
   контрольный прогон E.3 (волна 5). Исполнение — по одному
   атомарному коммиту на подпункт с независимым ревью и гейтом CI.
+- **ATT-22 (комплексная доводка, Supplement 5).** Волны 1–5.3 в коде
+  с тестами: hardening безопасности/движка/CLI, scroll-машина и
+  RAM-гейты, приоритет code-spans в Markdown и inline-code pills
+  (вариант B), OpenCode-лента и карточки тулов, композер и
+  `ModelPickerSheet`, manual compaction UX, 3-way rewind с
+  64 KiB-превью, `ContextBreakdown`. Далее — глубокий аудит после
+  ATT-22 (`status/deep-audit-att22-2026-12-30.md`) с verbatim-скаутами;
+  5.4 — только мокап, 5.6 (E.3/Device Smoke) — гейт квоты и устройства.
 
 ## Как читать документацию
 
