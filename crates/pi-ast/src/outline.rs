@@ -1,9 +1,10 @@
 //! One-pass declaration-signature outline over a parsed tree-sitter tree.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use crate::{
 	language::SupportLang,
+	map::{MapOptions, map_code},
 	parse_cache::parse_cached,
 	summary::{node_content_end_line, node_start_line},
 };
@@ -26,6 +27,28 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 		return None;
 	}
 	let lines: Vec<&str> = code.lines().collect();
+	// `map_code` extracts declaration names with language-specific rules
+	// (C declarators, Kotlin wrapper signatures, ...). Use them to keep the
+	// signature anchored on the declaration's real name while outline ranges
+	// stay derived exclusively from this tree walk. Missing entries fall back
+	// to line-only signature scanning.
+	let mapped = map_code(MapOptions {
+		code:        code.to_string(),
+		lang:        Some(language.canonical_name().to_string()),
+		path:        Some(path.to_string()),
+		max_symbols: None,
+	})
+	.ok()
+	.filter(|result| result.parsed);
+	let mut names_by_line: HashMap<u32, Vec<&str>> = HashMap::new();
+	if let Some(result) = &mapped {
+		for symbol in &result.symbols {
+			names_by_line
+				.entry(symbol.line)
+				.or_default()
+				.push(symbol.name.as_str());
+		}
+	}
 	let mut entries: Vec<String> = Vec::new();
 	let mut stack = vec![root];
 	while let Some(node) = stack.pop() {
@@ -42,7 +65,9 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 			}) {
 				sig += 1;
 			}
-			if let Some(signature) = signature_at(&lines, sig.saturating_sub(1)) {
+			let first_line = lines.get(sig - 1).copied().unwrap_or_default();
+			let mapped_name = mapped_name_at(&names_by_line, start as u32, sig as u32, first_line);
+			if let Some(signature) = signature_at(&lines, sig.saturating_sub(1), mapped_name) {
 				entries.push(format!("[lines {sig}-{end}] {signature}"));
 			}
 		}
@@ -59,21 +84,72 @@ pub fn outline_code(code: &str, path: &str) -> Option<String> {
 	Some(out)
 }
 
-fn signature_at(lines: &[&str], start: usize) -> Option<String> {
+fn mapped_name_at<'a>(
+	names_by_line: &HashMap<u32, Vec<&'a str>>,
+	start: u32,
+	sig: u32,
+	first_line: &str,
+) -> Option<&'a str> {
+	for line in [start, sig] {
+		let Some(candidates) = names_by_line.get(&line) else {
+			continue;
+		};
+		if let Some(name) = candidates.iter().find(|name| first_line.contains(*name)) {
+			return Some(*name);
+		}
+		if let Some(name) = candidates.first() {
+			return Some(*name);
+		}
+	}
+	None
+}
+
+fn signature_at(lines: &[&str], start: usize, mapped_name: Option<&str>) -> Option<String> {
 	let first = *lines.get(start)?;
 	let mut signature = first.trim().to_owned();
 	if signature.is_empty() {
 		return None;
 	}
+	// Keep the pre-map line-continuation behavior when map_code has no entry.
+	let Some(expected_name) = mapped_name else {
+		let mut next = start + 1;
+		while signature_continues(&signature) && next < lines.len() {
+			let continuation = lines[next].trim();
+			if continuation.is_empty() {
+				break;
+			}
+			signature.push(' ');
+			signature.push_str(continuation);
+			next += 1;
+		}
+		return Some(signature);
+	};
 	let mut next = start + 1;
-	while signature_continues(&signature) && next < lines.len() {
+	let mut in_where = contains_where_keyword(&signature);
+	let mut name_pending = !signature_contains_name(&signature, expected_name);
+	while next < lines.len() && !header_terminated(&signature, in_where) {
 		let continuation = lines[next].trim();
 		if continuation.is_empty() {
+			break;
+		}
+		let continues = signature_continues_enriched(&signature)
+			|| delimiter_depth(&signature) > 0
+			|| in_where
+			|| starts_with_where(continuation)
+			|| starts_with_continuation_token(continuation)
+			|| name_pending;
+		if !continues {
 			break;
 		}
 		signature.push(' ');
 		signature.push_str(continuation);
 		next += 1;
+		if contains_where_keyword(continuation) || ends_with_where_keyword(&signature) {
+			in_where = true;
+		}
+		if name_pending && signature_contains_name(&signature, expected_name) {
+			name_pending = false;
+		}
 	}
 	Some(signature)
 }
@@ -81,6 +157,81 @@ fn signature_at(lines: &[&str], start: usize) -> Option<String> {
 fn signature_continues(signature: &str) -> bool {
 	let trimmed = signature.trim_end();
 	trimmed.ends_with('(') || trimmed.ends_with(',') || trimmed.ends_with("->")
+}
+
+fn signature_continues_enriched(signature: &str) -> bool {
+	let trimmed = signature.trim_end();
+	signature_continues(trimmed)
+		|| trimmed.ends_with('<')
+		|| trimmed.ends_with('+')
+		|| ends_with_where_keyword(trimmed)
+}
+
+fn signature_contains_name(signature: &str, name: &str) -> bool {
+	let name = name.trim();
+	!name.is_empty() && signature.contains(name)
+}
+
+fn header_terminated(signature: &str, in_where: bool) -> bool {
+	let trimmed = signature.trim_end();
+	trimmed.ends_with('{')
+		|| trimmed.ends_with(';')
+		|| (!in_where && delimiter_depth(trimmed) == 0 && trimmed.ends_with(':'))
+}
+
+fn starts_with_where(text: &str) -> bool {
+	text.strip_prefix("where").is_some_and(|rest| {
+		rest.is_empty() || rest.starts_with(|ch: char| ch.is_whitespace() || ch == '{' || ch == '<')
+	})
+}
+
+fn ends_with_where_keyword(text: &str) -> bool {
+	text
+		.rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+		.next()
+		.is_some_and(|word| word == "where")
+}
+
+fn contains_where_keyword(text: &str) -> bool {
+	text
+		.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+		.any(|word| word == "where")
+}
+
+fn starts_with_continuation_token(text: &str) -> bool {
+	text.starts_with('{')
+		|| text.starts_with("->")
+		|| text.starts_with(')')
+		|| text.starts_with(']')
+		|| text.starts_with('>')
+		|| text.starts_with(',')
+}
+
+/// Count unmatched `(` and `[` delimiters in a signature header, ignoring
+/// double-quoted and backtick string literals.
+fn delimiter_depth(text: &str) -> i32 {
+	let mut depth = 0i32;
+	let mut quote: Option<u8> = None;
+	let mut escaped = false;
+	for byte in text.bytes() {
+		if let Some(open) = quote {
+			if escaped {
+				escaped = false;
+			} else if byte == b'\\' {
+				escaped = true;
+			} else if byte == open {
+				quote = None;
+			}
+			continue;
+		}
+		match byte {
+			b'"' | b'`' => quote = Some(byte),
+			b'(' | b'[' => depth += 1,
+			b')' | b']' => depth = (depth - 1).max(0),
+			_ => {},
+		}
+	}
+	depth
 }
 
 fn is_declaration_node(language: SupportLang, kind: &str) -> bool {
@@ -245,6 +396,42 @@ mod tests {
 		let outline = outline_code(code, "lib.rs").expect("outline");
 		assert!(outline.contains("[lines 1-6] fn spaced( a: u32, b: u32, ) -> u32 {"), "{outline}");
 		assert!(!outline.contains("a + b"), "body stays out of outline: {outline}");
+	}
+
+	#[test]
+	fn generic_fn_where_clause_keeps_name_and_exact_range() {
+		let code =
+			"pub fn collect<T, U>(\n    items: Vec<T>,\n) -> Vec<U>\nwhere\n    T: Clone,\n    U: \
+			 Default,\n{\n    let _ = items;\n    Vec::new()\n}\n";
+		let outline = outline_code(code, "lib.rs").expect("outline");
+		assert!(
+			outline.contains(
+				"[lines 1-10] pub fn collect<T, U>( items: Vec<T>, ) -> Vec<U> where T: Clone, U: \
+				 Default, {"
+			),
+			"{outline}"
+		);
+		assert!(!outline.contains("Vec::new()"), "body stays out of outline: {outline}");
+	}
+
+	#[test]
+	fn multiline_params_and_generics_keep_exact_range() {
+		let code = "pub fn merge<\n    T: Clone,\n    U,\n>(\n    left: T,\n    right: U,\n) -> (T, \
+		            U) {\n    (left, right)\n}\n";
+		let outline = outline_code(code, "lib.rs").expect("outline");
+		assert!(
+			outline
+				.contains("[lines 1-9] pub fn merge< T: Clone, U, >( left: T, right: U, ) -> (T, U) {"),
+			"{outline}"
+		);
+		assert!(!outline.contains("(left, right)"), "body stays out of outline: {outline}");
+	}
+
+	#[test]
+	fn map_code_name_extracted_from_c_declarator_wraps_signature() {
+		let code = "int\ncompute(int x) {\n    return x + 1;\n}\n";
+		let outline = outline_code(code, "calc.c").expect("outline");
+		assert!(outline.contains("[lines 1-4] int compute(int x) {"), "{outline}");
 	}
 
 	#[test]

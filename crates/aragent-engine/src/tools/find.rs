@@ -33,6 +33,15 @@ const MAX_RECENT_SCOPE: usize = 100;
 const REPOMAP_MAX_FILES: usize = 16;
 const REPOMAP_MAX_SYMBOLS: usize = 128;
 const REPOMAP_PER_FILE_SYMBOLS: usize = 12;
+/// Base bonus for a keyword matching the file stem or file name exactly.
+const PATH_EXACT_BONUS: u32 = 60;
+/// Margin granted to matches inside the file name over directory-only ones.
+const PATH_FILENAME_BONUS: u32 = 20;
+const PATH_CHAR_SCORE: i32 = 2;
+const PATH_BOUNDARY_BONUS: i32 = 8;
+const PATH_CAMEL_BONUS: i32 = 6;
+const PATH_CONSECUTIVE_BONUS: i32 = 6;
+const PATH_GAP_PENALTY: i32 = 1;
 
 /// Semantic ranking slot is deliberately deferred: `pi_ast::SemanticOp`
 /// (`crates/pi-ast/src/language/mod.rs:382`) is a capability matrix without
@@ -181,22 +190,133 @@ struct Candidate {
 }
 
 fn score_path(path: &str, keywords: &[String]) -> u32 {
-	let lower = path.to_ascii_lowercase();
-	let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+	let file_name = path.rsplit('/').next().unwrap_or(path);
 	let stem = file_name
 		.rsplit_once('.')
 		.map_or(file_name, |(stem, _)| stem);
 	let mut score = 0u32;
 	for keyword in keywords {
-		if stem == keyword || file_name == keyword {
-			score = score.saturating_add(60);
-		} else if file_name.contains(keyword.as_str()) {
-			score = score.saturating_add(40);
-		} else if lower.contains(keyword.as_str()) {
-			score = score.saturating_add(15);
+		if keyword.is_empty() {
+			continue;
 		}
+		let exact = ascii_eq_ignore_case(stem, keyword) || ascii_eq_ignore_case(file_name, keyword);
+		let mut keyword_score = match (
+			fuzzy_subsequence_score(file_name, keyword),
+			fuzzy_subsequence_score(path, keyword),
+		) {
+			(Some(file), Some(path)) => (file.saturating_add(PATH_FILENAME_BONUS)).max(path),
+			(Some(file), None) => file.saturating_add(PATH_FILENAME_BONUS),
+			(None, Some(path)) => path,
+			(None, None) => 0,
+		};
+		if exact {
+			keyword_score = keyword_score.saturating_add(PATH_EXACT_BONUS);
+		}
+		score = score.saturating_add(keyword_score);
 	}
 	score
+}
+
+fn ascii_eq_ignore_case(left: &str, right: &str) -> bool {
+	left.len() == right.len()
+		&& left
+			.bytes()
+			.zip(right.bytes())
+			.all(|(left, right)| left.eq_ignore_ascii_case(&right))
+}
+
+/// Clean-room subsequence scorer: matches keyword bytes in order, rewarding
+/// word-boundary and camelCase positions and consecutive runs while charging
+/// for skipped characters.
+fn fuzzy_subsequence_score(haystack: &str, needle: &str) -> Option<u32> {
+	const UNREACHABLE: i32 = i32::MIN / 2;
+	let hay = haystack.as_bytes();
+	let need = needle.as_bytes();
+	if need.is_empty() || need.len() > hay.len() {
+		return None;
+	}
+	let mut matched = 0usize;
+	for &byte in hay {
+		if byte.eq_ignore_ascii_case(&need[matched]) {
+			matched += 1;
+			if matched == need.len() {
+				break;
+			}
+		}
+	}
+	if matched != need.len() {
+		return None;
+	}
+	let width = need.len();
+	let mut best = vec![UNREACHABLE; width];
+	let mut at_prev = vec![UNREACHABLE; width];
+	let mut next_best = vec![UNREACHABLE; width];
+	let mut at_here = vec![UNREACHABLE; width];
+	for (index, &byte) in hay.iter().enumerate() {
+		for j in 0..width {
+			let skipped = if j + 1 == width {
+				best[j]
+			} else if best[j] == UNREACHABLE {
+				UNREACHABLE
+			} else {
+				best[j] - PATH_GAP_PENALTY
+			};
+			next_best[j] = skipped;
+			at_here[j] = UNREACHABLE;
+			if !byte.eq_ignore_ascii_case(&need[j]) {
+				continue;
+			}
+			let match_score = PATH_CHAR_SCORE + position_bonus(hay, index);
+			let candidate = if j == 0 {
+				match_score
+			} else {
+				let mut source = best[j - 1];
+				if at_prev[j - 1] != UNREACHABLE {
+					source = source.max(at_prev[j - 1] + PATH_CONSECUTIVE_BONUS);
+				}
+				if source == UNREACHABLE {
+					continue;
+				}
+				source + match_score
+			};
+			at_here[j] = candidate;
+			if candidate > next_best[j] {
+				next_best[j] = candidate;
+			}
+		}
+		std::mem::swap(&mut best, &mut next_best);
+		std::mem::swap(&mut at_prev, &mut at_here);
+	}
+	let raw = best[width - 1];
+	if raw == UNREACHABLE {
+		None
+	} else {
+		Some(raw.max(1) as u32)
+	}
+}
+
+fn position_bonus(hay: &[u8], index: usize) -> i32 {
+	if index == 0 {
+		return PATH_BOUNDARY_BONUS;
+	}
+	let previous = hay[index - 1];
+	if matches!(previous, b'/' | b'_' | b'-' | b'.') {
+		return PATH_BOUNDARY_BONUS;
+	}
+	let current = hay[index];
+	if current.is_ascii_uppercase() {
+		if previous.is_ascii_lowercase() || previous.is_ascii_digit() {
+			return PATH_CAMEL_BONUS;
+		}
+		if previous.is_ascii_uppercase()
+			&& hay
+				.get(index + 1)
+				.is_some_and(|next| next.is_ascii_lowercase())
+		{
+			return PATH_CAMEL_BONUS;
+		}
+	}
+	0
 }
 
 fn clip_snippet(line: &str) -> String {
@@ -559,6 +679,48 @@ mod tests {
 		);
 		ctx.git = Arc::new(FakeGitPort { files: git_files });
 		ctx
+	}
+
+	#[test]
+	fn score_path_prefers_boundary_and_camel_matches_over_plain_subsequences() {
+		let keyword = vec!["hc".to_string()];
+		let boundary = score_path("src/http_client.rs", &keyword);
+		let camel = score_path("src/HttpClient.rs", &keyword);
+		let plain = score_path("src/hatchcover.rs", &keyword);
+		assert!(boundary > plain, "boundary={boundary} plain={plain}");
+		assert!(camel > plain, "camel={camel} plain={plain}");
+	}
+
+	#[test]
+	fn score_path_exact_basename_wins_and_gaps_cost() {
+		let find = vec!["find".to_string()];
+		let exact = score_path("src/find.rs", &find);
+		let partial = score_path("src/finder.rs", &find);
+		let neither = score_path("src/other.rs", &find);
+		assert!(exact > partial, "exact={exact} partial={partial}");
+		assert!(partial > neither, "partial={partial} neither={neither}");
+		assert_eq!(neither, 0);
+		let contiguous = score_path("src/abcdef.rs", &["abc".to_string()]);
+		let gapped = score_path("src/axbxcdef.rs", &["abc".to_string()]);
+		assert!(contiguous > gapped, "contiguous={contiguous} gapped={gapped}");
+	}
+
+	#[tokio::test]
+	async fn equal_score_paths_sort_by_path_deterministically() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("zeta/find.rs", "nothing here\n"),
+			("alpha/find.rs", "nothing here\n"),
+		]));
+		let paths = vec!["zeta/find.rs".to_string(), "alpha/find.rs".to_string()];
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let result = FindTool
+			.execute(&ctx, json!({"query": "find"}))
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		let alpha = content.find("alpha/find.rs").expect("alpha present");
+		let zeta = content.find("zeta/find.rs").expect("zeta present");
+		assert!(alpha < zeta, "equal scores must order by path: {content}");
 	}
 
 	#[test]
