@@ -536,8 +536,11 @@ internal class TailFollowState {
     private fun updateFollowing(value: Int, maxValue: Int, isScrollInProgress: Boolean) {
         following = when {
             maxValue <= 0 -> true
-            isScrollInProgress && value < lastValue -> false
+            // At-end wins over scroll-back: a shrink during an active
+            // scroll clamps value to the new end while value < lastValue
+            // also holds; the user never scrolled back.
             value >= maxValue -> true
+            isScrollInProgress && value < lastValue -> false
             else -> following
         }
     }

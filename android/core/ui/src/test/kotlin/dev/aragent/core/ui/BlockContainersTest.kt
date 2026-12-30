@@ -162,8 +162,8 @@ class BlockContainersTest {
         runBlocking {
             assertEquals(Velocity.Zero, connection.onPreFling(Velocity(0f, -1200f)))
             assertEquals(
-                Offset.Zero,
-                connection.onPostFling(Offset(0f, -1200f), Offset(0f, -1200f)),
+                Velocity.Zero,
+                connection.onPostFling(Velocity(0f, -1200f), Velocity(0f, -1200f)),
             )
         }
     }
@@ -251,6 +251,41 @@ class BlockContainersTest {
             200,
             state.onFrame(
                 value = 160, maxValue = 200,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+    }
+
+    @Test
+    fun tailFollowAtEndWinsOverScrollBackWhenContentShrinks() {
+        // Content shrank during an active scroll: ScrollState clamps the
+        // value to the new end, so at-end and value<last both hold. The
+        // user never scrolled back — following must stay on.
+        val state = TailFollowState()
+        assertEquals(
+            100,
+            state.onFrame(
+                value = 0, maxValue = 100,
+                isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertNull(
+            state.onFrame(
+                value = 100, maxValue = 100,
+                isScrollInProgress = true, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertNull(
+            state.onFrame(
+                value = 60, maxValue = 60,
+                isScrollInProgress = true, tracking = true, initialScrollToBottom = true,
+            ),
+        )
+        assertTrue(state.following)
+        assertEquals(
+            90,
+            state.onFrame(
+                value = 60, maxValue = 90,
                 isScrollInProgress = false, tracking = true, initialScrollToBottom = true,
             ),
         )
