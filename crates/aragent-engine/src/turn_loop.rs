@@ -97,6 +97,9 @@ pub(crate) struct TurnState {
 	/// consumed by `request_with_loop_warnings` and attached to a copied
 	/// request message list, never to journal state.
 	subagent_reminder:     Option<String>,
+	/// Resolved soft step cap for subagent sessions (spawner-set via
+	/// config); `None` keeps the legacy near-hard-cap reminder window.
+	pub(crate) soft_cap:   Option<usize>,
 }
 
 impl TurnState {
@@ -113,6 +116,7 @@ impl TurnState {
 			pending_loop_warnings: VecDeque::new(),
 			step_exchanges: Vec::new(),
 			subagent_reminder: None,
+			soft_cap: None,
 		}
 	}
 
@@ -601,18 +605,25 @@ impl SessionActor {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
 		// Ephemeral subagent step-budget reminder, staged for the request
-		// build: `steps + 2 >= max_steps` puts a system-reminder in the
-		// tail of the copied model request only (never journal, steer
-		// queue, `system_messages`, or the tool roster).
+		// build: at or past the resolved soft cap a wrap-up reminder goes
+		// into the tail of the copied model request only (never journal,
+		// steer queue, `system_messages`, or the tool roster). Sessions
+		// without a resolved soft cap keep the legacy window two steps
+		// before the hard cap.
 		state.subagent_reminder = if crate::app_host::is_subagent_session_id(&self.session_id) {
 			let step = state.steps;
 			let max_steps = state.max_steps;
-			if step.saturating_add(SUBAGENT_REMINDER_LEAD_STEPS) >= max_steps {
+			let threshold = state.soft_cap.unwrap_or_else(|| {
+				max_steps
+					.saturating_sub(SUBAGENT_REMINDER_LEAD_STEPS)
+					.max(1)
+			});
+			if step >= threshold {
 				let remaining = max_steps.saturating_sub(step);
 				Some(format!(
-					"<system-reminder>Subagent step budget: step {step} of {max_steps}; {remaining} \
-					 step(s) remain after this request. Return your findings before the hard \
-					 stop.</system-reminder>"
+					"<system-reminder>Subagent step budget: step {step} reached the soft limit \
+					 {threshold}; wrap up and return findings now. Hard stop at step {max_steps} \
+					 ({remaining} step(s) left).</system-reminder>"
 				))
 			} else {
 				None

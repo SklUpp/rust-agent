@@ -70,17 +70,6 @@ impl AgentRole {
 		}
 	}
 
-	/// Role-specific turn step cap; `None` for the root `Main` role
-	/// (which keeps the configured host limit unchanged).
-	#[must_use]
-	pub const fn max_steps(self) -> Option<usize> {
-		match self {
-			Self::Main => None,
-			Self::Explorer => Some(EXPLORER_MAX_STEPS),
-			Self::Reviewer => Some(REVIEWER_MAX_STEPS),
-		}
-	}
-
 	/// Role system prompt compiled into the engine binary.
 	#[must_use]
 	pub const fn system_prompt(self) -> &'static str {
@@ -865,13 +854,36 @@ mod tests {
 		assert_ne!(explorer, reviewer);
 		assert_eq!(AgentRole::Explorer.as_str(), "explorer");
 		assert_eq!(AgentRole::Reviewer.as_str(), "reviewer");
-		assert_eq!(AgentRole::Explorer.max_steps(), Some(EXPLORER_MAX_STEPS));
-		assert_eq!(AgentRole::Reviewer.max_steps(), Some(REVIEWER_MAX_STEPS));
-		assert_eq!(AgentRole::Main.max_steps(), None);
+		let config = crate::SubagentConfig::default();
+		assert_eq!(config.role_soft_steps(AgentRole::Explorer), Some(EXPLORER_MAX_STEPS));
+		assert_eq!(config.role_soft_steps(AgentRole::Reviewer), Some(REVIEWER_MAX_STEPS));
+		assert_eq!(config.role_soft_steps(AgentRole::Main), None);
 		assert!(EXPLORER_MAX_STEPS < REVIEWER_MAX_STEPS);
 		assert_eq!(AgentRole::parse_child("explorer").expect("explorer"), AgentRole::Explorer);
 		assert_eq!(AgentRole::parse_child("reviewer").expect("reviewer"), AgentRole::Reviewer);
 		assert!(AgentRole::parse_child("main").is_err());
 		assert!(AgentRole::parse_child("unknown").is_err());
+	}
+
+	#[test]
+	fn subagent_caps_common_default_nested_override_and_clamps() {
+		let mut config = crate::SubagentConfig::default();
+		// Common default (25) applies to explorer; reviewer carries a
+		// nested override (35) over the common value.
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((25, 38)));
+		assert_eq!(config.caps(AgentRole::Reviewer, 100), Some((35, 53)));
+		config.soft_steps = 10;
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((10, 15)));
+		assert_eq!(config.caps(AgentRole::Reviewer, 100), Some((35, 53)));
+		config.roles.explorer.soft_steps = Some(4);
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((4, 6)));
+		// The parent budget squeezes soft and hard together.
+		assert_eq!(config.caps(AgentRole::Reviewer, 20), Some((20, 20)));
+		// Multiplier clamps to >= 1.0 (and non-finite falls back to 1.5).
+		config.hard_step_multiplier = 0.5;
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((4, 4)));
+		config.hard_step_multiplier = f32::NAN;
+		assert_eq!(config.caps(AgentRole::Explorer, 100), Some((4, 6)));
+		assert_eq!(config.caps(AgentRole::Main, 10), None);
 	}
 }

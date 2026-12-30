@@ -28,8 +28,11 @@ fn subagent_config_with_policy(
 	EngineConfig {
 		system_prompt: String::new(),
 		fast_model: Some("child-m".to_string()),
-		max_concurrent_subagents,
-		subagent_semaphore_policy,
+		subagents: crate::SubagentConfig {
+			max_concurrent: max_concurrent_subagents,
+			semaphore_policy: subagent_semaphore_policy,
+			..crate::SubagentConfig::default()
+		},
 		..EngineConfig::default()
 	}
 }
@@ -870,14 +873,17 @@ async fn app_host_task_parent_max_steps_caps_child_role_limit() {
 		.filter(|request| request.model == "child-m")
 		.collect();
 	assert_eq!(child.len(), PARENT_CAP, "parent max_steps caps the higher explorer role limit");
+	// Parent cap squeezes soft == hard == PARENT_CAP, so the wrap-up
+	// window (completed steps >= soft_cap at request preparation)
+	// never opens before the hard stop.
 	let marker = "<system-reminder>";
-	for (index, request) in child.iter().enumerate() {
-		let step = index + 1;
-		let tail = request.messages.last().expect("request has messages");
-		assert_eq!(
-			tail.role == MessageRole::User && tail.text.contains(marker),
-			step + 2 >= PARENT_CAP,
-			"step {step}: capped reminder threshold"
+	for request in &child {
+		assert!(
+			request
+				.messages
+				.iter()
+				.all(|message| !message.text.contains(marker)),
+			"parent-capped child never reaches its soft cap before the hard stop"
 		);
 	}
 	for request in recorded.iter().filter(|request| request.model != "child-m") {
@@ -888,6 +894,54 @@ async fn app_host_task_parent_max_steps_caps_child_role_limit() {
 				.chain(&request.system_messages)
 				.all(|message| !message.text.contains(marker)),
 			"root session is not reminded"
+		);
+	}
+	drop(recorded);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_host_task_soft_budget_warns_at_soft_then_hard_stops() {
+	// Nested explorer override soft=2 with the common 1.5x multiplier:
+	// hard cap = 3 under the default parent budget. The child loops on
+	// `read`; the wrap-up reminder must appear from the request
+	// prepared after 2 completed steps, and the hard stop must end the
+	// child at exactly 3 requests with a salvage result to the parent.
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let mut script = vec![subagent_step(subagent_tool_response(
+		"c1",
+		"task",
+		json!({"agent_type": "explorer", "prompt": "work"}),
+	))];
+	for step in 1..=6 {
+		script.push(subagent_step(subagent_tool_response(
+			&format!("r{step}"),
+			"read",
+			json!({"path": format!("file{step}.txt")}),
+		)));
+	}
+	script.push(subagent_step(text_response("parent done")));
+	let mut config = subagent_config(4);
+	config.subagents.roles.explorer.soft_steps = Some(2);
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, config);
+	let _session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	let child: Vec<&RecordedRequest> = recorded
+		.iter()
+		.filter(|request| request.model == "child-m")
+		.collect();
+	assert_eq!(child.len(), 3, "hard cap stops the child at ceil(2 * 1.5) requests");
+	let marker = "<system-reminder>";
+	for (index, request) in child.iter().enumerate() {
+		let tail = request.messages.last().expect("request has messages");
+		assert_eq!(
+			tail.role == MessageRole::User && tail.text.contains(marker),
+			index == 2,
+			"request {}: wrap-up reminder only from the soft cap on",
+			index + 1
 		);
 	}
 	drop(recorded);

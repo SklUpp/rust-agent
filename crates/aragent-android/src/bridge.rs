@@ -1385,7 +1385,7 @@ impl Bridge {
 		let mut config = EngineConfig::default();
 		config.snapshot_cap_bytes = profile.snapshot_cap_bytes;
 		config.max_concurrent_read_only_tools = profile.read_only_window;
-		config.subagent_semaphore_policy = profile.subagent_semaphore_policy();
+		config.subagents.semaphore_policy = profile.subagent_semaphore_policy();
 		let queue = Arc::new(EventQueue::new());
 		let dropped = Arc::new(AtomicU64::new(0));
 		let overflow = dropped.clone();

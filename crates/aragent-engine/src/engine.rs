@@ -50,6 +50,105 @@ use crate::{
 	tools::{SubagentSemaphorePolicy, parse_ask_questions, prepare_call_with},
 	turn_loop::{BatchOutcome, TurnState},
 };
+/// Per-role nested budget overrides. Each field is `None` by default,
+/// meaning "use the common [`SubagentConfig::soft_steps`]"; a host (or
+/// CLI flag) pins its own value per role without naming budgets after
+/// roles in the common layer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentRoleBudget {
+	pub soft_steps: Option<usize>,
+}
+
+/// Nested per-role overrides for [`SubagentConfig`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubagentRoleOverrides {
+	pub explorer: SubagentRoleBudget,
+	pub reviewer: SubagentRoleBudget,
+}
+
+/// Subagent spawn budgets and policy. Budgets are common to every
+/// subagent role (`soft_steps`); roles only carry optional nested
+/// overrides ([`SubagentRoleOverrides`]) that fall back to the common
+/// values when unset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubagentConfig {
+	/// Maximum subagent spawn nesting depth. A child at this depth
+	/// never receives `task` in its registry subset.
+	pub max_spawn_depth:      u32,
+	/// Common soft step budget for every subagent role.
+	pub soft_steps:           usize,
+	/// Hard cap multiplier over the resolved soft cap, clamped to
+	/// >= 1.0 at use (non-finite values fall back to 1.5).
+	pub hard_step_multiplier: f32,
+	/// Maximum concurrently running subagents; overflow behavior
+	/// follows [`Self::semaphore_policy`].
+	pub max_concurrent:       usize,
+	/// Overflow policy for [`Self::max_concurrent`]: `Reject` fails
+	/// fast (low-RAM Android default), `Queue` waits for a slot.
+	pub semaphore_policy:     SubagentSemaphorePolicy,
+	/// Nested per-role overrides over the common values.
+	pub roles:                SubagentRoleOverrides,
+	/// Runtime-resolved soft cap for a child session, set by the
+	/// spawner from the parent budget; `None` on main sessions.
+	pub soft_cap:             Option<usize>,
+}
+
+impl Default for SubagentConfig {
+	fn default() -> Self {
+		Self {
+			max_spawn_depth:      crate::tools::MAX_SPAWN_DEPTH,
+			soft_steps:           crate::tools::EXPLORER_MAX_STEPS,
+			hard_step_multiplier: 1.5,
+			max_concurrent:       crate::tools::DEFAULT_MAX_CONCURRENT_SUBAGENTS,
+			semaphore_policy:     SubagentSemaphorePolicy::Reject,
+			roles:                SubagentRoleOverrides {
+				explorer: SubagentRoleBudget { soft_steps: None },
+				// Reviewer keeps its larger historical budget as a
+				// nested override over the common default.
+				reviewer: SubagentRoleBudget { soft_steps: Some(crate::tools::REVIEWER_MAX_STEPS) },
+			},
+			soft_cap:             None,
+		}
+	}
+}
+
+impl SubagentConfig {
+	/// Resolved soft step budget for `role`: nested override when
+	/// pinned, otherwise the common [`Self::soft_steps`]. `Main` (the
+	/// root session, never spawned) has no subagent budget.
+	#[must_use]
+	pub fn role_soft_steps(&self, role: crate::tools::AgentRole) -> Option<usize> {
+		use crate::tools::AgentRole;
+		match role {
+			AgentRole::Main => None,
+			AgentRole::Explorer => Some(self.roles.explorer.soft_steps.unwrap_or(self.soft_steps)),
+			AgentRole::Reviewer => Some(self.roles.reviewer.soft_steps.unwrap_or(self.soft_steps)),
+		}
+	}
+
+	fn hard_multiplier(&self) -> f32 {
+		let multiplier = self.hard_step_multiplier;
+		if multiplier.is_finite() {
+			multiplier.max(1.0)
+		} else {
+			1.5
+		}
+	}
+
+	/// `(soft_cap, hard_cap)` for spawning `role` under a parent
+	/// session budget of `parent_cap`: soft is the role budget capped
+	/// by the parent; hard is `ceil(soft * multiplier)` capped by the
+	/// parent (and never below soft).
+	#[must_use]
+	pub fn caps(&self, role: crate::tools::AgentRole, parent_cap: usize) -> Option<(usize, usize)> {
+		let parent_cap = parent_cap.max(1);
+		let soft = self.role_soft_steps(role)?.min(parent_cap).max(1);
+		#[allow(clippy::cast_precision_loss)]
+		let hard = ((soft as f32) * self.hard_multiplier()).ceil() as usize;
+		Some((soft, hard.min(parent_cap).max(soft)))
+	}
+}
+
 /// Tunables shared by the engine and host adapters.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -95,15 +194,8 @@ pub struct EngineConfig {
 	/// run: hosts pick by footprint tier (2 on low-RAM devices,
 	/// 4 on high-RAM). Clamped to 1..=8 at use.
 	pub max_concurrent_read_only_tools: usize,
-	/// Maximum subagent spawn nesting depth (PLAN C.4 `MAX_SPAWN_DEPTH`).
-	/// A child at this depth never receives `task` in its registry subset.
-	pub max_spawn_depth: u32,
-	/// Maximum concurrently running subagents; overflow behavior follows
-	/// [`Self::subagent_semaphore_policy`].
-	pub max_concurrent_subagents: usize,
-	/// Overflow policy for [`Self::max_concurrent_subagents`]: `Reject`
-	/// fails fast (low-RAM Android default), `Queue` waits for a slot.
-	pub subagent_semaphore_policy: SubagentSemaphorePolicy,
+	/// Subagent spawn budgets and policy (see [`SubagentConfig`]).
+	pub subagents: SubagentConfig,
 }
 
 impl Default for EngineConfig {
@@ -123,9 +215,7 @@ impl Default for EngineConfig {
 			enforce_seen_lines: false,
 			snapshot_cap_bytes: DEFAULT_SNAPSHOT_CAP_BYTES,
 			max_concurrent_read_only_tools: MAX_CONCURRENT_READ_ONLY_TOOLS,
-			max_spawn_depth: crate::tools::MAX_SPAWN_DEPTH,
-			max_concurrent_subagents: crate::tools::DEFAULT_MAX_CONCURRENT_SUBAGENTS,
-			subagent_semaphore_policy: SubagentSemaphorePolicy::Reject,
+			subagents: SubagentConfig::default(),
 			fast_model: None,
 		}
 	}

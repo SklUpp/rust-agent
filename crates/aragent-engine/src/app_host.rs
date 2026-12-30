@@ -152,8 +152,8 @@ impl AppHost {
 		config: EngineConfig,
 	) -> Arc<Self> {
 		let subagent_semaphore = Arc::new(SubagentSemaphore::with_policy(
-			config.max_concurrent_subagents,
-			config.subagent_semaphore_policy,
+			config.subagents.max_concurrent,
+			config.subagents.semaphore_policy,
 		));
 		Arc::new(Self {
 			store,
@@ -279,7 +279,7 @@ impl AppHost {
 			}) as Arc<dyn SubagentSpawner>
 		}));
 		let task: Arc<dyn crate::ports::Tool> =
-			Arc::new(TaskTool::new(0, self.config.max_spawn_depth, spawner, semaphore));
+			Arc::new(TaskTool::new(0, self.config.subagents.max_spawn_depth, spawner, semaphore));
 		Arc::new(crate::tools::default_registry().with_tool(task))
 	}
 
@@ -1657,9 +1657,13 @@ impl SubagentSpawner for AppHostSpawner {
 		};
 		let mut config = self.config.clone();
 		config.system_prompt = role.system_prompt().to_string();
-		if let Some(role_cap) = role.max_steps() {
-			let parent_cap = parent_max_steps.unwrap_or(self.config.max_steps);
-			config.max_steps = config.max_steps.min(role_cap).min(parent_cap);
+		if let Some((soft_cap, hard_cap)) = self
+			.config
+			.subagents
+			.caps(role, parent_max_steps.unwrap_or(self.config.max_steps))
+		{
+			config.max_steps = config.max_steps.min(hard_cap);
+			config.subagents.soft_cap = Some(soft_cap);
 		}
 		tracing::info!(
 			ev = "subagent.spawn",

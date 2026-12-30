@@ -39,33 +39,48 @@ use tokio::sync::oneshot;
 struct Args {
 	/// Workspace directory the session is rooted at.
 	#[arg(long)]
-	workspace:       PathBuf,
+	workspace:                PathBuf,
 	/// Model id sent with `turn.prompt`.
 	#[arg(long)]
-	model:           String,
+	model:                    String,
 	/// Maximum engine steps per turn.
 	#[arg(long, default_value_t = 100)]
-	max_steps:       usize,
+	max_steps:                usize,
+	/// Maximum subagent spawn nesting depth.
+	#[arg(long)]
+	max_spawn_depth:          Option<u32>,
+	/// Common soft step budget for every subagent role.
+	#[arg(long)]
+	subagent_soft_steps:      Option<usize>,
+	/// Explorer soft step budget override (nested over the common value).
+	#[arg(long)]
+	explorer_soft_steps:      Option<usize>,
+	/// Reviewer soft step budget override (nested over the common value).
+	#[arg(long)]
+	reviewer_soft_steps:      Option<usize>,
+	/// Hard step cap multiplier over the resolved soft cap (>= 1.0).
+	#[arg(long)]
+	subagent_hard_multiplier: Option<f32>,
 	/// Permission mode: yolo, accept, prompt or readonly.
 	#[arg(long, default_value = "yolo")]
-	permission_mode: String,
+	permission_mode:          String,
 	/// Bare http(s) origin of the router / direct API.
 	#[arg(long, default_value = "http://127.0.0.1:8299")]
-	api_url:         String,
+	api_url:                  String,
 	/// Router API key (falls back to `ARAGENT_API_KEY`).
 	#[arg(long)]
-	api_key:         Option<String>,
+	api_key:                  Option<String>,
 	/// Cheaper/faster model used for compaction summarization.
 	#[arg(long)]
-	fast_model:      Option<String>,
+	fast_model:               Option<String>,
 	/// Reasoning effort level passed with the prompt (e.g. low, medium, high).
 	#[arg(long)]
-	thinking:        Option<String>,
+	thinking:                 Option<String>,
 	/// Existing session id to resume instead of starting a new session.
 	#[arg(long)]
-	resume:          Option<String>,
+	resume:                   Option<String>,
 	/// Prompt text; omitted or `-` reads the prompt from stdin.
-	prompt:          Option<String>,
+	prompt:                   Option<String>,
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -107,7 +122,22 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		.fast_model
 		.clone()
 		.filter(|model| !model.trim().is_empty());
-	config.subagent_semaphore_policy = SubagentSemaphorePolicy::Queue;
+	config.subagents.semaphore_policy = SubagentSemaphorePolicy::Queue;
+	if let Some(depth) = args.max_spawn_depth {
+		config.subagents.max_spawn_depth = depth;
+	}
+	if let Some(steps) = args.subagent_soft_steps {
+		config.subagents.soft_steps = steps;
+	}
+	if let Some(steps) = args.explorer_soft_steps {
+		config.subagents.roles.explorer.soft_steps = Some(steps);
+	}
+	if let Some(steps) = args.reviewer_soft_steps {
+		config.subagents.roles.reviewer.soft_steps = Some(steps);
+	}
+	if let Some(multiplier) = args.subagent_hard_multiplier {
+		config.subagents.hard_step_multiplier = multiplier;
+	}
 	let config_root = std::env::var_os("HOME")
 		.map_or_else(|| workspace.clone(), PathBuf::from)
 		.join(".aragent");

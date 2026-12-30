@@ -1687,6 +1687,7 @@ impl SessionActor {
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
+		state.soft_cap = self.config.subagents.soft_cap;
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
 			ev = "turn.start",

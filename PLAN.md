@@ -491,15 +491,18 @@ read-only `Reviewer` (ship/fix-first) + лёгкие Termux-гейты; тяжё
 ### Волна 1 — бюджеты, контекст, восстановление
 
 - **1.1** `feat(subagents): configurable soft step budget with hard
-  multiplier and wrap-up`: `SubagentConfig` в `EngineConfig`
-  (`max_spawn_depth=2`, `explorer_soft_steps=25`, `reviewer_soft_steps=35`,
-  `hard_step_multiplier=1.5` clamp ≥1.0, `max_concurrent`,
-  `semaphore_policy`); спавнер: `soft_cap = role.min(parent_cap)`,
+  multiplier and wrap-up`: `SubagentConfig` в `EngineConfig` — бюджеты
+  **общие на всех субагентов** (`soft_steps=25`, `hard_step_multiplier=1.5`
+  clamp ≥1.0, `max_spawn_depth=2`, `max_concurrent`, `semaphore_policy`),
+  роли — только вложенные переопределения `roles.{explorer,reviewer}.soft_steps: Option`
+  (None = общий дефолт; дефолт: reviewer=35 вложенно); спавнер:
+  `soft_cap = min(role_budget, parent_cap)`,
   `hard_cap = ceil(soft_cap * multiplier).min(parent_cap)`; ephemeral
   wrap-up reminder в хвост `request.messages` на `step >= soft_cap`;
   hard-stop в salvage на `step >= hard_cap`; CLI-флаги
-  `--max-spawn-depth/--explorer-steps/--reviewer-steps/--subagent-hard-multiplier`;
+  `--max-spawn-depth/--subagent-soft-steps/--explorer-soft-steps/--reviewer-soft-steps/--subagent-hard-multiplier`;
   тесты ScriptedModel (soft 100%, hard salvage на 1.5×, override).
+  (Дизайн уточнён владельцем 2026-12-30: без привязки полей к именам ролей.)
 - **1.2** `feat(compaction): add ModelInfo.input_limit, reserve math, and
   manual session.compact RPC`: `input_limit: Option<u64>` в `ModelInfo`
   (+парсинг в router при раздельном input/output); порог
