@@ -145,12 +145,6 @@ internal val ChatStatusBarTouchMinHeight = 48.dp
  *  space and never overlays the model chip text. */
 internal val ChatStatusBarIndicatorSlotWidth = 24.dp
 
-/** Context-usage threshold where the status-bar percent turns warning. */
-internal const val CHAT_STATUS_CONTEXT_WARNING_PERCENT = 65
-
-/** Context-usage threshold where the status-bar percent turns error. */
-internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
-
 /**
  * Composer bottom status row.
  *
