@@ -3,7 +3,7 @@
 
 use std::{
 	collections::HashSet,
-	io::{IsTerminal, Read, Write},
+	io::{BufRead, IsTerminal, Read, Write},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
@@ -22,11 +22,11 @@ use aragent_android::{
 	workspace_manager::WorkspaceManager,
 };
 use aragent_engine::{
-	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskPort,
-	CancelSignal, EngineConfig, ErrorCode, EventSink, FileSearch, MemoryPort, ModelGateway,
-	ModelUsage, Policy, PolicyConfig, SessionLog, Shell, SubagentSemaphorePolicy, ToolPolicy,
-	TurnStatus, UnavailableAskPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort,
-	Workspace, unique_id, wait_cancelled,
+	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskAnswer,
+	AskOutcome, AskPort, AskPrompt, AskQuestion, CancelSignal, EngineConfig, ErrorCode, EventSink,
+	FileSearch, MemoryPort, ModelGateway, ModelUsage, Policy, PolicyConfig, SessionLog, Shell,
+	SubagentSemaphorePolicy, ToolPolicy, TurnStatus, UnavailableWebSearchPort, WebFetchPort,
+	WebSearchPort, Workspace, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
 use clap::Parser;
@@ -40,9 +40,9 @@ struct Args {
 	/// Workspace directory the session is rooted at.
 	#[arg(long)]
 	workspace:                PathBuf,
-	/// Model id sent with `turn.prompt`.
+	/// Model id sent with `turn.prompt` (required to run a turn).
 	#[arg(long)]
-	model:                    String,
+	model:                    Option<String>,
 	/// Maximum engine steps per turn.
 	#[arg(long, default_value_t = 100)]
 	max_steps:                usize,
@@ -76,9 +76,17 @@ struct Args {
 	/// Reasoning effort level passed with the prompt (e.g. low, medium, high).
 	#[arg(long)]
 	thinking:                 Option<String>,
-	/// Existing session id to resume instead of starting a new session.
-	#[arg(long)]
+	/// Existing session id to resume; with no value, list sessions
+	/// for the workspace and exit.
+	#[arg(long, num_args = 0..=1, default_missing_value = "")]
 	resume:                   Option<String>,
+	/// Open the most recent session for the workspace instead of
+	/// creating a new one.
+	#[arg(long = "continue", conflicts_with = "resume")]
+	continue_session:         bool,
+	/// Output format: text (human) or json (JSONL events on stdout).
+	#[arg(long, default_value = "text")]
+	format:                   String,
 	/// Compact the opened/resumed session (single-flight) and exit
 	/// without prompting.
 	#[arg(long)]
@@ -104,19 +112,32 @@ async fn main() {
 
 async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let args = Args::parse();
+	if !matches!(args.format.as_str(), "text" | "json") {
+		return Err("--format must be text or json".into());
+	}
+	let config_root = std::env::var_os("HOME")
+		.map_or_else(|| args.workspace.clone(), PathBuf::from)
+		.join(".aragent");
+	let sessions_dir = config_root.join("sessions");
+	if args.resume.as_deref() == Some("") {
+		return list_sessions(&sessions_dir).await;
+	}
 	let prompt = read_prompt(args.prompt.as_deref()).await?;
-	let api_key = resolve_api_key(args.api_key.as_deref())?;
+	let api_key = resolve_api_key(args.api_key.as_deref());
 	let workspace = std::fs::canonicalize(&args.workspace)
 		.map_err(|error| format!("workspace {}: {error}", args.workspace.display()))?;
 	let api_url = args.api_url.trim().trim_end_matches('/');
 	let loopback = is_loopback_url(api_url);
+	if !loopback && api_key.trim().is_empty() {
+		return Err("--api-key or ARAGENT_API_KEY is required for a remote API URL".into());
+	}
 	let router_url = if loopback {
 		api_url.strip_suffix("/v1").unwrap_or(api_url)
 	} else {
 		api_url
 	};
 	let router_config = if loopback {
-		RouterConfig::new(router_url, api_key.clone())?
+		RouterConfig::with_loopback_optional_key(router_url, api_key.clone())?
 	} else {
 		RouterConfig::with_remote_api_url(router_url, api_key.clone())?
 	};
@@ -142,10 +163,6 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	if let Some(multiplier) = args.subagent_hard_multiplier {
 		config.subagents.hard_step_multiplier = multiplier;
 	}
-	let config_root = std::env::var_os("HOME")
-		.map_or_else(|| workspace.clone(), PathBuf::from)
-		.join(".aragent");
-	let sessions_dir = config_root.join("sessions");
 	let search_store = Arc::new(JsonlSessionStore::new(sessions_dir.clone())?);
 	let store: Arc<dyn SessionLog> = search_store.clone();
 	let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(config_root.clone()));
@@ -172,9 +189,9 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let policy: Arc<dyn Policy> =
 		Arc::new(BashAwarePolicy::new(ToolPolicy::new(PolicyConfig::default())));
 	let (turn_done_tx, turn_done_rx) = oneshot::channel();
-	let sink = StdoutSink::new(turn_done_tx);
+	let sink = StdoutSink::new(turn_done_tx, args.format == "json");
 	let approval: Arc<dyn ApprovalPort> = Arc::new(StdinApproval);
-	let ask: Arc<dyn AskPort> = Arc::new(UnavailableAskPort);
+	let ask: Arc<dyn AskPort> = Arc::new(StdinAskPort);
 	let host = AppHost::new_with_extra(
 		store,
 		router,
@@ -190,11 +207,16 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		config,
 	);
 	host.set_git(Some(initial.git.clone()));
-	host.set_session_search(Some(search_store));
+	host.set_session_search(Some(search_store.clone()));
 	host.set_memory(memory);
 	host.set_skills(skills);
 	host.set_workspace_resolver(Some(manager));
-	let outcome = drive(&host, &workspace, &args, &prompt, turn_done_rx).await;
+	let resume_id = if args.continue_session {
+		Some(latest_session_for_workspace(&search_store, &workspace).await?)
+	} else {
+		args.resume.clone()
+	};
+	let outcome = drive(&host, &workspace, &args, resume_id.as_deref(), &prompt, turn_done_rx).await;
 	host.shutdown().await;
 	outcome
 }
@@ -203,13 +225,14 @@ async fn drive(
 	host: &Arc<AppHost>,
 	workspace: &Path,
 	args: &Args,
+	resume_id: Option<&str>,
 	prompt: &str,
 	turn_done: oneshot::Receiver<TurnStatus>,
 ) -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	host
 		.execute("policy.set", json!({ "mode": args.permission_mode }))
 		.await?;
-	let session = match args.resume.as_deref() {
+	let session = match resume_id {
 		Some(session_id) => {
 			host
 				.execute("session.open", json!({ "session_id": session_id }))
@@ -232,7 +255,10 @@ async fn drive(
 	eprintln!("[session] {session_id}");
 	if args.compact {
 		let result = host
-			.execute("session.compact", json!({ "session_id": session_id, "model": args.model }))
+			.execute(
+				"session.compact",
+				json!({ "session_id": session_id, "model": args.model.as_deref() }),
+			)
 			.await?;
 		eprintln!("[compact] {result}");
 		return Ok(TurnStatus::Completed);
@@ -253,6 +279,10 @@ async fn drive(
 				.await;
 		}
 	});
+	let Some(model) = args.model.as_deref() else {
+		cancel_task.abort();
+		return Err("--model is required to run a turn".into());
+	};
 	let prompted = host
 		.execute(
 			"turn.prompt",
@@ -260,7 +290,7 @@ async fn drive(
 				"session_id": session_id,
 				"prompt_id": unique_id("p"),
 				"text": prompt,
-				"model": args.model,
+				"model": model,
 				"thinking_level": args.thinking,
 			}),
 		)
@@ -281,15 +311,17 @@ struct StdoutSink {
 	streamed:   AtomicBool,
 	delta_seen: Mutex<HashSet<String>>,
 	line_open:  AtomicBool,
+	json:       bool,
 }
 
 impl StdoutSink {
-	fn new(turn_done: oneshot::Sender<TurnStatus>) -> Arc<Self> {
+	fn new(turn_done: oneshot::Sender<TurnStatus>, json: bool) -> Arc<Self> {
 		Arc::new(Self {
-			turn_done:  Mutex::new(Some(turn_done)),
-			streamed:   AtomicBool::new(false),
+			turn_done: Mutex::new(Some(turn_done)),
+			streamed: AtomicBool::new(false),
 			delta_seen: Mutex::new(HashSet::new()),
-			line_open:  AtomicBool::new(false),
+			line_open: AtomicBool::new(false),
+			json,
 		})
 	}
 
@@ -332,6 +364,27 @@ fn format_usage(usage: &ModelUsage) -> Option<String> {
 
 impl EventSink for StdoutSink {
 	fn emit(&self, event: AgentEvent) {
+		if self.json {
+			// Pure JSONL on stdout via the shared protocol encoder;
+			// all human logging stays on stderr.
+			let line = aragent_engine::protocol::encode_event(&event);
+			let mut stdout = std::io::stdout().lock();
+			let _ = stdout.write_all(line.as_bytes());
+			let _ = stdout.write_all(b"\n");
+			let _ = stdout.flush();
+			drop(stdout);
+			if let AgentEvent::TurnFinished { status, .. } = event {
+				let sender = self
+					.turn_done
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.take();
+				if let Some(sender) = sender {
+					let _ = sender.send(status);
+				}
+			}
+			return;
+		}
 		match event {
 			AgentEvent::AssistantDelta { turn_id, text, .. } => {
 				self
@@ -406,10 +459,11 @@ impl ApprovalPort for StdinApproval {
 			);
 			return ApprovalDecision::Deny;
 		}
-		eprintln!(
-			"\n[approval] {} {}: {}\nAllow? [y/N]",
-			prompt.tool, prompt.call_id, prompt.summary
-		);
+		eprintln!("\n[approval] {} {}: {}", prompt.tool, prompt.call_id, prompt.summary);
+		for line in approval_preview(&prompt) {
+			eprintln!("{line}");
+		}
+		eprintln!("Allow? [y/N]");
 		let mut read = tokio::task::spawn_blocking(read_decision);
 		tokio::select! {
 			result = &mut read => match result {
@@ -473,13 +527,237 @@ async fn read_prompt(prompt: Option<&str>) -> Result<String, Box<dyn std::error:
 	Ok(text)
 }
 
-fn resolve_api_key(explicit: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
-	let key = explicit
+fn resolve_api_key(explicit: Option<&str>) -> String {
+	explicit
 		.map(str::to_string)
 		.or_else(|| std::env::var("ARAGENT_API_KEY").ok())
-		.unwrap_or_default();
-	if key.trim().is_empty() {
-		return Err("--api-key or ARAGENT_API_KEY is required".into());
+		.unwrap_or_default()
+}
+
+fn approval_preview(prompt: &ApprovalPrompt) -> Vec<String> {
+	let args = &prompt.arguments;
+	let mut lines: Vec<String> = Vec::new();
+	fn push_text(lines: &mut Vec<String>, text: &str, prefix: &str) {
+		for raw in text.lines() {
+			if lines.len() >= 120 {
+				return;
+			}
+			lines.push(format!("{prefix}{raw}"));
+		}
 	}
-	Ok(key)
+	if let Some(path) = args.get("path").and_then(Value::as_str) {
+		lines.push(format!("--- {path}"));
+	}
+	if let Some(input) = args.get("input").and_then(Value::as_str) {
+		push_text(&mut lines, input, "");
+	} else if let Some(patch) = args.get("patch").and_then(Value::as_str) {
+		push_text(&mut lines, patch, "");
+	} else if let Some(edits) = args.get("edits").and_then(Value::as_array) {
+		for edit in edits {
+			if lines.len() >= 120 {
+				break;
+			}
+			for key in ["old", "old_string", "oldText"] {
+				if let Some(old) = edit.get(key).and_then(Value::as_str) {
+					push_text(&mut lines, old, "-");
+					break;
+				}
+			}
+			for key in ["new", "new_string", "newText"] {
+				if let Some(new) = edit.get(key).and_then(Value::as_str) {
+					push_text(&mut lines, new, "+");
+					break;
+				}
+			}
+		}
+	} else if let Some(content) = args.get("content").and_then(Value::as_str) {
+		push_text(&mut lines, content, "+");
+	}
+	if lines.is_empty() {
+		let rendered = serde_json::to_string(args).unwrap_or_default();
+		lines.push(rendered.chars().take(480).collect());
+	}
+	lines
+		.into_iter()
+		.map(|line| aragent_engine::secrets::redact_secrets(&line))
+		.collect()
+}
+
+struct StdinAskPort;
+
+#[async_trait]
+impl AskPort for StdinAskPort {
+	async fn ask(&self, prompt: AskPrompt, mut cancel: CancelSignal) -> AskOutcome {
+		if !std::io::stdin().is_terminal() {
+			return AskOutcome::Cancelled;
+		}
+		let questions = prompt.questions;
+		let mut read = tokio::task::spawn_blocking(move || collect_answers(&questions));
+		tokio::select! {
+			result = &mut read => match result {
+				Ok(Some(answers)) => AskOutcome::Answered(answers),
+				_ => AskOutcome::Cancelled,
+			},
+			_ = wait_cancelled(&mut cancel) => AskOutcome::Cancelled,
+		}
+	}
+
+	fn respond(
+		&self,
+		_request_id: &str,
+		_answers: Vec<AskAnswer>,
+		_cancelled: bool,
+	) -> aragent_engine::Result<()> {
+		Err(ApiError::new(ErrorCode::NotFound, "ask request not found"))
+	}
+
+	fn set_foreground(&self, _active: bool) {}
+}
+
+fn collect_answers(questions: &[AskQuestion]) -> Option<Vec<AskAnswer>> {
+	let stdin = std::io::stdin();
+	let mut answers = Vec::new();
+	for question in questions {
+		eprintln!("\n[ask] {}", question.question);
+		if let Some(hint) = &question.hint {
+			eprintln!("  {hint}");
+		}
+		for (index, option) in question.options.iter().enumerate() {
+			match &option.description {
+				Some(description) => {
+					eprintln!("  {}. {} — {description}", index + 1, option.label);
+				},
+				None => eprintln!("  {}. {}", index + 1, option.label),
+			}
+		}
+		let mut line = String::new();
+		if stdin.read_line(&mut line).is_err() {
+			return None;
+		}
+		let trimmed = line.trim();
+		if trimmed.is_empty() {
+			return None;
+		}
+		let mut selected = Vec::new();
+		let mut custom = None;
+		if question.multi {
+			for part in trimmed.split(',') {
+				match part.trim().parse::<usize>() {
+					Ok(choice) if (1..=question.options.len()).contains(&choice) => {
+						selected.push(question.options[choice - 1].label.clone());
+					},
+					_ => return None,
+				}
+			}
+		} else {
+			match trimmed.parse::<usize>() {
+				Ok(choice) if (1..=question.options.len()).contains(&choice) => {
+					selected.push(question.options[choice - 1].label.clone());
+				},
+				_ => custom = Some(trimmed.to_string()),
+			}
+		}
+		answers.push(AskAnswer {
+			id:               question.id.clone(),
+			selected_options: selected,
+			custom_input:     custom,
+		});
+	}
+	Some(answers)
+}
+
+async fn list_sessions(sessions_dir: &Path) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+	let store = JsonlSessionStore::new(sessions_dir.to_path_buf())?;
+	let mut summaries = store.list().await?;
+	summaries.sort_by(|left, right| {
+		right
+			.created_at
+			.cmp(&left.created_at)
+			.then_with(|| right.id.cmp(&left.id))
+	});
+	println!("SESSION  DATE  WORKSPACE  FIRST PROMPT");
+	for summary in &summaries {
+		println!(
+			"{}  {}  {}  {}",
+			summary.id,
+			format_epoch_ms(summary.created_at),
+			summary.workspace,
+			first_user_text(sessions_dir, &summary.id)
+		);
+	}
+	Ok(TurnStatus::Completed)
+}
+
+async fn latest_session_for_workspace(
+	store: &JsonlSessionStore,
+	workspace: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+	let workspace_text = workspace.to_string_lossy().into_owned();
+	let latest = store
+		.list()
+		.await?
+		.into_iter()
+		.filter(|summary| summary.workspace == workspace_text)
+		.max_by(|left, right| {
+			left
+				.created_at
+				.cmp(&right.created_at)
+				.then_with(|| left.id.cmp(&right.id))
+		});
+	latest
+		.map(|summary| summary.id)
+		.ok_or_else(|| format!("no session to continue for workspace {}", workspace.display()).into())
+}
+
+fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
+	let path = sessions_dir.join(format!("{session_id}.jsonl"));
+	let Ok(file) = std::fs::File::open(&path) else {
+		return String::from("-");
+	};
+	let reader = std::io::BufReader::new(file);
+	for line in reader.lines().take(256) {
+		let Ok(line) = line else {
+			break;
+		};
+		let Ok(value) = serde_json::from_str::<Value>(&line) else {
+			continue;
+		};
+		if value.get("type").and_then(Value::as_str) != Some("user.message") {
+			continue;
+		}
+		let text = value
+			.pointer("/data/text")
+			.and_then(Value::as_str)
+			.unwrap_or("");
+		let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+		let truncated: String = collapsed.chars().take(60).collect();
+		return if collapsed.chars().count() > 60 {
+			format!("{truncated}…")
+		} else {
+			truncated
+		};
+	}
+	String::from("-")
+}
+
+fn format_epoch_ms(epoch_ms: u64) -> String {
+	let days = i64::try_from(epoch_ms / 86_400_000).unwrap_or_default();
+	let seconds_of_day = (epoch_ms / 1000) % 86_400;
+	let (hour, minute) = (seconds_of_day / 3600, seconds_of_day % 3600 / 60);
+	let shifted = days + 719_468;
+	let era = if shifted >= 0 {
+		shifted
+	} else {
+		shifted - 146_096
+	} / 146_097;
+	let day_of_era = shifted - era * 146_097;
+	let year_of_era =
+		(day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+	let year_base = year_of_era + era * 400;
+	let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+	let month_prime = (5 * day_of_year + 2) / 153;
+	let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+	let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+	let year = if month <= 2 { year_base + 1 } else { year_base };
+	format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }

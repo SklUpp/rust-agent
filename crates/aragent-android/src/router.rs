@@ -44,7 +44,17 @@ impl fmt::Debug for RouterConfig {
 
 impl RouterConfig {
 	pub fn new(base_url: impl Into<String>, api_key: impl Into<String>) -> Result<Self> {
-		Self::with_origin_rail(base_url, api_key, false)
+		Self::with_origin_rail(base_url, api_key, false, false)
+	}
+
+	/// Loopback variant for local proxies needing no credential
+	/// (Ollama-style): an empty key is accepted, control characters
+	/// are still rejected.
+	pub fn with_loopback_optional_key(
+		base_url: impl Into<String>,
+		api_key: impl Into<String>,
+	) -> Result<Self> {
+		Self::with_origin_rail(base_url, api_key, false, true)
 	}
 
 	/// Builder: opt into any `http`/`https` origin host (direct API).
@@ -52,17 +62,18 @@ impl RouterConfig {
 		base_url: impl Into<String>,
 		api_key: impl Into<String>,
 	) -> Result<Self> {
-		Self::with_origin_rail(base_url, api_key, true)
+		Self::with_origin_rail(base_url, api_key, true, false)
 	}
 
 	fn with_origin_rail(
 		base_url: impl Into<String>,
 		api_key: impl Into<String>,
 		allow_remote_api_url: bool,
+		allow_empty_key: bool,
 	) -> Result<Self> {
 		let base_url = base_url.into().trim().trim_end_matches('/').to_string();
 		let raw_key = api_key.into();
-		if raw_key.trim().is_empty() || raw_key.chars().any(char::is_control) {
+		if (raw_key.trim().is_empty() && !allow_empty_key) || raw_key.chars().any(char::is_control) {
 			return Err(ApiError::invalid_request(
 				"router API key is required and must not contain control characters",
 			));
