@@ -1020,7 +1020,8 @@ mod tests {
 			},
 			failed_path: Some("a.txt".to_string()),
 		};
-		let execution = replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &still_applied);
+		let execution =
+			replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &still_applied, true);
 		let content = execution.content.expect("content");
 		assert!(!content.contains("NOT applied"), "content: {content}");
 		assert!(content.contains("NOT rolled back: a.txt"), "content: {content}");
@@ -1035,7 +1036,8 @@ mod tests {
 			},
 			failed_path: Some("a.txt".to_string()),
 		};
-		let execution = replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &rolled_back);
+		let execution =
+			replace_commit_failure("a.txt", &entries, true, "a\n", "b\n", &rolled_back, true);
 		let content = execution.content.expect("content");
 		assert!(content.contains("Entries 1-1 NOT applied;"), "content: {content}");
 	}

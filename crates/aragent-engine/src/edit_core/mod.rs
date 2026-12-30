@@ -40,7 +40,7 @@ use crate::{
 pub(crate) type HashlineRegisters = Arc<Mutex<BTreeMap<String, Vec<String>>>>;
 
 /// Explicit edit mode (settings seam; never inferred).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum EditMode {
 	/// Resulting one exact (ladder) match per entry.
 	#[default]

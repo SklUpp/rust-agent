@@ -1729,7 +1729,7 @@ impl SessionActor {
 				String::new()
 			} else {
 				self.skills.read().map_or_else(
-					|| String::new(),
+					|_| String::new(),
 					|snapshot| {
 						snapshot.render_index_with_cap(self.latched.context_skills_index_bytes.max(1))
 					},
@@ -1753,7 +1753,7 @@ impl SessionActor {
 				return Vec::new();
 			}
 			let caps = crate::context_build::ContextCaps::from_latched(&self.latched);
-			let bands = crate::context_build::ContextBuild::build_bands_with_caps_and_latched(
+			let bands = Self::build_bands_with_caps_and_latched(
 				Arc::clone(&self.workspace),
 				&self.config,
 				&self.workspace_name,

@@ -227,7 +227,7 @@ impl AppHost {
 	/// Class-K snapshot at open).
 	#[must_use]
 	pub fn app_config(&self) -> crate::config::AppConfig {
-		*self
+		self
 			.live_config
 			.read()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)

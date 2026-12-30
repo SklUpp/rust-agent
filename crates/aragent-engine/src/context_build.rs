@@ -352,7 +352,7 @@ impl SessionActor {
 		skills_index: &str,
 		memory_index: &str,
 	) -> BandSet {
-		build_bands_with_caps(
+		Self::build_bands_with_caps(
 			workspace,
 			config,
 			workspace_name,
@@ -380,7 +380,7 @@ impl SessionActor {
 		memory_index: &str,
 		caps: &ContextCaps,
 	) -> BandSet {
-		build_bands_with_caps_and_latched(
+		Self::build_bands_with_caps_and_latched(
 			workspace,
 			config,
 			workspace_name,
