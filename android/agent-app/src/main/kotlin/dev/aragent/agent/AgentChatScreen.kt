@@ -9,7 +9,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import dev.aragent.core.chatui.decodeChatAttachmentBitmap
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -979,13 +981,25 @@ private fun ChatContent(
     LaunchedEffect(pendingApprovalScroll, displayedRows) {
         val target = pendingApprovalScroll ?: return@LaunchedEffect
         val index = displayedRows.indexOfFirst { it.key == target.rowKey }
-        if (index < 0) return@LaunchedEffect
-        programmaticScrollGuard.withProgrammaticScroll {
-            listState.animateScrollToItem(index)
+        if (index < 0) {
+            pendingApprovalScroll = null
+            return@LaunchedEffect
         }
-        // Clear only after the animation completes: clearing before it
-        // would change this effect's key and cancel the scroll in flight.
-        // On cancellation (rows changed) the restarted effect retries.
+        try {
+            programmaticScrollGuard.withProgrammaticScroll {
+                listState.animateScrollToItem(index)
+            }
+        } catch (cancelled: CancellationException) {
+            // User drag/FAB interrupt cancels only the animation while
+            // this effect stays active: drop the stale target so a later
+            // rows change cannot yank the user back. Rows-change
+            // cancellation makes the job inactive, so rethrow without
+            // clearing and the restarted effect retries.
+            if (isActive) {
+                pendingApprovalScroll = null
+            }
+            throw cancelled
+        }
         pendingApprovalScroll = null
     }
     // Real user drag toward history (positive nested-scroll delta) records

@@ -1217,6 +1217,7 @@ class AgentChatViewModel(
         val sessionId = snapshot.sessionId ?: return
         _state.update { it.copy(compactionInFlight = true, compactionFeedback = null) }
         viewModelScope.launch {
+            var compacted = false
             try {
                 val response = sendRequest(
                     "session.compact",
@@ -1247,13 +1248,22 @@ class AgentChatViewModel(
                             state
                         }
                     }
+                } else {
+                    compacted = true
                 }
             } finally {
-                _state.update { state ->
-                    if (state.sessionId == sessionId) {
-                        state.copy(compactionInFlight = false)
-                    } else {
-                        state
+                // On success the flight stays held until the durable
+                // session.compacted event is applied (it arrives on the
+                // poll cadence after this reply); the event handler
+                // clears it. A dropped event is covered by the
+                // bridge-overflow resync reopening the session.
+                if (!compacted) {
+                    _state.update { state ->
+                        if (state.sessionId == sessionId) {
+                            state.copy(compactionInFlight = false)
+                        } else {
+                            state
+                        }
                     }
                 }
             }
@@ -3831,6 +3841,11 @@ class AgentChatViewModel(
                         timeline = state.timeline + ChatTimelineItem.Message(note),
                         sessionStats = nextStats,
                         compactionFeedback = compactionFeedback ?: state.compactionFeedback,
+                        compactionInFlight = if (state.sessionId == event.sessionId) {
+                            false
+                        } else {
+                            state.compactionInFlight
+                        },
                     )
                 }
                 // Compacted percent drops now, not on the next reply;
