@@ -252,6 +252,18 @@ impl Tool for EditTool {
 	}
 }
 
+/// Omission-placeholder warnings for every replacement `new` text,
+/// numbered by line within that replacement.
+fn omission_warnings(path: &str, entries: &[(String, String)]) -> Vec<String> {
+	entries
+		.iter()
+		.flat_map(|(_, new)| crate::edit_core::omission::find(path, new))
+		.map(|(line, excerpt)| {
+			format!("{path}: replacement line {line}: omission placeholder detected: {excerpt}")
+		})
+		.collect()
+}
+
 async fn execute_replace(
 	ctx: &ToolContext<'_>,
 	path: &str,
@@ -295,7 +307,9 @@ async fn execute_replace(
 	match engine.commit().await {
 		Ok(_report) => {
 			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, &prepared.after);
-			let warnings = crate::syntax_check::syntax_delta(path, &prepared.before, &prepared.after);
+			let mut warnings =
+				crate::syntax_check::syntax_delta(path, &prepared.before, &prepared.after);
+			warnings.extend(omission_warnings(path, entries));
 			let warning_suffix = if warnings.is_empty() {
 				String::new()
 			} else {
@@ -358,7 +372,9 @@ fn replace_commit_failure(
 	let applied_count = if still_applied { total } else { 0 };
 	let actual_after = if still_applied { after } else { before };
 	let warnings = if still_applied {
-		crate::syntax_check::syntax_delta(path, before, after)
+		let mut warnings = crate::syntax_check::syntax_delta(path, before, after);
+		warnings.extend(omission_warnings(path, entries));
+		warnings
 	} else {
 		Vec::new()
 	};
@@ -774,6 +790,50 @@ mod tests {
 		assert_eq!(details["appliedCount"], 2);
 		assert_eq!(details["entries"].as_array().expect("entries").len(), 2);
 		assert!(details.get("failedIndex").is_none());
+	}
+
+	#[tokio::test]
+	async fn replacement_with_omission_warns_without_blocking() {
+		let (ctx, workspace, _tx) = test_ctx(&[("src/a.rs", "fn a() {}\n")]);
+		let replacement = "fn a() {\n\t// ... rest of file ...\n}";
+		let result = EditTool
+			.execute(&ctx, json!({"path": "src/a.rs", "old": "fn a() {}", "new": replacement}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.starts_with("ok\n"), "{content}");
+		assert!(
+			content.contains("src/a.rs: replacement line 2: omission placeholder detected"),
+			"{content}"
+		);
+		let details = result.details.expect("details");
+		assert!(
+			details["warnings"]
+				.as_array()
+				.is_some_and(|warnings| warnings.iter().any(|warning| warning
+					.as_str()
+					.is_some_and(|warning| warning.contains("omission placeholder")))),
+			"{details}"
+		);
+		assert_eq!(file_text(&workspace, "src/a.rs"), format!("{replacement}\n"));
+	}
+
+	#[tokio::test]
+	async fn replacement_ordinary_comment_does_not_warn() {
+		let (ctx, workspace, _tx) = test_ctx(&[("src/a.rs", "fn a() {}\n")]);
+		let result = EditTool
+			.execute(
+				&ctx,
+				json!({"path": "src/a.rs", "old": "fn a() {}", "new": "fn a() {\n\t// TODO: ... fix later\n}"}),
+			)
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(result.content.as_deref(), Some("ok"));
+		let details = result.details.expect("details");
+		assert!(details.get("warnings").is_none(), "{details}");
+		assert_eq!(file_text(&workspace, "src/a.rs"), "fn a() {\n\t// TODO: ... fix later\n}\n");
 	}
 
 	#[tokio::test]

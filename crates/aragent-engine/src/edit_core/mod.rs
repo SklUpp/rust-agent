@@ -12,6 +12,7 @@
 //! [`EditMode::Hashline`].
 
 pub(crate) mod hashline;
+pub(crate) mod omission;
 pub(crate) mod patch;
 pub(crate) mod replace;
 pub(crate) mod text;

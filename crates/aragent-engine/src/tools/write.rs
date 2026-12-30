@@ -184,24 +184,34 @@ impl WriteTool {
 		// the diff instead of diffing a truncated read, and so
 		// does an oversized new payload (both sides must fit the
 		// whole-file read bound for a diff to be built).
-		let pre_write = match ctx
+		let (pre_write, existed) = match ctx
 			.workspace
 			.read_whole_cancelled(path, ctx.cancel.clone())
 			.await
 		{
-			Ok(BoundedFile::Whole(text))
-				if should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT) =>
-			{
-				Some(text)
+			Ok(BoundedFile::Whole(text)) => {
+				let pre_write =
+					should_build_write_diff(text.len(), content.len(), WHOLE_FILE_READ_LIMIT)
+						.then_some(text);
+				(pre_write, true)
 			},
-			_ => None,
+			_ => (None, false),
 		};
 		ctx.workspace
 			.write_text_cancelled(path, content, ctx.cancel.clone())
 			.await?;
 		publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
-		let warnings =
+		let mut warnings =
 			crate::syntax_check::syntax_delta(path, pre_write.as_deref().unwrap_or(""), content);
+		if existed {
+			warnings.extend(
+				crate::edit_core::omission::find(path, content)
+					.into_iter()
+					.map(|(line, excerpt)| {
+						format!("{path}:{line}: omission placeholder detected: {excerpt}")
+					}),
+			);
+		}
 		let warning_suffix = if warnings.is_empty() {
 			String::new()
 		} else {
@@ -593,5 +603,54 @@ mod tests {
 				.is_some_and(|warning| warning.contains("syntax delta")),
 			"{details}"
 		);
+	}
+
+	#[tokio::test]
+	async fn overwriting_existing_source_with_omission_warns_without_blocking() {
+		let (ctx, workspace) = test_ctx(&[("src/a.rs", "fn a() {}\n")]);
+		let replacement = "fn a() {\n\t// ... rest of file ...\n}\n";
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/a.rs", "content": replacement}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains("src/a.rs:2: omission placeholder detected"), "{content}");
+		let details = result.details.expect("details");
+		assert!(
+			details["warnings"]
+				.as_array()
+				.is_some_and(|warnings| warnings.iter().any(|warning| warning
+					.as_str()
+					.is_some_and(|warning| warning.contains("omission placeholder")))),
+			"{details}"
+		);
+		assert_eq!(file_text(&workspace, "src/a.rs").as_deref(), Some(replacement));
+	}
+
+	#[tokio::test]
+	async fn creating_source_with_omission_does_not_warn() {
+		let (ctx, _workspace) = test_ctx(&[]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/new.rs", "content": "// ... existing code ...\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		assert_eq!(result.content.as_deref(), Some("ok"));
+		assert!(result.details.is_none(), "clean create keeps details None: {:?}", result.details);
+	}
+
+	#[tokio::test]
+	async fn overwriting_markdown_with_placeholder_does_not_warn() {
+		let (ctx, _workspace) = test_ctx(&[("README.md", "old\n")]);
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "README.md", "content": "... rest of file ...\n"}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert_eq!(content, "ok");
+		let details = result.details.expect("diff details");
+		assert!(details.get("warnings").is_none(), "{details}");
 	}
 }
