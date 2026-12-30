@@ -358,6 +358,13 @@ impl SessionActor {
 					.live_app_config()
 					.compaction_fast_model
 					.filter(|model| !model.trim().is_empty())
+					.or_else(|| {
+						self
+							.config
+							.fast_model
+							.clone()
+							.filter(|model| !model.trim().is_empty())
+					})
 			})
 			.ok_or_else(|| {
 				ApiError::invalid_request(
@@ -607,6 +614,13 @@ impl SessionActor {
 			.live_app_config()
 			.compaction_fast_model
 			.filter(|model| !model.is_empty())
+			.or_else(|| {
+				self
+					.config
+					.fast_model
+					.clone()
+					.filter(|model| !model.is_empty())
+			})
 			.unwrap_or_else(|| model_id.to_string());
 		let mut conversation = conversation;
 		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;

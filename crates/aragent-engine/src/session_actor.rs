@@ -1728,10 +1728,12 @@ impl SessionActor {
 			let skills_index = if !live.discovery_skills || !self.latched.discovery_skills {
 				String::new()
 			} else {
-				self
-					.skills
-					.read()
-					.map_or_else(|_| String::new(), |snapshot| snapshot.render_index())
+				self.skills.read().map_or_else(
+					|| String::new(),
+					|snapshot| {
+						snapshot.render_index_with_cap(self.latched.context_skills_index_bytes.max(1))
+					},
+				)
 			};
 			// Reviewer F3: bounded memory index (empty when no store/fails).
 			let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);

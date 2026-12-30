@@ -576,6 +576,52 @@ pub fn protected_write(subjects: &[CallSubject]) -> bool {
 	})
 }
 
+/// [`protected_write`] with configured globs (`permissions.protected_paths`):
+/// empty list falls back to the built-in defaults.
+#[must_use]
+pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool {
+	if globs.is_empty() {
+		return protected_write(subjects);
+	}
+	subjects.iter().any(|subject| {
+		subject.capability == Capability::FsWrite
+			&& subject
+				.canonical_path
+				.as_deref()
+				.is_some_and(|path| is_configured_protected_path(path, globs))
+	})
+}
+
+/// Token-boundary match for one `deny_commands` pattern against a
+/// bash command or eval code text: the pattern's whitespace tokens
+/// must appear contiguously as whole tokens (never inside a longer
+/// identifier, so `read("mkfs.rs")` cannot trip a `mkfs` pattern).
+/// Patterns match case-insensitively.
+#[must_use]
+pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
+	fn tokens(text: &str) -> Vec<String> {
+		text
+			.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '/' || c == '.'))
+			.filter(|token| !token.is_empty())
+			.map(|token| token.to_ascii_lowercase())
+			.collect()
+	}
+	let haystack = tokens(command);
+	for pattern in patterns {
+		let needle = tokens(pattern);
+		if needle.is_empty() || needle.len() > haystack.len() {
+			continue;
+		}
+		if haystack
+			.windows(needle.len())
+			.any(|window| window == needle.as_slice())
+		{
+			return true;
+		}
+	}
+	false
+}
+
 /// Backwards-compatible name for the hooks-dir subset of
 /// [`protected_write`].
 #[must_use]
@@ -674,11 +720,17 @@ impl PolicyConfig {
 /// the effective action under a brief read lock.
 #[derive(Debug)]
 pub struct ToolPolicy {
-	config:       RwLock<PolicyConfig>,
+	config:          RwLock<PolicyConfig>,
+	/// Current preset mode, mirroring `config` origin: YOLO drops
+	/// the hardcoded protected-write Ask floor (only explicit
+	/// `deny_commands` / `tool_overrides` deny), other modes keep it.
+	mode:            RwLock<PermissionMode>,
+	deny_commands:   RwLock<Vec<String>>,
+	protected_paths: RwLock<Vec<String>>,
 	/// Session-scoped `AllowAlways` pattern cache. Behind `Arc` so
 	/// clones share remembered approvals (config clones snapshot,
 	/// the cache must not reset).
-	allow_always: std::sync::Arc<RwLock<std::collections::HashSet<String>>>,
+	allow_always:    std::sync::Arc<RwLock<std::collections::HashSet<String>>>,
 }
 
 impl Clone for ToolPolicy {
@@ -696,6 +748,21 @@ impl Clone for ToolPolicy {
 impl ToolPolicy {
 	#[must_use]
 	pub fn new(config: PolicyConfig) -> Self {
+		Self::with_mode(config, PermissionMode::Yolo)
+	}
+
+	/// Policy seeded from an `AppConfig` permissions section:
+	/// mode matrix + user `tool_overrides` + `deny_commands` +
+	/// `protected_paths`. Hosts call this once at startup and on
+	/// config reload (replacing `apply_mode` alone).
+	#[must_use]
+	pub fn from_app_config(app: &crate::config::AppConfig) -> Self {
+		let policy = Self::with_mode(app.permissions_mode.config(), app.permissions_mode);
+		policy.apply_permissions(app);
+		policy
+	}
+
+	fn with_mode(config: PolicyConfig, mode: PermissionMode) -> Self {
 		Self {
 			config:          RwLock::new(config),
 			mode:            RwLock::new(mode),
@@ -703,6 +770,70 @@ impl ToolPolicy {
 			protected_paths: RwLock::new(crate::config::default_protected_paths()),
 			allow_always:    std::sync::Arc::new(RwLock::new(std::collections::HashSet::new())),
 		}
+	}
+
+	/// Current preset mode (starts at Yolo for `new` unless a mode
+	/// was installed via `apply_mode` / `from_app_config`).
+	#[must_use]
+	pub fn mode(&self) -> PermissionMode {
+		*self
+			.mode
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	/// Configured catastrophic-command patterns (token-boundary).
+	#[must_use]
+	pub fn deny_commands(&self) -> Vec<String> {
+		self
+			.deny_commands
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	/// Configured protected-path globs.
+	#[must_use]
+	pub fn protected_paths(&self) -> Vec<String> {
+		self
+			.protected_paths
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	/// True when `command` matches any configured deny pattern.
+	#[must_use]
+	pub fn command_denied(&self, command: &str) -> bool {
+		deny_command_matches(&command.to_string(), &self.deny_commands())
+	}
+
+	/// Re-seed mode matrix, overrides, deny list, and protected
+	/// paths from an `AppConfig` (host reload path). Remembered
+	/// `AllowAlways` patterns clear, matching `apply_mode`.
+	pub fn apply_permissions(&self, app: &crate::config::AppConfig) {
+		self.clear_allow_always();
+		*self
+			.config
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_mode.config();
+		*self
+			.mode
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_mode;
+		*self
+			.deny_commands
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_deny_commands.clone();
+		*self
+			.protected_paths
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_protected_paths.clone();
+		let mut config = self.config();
+		for (tool, action) in &app.permissions_tool_overrides {
+			config.overrides.insert(tool.clone(), *action);
+		}
+		self.replace_config(config);
 	}
 
 	/// Owned snapshot of the current config; mutating the returned
@@ -754,6 +885,10 @@ impl ToolPolicy {
 		// otherwise execute under the new mode using old remembered
 		// patterns without a fresh prompt.
 		self.clear_allow_always();
+		*self
+			.mode
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
 		self.replace_config(mode.config());
 	}
 }
@@ -793,6 +928,10 @@ impl Policy for ToolPolicy {
 			.clear();
 	}
 
+	fn protected_floor(&self, subjects: &[CallSubject]) -> bool {
+		self.mode() != PermissionMode::Yolo && protected_write_with(subjects, &self.protected_paths())
+	}
+
 	fn evaluate(&self, tool: &str, _args: &Value) -> PolicyAction {
 		// Snapshot under the read lock; the guard is dropped at the
 		// end of this statement-expression scope (never held across
@@ -811,6 +950,17 @@ impl Policy for ToolPolicy {
 		_raw_args: &Value,
 		known: bool,
 	) -> PolicyAction {
+		// deny_commands: token-boundary match on the parsed shell
+		// program text (bash/eval only — never on read/grep args).
+		match parsed {
+			crate::ports::ParsedArgs::Bash { command, .. } if self.command_denied(command) => {
+				return PolicyAction::Deny;
+			},
+			crate::ports::ParsedArgs::Eval { code, .. } if self.command_denied(code) => {
+				return PolicyAction::Deny;
+			},
+			_ => {},
+		}
 		let config = self
 			.config
 			.read()

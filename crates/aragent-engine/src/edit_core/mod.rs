@@ -73,7 +73,11 @@ pub struct EditSettings {
 
 impl Default for EditSettings {
 	fn default() -> Self {
-		Self { mode: EditMode::Replace, enforce_seen_lines: false }
+		Self {
+			mode:               EditMode::Replace,
+			enforce_seen_lines: false,
+			syntax_check:       true,
+		}
 	}
 }
 

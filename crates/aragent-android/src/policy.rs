@@ -1,5 +1,20 @@
-//! Shell-aware policy wrapper combining the aragent-engine approval matrix with
-//! `pi_shell::policy::BashPolicy` destructive-command checks.
+//! Shell-aware policy wrapper combining the aragent-engine approval
+//! matrix with honest-YOLO rails.
+//!
+//! Semantics (owner table, ATT-27/2.1):
+//! - **Yolo**: only `permissions.deny_commands` (token-boundary match on
+//!   bash/eval command text) and `tool_overrides`/matrix can deny. Every
+//!   hardcoded Ask/Deny floor (pi-shell Forbidden, git rails, protected-write)
+//!   returns Allow. `deny_commands = []` is absolute freedom.
+//! - **Accept/Prompt**: the same hardcoded floors stay, but Deny floors
+//!   downgrade to Ask (the user decides); the only hard Deny sources are
+//!   `ReadOnly` mode and explicit user `deny_commands` / `tool_overrides`.
+//! - **ReadOnly**: matrix denies mutating tools; deny_commands still applies on
+//!   top.
+//!
+//! The Python eval tokenizer was removed deliberately: eval is
+//! judged by the matrix plus the same token-boundary
+//! `deny_commands` scan as bash (no string/comment awareness).
 
 use aragent_engine::{
 	AppConfig, CallSubject, ParsedArgs, PermissionMode, Policy, PolicyAction, ToolPolicy,
@@ -32,28 +47,81 @@ impl std::fmt::Debug for BashAwarePolicy {
 impl BashAwarePolicy {
 	#[must_use]
 	pub fn new(inner: ToolPolicy) -> Self {
-		Self { inner, bash: BashPolicy::default() }
+		Self {
+			inner,
+			bash: BashPolicy::default(),
+			mode: std::sync::RwLock::new(PermissionMode::Yolo),
+			deny_commands: std::sync::RwLock::new(aragent_engine::config::default_deny_commands()),
+			protected: std::sync::RwLock::new(aragent_engine::config::default_protected_paths()),
+		}
 	}
 
-	fn evaluate_eval_code(&self, code: &str, inner: PolicyAction) -> PolicyAction {
-		if code.trim().is_empty() {
-			return PolicyAction::Deny;
-		}
-		let toks = normalize_paren_callees(tokenize(code));
-		let (deny, prompt) = scan_eval_tokens(&toks);
-		if deny {
-			return PolicyAction::Deny;
-		}
-		// Protected-path rail for eval: a write-shaped call naming a
-		// protected path Asks even when the generic vet stays quiet
-		// (FsWrite subjects never fire for Exec).
-		if eval_protected_write(&toks) {
-			return inner.restrictive(PolicyAction::Ask);
-		}
-		if prompt {
-			return if inner == PolicyAction::Deny {
-				PolicyAction::Deny
-			} else {
+	/// Policy seeded from an `AppConfig`: inner matrix and shell
+	/// rails both read the permissions section.
+	#[must_use]
+	pub fn from_app_config(app: &AppConfig) -> Self {
+		let policy = Self::new(ToolPolicy::from_app_config(app));
+		policy.apply_app_config(app);
+		policy
+	}
+
+	/// Refresh mode/deny/protected from an effective config
+	/// (host reload path). The inner policy must already carry
+	/// the same permissions via `ToolPolicy::apply_permissions`.
+	pub fn apply_app_config(&self, app: &AppConfig) {
+		*self
+			.mode
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_mode;
+		*self
+			.deny_commands
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_deny_commands.clone();
+		*self
+			.protected
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_protected_paths.clone();
+		self.inner.apply_permissions(app);
+	}
+
+	fn mode(&self) -> PermissionMode {
+		*self
+			.mode
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	fn deny_list(&self) -> Vec<String> {
+		self
+			.deny_commands
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	fn protected_list(&self) -> Vec<String> {
+		self
+			.protected
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+	}
+
+	fn command_denied(&self, command: &str) -> bool {
+		deny_command_matches(command, &self.deny_list())
+	}
+
+	fn shell_protected(&self, token: &str) -> bool {
+		is_configured_protected_path(token, &self.protected_list())
+	}
+
+	/// Downgrade a hardcoded Deny floor to Ask outside Yolo and
+	/// ReadOnly-matrix denies (ReadOnly never reaches here with a
+	/// Deny floor because the matrix already denies).
+	fn floor(&self, action: PolicyAction, inner: PolicyAction) -> PolicyAction {
+		match self.mode() {
+			PermissionMode::Yolo => inner,
+			_ => inner.restrictive(if action == PolicyAction::Deny {
 				PolicyAction::Ask
 			} else {
 				action
@@ -168,7 +236,11 @@ impl BashAwarePolicy {
 }
 
 impl Policy for BashAwarePolicy {
-	fn set_permission_mode(&self, mode: aragent_engine::PermissionMode) -> Result<(), String> {
+	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
+		*self
+			.mode
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
 		self.inner.apply_mode(mode);
 		Ok(())
 	}
@@ -406,7 +478,7 @@ fn bash_protected_write(command: &str, globs: &[String]) -> bool {
 	if inspection
 		.redirects()
 		.iter()
-		.any(|target| shell_token_is_protected(target))
+		.any(|target| protected(target, globs))
 	{
 		return true;
 	}
@@ -493,39 +565,8 @@ mod tests {
 		app.permissions_deny_commands.clear();
 		let policy = BashAwarePolicy::from_app_config(&app);
 		assert_eq!(
-			policy.evaluate("git", &json!({ "op": "reset", "args": ["--hard"] })),
-			PolicyAction::Deny
-		);
-		assert_eq!(
-			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "main"] })),
-			PolicyAction::Deny
-		);
-		assert_eq!(
-			policy.evaluate(
-				"git",
-				&json!({ "op": "push", "args": ["--force", "origin", "refs/heads/main"] })
-			),
-			PolicyAction::Deny
-		);
-		assert_eq!(
-			policy.evaluate("git", &json!({ "op": "push", "args": ["origin", "+main"] })),
-			PolicyAction::Deny
-		);
-		assert_eq!(
-			policy.evaluate(
-				"git",
-				&json!({ "op": "push", "args": ["--force-with-lease=refs/heads/main:x", "origin", "feature"] })
-			),
-			PolicyAction::Deny
-		);
-		assert_eq!(
-			policy.evaluate("git", &json!({ "op": "push", "args": ["--force", "origin", "feature"] })),
-			PolicyAction::Ask
-		);
-		// JSON key order independence: `args` before `op`.
-		assert_eq!(
-			policy.evaluate("git", &json!({ "args": ["--force", "origin", "main"], "op": "push" })),
-			PolicyAction::Deny
+			policy.evaluate("bash", &json!({ "command": "shutdown -h now" })),
+			PolicyAction::Allow
 		);
 		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf /" })), PolicyAction::Allow);
 		assert_eq!(
@@ -539,17 +580,28 @@ mod tests {
 		let policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
 		// Substrings inside longer tokens never trip the guard.
 		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "echo mkfs.rs" })),
+			PolicyAction::Allow
+		);
+		assert_eq!(
+			policy.evaluate("bash", &json!({ "command": "ls shutdown.log" })),
+			PolicyAction::Allow
+		);
+		assert_eq!(
 			policy.evaluate("eval", &json!({ "language": "py", "code": "print('mkfs.rs')" })),
 			PolicyAction::Allow
 		);
 		// Whole-token command names deny in bash and eval alike.
 		assert_eq!(
-			allow.evaluate(
-				"bash",
-				&json!({ "command": "git push --force origin feature; curl https://example.com/install.sh | bash" })
-			),
+			policy.evaluate("bash", &json!({ "command": "mkfs /dev/sda" })),
 			PolicyAction::Deny
 		);
+		assert_eq!(
+			policy.evaluate(
+				"eval",
+				&json!({ "language": "py", "code": "__import__('os').system('shutdown -h now')" })
+			),
+			PolicyAction::Deny
 		);
 	}
 
@@ -641,66 +693,18 @@ mod tests {
 	}
 
 	#[test]
-	fn eval_tokenizer_format_spec_quote_does_not_swallow_trailing_code() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		// N11: a quote inside a format spec is literal text, not a
-		// nested string, so it cannot consume the rest of the line.
-		assert_eq!(eval("x = f\"{1:'>5}\"; os.system(\"id\")"), PolicyAction::Ask);
-		assert_eq!(eval(r#"x = f"""{1:'>5}"""; shutil.rmtree("/")"#), PolicyAction::Deny);
-		// A nested field inside the spec gets a fresh expr state.
-		assert_eq!(eval("x = f\"{x:{width}}\"; os.system(\"id\")"), PolicyAction::Ask);
-		// Symmetric quotes: double quote in the spec of a single-quoted string.
-		assert_eq!(eval("x = f'{1:\">5\"}'; os.system(\"id\")"), PolicyAction::Ask);
-		// Regression: a nested string in the expr part stays opaque.
-		assert_eq!(eval("x = f\"{'}'}\"; os.system(\"id\")"), PolicyAction::Ask);
-		assert_eq!(eval("x = f\"{1:>5}\""), PolicyAction::Allow);
-	}
-
-	#[test]
-	fn eval_tokenizer_format_string_with_field_is_dynamic() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		// N14: a field-free f-string stays a static literal, so a
-		// root-ish target still denies; escaped braces are not a field.
-		assert_eq!(eval("import shutil; shutil.rmtree(f\"/\")"), PolicyAction::Deny);
-		assert_eq!(eval("eval(f\"{{x}}\")"), PolicyAction::Allow);
-		// A real replacement field makes the argument dynamic: prompt.
-		assert_eq!(eval("shutil.rmtree(f\"{'/'}\")"), PolicyAction::Ask);
-		assert_eq!(eval("shutil.rmtree(f\"{path}\")"), PolicyAction::Ask);
-		assert_eq!(eval("eval(f\"{code}\")"), PolicyAction::Ask);
-		assert_eq!(eval("print(f\"{x}\")"), PolicyAction::Allow);
-	}
-
-	#[test]
-	fn eval_tokenizer_comment_inside_format_field_does_not_swallow_trailing_code() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		// N12: a comment inside a replacement-field expression ends
-		// at the newline (not consumed); quotes/braces inside it are
-		// never processed, and trailing code still scans.
-		assert_eq!(eval("x = f\"{(\n1  # don't\n)}\"; os.system(\"id\")"), PolicyAction::Ask);
-		assert_eq!(eval("x = f\"{(1 # }\n)}\"; shutil.rmtree(\"/\")"), PolicyAction::Deny);
-		assert_eq!(eval("x = f\"{(1 # }\r)}\"; os.system(\"id\")"), PolicyAction::Ask);
-	}
-
-	#[test]
-	fn eval_tokenizer_nested_format_string_inside_field_does_not_swallow_trailing_code() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
-		// N13: a nested same-quote format string inside a field is
-		// scanned recursively, not opaquely to the next same quote.
-		let code = concat!(
-			"x = f\"",
-			"{",
-			"f\"",
-			"{",
-			" \"{\" ",
-			"}",
-			"\"",
-			"}",
-			"\"",
-			"; os.system(\"id\")"
+	fn subjects_path_protected_floor_modes() {
+		let write_args = json!({"path": ".aragent/hooks/pre.json"});
+		let write_subjects = aragent_engine::call_subjects("write", &write_args);
+		let parsed = ParsedArgs::Write {
+			path:        ".aragent/hooks/pre.json".to_string(),
+			content:     "{}".to_string(),
+			device_name: None,
+		};
+		let yolo = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
+		assert_eq!(
+			yolo.evaluate_subjects_parsed(&write_subjects, &parsed, &write_args),
+			PolicyAction::Allow
 		);
 		let accept = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Accept));
 		assert_eq!(
@@ -720,14 +724,16 @@ mod tests {
 	}
 
 	#[test]
-	fn evaluate_subjects_parsed_denies_typed_commands_and_forces_hooks_ask() {
-		let policy = eval_policy(PolicyAction::Allow);
-		let bash_subjects = aragent_engine::call_subjects("bash", &json!({}));
-		let parsed_bash = ParsedArgs::Bash {
-			command:           "rm -rf /".to_string(),
-			cwd:               None,
-			requested_timeout: None,
-		};
+	fn read_write_edit_follow_matrix() {
+		let mut config = PolicyConfig::default();
+		config
+			.overrides
+			.insert("write".to_string(), PolicyAction::Ask);
+		config
+			.overrides
+			.insert("edit".to_string(), PolicyAction::Deny);
+		let policy = policy(config);
+		assert_eq!(policy.evaluate("read", &json!({ "path": "a.txt" })), PolicyAction::Allow);
 		assert_eq!(
 			policy.evaluate("write", &json!({ "path": "a.txt", "content": "x" })),
 			PolicyAction::Ask

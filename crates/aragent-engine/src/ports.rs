@@ -904,8 +904,16 @@ impl std::fmt::Debug for ToolProgress {
 /// call and its execution context cannot disagree on the caps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolLimits {
-	pub max_output_bytes: usize,
-	pub max_text_bytes:   usize,
+	pub max_output_bytes:    usize,
+	pub max_text_bytes:      usize,
+	/// Default bash timeout when the call omits `timeout`.
+	pub bash_timeout_secs:   u64,
+	/// Default eval timeout when the call omits `timeout`.
+	pub eval_timeout_secs:   u64,
+	/// Max hits one memory recall returns.
+	pub memory_recall_limit: usize,
+	/// `edit.syntax_check`: run the post-edit syntax checker.
+	pub syntax_check:        bool,
 }
 
 impl ToolLimits {

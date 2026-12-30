@@ -126,6 +126,8 @@ impl BashTool {
 			return Err(ApiError::cancelled());
 		}
 		let max = ctx.limits.max_output_bytes;
+		let requested_timeout =
+			requested_timeout.or(Some(usize::try_from(ctx.limits.bash_timeout_secs).unwrap_or(300)));
 		let timeout = requested_timeout.map(|seconds| {
 			if seconds == 0 {
 				std::time::Duration::ZERO

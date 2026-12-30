@@ -377,7 +377,7 @@ impl AppHost {
 			}) as Arc<dyn SubagentSpawner>
 		}));
 		let task: Arc<dyn crate::ports::Tool> =
-			Arc::new(TaskTool::new(0, self.config.subagents.max_spawn_depth, spawner, semaphore));
+			Arc::new(TaskTool::new(0, self.app_config().subagents_max_depth, spawner, semaphore));
 		Arc::new(crate::tools::default_registry().with_tool(task))
 	}
 
@@ -2268,7 +2268,18 @@ async fn wait_for_subagent_turn(
 	cancel_slot: &CancelSlot,
 	mut parent_cancel: crate::ports::CancelSignal,
 ) -> (Result<SubagentOutcome>, bool) {
-	let deadline = tokio::time::Instant::now() + SUBAGENT_FINISH_WAIT;
+	wait_for_subagent_turn_within(finish_rx, join, cancel_slot, parent_cancel, SUBAGENT_FINISH_WAIT)
+		.await
+}
+
+async fn wait_for_subagent_turn_within(
+	finish_rx: &mut oneshot::Receiver<SubagentOutcome>,
+	join: &mut tokio::task::JoinHandle<()>,
+	cancel_slot: &CancelSlot,
+	mut parent_cancel: crate::ports::CancelSignal,
+	wait: Duration,
+) -> (Result<SubagentOutcome>, bool) {
+	let deadline = tokio::time::Instant::now() + wait;
 	let mut cancel_forwarded = false;
 	loop {
 		tokio::select! {
