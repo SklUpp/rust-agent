@@ -106,18 +106,6 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   и salvage usage done, fd lazy уже реализован, artifacts scan
   отложен до дизайна порта; 5.6 (E.3/Device Smoke) — гейт квоты
   эндпоинта и живого устройства, `PLAN.md` Дополнение 5.
-- ATT-24 (полная доводка UI/UX, `PLAN.md` Дополнение 6) — в исполнении
-  по волнам 1–5; 1.1 включает фикс `Some(128)`
-  (`crates/aragent-engine/src/tools/bash.rs:238`, поправка к брифу).
-  Волна 1 (1.1–1.3) — done с ревью. Docs-синхронизация по поручению
-  владельца от 2026-12-30 (вне объёма волны 5 Supplement 6, которая
-  по плану охватывает только `pr-d-interface-rules.md`, `PLAN.md` и
-  `plan-execution-state.md`): design-system §§6/8/9/12 точечно,
-  chat-containers баннер §1.1 и запись D-UI-ATT24, pr-d раздел
-  ATT-24, minimal-agent три датированные вставки приведены к
-  ATT-24 с атрибуцией волн (landed 1.1–1.3/2.2 — факт, цели
-  2.1/2.3/3.1/3.2/4.1/4.2 — в будущем времени). Приёмка волны 5 —
-  чеклист `PLAN.md` Supplement 6 (волна 5), не этот список.
   Волна 1: 1.1 `23311971` + `9fceab59`; 1.2 `fc415ba9` + `63f5842f`;
   1.3 `0395488f` + `1b73f84b`; 1.4 `a7215e41` + `ce7528db`.
   Волна 2: 2.1 `92e59831` + `3303dab6`; 2.2 `fb7e5464` + `4ddaa130`.
@@ -136,6 +124,83 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   (`crates/aragent-android/src/store.rs:291`, проверки 320–336) отклоняет
   `at_seq = 0` и `at_seq > max_seq` с `InvalidRequest`. Расхождение только
   в тест-дубле; поведение продакшна корректно, Rust в срезе не менялся.
+- ATT-24 (полная доводка UI/UX, `PLAN.md` Дополнение 6) — волны
+  1.1–4.2 — done (1.1–4.1 — SHIP; 4.2 — SHIP условно, компиляция
+  ждёт CI); волна 5 — docs-sync трёх файлов и чеклист приёмки
+  выполнены в этой правке (коммит — на интеграции родителем), CI —
+  pending (run `52777941485`, вердикта нет). 1.1 включает фикс
+  `Some(128)`: exit-сообщение
+  `crates/aragent-engine/src/tools/bash.rs:238` —
+  `format!("command exited with code {code}")`, тест `bash.rs:403–407`
+  проверяет `!error.message.contains("Some(")`.
+  Хеши (каждый проверен `git cat-file -t` = commit):
+  1.1 — `17259119`, `57d90635`, `79358561`;
+  1.2 — `8f718c76`, `3c0799a5`;
+  1.3 — `a4c05752`, `d3b3abf2`;
+  2.1 — `66e3e83b`, `f50cc28d`, `8444ca62`;
+  2.2 — `aa8b5337`;
+  2.3 — `fdd0e1af`, merge `29414adf`, `75f1d8de`, `69276624`;
+  3.1 — `623e1337`, `168c93cc`;
+  3.2 — `4aa30e9b`, `83f9b1cc`;
+  4.1 — `749842ad`, `5950b37a`, `b61b8fa3`, `ea96a720`, `6f8c45d3`;
+  4.2 — `2568d6a1`, merge `0615f229`;
+  detekt baseline — `b591dc93`; compile-фиксы — `4fc5cddc`, `c3468684`.
+  Docs-sync волны 5 (эта правка): `pr-d-interface-rules.md` — раздел
+  ATT-24 переведён в факт по коду волн 1.1–4.2 с зафиксированными
+  отклонениями/открытыми пунктами; `PLAN.md` — статус Supplement 6
+  и нерешённые пункты (владелец pending); этот файл — хеши, чеклист
+  и отклонения. Ранее выполненная docs-синхронизация `a8c001f9`
+  (design-system §§6/8/9/12, chat-containers, minimal-agent) —
+  по отдельному поручению владельца вне объёма волны 5, в силе.
+  Отклонения/интерпретации плана (факт по коду):
+  - `⋮` у ассистента отсутствует (содержимое планом не раскрыто) —
+    решение владельца pending; `??Ответвить` — `Fork` подключён к
+    существующему пути fork, пометка `??` не снята.
+  - `MessageActionBar` — верхний бар в слоте TopBar (заменяет его на
+    время выбора сообщения), кнопки только иконками с текстовым
+    `contentDescription`; выделение — модальный лист
+    `MessageSelectionSheet`.
+  - FAB `[↓]`: «>240dp/>1 экрана» — `min(240dp, viewportHeight ленты)`
+    (`scrollFabThresholdPx`, `ChatScrollPolicy.kt`).
+  - TopBar: ctx-бар доли `context_window` с мин. видимым риском 2dp;
+    деление cache/fresh оценочное (последний
+    `cacheReadTokens/usedTokens`); кнопка сжатия — иконка `History`,
+    не стек серверов; scrim — hairline + 10dp fade
+    (`TOPBAR_SCROLL_SCRIM_HEIGHT`) при `canScrollBackward`.
+  - `SyntaxHighlighter`: палитра фактически 2 оттенка (`onSurface`
+    для keyword/string/number, `onSurfaceVariant` для comment) при
+    4 ролях; подсвечиваются Read/Write и диффы, вывод прочих
+    инструментов — plain без языка; синхронный `CodeHighlight` удалён.
+  - `CodeBlockCard`: шапка `surfaceContainerLowest`, тело
+    `surfaceContainerLow`; в AMOLED шапка темнее output и светлее чата
+    (`#0E0E11` / `#17171C` / `#000000`), в Light — инверсия
+    (`#F2F2F2` светлее `#E8E8E8`).
+  - `FullViewSheet`: заголовок `%1$s · %2$s` (`tool_full_view_title`)
+    — разделитель `·`, а не вертикаль; `SelectionContainer` остаётся
+    в самом листе (не в ленте).
+  - Разделитель ходов: 1dp `outlineVariant` без доп. alpha (в 4.2
+    снят `alpha45`) — фактически контрастнее, чем до волны; цель
+    «приглушить» кодом не подтверждена.
+  - Ложное `Прервано` (2.1): исправлено в движке (`folds.rs`, ход с
+    завершённым ответом на `fork_boundary` → `completed`; тест
+    `fork_boundary_completed_answer_folds_completed_not_interrupted`),
+    не в `TimelineProjector`/`AgentChatViewModel`, как предполагал план.
+
+**ATT-24 — чеклист приёмки волны 5 (`PLAN.md` Supplement 6):**
+
+| Пункт | Проверка | Результат |
+|---|---|---|
+| `AssistantMessageFooter` | `rg -n "AssistantMessageFooter" android -g '*.kt'` | PASS: 0 совпадений |
+| Плавающие `↗` | `rg -n "↗" android -g '*.kt'` + `rg -n "OpenInNew" android -g '*.kt'` + вызовы `ScrollableBlockBody`/`OutputBlockSlot` | PASS: 1 совпадение — комментарий `ChatToolCards.kt:567` («No in-body ↗»), использований нет; `OpenInNew` только в шапках (`ToolContainer.kt:758,779`, `ChatToolCards.kt:927,3403`), `BlockViewerButton` не вызывается (viewer-callbacks не передаются) |
+| `UserMessageActionsRow` | `rg -n "UserMessageActionsRow" android -g '*.kt'` | PASS: 0 совпадений |
+| `SelectionContainer` вокруг `LazyColumn` ленты | `rg -n "SelectionContainer" android/agent-app/src/main/kotlin/dev/aragent/agent/AgentChatScreen.kt android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ChatTimelineComponents.kt` | PASS: 0 совпадений; в `FullViewSheet.kt:409` (лист полного просмотра) и модальных листах (`MessageActionBar.kt:276`, `RichContent.kt:389`) остаётся — не лента |
+| `Some(` в exit-сообщениях | `rg -n 'format!.*Some\(' crates -g '!crates/vendor/**'` + `rg -n "command exited with code" crates/aragent-engine/src/tools/bash.rs` | PASS: 0 `format!` с `Some(`; `bash.rs:238` — `format!("command exited with code {code}")`; тест `bash.rs:403–407` |
+| Захардкоженные `#000/#FFF` в новых файлах | `rg -n -e '#000' -e '#FFF' -e 'Color\(0x' -e 'Color\.Black' -e 'Color\.White'` по 7 новым файлам (`ToolContainer.kt`, `ToolMetaPills.kt`, `SyntaxHighlighter.kt`, `FullViewSheet.kt`, `MessageActionBar.kt`, `ContextUsedPopup.kt`, `ComposerPanel.kt`) | PASS: 0 совпадений |
+| 360dp + 1.3x | живая проверка не выполнялась; unit-уровень: `ChatTurnFooterMetricsTest.selectKeysHidesSpeedFirstUnderWidthPressure` | PENDING (визуально — CI/устройство) |
+| Обе темы (AMOLED + Light) | живая проверка не выполнялась; код: 0 хардкод-цветов в новых файлах (строка выше) | PENDING (визуально — CI/устройство) |
+| CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52777941485` | PENDING (на момент правки в полёте; вердикта нет) |
+
+Итог чеклиста: 6 PASS, 0 FAIL, 3 PENDING (живые/CI-проверки).
 
 ## Отложенные модули
 
