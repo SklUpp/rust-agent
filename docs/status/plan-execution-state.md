@@ -126,9 +126,12 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   в тест-дубле; поведение продакшна корректно, Rust в срезе не менялся.
 - ATT-24 (полная доводка UI/UX, `PLAN.md` Дополнение 6) — волны
   1.1–4.2 — done (1.1–4.1 — SHIP; 4.2 — SHIP условно, компиляция
-  ждёт CI); волна 5 — docs-sync трёх файлов и чеклист приёмки
-  выполнены в этой правке (коммит — на интеграции родителем), CI —
-  pending (run `52777941485`, вердикта нет). 1.1 включает фикс
+  ждёт CI); волна 5 — docs-sync трёх файлов выполнен, чеклист
+  приёмки: 6 PASS, 3 PENDING (360dp+1.3x, обе темы, CI); CI — run
+  `52779677437` на `f58e1735` in progress на момент записи,
+  предшественник `52777941485` на `c3468684` — failure
+  (AnimatedVisibility без ColumnScope, исправлено `f58e1735`).
+  1.1 включает фикс
   `Some(128)`: exit-сообщение
   `crates/aragent-engine/src/tools/bash.rs:238` —
   `format!("command exited with code {code}")`, тест `bash.rs:403–407`
@@ -144,7 +147,8 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   3.2 — `4aa30e9b`, `83f9b1cc`;
   4.1 — `749842ad`, `5950b37a`, `b61b8fa3`, `ea96a720`, `6f8c45d3`;
   4.2 — `2568d6a1`, merge `0615f229`;
-  detekt baseline — `b591dc93`; compile-фиксы — `4fc5cddc`, `c3468684`.
+  detekt baseline — `b591dc93`; compile-фиксы — `4fc5cddc`, `c3468684`,
+  `f58e1735` (FAB AnimatedVisibility в ColumnScope).
   Docs-sync волны 5 (эта правка): `pr-d-interface-rules.md` — раздел
   ATT-24 переведён в факт по коду волн 1.1–4.2 с зафиксированными
   отклонениями/открытыми пунктами; `PLAN.md` — статус Supplement 6
@@ -191,14 +195,14 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 | Пункт | Проверка | Результат |
 |---|---|---|
 | `AssistantMessageFooter` | `rg -n "AssistantMessageFooter" android -g '*.kt'` | PASS: 0 совпадений |
-| Плавающие `↗` | `rg -n "↗" android -g '*.kt'` + `rg -n "OpenInNew" android -g '*.kt'` + вызовы `ScrollableBlockBody`/`OutputBlockSlot` | PASS: 1 совпадение — комментарий `ChatToolCards.kt:567` («No in-body ↗»), использований нет; `OpenInNew` только в шапках (`ToolContainer.kt:758,779`, `ChatToolCards.kt:927,3403`), `BlockViewerButton` не вызывается (viewer-callbacks не передаются) |
+| Плавающие `↗` | `rg -n "↗" android -g '*.kt'` + `rg -n "OpenInNew" android -g '*.kt'` + вызовы `ScrollableBlockBody`/`OutputBlockSlot` | PASS: 1 совпадение — комментарий `ChatToolCards.kt:567` («No in-body ↗»), использований нет; `OpenInNew` в шапках (`ToolContainer.kt:758,779`, `ChatToolCards.kt:927,3403`), тело `BlockViewerButton` (`BlockContainers.kt:498`) недостижимо при null-callbacks, определение глифа — `AragentIcons.kt:97` |
 | `UserMessageActionsRow` | `rg -n "UserMessageActionsRow" android -g '*.kt'` | PASS: 0 совпадений |
-| `SelectionContainer` вокруг `LazyColumn` ленты | `rg -n "SelectionContainer" android/agent-app/src/main/kotlin/dev/aragent/agent/AgentChatScreen.kt android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ChatTimelineComponents.kt` | PASS: 0 совпадений; в `FullViewSheet.kt:409` (лист полного просмотра) и модальных листах (`MessageActionBar.kt:276`, `RichContent.kt:389`) остаётся — не лента |
+| `SelectionContainer` вокруг `LazyColumn` ленты | `rg -n "SelectionContainer" android/agent-app/src/main/kotlin/dev/aragent/agent/AgentChatScreen.kt android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ChatTimelineComponents.kt` | PASS: 0 совпадений; остаётся не в ленте: `FullViewSheet.kt:409`, `MessageActionBar.kt:276`, `RichContent.kt:389`, `RichContent.kt:84` (`MaybeSelectableContainer`), `AgentSheets.kt:2229,2260`, `ChatToolCards.kt:3500`, `StatusComponents.kt:233` |
 | `Some(` в exit-сообщениях | `rg -n 'format!.*Some\(' crates -g '!crates/vendor/**'` + `rg -n "command exited with code" crates/aragent-engine/src/tools/bash.rs` | PASS: 0 `format!` с `Some(`; `bash.rs:238` — `format!("command exited with code {code}")`; тест `bash.rs:403–407` |
 | Захардкоженные `#000/#FFF` в новых файлах | `rg -n -e '#000' -e '#FFF' -e 'Color\(0x' -e 'Color\.Black' -e 'Color\.White'` по 7 новым файлам (`ToolContainer.kt`, `ToolMetaPills.kt`, `SyntaxHighlighter.kt`, `FullViewSheet.kt`, `MessageActionBar.kt`, `ContextUsedPopup.kt`, `ComposerPanel.kt`) | PASS: 0 совпадений |
 | 360dp + 1.3x | живая проверка не выполнялась; unit-уровень: `ChatTurnFooterMetricsTest.selectKeysHidesSpeedFirstUnderWidthPressure` | PENDING (визуально — CI/устройство) |
 | Обе темы (AMOLED + Light) | живая проверка не выполнялась; код: 0 хардкод-цветов в новых файлах (строка выше) | PENDING (визуально — CI/устройство) |
-| CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52777941485` | PENDING (на момент правки в полёте; вердикта нет) |
+| CI (Rust + Gradle + detekt + ktlint) | GitHub Actions run `52779677437` на `f58e1735` | PENDING (in progress на момент записи; предшественник `52777941485` на `c3468684` — failure, AnimatedVisibility без ColumnScope, исправлено `f58e1735`) |
 
 Итог чеклиста: 6 PASS, 0 FAIL, 3 PENDING (живые/CI-проверки).
 
