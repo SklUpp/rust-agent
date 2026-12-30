@@ -1472,13 +1472,22 @@ class AgentChatViewModel(
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
         val context = snapshot.drillStack.lastOrNull() ?: return
+        _state.update { it.copy(sessionBusy = true) }
         viewModelScope.launch {
-            openSessionInternal(context.parentId)
-            if (_state.value.sessionId == context.parentId) {
-                _state.update { current ->
-                    val (remaining, _) = drillStackAfterPop(current.drillStack)
-                    current.copy(drillStack = remaining)
+            try {
+                openSessionInternal(context.parentId)
+                if (_state.value.sessionId == context.parentId) {
+                    _state.update { current ->
+                        if (current.drillStack.lastOrNull() == context) {
+                            val (remaining, _) = drillStackAfterPop(current.drillStack)
+                            current.copy(drillStack = remaining)
+                        } else {
+                            current
+                        }
+                    }
                 }
+            } finally {
+                _state.update { it.copy(sessionBusy = false) }
             }
         }
     }
@@ -1665,7 +1674,7 @@ class AgentChatViewModel(
             onFailure()
             return
         }
-        _state.update { it.copy(sessionBusy = true) }
+        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
         viewModelScope.launch {
             try {
                 val response = sendRequest(
