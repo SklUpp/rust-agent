@@ -51,8 +51,8 @@ impl BashAwarePolicy {
 			inner,
 			bash: BashPolicy::default(),
 			mode: std::sync::RwLock::new(PermissionMode::Yolo),
-			deny_commands: std::sync::RwLock::new(aragent_engine::config::default_deny_commands()),
-			protected: std::sync::RwLock::new(aragent_engine::config::default_protected_paths()),
+			deny_commands: std::sync::RwLock::new(aragent_engine::default_deny_commands()),
+			protected: std::sync::RwLock::new(aragent_engine::default_protected_paths()),
 		}
 	}
 

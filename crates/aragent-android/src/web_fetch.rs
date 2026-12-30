@@ -180,6 +180,7 @@ fn host_is_blocked_name(host: &str) -> bool {
 pub(crate) fn validate_resolved_ips(
 	host: &str,
 	addrs: impl IntoIterator<Item = IpAddr>,
+	allow_local: bool,
 ) -> Result<IpAddr> {
 	let resolved: Vec<IpAddr> = addrs.into_iter().collect();
 	let Some(first) = resolved.first().copied() else {
@@ -188,7 +189,7 @@ pub(crate) fn validate_resolved_ips(
 			format!("web_fetch could not resolve host: {host}"),
 		));
 	};
-	if !self.allow_local && resolved.iter().any(|ip| ip_is_blocked(*ip)) {
+	if !allow_local && resolved.iter().any(|ip| ip_is_blocked(*ip)) {
 		return Err(blocked_host_error(host));
 	}
 	Ok(first)
@@ -299,7 +300,7 @@ fn is_html_content_type(primary: &str) -> bool {
 /// Resolve and validate one URL hop. Domain hosts return the DNS name and
 /// validated socket address to pin into the hop client; IP-literal hosts
 /// need no pin (they are already validated and carry no DNS step).
-async fn resolve_hop(url: &Url) -> Result<Option<(String, SocketAddr)>> {
+async fn resolve_hop(url: &Url, allow_local: bool) -> Result<Option<(String, SocketAddr)>> {
 	let port = url
 		.port_or_known_default()
 		.ok_or_else(|| ApiError::invalid_request("web_fetch URL has no usable port"))?;
@@ -308,7 +309,7 @@ async fn resolve_hop(url: &Url) -> Result<Option<(String, SocketAddr)>> {
 		.ok_or_else(|| ApiError::invalid_request("web_fetch URL must include a host"))?;
 	let bare = host.trim_start_matches('[').trim_end_matches(']');
 	if let Ok(ip) = IpAddr::from_str(bare) {
-		if !self.allow_local && ip_is_blocked(ip) {
+		if !allow_local && ip_is_blocked(ip) {
 			return Err(blocked_host_error(host));
 		}
 		return Ok(None);
@@ -320,7 +321,7 @@ async fn resolve_hop(url: &Url) -> Result<Option<(String, SocketAddr)>> {
 		ApiError::new(ErrorCode::Network, format!("web_fetch could not resolve host: {host}"))
 	})?;
 	let addrs: Vec<IpAddr> = lookup.map(|addr| addr.ip()).collect();
-	let ip = validate_resolved_ips(bare, addrs)?;
+	let ip = validate_resolved_ips(bare, addrs, allow_local)?;
 	Ok(Some((bare.to_string(), SocketAddr::new(ip, port))))
 }
 
@@ -393,7 +394,7 @@ impl WebFetchPort for GatewayWebFetch {
 			let pin = tokio::select! {
 				biased;
 				_ = wait_cancelled(&mut hop_cancel) => return Err(ApiError::cancelled()),
-				result = resolve_hop(&url) => result?,
+				result = resolve_hop(&url, self.allow_local) => result?,
 			};
 			let client = build_hop_client(pin.as_ref())?;
 			let response = fetch_once(&client, &url, cancel.clone()).await?;
@@ -508,14 +509,18 @@ mod tests {
 	fn resolved_address_validation_rejects_any_blocked_answer() {
 		let public: IpAddr = "93.184.216.34".parse().expect("ip");
 		let private: IpAddr = "10.0.0.5".parse().expect("ip");
-		assert_eq!(validate_resolved_ips("example.com", [public]).expect("public"), public);
-		let error = validate_resolved_ips("rebind.example", [public, private])
+		assert_eq!(validate_resolved_ips("example.com", [public], false).expect("public"), public);
+		assert_eq!(
+			validate_resolved_ips("rebind.example", [public, private], true).expect("allow_local"),
+			public
+		);
+		let error = validate_resolved_ips("rebind.example", [public, private], false)
 			.expect_err("mixed public/private must be rejected");
 		assert_eq!(error.code, ErrorCode::InvalidRequest);
 		assert!(error.message.contains("rebind.example"), "{}", error.message);
 		assert!(!error.message.contains("10.0.0.5"), "blocked IP must not leak: {}", error.message);
-		let error =
-			validate_resolved_ips("missing.example", std::iter::empty::<IpAddr>()).expect_err("empty");
+		let error = validate_resolved_ips("missing.example", std::iter::empty::<IpAddr>(), false)
+			.expect_err("empty");
 		assert_eq!(error.code, ErrorCode::Network);
 	}
 
