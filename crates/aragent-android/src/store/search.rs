@@ -267,7 +267,10 @@ fn export_sync(
 			},
 			SessionExportFormat::Markdown => {
 				if let Ok(value) = serde_json::from_slice::<Value>(&line) {
-					render_markdown_event(&mut out, &value);
+					// Same structural redaction as JSONL: a secret in a
+					// user/assistant/tool text must not leak via the
+					// Markdown share path either.
+					render_markdown_event(&mut out, &redact_export_value(value));
 				}
 			},
 		}
@@ -366,6 +369,8 @@ mod tests {
 		assert!(markdown.contains("## [1] User\n\nhello there"));
 		assert!(markdown.contains("## [2] Assistant\n\ngeneral kenobi"));
 		assert!(markdown.contains("Tools: read"));
+		assert!(!markdown.contains("supersecretvalue123"), "raw api_key leaked: {markdown}");
+		assert!(!markdown.contains("sk-abcdefghijklmnopqr"), "raw token shape leaked: {markdown}");
 		let jsonl = export_sync(dir.clone(), "s1".to_string(), SessionExportFormat::Jsonl, rx)
 			.expect("jsonl export");
 		assert_eq!(jsonl.lines().count(), 3, "header and bad lines excluded: {jsonl}");
