@@ -32,8 +32,8 @@
     <ID>CyclomaticComplexMethod:AgentChatViewModel.kt$internal fun naturalModelCompare(a: String, b: String): Int</ID>
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun AskCard( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, modal: Boolean = false, )</ID>
-    <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, )</ID>
-    <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
+    <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, session: UiSession? = null, )</ID>
+    <ID>CyclomaticComplexMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: (UiSession) -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:AndroidAgentRuntime.kt$AndroidAgentRuntime$override suspend fun connect(): Result&lt;Unit&gt;</ID>
     <ID>CyclomaticComplexMethod:AskPresentation.kt$internal fun askAnswersOf( tool: ToolRun, customAnswerLabel: (String) -&gt; String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
     <ID>CyclomaticComplexMethod:AskPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
@@ -109,13 +109,13 @@
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun InlineApprovalRow( approval: UiApproval, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun PromptCardShell( showStripe: Boolean = true, stripeColor: Color? = null, onClick: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun RenameSessionDialog( session: UiSession, initialTitle: String, onConfirm: (String) -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
+    <ID>FunctionNaming:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onInfo: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun SheetSection( title: String, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun AskCard( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, modal: Boolean = false, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable private fun AskCustomOption( multi: Boolean, selected: Boolean, enabled: Boolean, text: String, onSelect: () -&gt; Unit, onTextChange: (String) -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun AskSheet( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, )</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
+    <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, session: UiSession? = null, )</ID>
+    <ID>FunctionNaming:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: (UiSession) -&gt; Unit, )</ID>
     <ID>FunctionNaming:AragentTheme.kt$@Composable fun AragentTheme( themeMode: String = "dark", toolSyntaxColors: ToolSyntaxColors? = null, stripeColors: AragentStripeColors? = null, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:BlockContainers.kt$@Composable fun BlockSlot( role: BlockRole, modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues( horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm, ), containerFill: Color? = null, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>FunctionNaming:BlockContainers.kt$@Composable fun BlockViewerButton( onClick: () -&gt; Unit, modifier: Modifier = Modifier, contentDescription: String? = null, )</ID>
@@ -167,7 +167,7 @@
     <ID>FunctionNaming:RichContent.kt$@Composable private fun MarkdownTableRow( cells: List&lt;String&gt;, widths: List&lt;Dp&gt;, isHeader: Boolean, borderColor: androidx.compose.ui.graphics.Color, headerColor: androidx.compose.ui.graphics.Color, inlineCodeBg: androidx.compose.ui.graphics.Color, inlineCodeFg: androidx.compose.ui.graphics.Color, )</ID>
     <ID>FunctionNaming:RichContent.kt$@Composable private fun MaybeSelectableContainer( selectable: Boolean, modifier: Modifier = Modifier, content: @Composable () -&gt; Unit, )</ID>
     <ID>FunctionNaming:RichContent.kt$@Composable private fun TableBlock( table: MarkdownBlock.Table, inlineCodeBg: androidx.compose.ui.graphics.Color, inlineCodeFg: androidx.compose.ui.graphics.Color, selectable: Boolean = true, )</ID>
-    <ID>FunctionNaming:RouterScreen.kt$@Composable private fun OpenCodeKeyCard( present: Boolean, onSave: (String) -&gt; Unit, onClear: () -&gt; Unit, )</ID>
+    <ID>FunctionNaming:RouterScreen.kt$@Composable private fun OpenCodeKeyDialog( present: Boolean, onSave: (String) -&gt; Unit, onClear: () -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:RouterScreen.kt$@Composable private fun RouterPanelBody( panelUrl: String, expectedPort: Int, managementKey: String, routerRunning: Boolean, routerBusy: Boolean, appDark: Boolean, onWebViewCreated: (WebView?) -&gt; Unit, onCanGoBackChange: (Boolean) -&gt; Unit, onFailure: (RouterPanelFailure) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:RouterScreen.kt$@OptIn(ExperimentalLayoutApi::class) @Composable fun RouterScreen( state: RouterUiState, managementKey: String, onStart: () -&gt; Unit, onStop: () -&gt; Unit, onRefresh: () -&gt; Unit, onDismissError: () -&gt; Unit, onSaveOpenCodeKey: ((String) -&gt; Unit)? = null, onClearOpenCodeKey: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:RouterScreen.kt$@SuppressLint("SetJavaScriptEnabled") @Composable private fun RouterPanelWebView( panelUrl: String, expectedPort: Int, managementKey: String, panelReloadTick: Int = 0, appDark: Boolean, onProgress: (Int) -&gt; Unit, onStarted: () -&gt; Unit, onCanGoBackChange: (Boolean) -&gt; Unit, onWebViewCreated: (WebView?) -&gt; Unit, onFailure: (RouterPanelFailure) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
@@ -197,11 +197,11 @@
     <ID>LongMethod:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun start()</ID>
     <ID>LongMethod:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>LongMethod:AgentSheets.kt$@Composable private fun AskOptionRow( multi: Boolean, selected: Boolean, enabled: Boolean, title: String, onSelect: () -&gt; Unit, description: String? = null, preview: String? = null, detail: (@Composable () -&gt; Unit)? = null, )</ID>
-    <ID>LongMethod:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
+    <ID>LongMethod:AgentSheets.kt$@Composable private fun SessionRow( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onInfo: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
     <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable internal fun AskCard( ask: UiAsk, error: String?, submitting: Boolean, onRespond: (List&lt;UiAskAnswer&gt;, Boolean) -&gt; Unit, modal: Boolean = false, )</ID>
     <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalFoundationApi::class) @Composable private fun AskCustomOption( multi: Boolean, selected: Boolean, enabled: Boolean, text: String, onSelect: () -&gt; Unit, onTextChange: (String) -&gt; Unit, )</ID>
-    <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, )</ID>
-    <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: () -&gt; Unit, )</ID>
+    <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionInfoSheet( state: AgentChatUiState, onDismiss: () -&gt; Unit, session: UiSession? = null, )</ID>
+    <ID>LongMethod:AgentSheets.kt$@OptIn(ExperimentalMaterial3Api::class) @Composable internal fun SessionsSheet( state: AgentChatUiState, viewModel: AgentChatViewModel, onOpenSessionInfo: (UiSession) -&gt; Unit, )</ID>
     <ID>LongMethod:AndroidAgentRuntime.kt$AndroidAgentRuntime$override suspend fun connect(): Result&lt;Unit&gt;</ID>
     <ID>LongMethod:AskPresentation.kt$internal fun askCardText( tool: ToolRun, questions: List&lt;AskQuestionView&gt;, detailsRoot: JsonValue.Obj?, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, outputText: String = tool.output, ): String</ID>
     <ID>LongMethod:BlockContainers.kt$@Composable fun ScrollableBlockBody( modifier: Modifier = Modifier, expanded: Boolean = true, maxHeight: Dp = LocalBlockMaxHeight.current, initialScrollToBottom: Boolean = false, followTail: Boolean = false, nestedScrollGate: Boolean = true, truncated: Boolean = false, forceViewer: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
@@ -225,7 +225,7 @@
     <ID>LongMethod:RichContent.kt$@Composable fun MarkdownText( text: String, modifier: Modifier = Modifier, blockLimit: Int = Int.MAX_VALUE, selectable: Boolean = true, onTruncated: (Boolean) -&gt; Unit = {}, )</ID>
     <ID>LongMethod:RichContent.kt$@Composable private fun TableBlock( table: MarkdownBlock.Table, inlineCodeBg: androidx.compose.ui.graphics.Color, inlineCodeFg: androidx.compose.ui.graphics.Color, selectable: Boolean = true, )</ID>
     <ID>LongMethod:RouterScreen.kt$&lt;no name provided&gt;$override fun onCreateWindow( view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?, ): Boolean</ID>
-    <ID>LongMethod:RouterScreen.kt$@Composable private fun OpenCodeKeyCard( present: Boolean, onSave: (String) -&gt; Unit, onClear: () -&gt; Unit, )</ID>
+    <ID>LongMethod:RouterScreen.kt$@Composable private fun OpenCodeKeyDialog( present: Boolean, onSave: (String) -&gt; Unit, onClear: () -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>LongMethod:RouterScreen.kt$@OptIn(ExperimentalLayoutApi::class) @Composable fun RouterScreen( state: RouterUiState, managementKey: String, onStart: () -&gt; Unit, onStop: () -&gt; Unit, onRefresh: () -&gt; Unit, onDismissError: () -&gt; Unit, onSaveOpenCodeKey: ((String) -&gt; Unit)? = null, onClearOpenCodeKey: (() -&gt; Unit)? = null, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:RouterScreen.kt$@SuppressLint("SetJavaScriptEnabled") @Composable private fun RouterPanelWebView( panelUrl: String, expectedPort: Int, managementKey: String, panelReloadTick: Int = 0, appDark: Boolean, onProgress: (Int) -&gt; Unit, onStarted: () -&gt; Unit, onCanGoBackChange: (Boolean) -&gt; Unit, onWebViewCreated: (WebView?) -&gt; Unit, onFailure: (RouterPanelFailure) -&gt; Unit, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:SessionGroupingTest.kt$SessionGroupingTest$@Test fun statusKindMapsPendingToPausedAndDisconnectedToUnreachable()</ID>
@@ -249,7 +249,7 @@
     <ID>LongParameterList:AgentSheets.kt$( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
     <ID>LongParameterList:AgentSheets.kt$( multi: Boolean, selected: Boolean, enabled: Boolean, text: String, onSelect: () -&gt; Unit, onTextChange: (String) -&gt; Unit, )</ID>
     <ID>LongParameterList:AgentSheets.kt$( multi: Boolean, selected: Boolean, enabled: Boolean, title: String, onSelect: () -&gt; Unit, description: String? = null, preview: String? = null, detail: (@Composable () -&gt; Unit)? = null, )</ID>
-    <ID>LongParameterList:AgentSheets.kt$( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
+    <ID>LongParameterList:AgentSheets.kt$( session: UiSession, isCurrent: Boolean, needsYou: Boolean = false, currentModel: String, canOpen: Boolean, canRename: Boolean, canDelete: Boolean, onOpen: () -&gt; Unit, onInfo: () -&gt; Unit, onRename: () -&gt; Unit, onDelete: () -&gt; Unit, )</ID>
     <ID>LongParameterList:AskCoordinator.kt$AskCoordinator$( private val state: MutableStateFlow&lt;AgentChatUiState&gt;, private val scope: CoroutineScope, private val sendRequest: suspend (method: String, params: JsonObject) -&gt; JsonObject, private val responseError: (JsonObject) -&gt; String, private val responseErrorCode: (JsonObject) -&gt; String?, private val toolArgs: (callId: String) -&gt; String, /** Invoked with the responded approval after the queue head advances * (success / NotFound), so the VM can show the sent receipt. */ private val onApprovalResolved: (UiApproval) -&gt; Unit = {}, )</ID>
     <ID>LongParameterList:AskCoordinator.kt$AskCoordinator$(requestId: String, answers: List&lt;UiAskAnswer&gt;, cancelled: Boolean, restoreOnError: UiAsk? = null, generation: Long = -1L, sessionId: String? = null, captureSession: Boolean = false, suppressOutcome: Boolean = false)</ID>
     <ID>LongParameterList:BlockContainers.kt$( activeColor: Color, idleColor: Color, active: Boolean, width: Dp = LocalAragentDimensTokens.current.stripeRailWidth, cornerRadius: Dp = LocalAragentDimensTokens.current.stripeRailCornerRadius, verticalInset: Dp = 0.dp, )</ID>
@@ -558,6 +558,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$10.67f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$10.74f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$10.83f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$10.86f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.0f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.43f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.45f</ID>
@@ -596,6 +597,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.17f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.1f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.21f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.48f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.4f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.63f</ID>
@@ -610,6 +612,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.1f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.21f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.2f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.37f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.42f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.46f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$15.56f</ID>
@@ -625,6 +628,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.17f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.24f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.2f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.38f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.39f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.43f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.59f</ID>
@@ -635,6 +639,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.83f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$16.97f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.0f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.2f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.32f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.3f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.52f</ID>
@@ -642,14 +647,18 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.65f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$17.8f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.01f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.08f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.0f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.1f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.2f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.3f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.47f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.62f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.8f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$18.9f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$19.0f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$19.4f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$19.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$19.6f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$19.94f</ID>
@@ -668,6 +677,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.33f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.35f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.36f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.49f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.4f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.52f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$2.55f</ID>
@@ -691,10 +701,13 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.2f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.35f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.5f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.6f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.8f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$20.99f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.0f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.11f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.31f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.51f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.66f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$21.93f</ID>
@@ -717,6 +730,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.3f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.44f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.48f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.4f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.52f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.54f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$3.58f</ID>
@@ -766,6 +780,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.29f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.3f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.52f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.53f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.54f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.55f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.5f</ID>
@@ -773,6 +788,8 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.65f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.83f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.86f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.8f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.92f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$5.9f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.05f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.07f</ID>
@@ -806,9 +823,11 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.41f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.46f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.5f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.62f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.73f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.79f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.83f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$7.9f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.04f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.07f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.0f</ID>
@@ -820,6 +839,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.57f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.59f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.5f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.63f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.67f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.83f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$8.8f</ID>
@@ -833,6 +853,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.4f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.73f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.79f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.7f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.81f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.83f</ID>
@@ -1063,6 +1084,7 @@
     <ID>NestedBlockDepth:TodoPresentation.kt$private fun todoJustCompletedTitles( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, detailsRoot: JsonValue.Obj?, ): Set&lt;String&gt;</ID>
     <ID>NestedBlockDepth:ToolPresentation.kt$private fun pathFromPatch(raw: String): String?</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun cancelTurn()</ID>
+    <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun openChildSession(childId: String, roleLabel: String)</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun restoreDestination(destination: AppDestination)</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$fun sendMessage()</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
@@ -1084,6 +1106,7 @@
     <ID>ReturnCount:ChatToolCards.kt$internal fun toolImagesFromDetails(root: JsonValue.Obj?): List&lt;ToolImageBlock&gt;</ID>
     <ID>ReturnCount:DetailsFacts.kt$internal fun detailsFailureOf(toolName: String, detailsJson: String): Boolean</ID>
     <ID>ReturnCount:DetailsFacts.kt$internal fun detailsFailureOf(toolName: String, root: JsonValue.Obj?): Boolean</ID>
+    <ID>ReturnCount:DetailsRetention.kt$internal fun shedDetailsJson(detailsJson: String): String</ID>
     <ID>ReturnCount:Formatters.kt$fun formatSessionSize(bytes: Long?): String?</ID>
     <ID>ReturnCount:GitProvisioning.kt$GitProvisioning$private fun extractCaBundle(context: Context, filesDir: File): Boolean</ID>
     <ID>ReturnCount:GitProvisioning.kt$GitProvisioning$private fun provisionGit( context: Context, files: File, nativeLibraryDir: String?, ): GitBundleResult</ID>
