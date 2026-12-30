@@ -545,7 +545,10 @@ fn approval_preview(prompt: &ApprovalPrompt) -> Vec<String> {
 	let mut lines: Vec<String> = Vec::new();
 	let mut budget = MAX_PREVIEW_CHARS;
 	fn push_text(lines: &mut Vec<String>, text: &str, prefix: &str, budget: &mut usize) {
-		for raw in text.lines() {
+		// Redact the source text before the char budget caps it, so a
+		// credential cut at the boundary cannot leak a partial token;
+		// multi-line shapes (PEM) stay whole within one source text.
+		for raw in aragent_engine::secrets::redact_secrets(text).lines() {
 			if lines.len() >= 120 || *budget == 0 {
 				return;
 			}
@@ -704,7 +707,7 @@ async fn list_sessions(
 				"{}",
 				json!({
 					"session_id": summary.id,
-					"date": format_epoch_ms(summary.created_at),
+					"date": format_epoch_ms(summary.last_activity_at.unwrap_or(summary.created_at)),
 					"workspace": summary.workspace,
 					"first_prompt": aragent_engine::secrets::redact_secrets(&first_user_text(sessions_dir, &summary.id)),
 				})
@@ -717,7 +720,7 @@ async fn list_sessions(
 		println!(
 			"{}  {}  {}  {}",
 			summary.id,
-			format_epoch_ms(summary.created_at),
+			format_epoch_ms(summary.last_activity_at.unwrap_or(summary.created_at)),
 			summary.workspace,
 			aragent_engine::secrets::redact_secrets(&first_user_text(sessions_dir, &summary.id))
 		);
