@@ -1474,3 +1474,182 @@ Shadow Git (кроме `<ref>.lock` + delete на `session.delete`), живые
 зелёный CI после фаз (Rust test/clippy, Go host-тесты `:router`,
 Gradle unit, ktlint, detekt, 16 KB ELF/APK); локально убрать
 нетрекаемый `crates/aragent/.graphtrail/`.
+
+## Supplement 10 (ATT-27/2.1): дизайн AppConfig — финальная редакция владельца (2026-12-31)
+
+**Статус:** дизайн записан по данным владельца; реализация 2.1 —
+после подтверждения владельца (пауза «2.1 не делать пока» снята
+только для проектирования). Сверка утверждений редакции с кодом на
+HEAD `af13b927` выполнена; расхождения зафиксированы в §4 ниже и
+обязательны к учёту в реализации.
+
+### 1. [tools] расширен до 4 ручек
+
+Отключение через `permissions.tool_overrides = { eval = "deny" }`
+оставляет JSON-схему в `ModelRequest`: токены префикса + холостые
+вызовы. Поэтому:
+
+- `tools.disabled` (`Vec<String>`, дефолт `[]`, NextSession, AddOnly
+  в проекте): имена вырезаются из `roster_definitions()` на старте
+  сессии, наследуются субагентами. Опечатка → `ConfigWarning` с
+  did you mean? (Levenshtein ≤ 2 по реестру). Обязателен в ключе
+  `RosterLatch` рядом с `model` и `edit_mode` (KV-кэш).
+- `tools.bash_timeout_secs` (u64, дефолт 300, 10..=3600, Live,
+  проект Allow): дефолт bash, когда модель не передала `timeout`.
+- `tools.eval_timeout_secs` (u64, дефолт 30, 5..=3600, Live, Allow):
+  дефолт eval (уже есть `DEFAULT_EVAL_TIMEOUT_SECS` в
+  `crates/aragent-engine/src/engine.rs:265`).
+- `tools.git_bin` (`Option<String>`, None, Live, Forbid в проекте):
+  явный путь к бинарнику git для `AndroidGitPort`.
+
+### 2. Откаты (дубли и мёртвые ключи)
+
+- `permissions.eval_non_yolo` — убран: конфликт с `tool_overrides`
+  (Accept/Prompt → Ask для eval как bash; Yolo → Allow; ручная
+  правка политики = `tool_overrides`).
+- `web.search_enabled` — убран: дубль `tools.disabled = ["web_search"]`.
+  В `[web]` остаются `search_fallback_ddg`, `fetch_allow_local`.
+- `memory.allow_from_external_content` — откачен в Фазу 3/4: taint-
+  трекинга ходов в движке нет (проверено: `taint`/`external_content`
+  = 0 совпадений в `crates/aragent-engine/src`).
+- `execution.exact_cycle_injections` — константа (уже есть:
+  `MAX_EXACT_CYCLE_INJECTIONS = 2`, `turn_loop.rs:92`).
+- `subagents.hard_step_multiplier` — константа 1.5 (поле
+  `SubagentConfig` + CLI-флаг остаются поверх, без ключа конфига).
+
+Оставлены после перепроверки: `memory.enabled` (false = нет тула
+memory* И нет пассивной инъекции `memory_index` в промпт) и
+`discovery.skills` (false = нет scan_skills и нет чтения `skill://`).
+
+### 3. Состав AppConfig (таблица владельца дословно)
+
+| Секция | Ключи (дефолт) | Scope | В проекте |
+|---|---|---|---|
+| [permissions] (fail-closed при ошибке парсинга) | mode ("yolo"), tool_overrides ({}) | Live | Forbid |
+| | deny_commands (катастроф. список; [] = выкл.), protected_paths ([".aragent/hooks/**", ".github/workflows/**", "deny.toml"]) | Live | AddOnly |
+| [tools] | disabled ([] — имена из реестра) | NextSession | AddOnly |
+| | bash_timeout_secs (300), eval_timeout_secs (30) | Live | Allow |
+| | git_bin (None) | Live | Forbid |
+| [execution] | max_steps (100), stream_retries (5), read_only_window (4), retry_sleep_cap_secs (60), thinking_level (None) | Live | Allow |
+| [subagents] | max_depth (2), max_concurrent (4), explorer_steps (40), reviewer_steps (50), finish_timeout_secs (300) | Live | Allow |
+| [compaction] | threshold_percent (85), keep_recent_tokens (20000), max_output_tokens (4096) | Live | Allow |
+| | fast_model (None) | Live | Forbid |
+| [edit] | mode ("replace"), enforce_seen_lines (false) | NextSession | Allow |
+| | syntax_check (true) | Live | Allow |
+| [context] | context_files (true), max_file_bytes (16384), max_total_bytes (65536), skills_index_bytes (4096), memory_index_bytes (4096) | NextSession | Allow |
+| | append_system_prompt (None) | NextSession | Forbid |
+| [checkpoints] | per_turn (true) | Live | Allow |
+| [memory] | enabled (true), recall_limit (20) | Live | Allow |
+| [web] | search_fallback_ddg (true) | Live | Allow |
+| | fetch_allow_local (false) | Live | Forbid |
+| [discovery] | skills (true) | NextSession | Allow |
+| | project_config (true) | Live | Forbid |
+
+### 4. Сверка с кодом: расхождения (обязательны к учёту)
+
+1. **Число ключей: 38, не 28.** Таблица §3 содержит 38 ключей
+   (4+4+5+5+4+3+6+1+2+2+2). Владелец заявлял «28 живых» —
+   расхождение арифметики; план реализует таблицу дословно, число
+   подтвердить не требуется, но зафиксировано.
+2. **Реестр шире списка владельца.** Живой реестр: 23 builtin
+   (`read, write, edit, apply_patch, bash, glob, grep, ast_grep,
+   todo, think, web_search, ask, ast_edit, eval, git, web_fetch,
+   find, retain, recall, reflect, memory_edit, session_search,
+   session_export` — `tools/mod.rs`, тест
+   `all_seventeen_schemas_closed_and_reject_unknown_args`) + тул
+   `task` от AppHost = 24. Владелец пропустил `think`,
+   `retain`, `recall`, `reflect`, `memory_edit`, `session_export`;
+   имени `memory` в реестре НЕТ (это `retain/recall/reflect/
+   memory_edit`). Валидация `tools.disabled` — по фактическому
+   реестру; `memory` даст did-you-mean предупреждение.
+3. **`edit_mode` в `RosterLatch` сейчас НЕТ.** `RosterLatch`
+   (`domain.rs:228`) = {model, tools, fingerprint, tools_tokens};
+   ключ переиспользования — только `model` (`turn_loop.rs:972`),
+   хотя `roster_definitions(registry, edit_mode)` принимает
+   edit_mode. Реализация добавляет В ОБА поля: `edit_mode` и
+   `tools_disabled` в ключ latch (тройной/четверной ключ:
+   model + edit_mode + tools_disabled).
+4. **`tools.disabled` пока негде применять:** ростер строится в
+   `turn_loop.rs:43` (`roster_definitions`) и дублируется в
+   `app_host.rs:1365` (context breakdown) — фильтр применяется в
+   ОБОИХ местах через общий путь; вызов отключённого тула
+   отклоняет `prepare_call`/реестр до политики (невидимый тул =
+   unknown tool). Наследование субагентами: `TaskTool` спавнит с
+   тем же реестром/конфигом актора — проверить при реализации.
+5. **`[web]` ключи ещё не реализованы:** `search_fallback_ddg` и
+   `fetch_allow_local` в коде отсутствуют (gateway:
+   `GatewayWebSearch`/`GatewayWebFetch`, `bridge.rs:1504-1540`).
+   Реализация обязана их подключить (fallback DDG при ошибке
+   основного провайдера; allow_local = разрешить private/loopback
+   fetch), иначе это те же «мёртвые ключи», против которых
+   откатили `memory.allow_from_external_content`.
+6. **Хардкоды под ключи [context]:** `memory_index_bytes` (4096)
+   уже как литерал `4 * 1024` в `memory_band`
+   (`context_build.rs:95`); `skills_index_bytes` — кап при сборке
+   индекса скиллов (точку сборки индекса найти при реализации;
+   `discovery.skills=false` режет и индекс, и резолв `skill://`
+   в `internal_url.rs:551`). `context_files` уже поле конфига
+   (`engine.rs:162`, дефолт true).
+7. **toml уже в зависимостях:** `toml = "1.1"`
+   (`Cargo.toml:297`, workspace) — парсинг через `toml::Table`
+   без `serde_ignored`/`deny_unknown_fields`: per-field salvage
+   на обычных полях, did-you-mean на неизвестных ключах и именах
+   тулов, жёсткий fail-closed ТОЛЬКО на ошибке внутри
+   `[permissions]` (ошибочный permissions ≠ тихий yolo: откат к
+   безопасному режиму + `ConfigWarning`).
+
+### 5. Тонкие места перед кодом
+
+- Порядок: `tools.disabled` режет ростер ДО политики;
+  `tool_overrides` управляет только видимыми тулами.
+- `deny_commands`: проверка строго по командам bash/eval и
+  границам токенов (`read("mkfs.rs")`, `grep("shutdown")` никогда
+  не срабатывают) — переиспользовать токенизацию субъектов
+  `policy.rs`.
+- Проектный файл: только `<workspace_root>/.aragent/config.toml`,
+  без обхода родителей; Forbid режется с `ConfigWarning`, AddOnly
+  (deny_commands, protected_paths, tools.disabled) только
+  дополняют глобальные. Граница из Supplement 9 §0.1 сохранена:
+  проектный конфиг не меняет `permissions.mode`, не ослабляет
+  `deny_patterns`, не меняет `router.*`/эндпоинты, не повышает
+  hook trust.
+- Вне config.toml остаются: `:ui` DataStore (theme_mode,
+  last_session_id, verbose_until_epoch_ms, DraftStore,
+  agent_router_keys), константы (:router 128 MiB + GOGC=75,
+  Tokio 4/32, snapshot_cap 16 MiB, max_cached_workspaces 4,
+  artifacts/blob_cas 256 MiB, SessionLimits, Binder-лимиты) и
+  CLI-флаги (`--untrusted`, `--no-memory`, `--no-web`, `--config`).
+
+### 6. Блок коммитов реализации (после подтверждения владельца)
+
+- **C1 `feat(config)`:** типы AppConfig (38 ключей §3), парсер
+  `toml::Table` (salvage, did-you-mean Levenshtein ≤ 2,
+  fail-closed [permissions]), scope-разметка Live/NextSession,
+  merge проекта (Allow/AddOnly/Forbid) + unit-тесты. Только
+  engine/portable, без `std::fs` в проде (чтение файла — через
+  порт в android-крейт).
+- **C2 `feat(tools)`:** `tools.disabled` (реестр-фильтр в обоих
+  местах ростера, `RosterLatch` +edit_mode+disabled,
+  наследование субагентами), `bash_timeout_secs`/
+  `eval_timeout_secs` дефолты в движке, `git_bin` проброс в
+  `AndroidGitPort`.
+- **C3 `feat(execution,context,memory,discovery)`:** подключение
+  ключей §3 к существующим полям/константам (max_steps,
+  stream_retries, read_only_window, retry_sleep_cap,
+  thinking_level, subagents×5, compaction×4, edit×3,
+  context×6 с заменой хардкода 4 KiB на `memory_index_bytes`,
+  checkpoints.per_turn, memory.enabled/recall_limit,
+  discovery.skills/project_config). Каждый ключ — реальное место
+  применения, 0 мёртвых полей.
+- **C4 `feat(web,host)`:** `search_fallback_ddg` +
+  `fetch_allow_local` в gateway (bridge), обнаружение
+  `<ws>/.aragent/config.toml` при открытии воркспейса, CLI
+  `--config`, документация референса конфига.
+
+Гейты на каждый коммит: независимый ревьюер (SHIP до push),
+`rustfmt --edition 2024 --check`, `gen-protocol-dto.py --check`
+(если тронут протокол), `enumerate-contracts.py --check`,
+`check-docs.py`, `git diff --check`; фаза — зелёный CI целиком
+(Rust test/clippy, Go host-тесты, Gradle unit, ktlint, detekt,
+APK). CI на этапе дизайна: прогон `52823820844` на `af13b927` —
+ожидается; отчёт после завершения.
