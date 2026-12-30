@@ -632,6 +632,38 @@ internal fun List<TimelineRow>.visibleDigestRows(
     return filter { it !is TimelineRow.DigestTool || it.turnKey in expandedTurnKeys }
 }
 
+/** Tool call id carried by a timeline row (digest tool or standalone
+ *  tool card), or null for non-tool rows. */
+internal fun TimelineRow.toolCallIdOrNull(): String? = when (this) {
+    is TimelineRow.DigestTool -> tool.id
+    is TimelineRow.Entry -> (entry as? ChatTimelineItem.Tool)?.tool?.id
+    else -> null
+}
+
+/** Link target for an approval's `call_id`: the digest run to expand
+ *  when the tool row lives inside one plus the tool row's stable key. */
+internal data class ApprovalScrollTarget(
+    val digestTurnKey: String?,
+    val rowKey: String,
+)
+
+/** Resolves the timeline location for [callId]; null when blank or not
+ *  present in [rows] (nothing to expand or scroll to). */
+internal fun resolveApprovalScrollTarget(
+    rows: List<TimelineRow>,
+    callId: String,
+): ApprovalScrollTarget? {
+    val id = callId.trim()
+    return id.takeIf { it.isNotEmpty() }
+        ?.let { targetId -> rows.firstOrNull { it.toolCallIdOrNull() == targetId } }
+        ?.let { row ->
+            ApprovalScrollTarget(
+                digestTurnKey = (row as? TimelineRow.DigestTool)?.turnKey,
+                rowKey = row.key,
+            )
+        }
+}
+
 /**
  * Data revision driving follow-scroll: changes only on structural
  * timeline changes (append, tail identity/kind, finish timestamps)

@@ -343,6 +343,11 @@ data class AgentChatUiState(
      *  lets the status bar render `<1%` instead of a stuck `0%`
      *  early in a session (the engine percent is truncated). */
     val contextUsedTokens: Long = 0L,
+    /** True while a manual `session.compact` request is in flight
+     *  (single-flight guard for the compact action). */
+    val compactionInFlight: Boolean = false,
+    /** Last compaction token delta for the success banner; null when none. */
+    val compactionFeedback: CompactionFeedback? = null,
     val sessionStats: UiSessionStats? = null,
     val turnSummaries: List<UiTurnSummary> = emptyList(),
     /** Metadata-carrying picker options from the last models.list fetch. */
@@ -1192,6 +1197,44 @@ class AgentChatViewModel(
         }
     }
 
+    /** Manual `session.compact` on the active idle session. Single-flight:
+     *  [canRequestManualCompaction] rejects concurrent taps, mid-turn calls
+     *  and corrupt/unconnected sessions before any RPC is sent (the engine
+     *  rejects turn-in-progress compactions too). Success feedback comes
+     *  from the durable `session.compacted` event's token counts. */
+    fun compactContext() {
+        val snapshot = _state.value
+        if (!canRequestManualCompaction(snapshot)) return
+        val sessionId = snapshot.sessionId ?: return
+        _state.update { it.copy(compactionInFlight = true, compactionFeedback = null) }
+        viewModelScope.launch {
+            try {
+                val response = sendRequest(
+                    "session.compact",
+                    Json.encodeToJsonElement(
+                        SessionCompactParams(sessionId = sessionId, model = snapshot.model.trim()),
+                    ).jsonObject,
+                )
+                if (response.boolOrNull("ok") != true) {
+                    _state.update { state ->
+                        if (state.sessionId == sessionId) {
+                            state.copy(error = responseError(response))
+                        } else {
+                            state
+                        }
+                    }
+                }
+            } finally {
+                _state.update { it.copy(compactionInFlight = false) }
+            }
+        }
+    }
+
+    /** Dismiss the compaction success banner. */
+    fun dismissCompactionFeedback() {
+        _state.update { it.copy(compactionFeedback = null) }
+    }
+
     fun selectModel(model: String) {
         val selected = model.trim()
         if (selected.isEmpty()) return
@@ -1591,6 +1634,7 @@ class AgentChatViewModel(
                 rateLimitDeadlineMs = null,
                 contextPercent = snapshotContext?.first,
                 contextUsedTokens = snapshotContext?.second ?: 0L,
+                compactionFeedback = null,
                 // Null stats must not wipe live counters;
                 // keep the previous stats (folds resume on them).
                 sessionStats = snapshot.stats?.let { stats ->
@@ -1854,6 +1898,7 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                compactionFeedback = null,
                 sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
                 input = "",
@@ -2391,6 +2436,7 @@ class AgentChatViewModel(
                 error = null,
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                compactionFeedback = null,
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()
@@ -2548,6 +2594,7 @@ class AgentChatViewModel(
                 turnSummaries = emptyList(),
                 contextPercent = null,
                 contextUsedTokens = 0L,
+                compactionFeedback = null,
                 input = "",
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()
@@ -3681,6 +3728,10 @@ class AgentChatViewModel(
                     createdAt = event.ts.takeIf { it > 0L } ?: nowMs(),
                 )
                 val usage = event.usage?.toAssistantUsage()
+                val compactionFeedback = compactionFeedbackFor(
+                    tokensBefore = event.tokensBefore,
+                    tokensAfter = event.tokensAfter,
+                )
                 _state.update { state ->
                     val stats = state.sessionStats
                     val nextStats = if (usage != null && stats != null) {
@@ -3700,6 +3751,7 @@ class AgentChatViewModel(
                     state.copy(
                         timeline = state.timeline + ChatTimelineItem.Message(note),
                         sessionStats = nextStats,
+                        compactionFeedback = compactionFeedback ?: state.compactionFeedback,
                     )
                 }
                 // Compacted percent drops now, not on the next reply;

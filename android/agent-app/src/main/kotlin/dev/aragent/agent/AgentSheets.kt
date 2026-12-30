@@ -620,6 +620,10 @@ internal fun ApprovalCard(
                         enabled = !submitting,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    // 360dp-safe two-tier actions: Deny/Allow share the
+                    // primary row; the longer Allow-always action gets its
+                    // own full-width tier instead of squeezing three
+                    // equal-weight labels into one line.
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
@@ -631,15 +635,6 @@ internal fun ApprovalCard(
                         ) {
                             Text(stringResource(R.string.approval_deny))
                         }
-                        if (approval.alwaysPatterns.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { onRespond(ApprovalChoice.ALLOW_ALWAYS, null) },
-                                enabled = !submitting,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(stringResource(R.string.approval_allow_always))
-                            }
-                        }
                         Button(
                             onClick = { onRespond(ApprovalChoice.ALLOW, null) },
                             enabled = !submitting,
@@ -650,6 +645,15 @@ internal fun ApprovalCard(
                             ),
                         ) {
                             Text(stringResource(R.string.approval_allow))
+                        }
+                    }
+                    if (approval.alwaysPatterns.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { onRespond(ApprovalChoice.ALLOW_ALWAYS, null) },
+                            enabled = !submitting,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.approval_allow_always))
                         }
                     }
                     if (queueTotal > 1) {

@@ -703,6 +703,12 @@ private fun ChatContent(
         state.sessionId,
         stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
     ) { mutableStateOf(emptySet()) }
+    // FoldedApprovalRow scroll-link: tap resolves the approval's call_id
+    // to its timeline tool row, expands the owning digest, and scrolls
+    // there once the expanded row is composed.
+    var pendingApprovalScroll by remember(state.sessionId) {
+        mutableStateOf<ApprovalScrollTarget?>(null)
+    }
     val visibleRows = remember(turnRows, expandedDigestKeys) {
         turnRows.visibleDigestRows(expandedDigestKeys)
     }
@@ -789,6 +795,29 @@ private fun ChatContent(
     // finisher runs first while the other scroll is still in flight
     // (RevScrollVmA pass-2 blocker).
     val programmaticScrollGuard = remember { ProgrammaticScrollGuard() }
+    val scrollToApprovalCall: (String) -> Unit = { callId ->
+        val target = resolveApprovalScrollTarget(turnRows, callId)
+        if (target != null) {
+            if (target.digestTurnKey != null && target.digestTurnKey !in expandedDigestKeys) {
+                expandedDigestKeys = expandedDigestKeys + target.digestTurnKey
+            }
+            pendingApprovalScroll = target
+            val next = resolveFollowState(followState, gestureUp = true)
+            if (next != followState) {
+                logFollowTransition(followState, next, "approval_scroll")
+                followState = next
+            }
+        }
+    }
+    LaunchedEffect(pendingApprovalScroll, displayedRows) {
+        val target = pendingApprovalScroll ?: return@LaunchedEffect
+        val index = displayedRows.indexOfFirst { it.key == target.rowKey }
+        if (index < 0) return@LaunchedEffect
+        pendingApprovalScroll = null
+        programmaticScrollGuard.withProgrammaticScroll {
+            listState.animateScrollToItem(index)
+        }
+    }
     // Real user drag toward history (positive nested-scroll delta) records
     // detachment without changing state; content growth and viewport
     // resizes never reach nestedScroll.
@@ -1072,6 +1101,28 @@ private fun ChatContent(
                         .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                         .semantics { contentDescription = ctxDescription },
                 )
+            }
+            if (state.connected && state.sessionId != null) {
+                val compactDescription = stringResource(R.string.context_compact_action)
+                IconButton(
+                    onClick = viewModel::compactContext,
+                    enabled = canRequestManualCompaction(state),
+                ) {
+                    if (state.compactionInFlight) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(LocalAragentDimensTokens.current.iconSmMd)
+                                .semantics { contentDescription = compactDescription },
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.History,
+                            contentDescription = compactDescription,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                        )
+                    }
+                }
             }
         }
         val drillTop = state.drillStack.lastOrNull()
@@ -1454,7 +1505,7 @@ private fun ChatContent(
         }
         }
         val contextPercent = state.contextPercent
-        if (contextPercent != null && contextPercent >= 90) {
+        if (contextPercent != null && shouldShowCompactionBanner(contextPercent)) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -1487,6 +1538,27 @@ private fun ChatContent(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f),
                     )
+                    val compactDescription = stringResource(R.string.context_compact_action)
+                    IconButton(
+                        onClick = viewModel::compactContext,
+                        enabled = canRequestManualCompaction(state),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        if (state.compactionInFlight) {
+                            CircularProgressIndicator(
+                                modifier = Modifier
+                                    .size(LocalAragentDimensTokens.current.iconMd)
+                                    .semantics { contentDescription = compactDescription },
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = AragentIcons.Outlined.History,
+                                contentDescription = compactDescription,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onOpenSessionInfo,
                         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
@@ -1498,6 +1570,51 @@ private fun ChatContent(
                         )
                     }
                 }
+                }
+            }
+        }
+        val compactionFeedback = state.compactionFeedback
+        if (compactionFeedback != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = stripeAwareShape(active = true),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xs,
+                    ),
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
+                    LeftStripe(
+                        color = LocalStatusColors.current.success,
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.dense),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.compaction_feedback,
+                                formatCompactionDelta(compactionFeedback),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = viewModel::dismissCompactionFeedback,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.compaction_feedback_dismiss),
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1614,7 +1731,10 @@ private fun ChatContent(
                     approval = approval,
                     queuePosition = 1,
                     queueTotal = pendingApprovals.size,
-                    onClick = { approvalFocused = true },
+                    onClick = {
+                        approvalFocused = true
+                        scrollToApprovalCall(approval.callId)
+                    },
                 )
             }
             pendingApprovals.drop(1).forEachIndexed { index, queued ->
@@ -1622,6 +1742,7 @@ private fun ChatContent(
                     approval = queued,
                     queuePosition = index + 2,
                     queueTotal = pendingApprovals.size,
+                    onClick = { scrollToApprovalCall(queued.callId) },
                 )
             }
         }
