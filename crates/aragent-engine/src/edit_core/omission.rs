@@ -8,8 +8,9 @@ use std::path::Path;
 /// Extensions where omission placeholders are suspicious. Anything
 /// else (markdown, JSON, plain text, no extension) never warns.
 const CODE_EXTENSIONS: &[&str] = &[
-	"rs", "kt", "java", "c", "h", "cc", "cpp", "py", "ts", "tsx", "js", "jsx", "go", "rb", "php",
-	"sh", "sql", "css",
+	"rs", "kt", "java", "c", "h", "hpp", "hh", "cc", "cpp", "cs", "py", "ts", "tsx", "js", "jsx",
+	"mjs", "cjs", "mts", "cts", "go", "rb", "php", "swift", "scala", "dart", "sh", "bash", "zsh",
+	"sql", "css", "vue", "svelte",
 ];
 
 /// Comment openers that can introduce an omission placeholder line.
@@ -36,13 +37,23 @@ fn is_omission_line(line: &str) -> bool {
 	if trimmed == "..." {
 		return true;
 	}
-	let starts_comment = COMMENT_MARKERS
+	// The comment marker may trail real code (`x(); // ... rest`),
+	// but a quote before the marker means it sits inside a string.
+	let Some(marker_at) = COMMENT_MARKERS
 		.iter()
-		.any(|marker| trimmed.starts_with(marker));
-	if !starts_comment || !trimmed.contains("...") {
+		.filter_map(|marker| trimmed.find(marker))
+		.min()
+	else {
+		return false;
+	};
+	if trimmed[..marker_at].contains('"') {
 		return false;
 	}
-	let lower = trimmed.to_ascii_lowercase();
+	let tail = &trimmed[marker_at..];
+	if !tail.contains("...") {
+		return false;
+	}
+	let lower = tail.to_ascii_lowercase();
 	OMISSION_KEYWORDS
 		.iter()
 		.any(|keyword| lower.contains(keyword))
@@ -98,6 +109,15 @@ fn a() {
 		assert!(find("README.md", markdown).is_empty());
 		assert!(find("src/a.rs", "fn f() {}\n").is_empty());
 		assert!(find("notes", "... rest of file ...").is_empty());
+	}
+
+	#[test]
+	fn detects_trailing_comment_after_code_and_new_extensions() {
+		let content = "fn a() {}\n\tlet x = 1; // ... rest of file ...\n";
+		let findings = find("src/a.swift", content);
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		assert_eq!(findings[0].0, 2);
+		assert_eq!(find("src/a.vue", "// ... unchanged ...\n").len(), 1);
 	}
 
 	#[test]

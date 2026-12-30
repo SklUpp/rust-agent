@@ -487,19 +487,41 @@ async fn execute_hashline(
 		.prepare_hashline(&sections)
 		.await
 		.map_err(|failure| failure.error)?;
-	// Omission placeholders in the staged after-content warn like the
-	// other paths (success details carry them per file).
+	// Omission placeholders introduced by this edit warn like the
+	// other paths: only lines the edit added (vs the staged before),
+	// and never for brand-new files (write-create semantics).
+	use std::collections::{HashMap, HashSet};
 	for file in &mut prepared {
-		if file.kind != "delete" && !file.after.is_empty() {
-			let path = file.path.clone();
-			let mut extra: Vec<String> = crate::edit_core::omission::find(&path, &file.after)
-				.into_iter()
-				.map(|(line, excerpt)| {
-					format!("{path}:{line}: omission placeholder detected: {excerpt}")
-				})
-				.collect();
-			file.warnings.append(&mut extra);
+		if file.kind == "delete" || file.before.is_empty() || file.after.is_empty() {
+			continue;
 		}
+		let mut before_counts: HashMap<&str, usize> = HashMap::new();
+		for line in file.before.lines() {
+			*before_counts.entry(line).or_default() += 1;
+		}
+		let mut added_lines: HashSet<usize> = HashSet::new();
+		for (index, line) in file.after.lines().enumerate() {
+			match before_counts.get_mut(line) {
+				Some(count) if *count > 0 => {
+					*count -= 1;
+				},
+				_ => {
+					added_lines.insert(index + 1);
+				},
+			}
+		}
+		if added_lines.is_empty() {
+			continue;
+		}
+		let path = file.path.clone();
+		let mut extra: Vec<String> = crate::edit_core::omission::find(&path, &file.after)
+			.into_iter()
+			.filter(|(line_no, _)| added_lines.contains(line_no))
+			.map(|(line_no, excerpt)| {
+				format!("{path}:{line_no}: omission placeholder detected: {excerpt}")
+			})
+			.collect();
+		file.warnings.append(&mut extra);
 	}
 	match engine.commit().await {
 		Ok(_report) => {
@@ -550,13 +572,17 @@ fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 	for f in prepared {
 		let (diff, _) = numbered_diff(&f.before, &f.after);
 		let header = hashline_header(f);
-		let segment = if diff.is_empty() && f.kind == "move" {
+		let mut segment = if diff.is_empty() && f.kind == "move" {
 			format!("{header}\nmoved from {}", f.source_path)
 		} else if diff.is_empty() {
 			header
 		} else {
 			format!("{header}\n{diff}")
 		};
+		for warning in &f.warnings {
+			segment.push('\n');
+			segment.push_str(warning);
+		}
 		segments.push(segment);
 		if !diff.is_empty() {
 			aggregate_parts.push(format!("{}\n{}", f.path, diff));
