@@ -261,7 +261,7 @@ mod tests {
 			arguments:       serde_json::json!({"path": "a"}),
 			always_patterns: Vec::new(),
 			origin:          None,
-			tier:            aragent_engine::domain::ApprovalTier::Routine,
+			tier:            aragent_engine::ApprovalTier::Routine,
 		}
 	}
 

@@ -910,7 +910,7 @@ mod event_batch_tests {
 			arguments:       Default::default(),
 			always_patterns: Vec::new(),
 			origin:          None,
-			tier:            aragent_engine::domain::ApprovalTier::Routine,
+			tier:            aragent_engine::ApprovalTier::Routine,
 			ts:              None,
 		}
 	}

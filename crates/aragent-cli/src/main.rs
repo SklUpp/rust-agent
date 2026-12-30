@@ -467,7 +467,7 @@ impl ApprovalPort for StdinApproval {
 			prompt.tool,
 			prompt.call_id,
 			aragent_engine::secrets::redact_secrets(&prompt.summary),
-			if prompt.tier == aragent_engine::domain::ApprovalTier::ActionRequired {
+			if prompt.tier == aragent_engine::ApprovalTier::ActionRequired {
 				" [action required]"
 			} else {
 				""
@@ -832,7 +832,7 @@ mod tests {
 			arguments:       json!({"path": "key.pem", "content": format!("-----BEGIN PRIVATE {}KEY-----\nMIISECRETBODY123\n-----END PRIVATE {}KEY-----\n", "", "")}),
 			always_patterns: Vec::new(),
 			origin:          None,
-			tier:            aragent_engine::domain::ApprovalTier::Routine,
+			tier:            aragent_engine::ApprovalTier::Routine,
 		};
 		let preview = approval_preview(&prompt).join("\n");
 		assert!(!preview.contains("MIISECRETBODY123"), "pem body leaked: {preview}");
@@ -849,7 +849,7 @@ mod tests {
 			arguments:       json!({"path": "a.rs", "old": "let x = 1;", "new": "let x = 2;"}),
 			always_patterns: Vec::new(),
 			origin:          None,
-			tier:            aragent_engine::domain::ApprovalTier::Routine,
+			tier:            aragent_engine::ApprovalTier::Routine,
 		};
 		let preview = approval_preview(&prompt);
 		assert!(preview.iter().any(|line| line == "-let x = 1;"), "{preview:?}");
