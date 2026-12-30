@@ -2403,7 +2403,8 @@ class AgentChatViewModel(
         }
         restorePermissionAndThinkingPreferences()
         routerSession.primeSecretCaches()
-        fetchModelOptions().fold(
+        _state.update { it.copy(connected = true, userStopped = false) }
+        routerSession.primeModels().fold(
             onSuccess = { options ->
                 // An empty success here usually means the router
                 // catalog snapshot has not landed yet (connect does
@@ -2426,7 +2427,6 @@ class AgentChatViewModel(
                 routerSession.scheduleModelRefreshRetry()
             },
         )
-        _state.update { it.copy(connected = true, userStopped = false) }
         val lastOpenedId = runtime.lastOpenedSessionId()?.takeIf { it.isNotBlank() }
         if (lastOpenedId != null) {
             openSessionInternal(lastOpenedId)
@@ -2452,7 +2452,7 @@ class AgentChatViewModel(
     private suspend fun fetchModelOptions(): Result<List<ChatModelOption>> {
         val response = sendRequest("models.list", buildJsonObject {})
         if (response.boolOrNull("ok") != true) {
-            return Result.failure(IllegalStateException(responseError(response)))
+            return Result.failure(IllegalStateException(responseError(response, quiet = true)))
         }
         val models = response.resultOrNull<ModelsListResult>()?.models
             ?: return Result.success(emptyList())

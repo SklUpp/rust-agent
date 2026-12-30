@@ -25,6 +25,7 @@ private const val PING_INTERVAL_MS = 2_000L
 private const val MAIN_STALL_THRESHOLD_MS = 2_500L
 private const val EXIT_REASON_LIMIT = 10
 private const val MAX_CRASH_FILES = 20
+private const val SWIPE_UP_CLEAN_MARKER = "SwipeUpClean"
 
 /**
  * UI-process memory, ANR and process-exit telemetry.
@@ -180,6 +181,7 @@ object ProcessDiagnostics {
     private fun loadExitReasons(context: Context, filesDir: File) {
         val crashesDir = File(filesDir, "logs/crashes")
         val reasons = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            pruneNonCrashExitFiles(crashesDir)
             readHistoricalExitReasons(context)
         } else {
             emptyList()
@@ -188,6 +190,9 @@ object ProcessDiagnostics {
         reasons.forEach { info ->
             val timestamp = info.timestamp
             val pid = info.pid
+            if (!isCrashExit(info.reason, info.status, info.description.orEmpty())) {
+                return@forEach
+            }
             if (seen.add("$timestamp:$pid")) {
                 writeCrashFile(
                     crashesDir,
@@ -308,6 +313,41 @@ private fun buildExitPayload(info: ApplicationExitInfo): String = buildJsonObjec
     put("realUid", info.realUid)
 }.toString()
 
+/** True only for system-recorded fatal exits: allowlisted reason, non-zero
+ *  exit status, and no OEM recents-swipe marker. */
+@TargetApi(Build.VERSION_CODES.R)
+internal fun isCrashExit(reason: Int, status: Int, description: String): Boolean =
+    status != 0 &&
+        !description.contains(SWIPE_UP_CLEAN_MARKER, ignoreCase = true) &&
+        when (reason) {
+            ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_CRASH_NATIVE,
+            ApplicationExitInfo.REASON_ANR,
+            ApplicationExitInfo.REASON_LOW_MEMORY,
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> true
+            else -> false
+        }
+
+private fun pruneNonCrashExitFiles(crashesDir: File) {
+    crashesDir.listFiles { file ->
+        file.isFile && file.name.startsWith("exit-") && file.name.endsWith(".json")
+    }?.forEach { file ->
+        val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
+        val reason = extractJsonLong(text, "reason")?.toInt()
+        val status = extractJsonLong(text, "status")?.toInt()
+        if (reason != null && status != null) {
+            val description = if (text.contains(SWIPE_UP_CLEAN_MARKER, ignoreCase = true)) {
+                SWIPE_UP_CLEAN_MARKER
+            } else {
+                ""
+            }
+            if (!isCrashExit(reason, status, description)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+}
+
 private fun existingExitKeys(crashesDir: File): MutableSet<String> {
     val seen = mutableSetOf<String>()
     crashesDir.listFiles { file ->
@@ -368,9 +408,9 @@ private fun pruneCrashes(crashesDir: File) {
     }
 }
 
-@TargetApi(Build.VERSION_CODES.R)
+@TargetApi(Build.VERSION_CODES.TIRAMISU)
 @Suppress("CyclomaticComplexMethod")
-private fun exitReasonName(reason: Int): String = when (reason) {
+internal fun exitReasonName(reason: Int): String = when (reason) {
     ApplicationExitInfo.REASON_UNKNOWN -> "REASON_UNKNOWN"
     ApplicationExitInfo.REASON_EXIT_SELF -> "REASON_EXIT_SELF"
     ApplicationExitInfo.REASON_SIGNALED -> "REASON_SIGNALED"
@@ -384,6 +424,8 @@ private fun exitReasonName(reason: Int): String = when (reason) {
     ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "REASON_PERMISSION_CHANGE"
     ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE -> "REASON_PACKAGE_STATE_CHANGE"
     ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "REASON_PACKAGE_UPDATED"
+    ApplicationExitInfo.REASON_OTHER -> "REASON_OTHER"
+    ApplicationExitInfo.REASON_FREEZER -> "REASON_FREEZER"
     ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE"
     ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
     else -> "REASON_$reason"

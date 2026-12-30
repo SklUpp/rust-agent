@@ -4,6 +4,7 @@ import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.normalizeCustomThinkingLevel
 import dev.aragent.core.chatui.resolveCurrentThinkingLevel
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.routerui.RouterErrorCodes
 import dev.aragent.core.routerui.RouterStatusParser
 import dev.aragent.core.routerui.RouterStatusSnapshot
@@ -362,6 +363,20 @@ internal class RouterSessionController(
         }
     }
 
+    /** Cold-start model fetch: the router HTTP listener may lag the
+     *  server binder, so retry on a short quiet cadence before the
+     *  caller falls back to the bounded background refresh. */
+    suspend fun primeModels(): Result<List<ChatModelOption>> {
+        var result = fetchModelOptions()
+        for (delayMs in MODEL_COLD_START_RETRY_DELAYS_MS) {
+            val options = result.getOrNull()
+            if (result.isSuccess && !options.isNullOrEmpty()) break
+            delay(delayMs)
+            result = fetchModelOptions()
+        }
+        return result
+    }
+
     fun refreshModels() {
         val snapshot = state.value
         if (snapshot.connecting || snapshot.modelsLoading) return
@@ -374,6 +389,12 @@ internal class RouterSessionController(
             fetchModelOptions().fold(
                 onSuccess = { options -> applyModelOptions(options) },
                 onFailure = { failure ->
+                    DiagLog.e(
+                        "decoder",
+                        "request_failed",
+                        "model list refresh failed: " +
+                            (failure.message ?: "failed to load models"),
+                    )
                     state.update {
                         it.copy(
                             modelsLoading = false,
@@ -480,8 +501,16 @@ internal class RouterSessionController(
                 clearModelsLoading()
                 return@launch
             }
+            val failure = lastFailure
+            if (failure != null) {
+                DiagLog.e(
+                    "decoder",
+                    "request_failed",
+                    "model list request failed after $MAX_MODEL_REFRESH_ATTEMPTS attempts: " +
+                        (failure.message ?: "failed to load models"),
+                )
+            }
             if (state.value.models.isEmpty()) {
-                val failure = lastFailure
                 if (failure != null) {
                     state.update {
                         it.copy(
@@ -505,9 +534,16 @@ private const val MAX_MODEL_REFRESH_ATTEMPTS = 12
 private const val MODEL_REFRESH_BASE_DELAY_MS = 1_000L
 private const val MODEL_REFRESH_MAX_DELAY_MS = 5_000L
 
-/** Capped linear backoff between model-catalog retry attempts. */
-internal fun modelRefreshDelayMs(attempt: Int): Long =
-    (MODEL_REFRESH_BASE_DELAY_MS * attempt.coerceAtLeast(1)).coerceAtMost(MODEL_REFRESH_MAX_DELAY_MS)
+@Suppress("MagicNumber")
+private val MODEL_COLD_START_RETRY_DELAYS_MS = listOf(100L, 250L, 500L)
+
+/** Short cold-start cadence for the first retries, then capped linear
+ *  backoff between model-catalog retry attempts. */
+internal fun modelRefreshDelayMs(attempt: Int): Long {
+    val fast = MODEL_COLD_START_RETRY_DELAYS_MS.getOrNull(attempt.coerceAtLeast(1) - 1)
+    val linearAttempt = (attempt - MODEL_COLD_START_RETRY_DELAYS_MS.size).coerceAtLeast(1)
+    return fast ?: (MODEL_REFRESH_BASE_DELAY_MS * linearAttempt).coerceAtMost(MODEL_REFRESH_MAX_DELAY_MS)
+}
 
 internal fun parseRouterSnapshot(raw: String): RouterStatusSnapshot? = runCatching {
     RouterStatusParser.parse(

@@ -24,8 +24,8 @@
 +	systemResolvConf     = "/etc/resolv.conf"
 +	getpropTimeout       = 500 * time.Millisecond
 +	androidMaxProcs      = 4
-+	androidMemLimitBytes = 192 << 20
-+	androidGCPercent     = 75
++	androidMemLimitBytes = 88 << 20
++	androidGCPercent     = 50
 +)
 +
 +var (

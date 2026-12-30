@@ -329,14 +329,20 @@ internal inline fun <reified T> JsonObject.resultOrNull(): T? =
             .getOrNull()
     }
 
-internal fun responseError(response: JsonObject): String {
-    val error = response.objectOrNull("error") ?: return "request failed".also {
-        DiagLog.e("decoder", "request_failed", "request failed: $it")
+internal fun responseError(response: JsonObject, quiet: Boolean = false): String {
+    val error = response.objectOrNull("error")
+    val result = if (error == null) {
+        "request failed"
+    } else {
+        val code = error.stringOrNull("code")
+        val message = error.stringOrNull("message")
+        listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
     }
-    val code = error.stringOrNull("code")
-    val message = error.stringOrNull("message")
-    val result = listOfNotNull(code, message).joinToString(": ").ifBlank { "request failed" }
-    DiagLog.e("decoder", "request_failed", "request failed: $result")
+    if (quiet) {
+        DiagLog.d("decoder", "request_failed", "request failed: $result")
+    } else {
+        DiagLog.e("decoder", "request_failed", "request failed: $result")
+    }
     return result
 }
 

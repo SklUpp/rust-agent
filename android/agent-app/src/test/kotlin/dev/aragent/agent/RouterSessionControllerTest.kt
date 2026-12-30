@@ -253,10 +253,37 @@ class RouterSessionControllerTest {
     }
 
     @Test
-    fun modelRefreshDelayCapsBackoff() {
-        assertEquals(1_000L, modelRefreshDelayMs(1))
-        assertEquals(3_000L, modelRefreshDelayMs(3))
+    fun modelRefreshDelayUsesColdStartCadenceThenCapsBackoff() {
+        assertEquals(100L, modelRefreshDelayMs(1))
+        assertEquals(250L, modelRefreshDelayMs(2))
+        assertEquals(500L, modelRefreshDelayMs(3))
+        assertEquals(1_000L, modelRefreshDelayMs(4))
         assertEquals(5_000L, modelRefreshDelayMs(99))
+    }
+
+    @Test
+    fun primeModelsRetriesUntilModelsLand() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        var calls = 0
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            contextWindow = 128_000L,
+        )
+        val controller = controller(this, runtime, state) {
+            calls++
+            if (calls < 3) {
+                Result.failure(IllegalStateException("router not ready"))
+            } else {
+                Result.success(listOf(option))
+            }
+        }
+
+        val result = controller.primeModels()
+
+        assertEquals(listOf(option), result.getOrNull())
+        assertEquals(3, calls)
     }
 
     @Test
