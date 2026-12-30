@@ -373,31 +373,48 @@ fn consume_secret_value(text: &str, start: usize, header_key: bool) -> usize {
 
 fn match_sensitive_key(text: &str, start: usize) -> Option<(usize, usize)> {
 	let bytes = text.as_bytes();
-	for key in SENSITIVE_KEYS {
+	// Listed keys first (exact spellings incl. dotted ones).
+	let listed = SENSITIVE_KEYS.iter().find_map(|key| {
 		let key_len = key.len();
-		if start + key_len > text.len() {
-			continue;
-		}
-		if !bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()) {
-			continue;
-		}
-		let mut sep = start + key_len;
-		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-			sep += 1;
-		}
-		if sep >= text.len() || (bytes[sep] != b':' && bytes[sep] != b'=') {
-			continue;
-		}
+		(start + key_len <= text.len()
+			&& bytes[start..start + key_len].eq_ignore_ascii_case(key.as_bytes()))
+		.then_some(key_len)
+	});
+	let (key_len, header_key) = match listed {
+		Some(key_len) => {
+			let key = &text[start..start + key_len];
+			let header_key = key.eq_ignore_ascii_case("authorization")
+				|| key.eq_ignore_ascii_case("http.extraheader");
+			(key_len, header_key)
+		},
+		None => {
+			// Bare keys (`my_token`, `user.api_key`, `client-secret`):
+			// scan the identifier run and apply the shared classifier.
+			let mut end = start;
+			while end < text.len()
+				&& (bytes[end].is_ascii_alphanumeric()
+					|| matches!(bytes[end], b'_' | b'-' | b'.' | b'*'))
+			{
+				end += 1;
+			}
+			if !is_sensitive_key(&text[start..end]) {
+				return None;
+			}
+			(end - start, false)
+		},
+	};
+	let mut sep = start + key_len;
+	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
 		sep += 1;
-		while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
-			sep += 1;
-		}
-		let header_key =
-			key.eq_ignore_ascii_case("authorization") || key.eq_ignore_ascii_case("http.extraheader");
-		let value_end = consume_secret_value(text, sep, header_key);
-		return Some((sep, value_end));
 	}
-	None
+	if sep >= text.len() || (bytes[sep] != b':' && bytes[sep] != b'=') {
+		return None;
+	}
+	sep += 1;
+	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
+		sep += 1;
+	}
+	Some((sep, consume_secret_value(text, sep, header_key)))
 }
 
 fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)> {
@@ -421,14 +438,20 @@ fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)
 	while sep < text.len() && (bytes[sep] == b' ' || bytes[sep] == b'\t') {
 		sep += 1;
 	}
-	if sep >= text.len() || bytes[sep] != b'"' {
+	if sep >= text.len() {
 		return None;
 	}
-	let value_end = consume_quoted(text, sep, b'"');
-	if value_end > text.len() || value_end < sep + 2 {
-		return None;
+	if bytes[sep] == b'"' {
+		let value_end = consume_quoted(text, sep, b'"');
+		if value_end > text.len() || value_end < sep + 2 {
+			return None;
+		}
+		return Some((sep + 1, value_end - 1));
 	}
-	Some((sep + 1, value_end - 1))
+	// Non-string scalar (`{"password": 12345678}`, booleans, null):
+	// redact the token itself.
+	let value_end = consume_secret_value(text, sep, false);
+	(value_end > sep).then_some((sep, value_end))
 }
 
 fn is_ident(b: u8) -> bool {
@@ -579,5 +602,36 @@ mod tests {
 			"https://user@host.internal/path"
 		);
 		assert_eq!(redact_secrets("short sk-abc stays"), "short sk-abc stays");
+	}
+
+	#[test]
+	fn bare_suffix_keys_are_redacted_but_benign_suffixes_stay() {
+		for text in [
+			"my_token = abcdefghij1234 rest",
+			"client-secret: abcdefghij1234",
+			"user.api_key=abcdefghij1234",
+		] {
+			let redacted = redact_secrets(text);
+			assert!(redacted.contains("<redacted>"), "not redacted: {text} -> {redacted}");
+			assert!(!redacted.contains("abcdefghij1234"), "value leaked: {redacted}");
+		}
+		for benign in [
+			"token_count: 42",
+			"token_type = bearer",
+			"secretary = note",
+			"{\"token_count\": 42}",
+			"{\"token_type\": \"read\"}",
+		] {
+			assert_eq!(redact_secrets(benign), benign);
+		}
+	}
+
+	#[test]
+	fn json_non_string_sensitive_values_are_redacted() {
+		let numeric = redact_secrets("{\"password\": 12345678}");
+		assert!(numeric.contains("<redacted>"), "numeric password kept: {numeric}");
+		assert!(!numeric.contains("12345678"), "numeric password leaked: {numeric}");
+		let boolean = redact_secrets("{\"api_key\": true}");
+		assert!(!boolean.contains("true"), "boolean api_key kept: {boolean}");
 	}
 }
