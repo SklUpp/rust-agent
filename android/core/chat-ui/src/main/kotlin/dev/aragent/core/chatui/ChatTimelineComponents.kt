@@ -283,11 +283,13 @@ private fun UserMessageActionsRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
     ) {
-        MessageActionIconButton(
-            icon = AragentIcons.Outlined.ContentCopy,
-            description = stringResource(R.string.message_copy_text),
-            onClick = { menuActions.onCopy(message) },
-        )
+        if (message.text.isNotBlank()) {
+            MessageActionIconButton(
+                icon = AragentIcons.Outlined.ContentCopy,
+                description = stringResource(R.string.message_copy_text),
+                onClick = { menuActions.onCopy(message) },
+            )
+        }
         MessageActionIconButton(
             icon = AragentIcons.Outlined.CallSplit,
             description = stringResource(R.string.message_branch_here),
