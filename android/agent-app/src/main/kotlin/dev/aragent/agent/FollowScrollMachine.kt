@@ -47,21 +47,28 @@ internal fun FollowScrollMachineState.onLayoutFrame(
             detachedFromBottom = detachedFromBottom ||
                 followState == FollowState.USER_INSPECTING,
         )
-        followState == FollowState.USER_INTERACTING && atBottom ->
-            FollowScrollMachineState()
-        followState == FollowState.USER_INTERACTING -> FollowScrollMachineState(
+        else -> onScrollStopped(atBottom)
+    }
+}
+
+/** Settle-once transition for a stopped (non-programmatic) scroll frame. */
+private fun FollowScrollMachineState.onScrollStopped(
+    atBottom: Boolean,
+): FollowScrollMachineState = when {
+    followState == FollowState.USER_INTERACTING && atBottom ->
+        FollowScrollMachineState()
+    followState == FollowState.USER_INTERACTING -> FollowScrollMachineState(
+        followState = FollowState.USER_INSPECTING,
+        detachedFromBottom = true,
+    )
+    followState == FollowState.PINNED_FOLLOW && detachedFromBottom && atBottom ->
+        copy(detachedFromBottom = false)
+    followState == FollowState.PINNED_FOLLOW && detachedFromBottom ->
+        FollowScrollMachineState(
             followState = FollowState.USER_INSPECTING,
             detachedFromBottom = true,
         )
-        followState == FollowState.PINNED_FOLLOW && detachedFromBottom && atBottom ->
-            copy(detachedFromBottom = false)
-        followState == FollowState.PINNED_FOLLOW && detachedFromBottom ->
-            FollowScrollMachineState(
-                followState = FollowState.USER_INSPECTING,
-                detachedFromBottom = true,
-            )
-        followState == FollowState.USER_INSPECTING && atBottom ->
-            FollowScrollMachineState()
-        else -> this
-    }
+    followState == FollowState.USER_INSPECTING && atBottom ->
+        FollowScrollMachineState()
+    else -> this
 }

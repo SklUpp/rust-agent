@@ -472,9 +472,6 @@ internal class RouterSessionController(
         modelRetryJob = scope.launch {
             var lastFailure: Throwable? = null
             var attempt = 0
-            fun clearModelsLoading() {
-                state.update { it.copy(modelsLoading = false) }
-            }
             while (attempt < MAX_MODEL_REFRESH_ATTEMPTS) {
                 attempt++
                 if (generation != modelGeneration) {
@@ -501,29 +498,36 @@ internal class RouterSessionController(
                 clearModelsLoading()
                 return@launch
             }
-            val failure = lastFailure
+            surfaceModelRefreshFailure(lastFailure)
+        }
+    }
+
+    private fun clearModelsLoading() {
+        state.update { it.copy(modelsLoading = false) }
+    }
+
+    private fun surfaceModelRefreshFailure(failure: Throwable?) {
+        if (failure != null) {
+            DiagLog.e(
+                "decoder",
+                "request_failed",
+                "model list request failed after $MAX_MODEL_REFRESH_ATTEMPTS attempts: " +
+                    (failure.message ?: "failed to load models"),
+            )
+        }
+        if (state.value.models.isEmpty()) {
             if (failure != null) {
-                DiagLog.e(
-                    "decoder",
-                    "request_failed",
-                    "model list request failed after $MAX_MODEL_REFRESH_ATTEMPTS attempts: " +
-                        (failure.message ?: "failed to load models"),
-                )
-            }
-            if (state.value.models.isEmpty()) {
-                if (failure != null) {
-                    state.update {
-                        it.copy(
-                            modelsLoading = false,
-                            error = failure.message ?: "failed to load models",
-                        )
-                    }
-                } else {
-                    applyModelOptions(emptyList())
+                state.update {
+                    it.copy(
+                        modelsLoading = false,
+                        error = failure.message ?: "failed to load models",
+                    )
                 }
             } else {
-                state.update { it.copy(modelsLoading = false) }
+                applyModelOptions(emptyList())
             }
+        } else {
+            state.update { it.copy(modelsLoading = false) }
         }
     }
 }

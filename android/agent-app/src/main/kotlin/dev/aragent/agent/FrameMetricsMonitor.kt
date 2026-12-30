@@ -114,25 +114,28 @@ internal class FrameJankTracker(private val budgetMs: Double) {
     private var windowMaxMs = 0.0
 
     fun onFrame(totalDurationNanos: Long, nowMs: Long) {
-        if (!isValidFrameDurationNs(totalDurationNanos)) return
-        val durationMs = totalDurationNanos / NANOS_PER_MILLI
-        if (windowStartMs == 0L) windowStartMs = nowMs
-        rollupIfWindowElapsed(nowMs)
-        if (durationMs <= JANK_BUDGET_MULTIPLIER * budgetMs) return
-        windowJankCount++
-        if (durationMs > windowMaxMs) windowMaxMs = durationMs
-        if (lastLogMs != 0L && nowMs - lastLogMs < JANK_LOG_INTERVAL_MS) return
-        lastLogMs = nowMs
-        DiagLog.w(
-            "jank",
-            "frame_slow",
-            "frame over 2x budget",
-            mapOf(
-                "durMs" to durationMs,
-                "budgetMs" to budgetMs,
-                "phase" to FrameMetricsMonitor.currentPhase,
-            ),
-        )
+        if (isValidFrameDurationNs(totalDurationNanos)) {
+            val durationMs = totalDurationNanos / NANOS_PER_MILLI
+            if (windowStartMs == 0L) windowStartMs = nowMs
+            rollupIfWindowElapsed(nowMs)
+            if (durationMs > JANK_BUDGET_MULTIPLIER * budgetMs) {
+                windowJankCount++
+                if (durationMs > windowMaxMs) windowMaxMs = durationMs
+                if (lastLogMs == 0L || nowMs - lastLogMs >= JANK_LOG_INTERVAL_MS) {
+                    lastLogMs = nowMs
+                    DiagLog.w(
+                        "jank",
+                        "frame_slow",
+                        "frame over 2x budget",
+                        mapOf(
+                            "durMs" to durationMs,
+                            "budgetMs" to budgetMs,
+                            "phase" to FrameMetricsMonitor.currentPhase,
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     private fun rollupIfWindowElapsed(nowMs: Long) {
