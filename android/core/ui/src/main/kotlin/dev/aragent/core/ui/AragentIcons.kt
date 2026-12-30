@@ -1946,6 +1946,101 @@ object AragentIcons {
                 close()
             }
         }
+
+        // ATT-24 tool-meta pill glyphs (stroke, MatchRing family):
+        // blank sheet, grep match entry, subject lines, memory chip.
+        /** Blank sheet outline with a folded corner and no text lines,
+         *  for file pills (same fold geometry as [FileText]). */
+        val FileSheet: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.FileSheet") {
+                moveTo(14.0f, 3.0f)
+                lineTo(5.0f, 3.0f)
+                lineTo(5.0f, 21.0f)
+                lineTo(19.0f, 21.0f)
+                lineTo(19.0f, 9.0f)
+                lineTo(14.0f, 3.0f)
+                close()
+                moveTo(14.0f, 3.0f)
+                lineTo(14.0f, 9.0f)
+                lineTo(19.0f, 9.0f)
+            }
+        }
+
+        /** Empty circle at the top with an arrow entering it from
+         *  below (tip 1 unit inside the bottom edge), for grep pills. */
+        val GrepMatch: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.GrepMatch") {
+                moveTo(12.0f, 4.0f)
+                curveTo(14.76f, 4.0f, 17.0f, 6.24f, 17.0f, 9.0f)
+                curveTo(17.0f, 11.76f, 14.76f, 14.0f, 12.0f, 14.0f)
+                curveTo(9.24f, 14.0f, 7.0f, 11.76f, 7.0f, 9.0f)
+                curveTo(7.0f, 6.24f, 9.24f, 4.0f, 12.0f, 4.0f)
+                close()
+                moveTo(12.0f, 21.0f)
+                lineTo(12.0f, 13.0f)
+                moveTo(9.0f, 16.0f)
+                lineTo(12.0f, 13.0f)
+                lineTo(15.0f, 16.0f)
+            }
+        }
+
+        /** Three horizontal subject lines for subject pills. */
+        val SubjectLines: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.SubjectLines") {
+                moveTo(4.0f, 6.0f)
+                horizontalLineToRelative(16.0f)
+                moveTo(4.0f, 12.0f)
+                horizontalLineToRelative(16.0f)
+                moveTo(4.0f, 18.0f)
+                horizontalLineToRelative(16.0f)
+            }
+        }
+
+        /** Chip outline with an inner square and three pins per side
+         *  for memory pills; pins span 3..21 like the MatchRing edge. */
+        val MemoryChip: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.MemoryChip") {
+                moveTo(8.0f, 6.0f)
+                lineTo(16.0f, 6.0f)
+                curveToRelative(1.1f, 0.0f, 2.0f, 0.9f, 2.0f, 2.0f)
+                verticalLineToRelative(8.0f)
+                curveToRelative(0.0f, 1.1f, -0.9f, 2.0f, -2.0f, 2.0f)
+                horizontalLineToRelative(-8.0f)
+                curveToRelative(-1.1f, 0.0f, -2.0f, -0.9f, -2.0f, -2.0f)
+                verticalLineToRelative(-8.0f)
+                curveToRelative(0.0f, -1.1f, 0.9f, -2.0f, 2.0f, -2.0f)
+                close()
+                moveTo(9.0f, 9.0f)
+                lineTo(15.0f, 9.0f)
+                lineTo(15.0f, 15.0f)
+                lineTo(9.0f, 15.0f)
+                close()
+                moveTo(9.0f, 3.0f)
+                lineTo(9.0f, 6.0f)
+                moveTo(12.0f, 3.0f)
+                lineTo(12.0f, 6.0f)
+                moveTo(15.0f, 3.0f)
+                lineTo(15.0f, 6.0f)
+                moveTo(9.0f, 21.0f)
+                lineTo(9.0f, 18.0f)
+                moveTo(12.0f, 21.0f)
+                lineTo(12.0f, 18.0f)
+                moveTo(15.0f, 21.0f)
+                lineTo(15.0f, 18.0f)
+                moveTo(3.0f, 9.0f)
+                lineTo(6.0f, 9.0f)
+                moveTo(3.0f, 12.0f)
+                lineTo(6.0f, 12.0f)
+                moveTo(3.0f, 15.0f)
+                lineTo(6.0f, 15.0f)
+                moveTo(21.0f, 9.0f)
+                lineTo(18.0f, 9.0f)
+                moveTo(21.0f, 12.0f)
+                lineTo(18.0f, 12.0f)
+                moveTo(21.0f, 15.0f)
+                lineTo(18.0f, 15.0f)
+            }
+        }
     }
 }
 
