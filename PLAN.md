@@ -1296,3 +1296,181 @@ Material Icon Theme и Catppuccin — MIT (первоисточники пров
 оригинальные, с двойной проверкой отображения; прежний цветной
 набор `FileIcons` (Material donor) удалён в `307d1864` как
 осиротевший и заменяется новым с записью в `THIRD-PARTY-NOTICES.txt`.
+
+---
+
+## Supplement 9 (ATT-27): Фазы 1–2 комплексной доводки (2026-12-30)
+
+Записано по «запиши план и исполняй» (ATT id=27). База брифа —
+`307d1864`; фактический HEAD — `14096918` (strict/UI/icon батч).
+Конфликт с ранее данным «никаких кодовых правок по ресёрчу B1–B6 до
+Device Smoke» разрешён последней явной командой ATT-27: правки,
+перечисленные в ATT-27, исполняются; прочие выводы ресёрча остаются
+только отчётом до Device Smoke.
+
+**Правила (§0):** 1 подпункт = 1 атомарный коммит + независимый
+Reviewer + Termux-гейты (`rustfmt --check`, `ktlint`, DTO/контракты
+`--check`, `check-docs.py`, `git diff --check`); тяжёлое — CI после
+каждой фазы. Инварианты: engine prod 0 `std::fs`, 0
+Android/JNI/HTTP/SQLite/gix/rmcp/russh/omp-*; `rustls-no-provider` +
+`ring`, 16 KB ELF; `total_prompt = input + cache_read`, футер `↑ in` =
+чистый `input_tokens` отдельно от `cache_read`, 0 `$`, 0 живого
+`cache_write`; `ProtocolDtos.kt` только через `gen-protocol-dto.py`;
+detekt-baseline без новых подавлений; рабочий JSONL при записи не
+трогать; таблицу `memory_embeddings` НЕ удалять (Фаза 5).
+**Вне плана (§0.3):** OMP Retry/`preserve-and-continue`, пайплайн
+правок (`edit_model_overrides`/Hashline refresh), `ContextMasked`,
+Shadow Git (кроме `<ref>.lock` + delete на `session.delete`), живые
+хуки/TTSR, `EmbeddingPort`/passages, `5.4 All files`, `aragent-mcp`.
+
+**Фаза 1 — срочные баги (4 коммита):**
+- **1.1** `fix(ui): cache ToolContainer/Footer measurements, fix composer cursor jumps, tune Compose 1.13 cacheWindow`:
+  `ToolContainer.kt:540-654` измерения в `remember(totalWidthPx, title, …, expanded)`;
+  `ChatTurnFooter.kt:245-268` `measure` в `remember(...)`;
+  `ChatToolCards.kt:2187` кап строк в `collapsedOutputOverflow`;
+  `ChatComposerCore.kt:199-215` + `MessageActionBar.kt:125-133` —
+  `TextFieldValue` привязан к `sessionId` (курсор в конец черновика),
+  синк `fieldValue` только при `draft != fieldValue.text` (не ломать
+  IME-композицию), курсор после вставки цитаты/`@path`
+  (`replaceAtToken:654-655`, `@` не отбрасывает хвост после курсора);
+  `AgentChatScreen.kt:1594-1599` `LazyLayoutCacheWindow(aheadFraction =
+  0.5f, behindFraction = 0.2f)`; тесты курсора/overflow.
+- **1.2** `fix(ui): ApprovalSheet X-collapse, Ask FIFO queue, disconnect settle, Rewind DiffLinesView, Steer mini-bar & 3 group badges`:
+  `(X)` (`AgentSheets.kt:483-486`, `AgentChatScreen.kt:2203`,
+  `AskCoordinator.kt:232-233`) сворачивает в `FoldedApprovalRow`,
+  никогда не `respondApproval(DENY)`;
+  `AskCoordinator.kt:140-201` FIFO `pendingAsks` по образцу
+  `enqueueApproval`, `cancelAskWithoutCard` бьёт только свой
+  `requestId`; `AgentChatViewModel.kt:757-794` disconnect гасит
+  `ToolRun(running=true)` → `Cancelled/Skipped`, чистит
+  approval/ask/pending (паритет `live == reopen`);
+  Rewind (`AgentChatScreen.kt:319-462`) — stats из `preview.diff`
+  (исключая `+++`/`---`, `≈` при `truncated`), пустой дифф →
+  `Both`/`FilesOnly` disabled + форсированный `ChatOnly`, вместо
+  сырого `Text` существующий `DiffLinesView`;
+  Steer-мини-бар (`ComposerPanel.kt`, `ChatComposerCore.kt`,
+  `AgentChatViewModel.kt:2303-2393`): свёрнут `»` + превью + `+N` +
+  шеврон (≥48dp), раскрыт — `QueuedPromptChip` с `×`;
+  `dropQueuedPrompt(promptId, restoreToDraft=true)`, `×` в мини-баре
+  — `false` (без возврата в поле, без редактирования); при `running`
+  визуально отличить steer-режим (акцентная рамка, `primaryContainer`
+  на send `[>]`, ввод `»` в плейсхолдере);
+  бейджи `TurnDigest` (`TurnDigest.kt`): `warningCount`
+  (`presentation.warnings.badgeCount`, settled only), `skippedCount`
+  (`benignSkip || denied`); в `TurnDigestHeaderRow` — unweighted
+  siblings после `Text(weight(1f))` перед шевроном: `[⊘] N` красный
+  failed, `[⚠] N` жёлтый warning, `[»] N` нейтральный skipped;
+  нули не рендерятся, `contentDescription` каждому; тесты на всё.
+- **1.3** `fix(engine,ui): pending_gates in SessionStatusResult, 15s AskCoordinator fence, fix false Interrupted fold`:
+  `ApprovalPort`/`AskPort` defaulted `pending_approvals()`/
+  `pending_ask()` (реализация в `PendingGate`);
+  `PendingGateView` + `#[serde(default, skip_serializing_if =
+  "Vec::is_empty")] pending_gates` (сортировка по `request_id`) в
+  `SessionStatusResult` (`protocol.rs:363-369`), заполнение
+  `app_host.rs:614-660`; регенерация `ProtocolDtos.kt`;
+  повторный `respond` → `ErrorCode::NotFound` (+тест);
+  `AskCoordinator.kt` + `AgentChatViewModel.kt:2697-2707,2885-2928`:
+  `withTimeoutOrNull(15_000)` + generation/attempt-fence,
+  `pendingOverflowSinceMs` (только первый маркер) + проба
+  `session.status` (дедуп по `request_id`; `running=false` → snapshot
+  resync; `running=true && gates.isEmpty()` → стрим не сбрасывать);
+  ложное `Interrupted`: `ports/folds.rs:497-518` различать live-снимок
+  (`open`) и reopen (`interrupted`); `TimelineProjector.kt:281-292,1244-1295`
+  — `Cancelled` не перебивается префиксом `"interrupted: "`; тесты Rust+Kotlin.
+- **1.4** `fix(host,diagnostics,security): defer evicted kernel disposal, drop Bridge initial_bundle pin, crash filter 14/17/18/LMK, RouterLogSanitizer`:
+  `app_host.rs:442-466` + `workspace_manager.rs` — `dispose_kernels`
+  выселенных воркспейсов после `close_active()` (образец
+  `session.open:474-480`); `bridge.rs:1430-1433` — без
+  `manager.initial_bundle()` в `Bridge::new` (`UnavailableShell` до
+  `workspace_resolver`; `initial_bundle()` остаётся для CLI);
+  `ProcessDiagnostics.kt:319-345,422-442` — без требования
+  `status != 0`; `isCrashExit` += `CRASH(4)`, `CRASH_NATIVE(5)`,
+  `ANR(6)`, `LOW_MEMORY(3)`, `EXCESSIVE_RESOURCE_USAGE(9)`,
+  `REASON_FREEZER(14)`, `REASON_MEMORY_LIMITER(17)`,
+  `REASON_ANOMALY(18)` (SDK 37.2 литералы), `REASON_SIGNALED(2)` при
+  `SIGKILL(9)`, `REASON_OTHER(13)` при
+  `description.contains("MemoryLimiter")`; сохранить исключение
+  `SwipeUpClean`/`USER_REQUESTED`/`USER_STOPPED`; `exitReasonName`
+  для 17/18 + тесты; `:core:router-ui` += `implementation(project(
+  ":core:diagnostics"))`, `RouterLogSanitizer.redactMessage` гоняет
+  `LogRedactor.redact()` до URL-strip/cap (union паттернов) + тест.
+
+**Фаза 2 — AppConfig/YOLO/Go/хранилище/generation_ms (4 коммита):**
+- **2.1** `feat(config,policy): flat AppConfig with presets, remove HostRamProfile, true YOLO with editable deny_patterns, drop eval tokenizer`:
+  удалить `HostRamProfile` (`bridge.rs:1244-1307`), `RamProfile.kt` +
+  тест, `total_mem_mb` из `AgentService.kt`/`AgentNative.kt`/`jni.rs`/
+  `Bridge::new`; плоский `AppConfig` (`crates/aragent-engine/src/
+  config.rs`, 0 `std::fs`, загрузка в хосте): пресеты `economy`/
+  `balanced`(дефолт)/`unrestricted`; дефолты balanced: semaphore
+  `Queue`, `max_spawn_depth=2`, `max_cached_workspaces=4`,
+  `snapshot_cap_bytes=16MiB`, `read_only_window=4`, `worker_threads=4`/
+  `max_blocking_threads=32`, `max_steps` 100/40/50 (родитель/Explorer/
+  Reviewer); Class K защёлкивается на старте сессии (+ `edit_mode` в
+  ключ `RosterLatch`), Class L — `Arc<RwLock<AppConfig>>` на лету;
+  загрузка `<app_data>/config.toml` / `~/.aragent/config.toml` /
+  проектный `<workspace>/.aragent/config.toml` со строгой
+  санитизацией (проектный не меняет `permissions.mode`, не ослабляет
+  `deny_patterns`, не повышает trust);
+  честный YOLO: `mode: RwLock<PermissionMode>` в `BashAwarePolicy`,
+  `permissions.deny_patterns` в обеих политиках (дефолт: `rm -rf /`,
+  `--no-preserve-root`, fork-bomb, `mkfs`, `dd` на `/dev/*`,
+  `shutdown`/`reboot`; редактируемо до `[]`); Yolo — только
+  `deny_patterns` (все хардкод `Ask`/`Deny` → `Allow`); Accept/Prompt
+  хардкод `Deny` → `Ask` (Deny только из ReadOnly-матрицы и
+  пользовательских паттернов); `protected_paths` из `AppConfig`;
+  `Policy::denial_hint` в обеих политиках;
+  удалить Python-токенизатор `eval` (`policy.rs:416-1380`: `Tok`,
+  `scan_string`, `tokenize`, `normalize_paren_callees`,
+  `shell_rm_rf_rootish`, `scan_eval_tokens`, `eval_protected_write` +
+  тесты; общие `bash_protected_write`/`is_protected_path` не трогать);
+  `permissions.eval_non_yolo` (Ask в Accept/Prompt, Deny в ReadOnly,
+  Allow в Yolo с `deny_patterns`); обновить pinned-тесты политики +
+  тесты санитизации/`deny_patterns`.
+- **2.2** `fix(router): configurable Go memory/GC tuning, fail-open env fix, sync.Once and CI host tests`:
+  `router-android/patches/cpa/0002-android-runtime.patch` (+проверить
+  `0005`): дефолт `128 MiB` + `GOGC=75` с env-конфигом; fail-open →
+  откат на Android-дефолт (невалидное и `0`), `off` →
+  `math.MaxInt64`; `sync.Once` на `ApplyRuntimeTuning()`; чистые
+  функции парсинга в host-компилируемый файл + `*_test.go`, прогон в
+  `.github/workflows/android-apk.yml`.
+- **2.3** `fix(storage,memory,vcs,shell,cli): artifact LRU & orphan sweep, Blob/tmp hygiene, drop recall UPDATE, ref lockfile, head+tail shell, CLI ask retry, cleanup`:
+  `artifacts.rs` — свип осиротевших `artifacts/<sid>` на старте, LRU
+  только неактивных (`pin` в `ArtifactMeta` защищает; активную
+  сессию не выселять), `AtomicU64` размер вместо `stored_bytes()`,
+  чистка `next_ids`; `store/blob.rs` — свип `.gc-*`/`.evict-*` старше
+  grace, `evict_to_budget` и на dedupe-hit;
+  `eval_kernel/languages.rs:62-95` — удаление неактуальных
+  `runner-*.py` после стейджинга + свип `>24ч` в `.aragent-tmp`;
+  `memory_store.rs` — убрать `UPDATE access_count` из `recall`
+  (транзакция `DEFERRED`), TTL-батч-очистка,
+  `auto_vacuum=INCREMENTAL`, `wal_checkpoint(TRUNCATE)` при закрытии
+  (`memory_embeddings` не трогать!);
+  `pi-vcs mutate.rs:2011-2022` + `aragent-android git.rs` — атомарный
+  `<ref>.lock` (`create_new` → write+sync → rename, `.lock` при
+  ошибке удалить) + чистка `refs/aragent/checkpoints/<sid>/*` на
+  `session.delete`; `pi-shell` тест `sleep 60 >&2 &` на 2с drain +
+  `BoundedText` head+tail в `aragent-android shell.rs:402`
+  (`ceil_char_boundary`, точный `omitted_bytes`);
+  `aragent-cli main.rs:730-745` — переспрос вопроса при непарсибельном
+  токене multi-select `ask` (EOF/non-TTY — чистый выход);
+  удалить осиротевший `packages/coding-agent/` (rg-подтверждение) +
+  статус-доки.
+- **2.4** `feat(engine,protocol,ui): ModelUsage.generation_ms (native timings + stall-filtered decode_ms)`:
+  `domain.rs:1618` `generation_ms: Option<u64>` (serde default/skip) +
+  `folds.rs:8-52` суммирование как `duration_ms` + регенерация DTO;
+  host-парсинг `timings.predicted_ms` | `eval_duration/1e6`
+  (`router/sse/{sse,framing,accumulator,usage}.rs`);
+  fallback `decode_ms` в `DeltaCollector` до `sink.emit`: гэпы между
+  контент-дельтами (`Text|Reasoning|non-empty ToolArguments`) с капом
+  **2_500 ms** (не 250), `Some(sum)` только при ≥2 инстансов и
+  `sum ≥ 100 ms`, штамп только при `usage.generation_ms.is_none()`;
+  `AgentChatViewModel.kt` + `ChatTurnFooter.kt:59-106,228` —
+  `tokensOut*1000/(generationMs ?: requestDurationMs)`, скрывать при
+  `tokensOut<5` или `duration<100ms`, проверить `↑ in` = чистый
+  `input_tokens`; тесты Rust+Kotlin (парсинг, reasoning-дельты, пауза
+  >2.5с, burst→None, `add_usage`, footer rate).
+
+**Гейт приёмки:** Termux-гейты + ревью каждого коммита; полный
+зелёный CI после фаз (Rust test/clippy, Go host-тесты `:router`,
+Gradle unit, ktlint, detekt, 16 KB ELF/APK); локально убрать
+нетрекаемый `crates/aragent/.graphtrail/`.
