@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.encodeToJsonElement
 
 /**
@@ -237,6 +238,10 @@ internal class AskCoordinator(
         val pending = state.value.pendingApprovals.ifEmpty { listOfNotNull(state.value.approval) }
         if (pending.isEmpty()) return
         state.update { it.copy(approvalSubmitting = true) }
+        // Clear submitting only once every stop send settles: a new
+        // approval arriving mid-stop must not wedge the card, and a
+        // sibling failure must not re-enable it while sends fly.
+        val inFlight = AtomicInteger(pending.size)
         for (queued in pending) {
             scope.launch {
                 val response = sendRequest(
@@ -245,18 +250,22 @@ internal class AskCoordinator(
                         ApprovalRespondParams(requestId = queued.requestId, allow = false),
                     ).jsonObject,
                 )
+                val drained = inFlight.decrementAndGet() == 0
                 if (response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound") {
                     state.update { current ->
                         val remaining = dequeueApproval(current.pendingApprovals, queued.requestId)
                         current.copy(
                             pendingApprovals = remaining,
                             approval = remaining.firstOrNull(),
-                            approvalSubmitting = remaining.isNotEmpty(),
+                            approvalSubmitting = if (drained) false else current.approvalSubmitting,
                         )
                     }
                 } else {
-                    state.update {
-                        it.copy(approvalSubmitting = false, error = responseError(response))
+                    state.update { current ->
+                        current.copy(
+                            approvalSubmitting = if (drained) false else current.approvalSubmitting,
+                            error = responseError(response),
+                        )
                     }
                 }
             }

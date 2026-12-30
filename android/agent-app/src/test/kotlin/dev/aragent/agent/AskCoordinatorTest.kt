@@ -160,6 +160,31 @@ class AskCoordinatorTest {
     }
 
     @Test
+    fun stopApprovalsDrainsSubmittingEvenWhenNewApprovalArrives() = runTest {
+        val state = MutableStateFlow(AgentChatUiState())
+        val gate = CompletableDeferred<JsonObject>()
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { _, _ -> gate.await() },
+            responseError = { "err" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.onApprovalRequested(approvalEvent("a1"))
+        coordinator.onApprovalRequested(approvalEvent("a2"))
+        coordinator.stopApprovals()
+        runCurrent()
+        // A fresh approval lands behind the stopping queue.
+        coordinator.onApprovalRequested(approvalEvent("a3"))
+        gate.complete(okResponse())
+        runCurrent()
+        assertEquals(listOf("a3"), state.value.pendingApprovals.map { it.requestId })
+        assertEquals("a3", state.value.approval?.requestId)
+        assertFalse(state.value.approvalSubmitting)
+    }
+
+    @Test
     fun allowAlwaysSendsRememberedPatterns() = runTest {
         val state = MutableStateFlow(AgentChatUiState())
         val sent = mutableListOf<JsonObject>()
