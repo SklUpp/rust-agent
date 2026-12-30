@@ -877,6 +877,42 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn hashline_added_omission_line_warns() {
+		let before = "fn a() {}\nfn b() {}\n";
+		let (ctx, workspace, _tx) = test_ctx(&[("src/a.rs", before)]);
+		let ctx = hashline_ctx(&ctx, false);
+		let input = format!(
+			"[src/a.rs#{}]\nPUT 2.=2:\n-fn b() {{}}\n+// ... rest of file ...\n",
+			tag_of(before)
+		);
+		let result = EditTool
+			.execute(&ctx, json!({"input": input}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains("omission placeholder detected"), "{content}");
+		assert_eq!(file_text(&workspace, "src/a.rs"), "fn a() {}\n// ... rest of file ...\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_preserved_omission_line_does_not_warn() {
+		let before = "fn a() {}\n// ... rest of file ...\n";
+		let (ctx, workspace, _tx) = test_ctx(&[("src/a.rs", before)]);
+		let ctx = hashline_ctx(&ctx, false);
+		let input =
+			format!("[src/a.rs#{}]\nPUT 1.=1:\n-fn a() {{}}\n+fn a2() {{}}\n", tag_of(before));
+		let result = EditTool
+			.execute(&ctx, json!({"input": input}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(!content.contains("omission placeholder"), "{content}");
+		assert_eq!(file_text(&workspace, "src/a.rs"), "fn a2() {}\n// ... rest of file ...\n");
+	}
+
+	#[tokio::test]
 	async fn batch_second_entry_sees_prior_post_state() {
 		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "a\n")]);
 		let result = EditTool

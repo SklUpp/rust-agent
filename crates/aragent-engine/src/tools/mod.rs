@@ -277,14 +277,32 @@ mod tests {
 
 	#[test]
 	fn tool_definitions_stay_within_schema_budget_and_are_closed() {
-		let serialized =
-			serde_json::to_string(tool_definitions()).expect("serialize tool definitions");
+		// Cover the live Main roster (builtin registry + TaskTool as
+		// added by AppHost), not just the 23 builtins.
+		struct BudgetStubSpawner;
+		#[async_trait::async_trait]
+		impl SubagentSpawner for BudgetStubSpawner {
+			async fn spawn(
+				&self,
+				_request: SubagentRequest,
+			) -> crate::domain::Result<SubagentOutcome> {
+				Err(crate::domain::ApiError::internal("budget test never spawns"))
+			}
+		}
+		let task = Arc::new(TaskTool::new(
+			0,
+			MAX_SPAWN_DEPTH,
+			Arc::new(BudgetStubSpawner),
+			Arc::new(SubagentSemaphore::new(1)),
+		));
+		let definitions = default_registry().with_tool(task).definitions();
+		let serialized = serde_json::to_string(&definitions).expect("serialize tool definitions");
 		assert!(
 			serialized.len() <= 13_000,
-			"tool definitions must stay within 13_000 bytes, got {}",
+			"live tool definitions must stay within 13_000 bytes, got {}",
 			serialized.len()
 		);
-		for definition in tool_definitions() {
+		for definition in &definitions {
 			assert!(closed(&definition.parameters), "{} schema must be closed", definition.name);
 		}
 	}

@@ -632,6 +632,21 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn overwriting_too_large_existing_file_with_omission_warns() {
+		let big = "x".repeat(WHOLE_FILE_READ_LIMIT + 1);
+		let (ctx, workspace) = test_ctx(&[("src/big.rs", &big)]);
+		let replacement = "// ... rest of file ...\nfn a() {}\n";
+		let result = WriteTool
+			.execute(&ctx, json!({"path": "src/big.rs", "content": replacement}))
+			.await
+			.expect("write executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains("omission placeholder detected"), "{content}");
+		assert_eq!(file_text(&workspace, "src/big.rs").as_deref(), Some(replacement));
+	}
+
+	#[tokio::test]
 	async fn creating_source_with_omission_does_not_warn() {
 		let (ctx, _workspace) = test_ctx(&[]);
 		let result = WriteTool

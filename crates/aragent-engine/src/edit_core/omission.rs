@@ -37,18 +37,51 @@ fn is_omission_line(line: &str) -> bool {
 	if trimmed == "..." {
 		return true;
 	}
-	// The comment marker may trail real code (`x(); // ... rest`),
-	// but a quote before the marker means it sits inside a string.
-	let Some(marker_at) = COMMENT_MARKERS
-		.iter()
-		.filter_map(|marker| trimmed.find(marker))
-		.min()
-	else {
+	// Find the first comment marker outside any quoted string. The
+	// marker may trail real code (`x(); // ... rest`); `;` only counts
+	// as an opener at line start, never after code.
+	let markers: &[&str] = if trimmed.starts_with(';') {
+		COMMENT_MARKERS
+	} else {
+		&["//", "/*", "#", "--"]
+	};
+	let bytes = trimmed.as_bytes();
+	let mut in_single = false;
+	let mut in_double = false;
+	let mut escaped = false;
+	let mut marker_at: Option<usize> = None;
+	let mut index = 0;
+	while index < bytes.len() {
+		let byte = bytes[index];
+		if escaped {
+			escaped = false;
+			index += 1;
+			continue;
+		}
+		if byte == b'\\' && (in_single || in_double) {
+			escaped = true;
+			index += 1;
+			continue;
+		}
+		match byte {
+			b'"' if !in_single => in_double = !in_double,
+			b'\'' if !in_double => in_single = !in_single,
+			_ if !in_single && !in_double => {
+				if markers
+					.iter()
+					.any(|marker| trimmed[index..].starts_with(marker))
+				{
+					marker_at = Some(index);
+					break;
+				}
+			},
+			_ => {},
+		}
+		index += 1;
+	}
+	let Some(marker_at) = marker_at else {
 		return false;
 	};
-	if trimmed[..marker_at].contains('"') {
-		return false;
-	}
 	let tail = &trimmed[marker_at..];
 	if !tail.contains("...") {
 		return false;
@@ -109,6 +142,17 @@ fn a() {
 		assert!(find("README.md", markdown).is_empty());
 		assert!(find("src/a.rs", "fn f() {}\n").is_empty());
 		assert!(find("notes", "... rest of file ...").is_empty());
+	}
+
+	#[test]
+	fn quote_aware_marker_scan() {
+		// Marker inside a string literal is not a comment.
+		assert!(find("a.rs", "x(); \"// ... rest of file ...\"\n").is_empty());
+		// Real trailing comment after a string literal still warns.
+		let findings = find("a.rs", "let s = \"x\"; // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		// `;` after code is a statement terminator, not a comment opener.
+		assert!(find("a.rs", "let x = 1; ... rest of file ...\n").is_empty());
 	}
 
 	#[test]
