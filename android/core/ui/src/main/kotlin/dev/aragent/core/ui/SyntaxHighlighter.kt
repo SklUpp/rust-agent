@@ -266,11 +266,15 @@ private fun normalizeHint(hint: String): String =
 
 private fun isDiffHint(hint: String): Boolean = normalizeHint(hint) in DIFF_HINTS
 
+/** Max UTF-8 bytes per UTF-16 unit (BMP) — lengths at or below
+ *  `MAX_BYTES / this` are provably inside the byte limit with no
+ *  encoding pass on the caller thread. */
+private const val MAX_UTF8_BYTES_PER_UTF16_UNIT = 3
+
 private fun exceedsByteLimit(code: String): Boolean =
-    // UTF-8 never encodes a char in fewer than one byte, so an over-long
-    // String needs no byte conversion to be rejected.
     code.length > SyntaxHighlighter.MAX_BYTES ||
-        code.toByteArray(Charsets.UTF_8).size > SyntaxHighlighter.MAX_BYTES
+        (code.length * MAX_UTF8_BYTES_PER_UTF16_UNIT > SyntaxHighlighter.MAX_BYTES &&
+            code.toByteArray(Charsets.UTF_8).size > SyntaxHighlighter.MAX_BYTES)
 
 private fun lineCount(code: String): Int {
     val newlines = code.count { it == '\n' }

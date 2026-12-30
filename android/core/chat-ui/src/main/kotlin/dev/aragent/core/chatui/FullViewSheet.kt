@@ -384,8 +384,14 @@ private fun FullViewCodeBody(
     val spacing = LocalAragentSpacingTokens.current
     val startLine = activeTab?.startLine ?: 1
     val isDiff = activeTab?.isDiff == true
-    val language = activeTab?.language?.takeIf { it.isNotBlank() }
-        ?: activeTab?.fullPath.orEmpty()
+    // Diff tabs carry language "diff" (resolves to plain); the file
+    // path names the real language so context lines get syntax spans
+    // while +/- rows stay single-spanned by diff mode.
+    val language = if (isDiff) {
+        activeTab?.fullPath.orEmpty()
+    } else {
+        activeTab?.language?.takeIf { it.isNotBlank() } ?: activeTab?.fullPath.orEmpty()
+    }
     val bodyText = remember(lines) { lines.joinToString("\n") }
     val highlightedLines = rememberHighlightedLines(
         code = bodyText,
