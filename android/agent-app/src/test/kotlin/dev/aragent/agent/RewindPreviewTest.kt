@@ -48,6 +48,32 @@ class RewindPreviewTest {
     }
 
     @Test
+    fun inHunkHeaderLikeContentLinesStayContent() {
+        val sqlDiff = """
+            diff --git a/a.sql b/a.sql
+            --- a/a.sql
+            +++ b/a.sql
+            @@ -1,2 +1,2 @@
+            --- sql comment
+            +++ plus content
+             context
+            diff --git a/b.kt b/b.kt
+            --- a/b.kt
+            +++ b/b.kt
+            @@ -1 +1 @@
+            -old
+            +new
+        """.trimIndent()
+        val lines = rewindDiffLines(sqlDiff)
+        assertTrue(lines.any { it.kind == DiffKind.Removed && it.text == "-- sql comment" })
+        assertTrue(lines.any { it.kind == DiffKind.Added && it.text == "++ plus content" })
+        assertEquals(2, lines.count { it.kind == DiffKind.Context && it.text.startsWith("--- ") })
+        val stats = rewindDiffStats(sqlDiff)
+        assertEquals(2, stats.added)
+        assertEquals(2, stats.removed)
+    }
+
+    @Test
     fun blankDiffParsesToNoLinesAndNoStats() {
         assertTrue(rewindDiffLines("   \n").isEmpty())
         val stats = rewindDiffStats("\n  \n")

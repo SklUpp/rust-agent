@@ -205,13 +205,25 @@ private fun isUnifiedDiffFileHeader(line: String): Boolean =
 
 /** Parse the preview diff into [DiffLinesView] rows: `+++`/`---` file
  *  headers and hunk headers stay context/meta; content rows drop their
- *  leading sign because the view renders it. Blank diff -> no rows. */
+ *  leading sign because the view renders it. Blank diff -> no rows.
+ *  File headers are only recognized outside a hunk — an in-hunk
+ *  removed line whose content starts with `-- ` renders `--- ` and
+ *  must stay content. */
 internal fun rewindDiffLines(diff: String): List<DiffLine> {
     if (diff.isBlank()) return emptyList()
+    var inHunk = false
     return diff.lineSequence().map { raw ->
         val line = raw.trimEnd('\r')
         when {
-            isUnifiedDiffFileHeader(line) || line.startsWith("@@") ->
+            line.startsWith("diff --git") -> {
+                inHunk = false
+                DiffLine(text = line, kind = DiffKind.Context)
+            }
+            line.startsWith("@@") -> {
+                inHunk = true
+                DiffLine(text = line, kind = DiffKind.Context)
+            }
+            !inHunk && isUnifiedDiffFileHeader(line) ->
                 DiffLine(text = line, kind = DiffKind.Context)
             line.startsWith("+") -> DiffLine(text = line.substring(1), kind = DiffKind.Added)
             line.startsWith("-") -> DiffLine(text = line.substring(1), kind = DiffKind.Removed)
@@ -223,14 +235,18 @@ internal fun rewindDiffLines(diff: String): List<DiffLine> {
 
 /** Parse +/- stats from the preview diff, excluding `+++`/`---` file
  *  headers (git-diff headers would otherwise count as one added and one
- *  removed line each). */
+ *  removed line each); headers only count outside a hunk, mirroring
+ *  [rewindDiffLines]. */
 internal fun rewindDiffStats(diff: String): RewindDiffStats {
     var added = 0
     var removed = 0
+    var inHunk = false
     for (raw in diff.lineSequence()) {
         val line = raw.trimEnd('\r')
-        if (isUnifiedDiffFileHeader(line)) continue
         when {
+            line.startsWith("diff --git") -> inHunk = false
+            line.startsWith("@@") -> inHunk = true
+            !inHunk && isUnifiedDiffFileHeader(line) -> Unit
             line.startsWith("+") -> added++
             line.startsWith("-") -> removed++
         }
