@@ -117,7 +117,7 @@ impl GitRepo {
 		let mut cache = repo
 			.diff_resource_cache_for_tree_diff()
 			.map_err(|err| Error::backend("git diff --no-index", err))?;
-		render_change(&repo, &mut cache, &change, 3, binary).map(|rendered| rendered.text)
+		render_change(&repo, &mut cache, &change, 3, binary, usize::MAX).map(|rendered| rendered.text)
 	}
 
 	/// Render a commit header and its patch against its first parent.
@@ -543,7 +543,7 @@ fn render_changes(
 	let mut cache = diff_cache(repo, changes)?;
 	let mut out = Vec::with_capacity(changes.len());
 	for change in changes {
-		out.push(render_change(repo, &mut cache, change, context, binary_patch)?);
+		out.push(render_change(repo, &mut cache, change, context, binary_patch, usize::MAX)?);
 		cache.clear_resource_cache_keep_allocation();
 	}
 	Ok(out)
@@ -566,7 +566,14 @@ fn render_changes_bounded(
 		if out.len() >= budget {
 			break;
 		}
-		let rendered = render_change(repo, &mut cache, change, context, binary_patch)?;
+		let rendered = render_change(
+			repo,
+			&mut cache,
+			change,
+			context,
+			binary_patch,
+			budget.saturating_sub(out.len()),
+		)?;
 		cache.clear_resource_cache_keep_allocation();
 		let room = budget.saturating_sub(out.len());
 		if rendered.text.len() <= room {
@@ -589,6 +596,7 @@ fn render_change(
 	change: &FileChange,
 	context: u32,
 	binary_patch: bool,
+	text_limit: usize,
 ) -> Result<Rendered> {
 	let old_kind = change
 		.old_mode
@@ -641,7 +649,7 @@ fn render_change(
 
 	match prepared.operation {
 		gix::diff::blob::platform::prepare_diff::Operation::SourceOrDestinationIsBinary => {
-			if binary_patch {
+			if binary_patch && text.len() < text_limit {
 				text.push_str("GIT binary patch\n");
 				let old = object_bytes(repo, change.old_id)?;
 				let new = object_bytes(repo, change.new_id)?;
@@ -677,7 +685,7 @@ fn render_change(
 				text.push_str("+++ ");
 				push_new_path(&mut text, change);
 				text.push('\n');
-				let sink = GitHunks { out: &mut text, old_data };
+				let sink = GitHunks { out: &mut text, old_data, limit: text_limit };
 				gix::diff::blob::UnifiedDiff::new(
 					&diff,
 					&input,
@@ -763,6 +771,9 @@ fn compute_similarity(
 struct GitHunks<'a> {
 	out:      &'a mut String,
 	old_data: &'a [u8],
+	/// Absolute byte ceiling for `out`; hunks past it are skipped so a
+	/// single huge file never materializes its whole patch when bounded.
+	limit:    usize,
 }
 
 impl gix::diff::blob::unified_diff::ConsumeHunk for GitHunks<'_> {
@@ -773,6 +784,9 @@ impl gix::diff::blob::unified_diff::ConsumeHunk for GitHunks<'_> {
 		header: gix::diff::blob::unified_diff::HunkHeader,
 		lines: &[(gix::diff::blob::unified_diff::DiffLineKind, &[u8])],
 	) -> std::io::Result<()> {
+		if self.out.len() >= self.limit {
+			return Ok(());
+		}
 		let old_start = zero_start(header.before_hunk_start, header.before_hunk_len);
 		let new_start = zero_start(header.after_hunk_start, header.after_hunk_len);
 		self.out.push_str("@@ -");
@@ -1398,6 +1412,27 @@ mod tests {
 				.expect("intent-to-add diff"),
 			git(dir.path(), &["diff"])
 		);
+	}
+
+	#[test]
+	fn diff_text_bounded_by_max_output_bytes() {
+		let dir = fixture();
+		let changed = format!(
+			"{}\ncafé changed\nlast\n",
+			"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten".repeat(6)
+		);
+		fs::write(dir.path().join("file.txt"), changed).expect("write");
+		let repo = GitRepo::discover(dir.path())
+			.expect("discover")
+			.expect("repository");
+		let full = repo.diff_text(&DiffOptions::default()).expect("diff");
+		let budget = 200;
+		let bounded = repo
+			.diff_text(&DiffOptions { max_output_bytes: Some(budget), ..DiffOptions::default() })
+			.expect("bounded diff");
+		assert!(bounded.len() <= budget, "bounded {} exceeds budget {budget}", bounded.len());
+		assert!(bounded.len() < full.len(), "bound must actually cut the patch");
+		assert!(full.starts_with(&bounded), "bounded output stays a prefix of the full patch");
 	}
 
 	#[test]

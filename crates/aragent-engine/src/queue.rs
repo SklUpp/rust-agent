@@ -155,14 +155,17 @@ pub(crate) struct QueuedPrompt {
 // PromptRecord is defined in ports.rs next to the fold that rebuilds it.
 
 pub(crate) struct ActiveSession {
-	pub(crate) session_id:  String,
-	pub(crate) tx:          mpsc::Sender<ActorCommand>,
-	pub(crate) join:        tokio::task::JoinHandle<()>,
-	pub(crate) cancel_slot: CancelSlot,
+	pub(crate) session_id:     String,
+	pub(crate) tx:             mpsc::Sender<ActorCommand>,
+	pub(crate) join:           tokio::task::JoinHandle<()>,
+	pub(crate) cancel_slot:    CancelSlot,
 	/// The actor's own git port, so non-activating lookups (rewind
 	/// preview) diff against the session workspace even when the
 	/// resolver bundle was evicted.
-	pub(crate) git:         std::sync::Arc<dyn crate::ports::GitPort>,
+	pub(crate) git:            std::sync::Arc<dyn crate::ports::GitPort>,
+	/// Shared rewind tracker handle (the actor's own), so preview
+	/// validation for the active session uses the live journal fold.
+	pub(crate) rewind_tracker: std::sync::Arc<std::sync::Mutex<RewindTracker>>,
 }
 
 /// Journal-seq tracking for rewind validation, behind a shared

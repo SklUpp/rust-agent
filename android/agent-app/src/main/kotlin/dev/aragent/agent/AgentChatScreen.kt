@@ -239,7 +239,11 @@ fun AgentChatScreen(
         }
         rewindPreviewLoading = true
         rewindPreviewFailed = false
-        val preview = runCatching { viewModel.rewindPreviewFromMessage(target) }.getOrNull()
+        val preview = runCatching { viewModel.rewindPreviewFromMessage(target) }
+            .onFailure { failure ->
+                if (failure is CancellationException) throw failure
+            }
+            .getOrNull()
         rewindPreview = preview
         rewindPreviewLoading = false
         rewindPreviewFailed = preview == null

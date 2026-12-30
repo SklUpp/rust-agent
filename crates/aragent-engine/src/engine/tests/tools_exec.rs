@@ -1246,6 +1246,32 @@ async fn rewind_running_turn_cancels_first_and_drops_queue() {
 		.await
 		.expect("steer prompt accepted");
 
+	// files_only mid-turn is rejected before any cancel: the turn, the
+	// queued steer, and the journal all survive untouched.
+	let files_only_error = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 1, "mode": "files_only"}))
+		.await
+		.expect_err("files_only mid-turn must be rejected");
+	assert_eq!(files_only_error.code, ErrorCode::Unavailable);
+	let queue = host
+		.execute("queue.list", json!({"session_id": session_id}))
+		.await
+		.expect("queue list after reject");
+	assert_eq!(
+		queue["queue"].as_array().expect("queue").len(),
+		1,
+		"queued steer survives the rejected rewind"
+	);
+	assert!(
+		stored_events(&store, &session_id)
+			.iter()
+			.any(|event| matches!(
+				&event.kind,
+				EventKind::UserMessage { data, .. } if data.text == "first"
+			)),
+		"journal keeps the running turn after the rejected rewind"
+	);
+
 	// Rewind the running turn's own user message: the turn is cancelled
 	// first (abort-drop), then the journal truncates before seq 1.
 	let rewind_host = Arc::clone(&host);

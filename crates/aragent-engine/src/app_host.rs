@@ -904,16 +904,24 @@ impl AppHost {
 		// or rewound-away seq fails with the rewind contract instead of
 		// diffing an orphaned checkpoint ref. Active sessions own their
 		// writer lock; their seq is validated again at rewind time.
-		let is_active = {
+		let active_tracker = {
 			let guard = self.active.lock().await;
 			guard
 				.as_ref()
-				.map(|active| active.session_id == session_id)
-				.unwrap_or(false)
+				.filter(|active| active.session_id == session_id)
+				.map(|active| active.rewind_tracker.clone())
 		};
-		if !is_active {
-			let opened = self.store.open_writer(session_id).await?;
-			crate::ports::rewind_target(&opened.events, seq)?;
+		match active_tracker {
+			Some(tracker) => {
+				tracker
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.validate(seq)?;
+			},
+			None => {
+				let opened = self.store.open_writer(session_id).await?;
+				crate::ports::rewind_target(&opened.events, seq)?;
+			},
 		}
 		let git = self.session_git_port(session_id).await?;
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
@@ -1394,7 +1402,14 @@ impl AppHost {
 			}
 		}
 		let join = tokio::spawn(actor.run(rx));
-		let active = ActiveSession { session_id: session_id.to_string(), tx, join, cancel_slot, git };
+		let active = ActiveSession {
+			session_id: session_id.to_string(),
+			tx,
+			join,
+			cancel_slot,
+			git,
+			rewind_tracker: actor.rewind_tracker.clone(),
+		};
 		*self.active.lock().await = Some(active);
 		Ok(snapshot)
 	}

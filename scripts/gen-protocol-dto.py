@@ -461,11 +461,14 @@ def default_for(
         return "emptyList()"
     if mapped.kotlin_type.startswith("Map<"):
         return "emptyMap()"
-    # A serde-defaulted unit enum takes its Rust `#[default]` variant
-    # (first declared variant when none is marked).
+    # A serde-defaulted unit enum takes its Rust `#[default]` variant.
+    # No marked variant -> no Kotlin default, so drift stays visible in
+    # --check instead of silently diverging from Rust.
     ed = enum_defs.get(mapped.kotlin_type)
     if ed is not None and not ed.tag and ed.variants:
-        chosen = next((v for v in ed.variants if v.is_default), ed.variants[0])
+        chosen = next((v for v in ed.variants if v.is_default), None)
+        if chosen is None:
+            return None
         return f"{mapped.kotlin_type}.{chosen.name}"
     return DEFAULTS.get(mapped.kotlin_type)
 

@@ -3033,6 +3033,8 @@ class AgentChatViewModel(
                 ask = null,
                 askSubmitting = false,
                 sessionsLoading = false,
+                compactionFeedback = null,
+                compactionInFlight = false,
                 sessionInfo = it.sessionInfo.copy(
                     lastSeq = -1L,
                     interruptedCalls = 0,
