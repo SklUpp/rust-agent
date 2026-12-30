@@ -122,12 +122,18 @@ pub struct AppHost {
 	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:               Arc<dyn EventSink>,
 	config:             EngineConfig,
+	/// Host-wide live config shared with every actor: `reload_config`
+	/// writes here; actors re-read `Live` keys per turn/step.
+	live_config:        Arc<std::sync::RwLock<crate::config::AppConfig>>,
 	active:             tokio::sync::Mutex<Option<ActiveSession>>,
 	prompt_gate:        tokio::sync::Mutex<()>,
 	lifecycle_gate:     tokio::sync::Mutex<()>,
 	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
 	hooks:              Arc<Mutex<Arc<HookPipeline>>>,
-	subagent_semaphore: Arc<SubagentSemaphore>,
+	/// Swappable gate: `reload_config` replaces the inner semaphore
+	/// when `max_concurrent` changes; spawns snapshot the current
+	/// inner `Arc` per spawn.
+	subagent_semaphore: Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>,
 	subagent_spawner:   OnceLock<Arc<dyn SubagentSpawner>>,
 }
 
@@ -204,6 +210,7 @@ impl AppHost {
 			workspace_resolver: Mutex::new(None),
 			sink,
 			config,
+			live_config,
 			active: tokio::sync::Mutex::new(None),
 			prompt_gate: tokio::sync::Mutex::new(()),
 			lifecycle_gate: tokio::sync::Mutex::new(()),
@@ -279,6 +286,18 @@ impl AppHost {
 			.unwrap_or_else(|poison| poison.into_inner()) = registry;
 	}
 
+	/// Engine config for a newly opened actor: the host's base
+	/// config with the CURRENT effective AppConfig overlaid and
+	/// the shared live Arc rewired, so latched (Class-K) values
+	/// snapshot the config as of open.
+	fn actor_engine_config(&self) -> EngineConfig {
+		let mut config = self.config.clone();
+		let app = self.app_config();
+		config.apply_app_config(&app);
+		config.live_config = Arc::clone(&self.live_config);
+		config
+	}
+
 	fn tool_registry_port(&self) -> Arc<crate::ports::ToolRegistry> {
 		let configured = self
 			.registry
@@ -292,9 +311,15 @@ impl AppHost {
 		// and deliberately absent from the stateless `default_registry()`.
 		// Both are hoisted once onto the host so every actor/session shares
 		// the same concurrency gate and spawner.
-		let semaphore = Arc::clone(&self.subagent_semaphore);
+		let semaphore = Arc::clone(
+			&*self
+				.subagent_semaphore
+				.read()
+				.unwrap_or_else(std::sync::PoisonError::into_inner),
+		);
 		let spawner = Arc::clone(self.subagent_spawner.get_or_init(|| {
 			Arc::new(AppHostSpawner {
+				live_config:   Arc::clone(&self.live_config),
 				model:         Arc::clone(&self.model),
 				policy:        Arc::clone(&self.policy),
 				approval:      Arc::clone(&self.approval),
@@ -1362,7 +1387,11 @@ impl AppHost {
 					.map_or(0, estimate_text_tokens),
 			);
 			let registry = self.tool_registry_port();
-			let definitions = crate::turn_loop::roster_definitions(&registry, self.config.edit_mode);
+			let definitions = crate::turn_loop::roster_definitions_filtered(
+				&registry,
+				self.app_config().edit_mode,
+				&self.app_config().tools_disabled,
+			);
 			ctx.breakdown = Some(estimate_context_breakdown(
 				system_tokens,
 				estimate_tools_tokens(&definitions),
@@ -1469,7 +1498,7 @@ impl AppHost {
 				self.policy.clone(),
 				self.approval.clone(),
 				self.sink.clone(),
-				self.config.clone(),
+				self.actor_engine_config(),
 				self.model_windows.clone(),
 				cancel_slot.clone(),
 				self.tool_registry_port(),
@@ -1871,11 +1900,14 @@ impl SubagentSpawner for AppHostSpawner {
 		// the parent turn's model before asking the gateway for its
 		// default (first listed) model.
 		let parent_model = parent_model.trim();
+		let fast_model = self
+			.live_config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.compaction_fast_model
+			.clone();
 		let model = match role {
-			AgentRole::Explorer => self
-				.config
-				.fast_model
-				.clone()
+			AgentRole::Explorer => fast_model
 				.filter(|id| !id.trim().is_empty())
 				.or_else(|| (!parent_model.is_empty()).then(|| parent_model.to_string())),
 			_ => (!parent_model.is_empty()).then(|| parent_model.to_string()),
@@ -1899,12 +1931,18 @@ impl SubagentSpawner for AppHostSpawner {
 		} else {
 			ports.workspace_name.clone()
 		};
+		let effective = self
+			.live_config
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
 		let mut config = self.config.clone();
+		config.apply_app_config(&effective);
+		config.live_config = Arc::clone(&self.live_config);
 		config.system_prompt = role.system_prompt().to_string();
-		if let Some((soft_cap, hard_cap)) = self
-			.config
+		if let Some((soft_cap, hard_cap)) = config
 			.subagents
-			.caps(role, parent_max_steps.unwrap_or(self.config.max_steps))
+			.caps(role, parent_max_steps.unwrap_or(effective.execution_max_steps))
 		{
 			config.max_steps = config.max_steps.min(hard_cap);
 			config.subagents.soft_cap = Some(soft_cap);

@@ -333,7 +333,10 @@ impl SessionActor {
 					.copied()
 			})
 			.unwrap_or(0);
-		let usable = input_limit.saturating_sub(max_output_tokens.min(20_000));
+		let reserve = max_output_tokens
+			.min(20_000)
+			.max(self.latched.compaction_max_output_tokens);
+		let usable = input_limit.saturating_sub(reserve);
 		(usable > 0).then_some(usable)
 	}
 
@@ -441,7 +444,7 @@ impl SessionActor {
 			// usable cap (input limit minus the output reserve) can
 			// precede it when the provider splits input/output limits.
 			let percent_hit = used_tokens.saturating_mul(100)
-				>= u64::from(self.config.compaction_threshold_percent).saturating_mul(window);
+				>= u64::from(self.latched.compaction_threshold_percent).saturating_mul(window);
 			let usable_hit = self
 				.usable_input_cap(model_id, ctx.as_ref())
 				.is_some_and(|cap| used_tokens >= cap);
@@ -453,7 +456,7 @@ impl SessionActor {
 			return false;
 		}
 		let keep_recent = self
-			.config
+			.latched
 			.compaction_keep_recent_tokens
 			.max(1)
 			.min((window / 4).max(1));
@@ -545,7 +548,7 @@ impl SessionActor {
 			tokens_before = tokens_before,
 			tail_tokens = tail_tokens,
 			cut_index = cut_idx,
-			threshold_percent = self.config.compaction_threshold_percent,
+			threshold_percent = self.latched.compaction_threshold_percent,
 		);
 		// Single-flight RAII guard: held across the awaited
 		// summarize+journal call; its `Drop` resets the flag on every

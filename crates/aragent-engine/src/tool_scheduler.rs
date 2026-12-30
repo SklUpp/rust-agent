@@ -482,8 +482,8 @@ impl SessionActor {
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
 		ctx.edit_settings = EditSettings {
-			mode:               self.config.edit_mode,
-			enforce_seen_lines: self.config.enforce_seen_lines,
+			mode:               self.latched.edit_mode,
+			enforce_seen_lines: self.latched.enforce_seen_lines,
 		};
 		ctx.session_id = self.session_id.clone();
 		ctx.session_max_steps = Some(self.config.max_steps.max(1));

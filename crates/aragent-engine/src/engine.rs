@@ -196,6 +196,19 @@ pub struct EngineConfig {
 	pub max_concurrent_read_only_tools: usize,
 	/// Subagent spawn budgets and policy (see [`SubagentConfig`]).
 	pub subagents: SubagentConfig,
+	/// Flat user configuration snapshotted at actor open: the
+	/// `Live` fields are re-read through `live_config` per use, the
+	/// `NextSession` fields are read from `latched` only. Hosts
+	/// without a config file keep the defaults, which mirror the
+	/// historical engine defaults field-by-field EXCEPT the owner
+	/// table values (max_steps 100, stream_retries 5, explorer 40,
+	/// reviewer 50) — see `LatchedConfig::from_app_config`.
+	pub app_config: crate::config::AppConfig,
+	/// Shared live view of [`Self::app_config`]: `AppHost` stores
+	/// one `Arc<RwLock<AppConfig>>` per host; every actor clones the
+	/// same `Arc`, so `AppHost::reload_config` reaches live turns
+	/// for `Live`-scope keys without reopening sessions.
+	pub live_config: std::sync::Arc<std::sync::RwLock<crate::config::AppConfig>>,
 }
 
 impl Default for EngineConfig {
@@ -217,6 +230,10 @@ impl Default for EngineConfig {
 			max_concurrent_read_only_tools: MAX_CONCURRENT_READ_ONLY_TOOLS,
 			subagents: SubagentConfig::default(),
 			fast_model: None,
+			app_config: crate::config::AppConfig::default(),
+			live_config: std::sync::Arc::new(std::sync::RwLock::new(
+				crate::config::AppConfig::default(),
+			)),
 		}
 	}
 }

@@ -44,7 +44,21 @@ pub(crate) fn roster_definitions(
 	registry: &ToolRegistry,
 	edit_mode: EditMode,
 ) -> Vec<ToolDefinition> {
+	roster_definitions_filtered(registry, edit_mode, &[])
+}
+
+/// [`roster_definitions`] minus every tool named in `disabled`
+/// (the `tools.disabled` config key): the schema never reaches
+/// the model, so prefix tokens drop and no refused calls occur.
+pub(crate) fn roster_definitions_filtered(
+	registry: &ToolRegistry,
+	edit_mode: EditMode,
+	disabled: &[String],
+) -> Vec<ToolDefinition> {
 	let mut definitions = registry.definitions();
+	if !disabled.is_empty() {
+		definitions.retain(|definition| !disabled.iter().any(|name| name == &definition.name));
+	}
 	// Hashline trap: outside Hashline mode the `edit`
 	// schema must not advertise the `{input}` form the
 	// runtime would reject; inside it, drop the replace
@@ -167,10 +181,10 @@ const STEER_SKIPPED_GUIDANCE: &str = "tool call skipped: new user message arrive
 /// Retry sleep for a 1-based `attempt`: exponential backoff
 /// (500ms doubling, exponent capped) plus jitter, floored by the
 /// provider's `Retry-After`, capped at [`MAX_RETRY_SLEEP`].
-fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64) -> Duration {
+fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64, cap: Duration) -> Duration {
 	Duration::from_millis((500u64 << attempt.saturating_sub(1).min(4)) + jitter_ms)
 		.max(retry_after)
-		.min(MAX_RETRY_SLEEP)
+		.min(cap.min(MAX_RETRY_SLEEP))
 }
 
 /// A repeated-call warning awaiting attachment to the tool result of
@@ -221,6 +235,9 @@ pub(crate) struct TurnState {
 	/// Exact-cycle injection-retries already spent in this turn (cap
 	/// [`MAX_EXACT_CYCLE_INJECTIONS`]).
 	exact_cycle_injections: usize,
+	/// Live `execution.retry_sleep_cap_secs` snapshot for this turn
+	/// (turn-scoped so `consume_attempt` stays `&self`-free).
+	pub(crate) retry_sleep_cap_secs: u64,
 }
 
 impl TurnState {
@@ -239,6 +256,7 @@ impl TurnState {
 			subagent_reminder: None,
 			soft_cap: None,
 			exact_cycle_injections: 0,
+			retry_sleep_cap_secs: 60,
 		}
 	}
 
@@ -972,12 +990,18 @@ impl SessionActor {
 		let (tools, fingerprint) = match &self.roster_latch {
 			Some(latch) if latch.model == model => (Arc::clone(&latch.tools), latch.fingerprint),
 			_ => {
-				let definitions = roster_definitions(&self.registry, self.config.edit_mode);
+				let definitions = roster_definitions_filtered(
+					&self.registry,
+					self.latched.edit_mode,
+					&self.latched.tools_disabled,
+				);
 				let tools: Arc<[ToolDefinition]> = Arc::from(definitions);
 				let fingerprint = roster_fingerprint(&tools);
 				let tools_tokens = estimate_tools_tokens(&tools);
 				self.roster_latch = Some(RosterLatch {
 					model: model.to_string(),
+					edit_mode: self.latched.edit_mode,
+					tools_disabled: self.latched.tools_disabled.clone(),
 					tools: Arc::clone(&tools),
 					fingerprint,
 					tools_tokens,
@@ -1255,7 +1279,12 @@ impl SessionActor {
 							.unwrap_or(0),
 					)
 					.unwrap_or(0);
-					let backoff = retry_sleep(attempt, retry_after, jitter_ms);
+					let backoff = retry_sleep(
+						attempt,
+						retry_after,
+						jitter_ms,
+						Duration::from_secs(state.retry_sleep_cap_secs),
+					);
 					tracing::warn!(
 						ev = "model.retry",
 						turn_id = %turn_id,

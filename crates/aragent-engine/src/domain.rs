@@ -226,12 +226,16 @@ pub fn estimate_tools_tokens(tools: &[ToolDefinition]) -> u64 {
 /// across steps so per-step requests share one allocation.
 #[derive(Debug, Clone)]
 pub struct RosterLatch {
-	pub model:        String,
-	pub tools:        Arc<[ToolDefinition]>,
-	pub fingerprint:  u64,
+	pub model:          String,
+	/// Roster-shaping keys: a change in either rebuilds the latch
+	/// even within the same model (KV-cache integrity).
+	pub edit_mode:      crate::edit_core::EditMode,
+	pub tools_disabled: Vec<String>,
+	pub tools:          Arc<[ToolDefinition]>,
+	pub fingerprint:    u64,
 	/// Cached [`estimate_tools_tokens`] of `tools`, reused by context
 	/// breakdown recomputes until the roster changes.
-	pub tools_tokens: u64,
+	pub tools_tokens:   u64,
 }
 /// One user-prompt attachment (OMP TS `ImageContent` adapted to the
 /// minimal text+parts message model, `packages/ai/src/types.ts:759-782`):

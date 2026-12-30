@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
 	domain::{Message, MessageRole, civil_from_days, now_ms},
-	engine::{EngineConfig, SessionActor},
+	engine::{EngineConfig, LatchedConfig, SessionActor},
 	ports::{COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_UNAVAILABLE, CancelSignal, Workspace},
 };
 /// Context-file assembly caps (minimal-adapter decisions, no TS equivalent
@@ -64,7 +64,12 @@ impl LatchedBands {
 	/// Refreshes only the Dynamic band (`## Memory` section) at a
 	/// compaction/rewind boundary; Frozen/Stable stay latched.
 	pub fn refresh_dynamic(&mut self, memory_index: &str) {
-		self.set.dynamic = memory_band(memory_index);
+		self.refresh_dynamic_with_cap(memory_index, 4 * 1024);
+	}
+
+	/// [`Self::refresh_dynamic`] with an explicit byte cap.
+	pub fn refresh_dynamic_with_cap(&mut self, memory_index: &str, cap_bytes: usize) {
+		self.set.dynamic = memory_band_with_cap(memory_index, cap_bytes);
 		self.dynamic_hash = band_hash(&self.set.dynamic);
 	}
 
@@ -92,7 +97,11 @@ fn band_hash(bands: &[String]) -> BandHash {
 }
 
 fn memory_band(memory_index: &str) -> Vec<String> {
-	let capped_memory = truncate_context_bytes(memory_index.trim(), 4 * 1024);
+	memory_band_with_cap(memory_index, 4 * 1024)
+}
+
+fn memory_band_with_cap(memory_index: &str, cap_bytes: usize) -> Vec<String> {
+	let capped_memory = truncate_context_bytes(memory_index.trim(), cap_bytes);
 	let memory_index = capped_memory
 		.strip_suffix("[...truncated]")
 		.unwrap_or(capped_memory.as_str())
@@ -216,7 +225,7 @@ fn assemble_context_bands(
 	model: &str,
 ) -> BandSet {
 	let skills_index = skills_index.trim();
-	let dynamic = memory_band(memory_index);
+	let dynamic = memory_band_with_cap(memory_index, memory_cap_bytes);
 	let has_workspace_block = !frozen.is_empty()
 		|| !stable.is_empty()
 		|| !files.is_empty()
@@ -294,8 +303,8 @@ impl SessionActor {
 		memory_index: &str,
 	) -> BandSet {
 		let system_prompt = config.system_prompt.clone();
-		let context_files = config.context_files;
-		let append_config = config.append_system_prompt.clone();
+		let context_files = latched.context_context_files;
+		let append_config = latched.context_append_system_prompt.clone();
 		let mut frozen = Vec::new();
 		let mut custom_system = Vec::new();
 		let config_blank = system_prompt.trim().is_empty();
@@ -379,8 +388,8 @@ impl SessionActor {
 			let mut total = 0usize;
 			let mut chosen: Vec<(String, String)> = Vec::new();
 			for (path, content) in kept.into_iter().rev() {
-				let text = truncate_context_bytes(&content, MAX_CONTEXT_FILE_BYTES);
-				if total + text.len() > MAX_CONTEXT_TOTAL_BYTES {
+				let text = truncate_context_bytes(&content, caps.max_file_bytes);
+				if total + text.len() > caps.max_total_bytes {
 					break;
 				}
 				total += text.len();
@@ -399,7 +408,7 @@ impl SessionActor {
 		if append.is_none() {
 			append = Self::read_context_file(&workspace, ".omp/APPEND_SYSTEM.md", cancel).await;
 		}
-		assemble_context_bands(
+		assemble_context_bands_with_caps(
 			frozen,
 			custom_system,
 			files,
@@ -408,6 +417,7 @@ impl SessionActor {
 			memory_index,
 			workspace_name,
 			model,
+			caps.memory_index_bytes,
 		)
 	}
 

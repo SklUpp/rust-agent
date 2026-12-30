@@ -16,8 +16,9 @@ use crate::{
 		unique_id,
 	},
 	engine::{
-		CancelSlot, EngineConfig, SHUTDOWN_TURN_GRACE, SessionStatusView, TOOL_UPDATE_CAP,
-		TOOL_UPDATE_MIN_INTERVAL, project_journal_event, signal_cancel, validate_prompt,
+		CancelSlot, EngineConfig, LatchedConfig, SHUTDOWN_TURN_GRACE, SessionStatusView,
+		TOOL_UPDATE_CAP, TOOL_UPDATE_MIN_INTERVAL, project_journal_event, signal_cancel,
+		validate_prompt,
 	},
 	hooks::{
 		AfterToolCall, BeforeModelCall, HookPipeline, ToolResultEvent, TurnEndEvent, TurnStartEvent,
@@ -244,6 +245,8 @@ pub(crate) struct SessionActor {
 	pub(crate) hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
+	/// Class-K snapshot latched at open (next-session keys only).
+	pub(crate) latched: LatchedConfig,
 	/// Latched context bands (Frozen/Stable immutable for the session,
 	/// Dynamic refreshed only at compaction/rewind, Volatile per turn).
 	pub(crate) latched_bands: Option<Arc<LatchedBands>>,
@@ -370,6 +373,7 @@ impl SessionActor {
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			sink,
+			latched: LatchedConfig::from_app_config(&config.app_config),
 			config,
 			latched_bands: None,
 			rewind_tracker,
@@ -1734,7 +1738,8 @@ impl SessionActor {
 				// full Frozen/Stable/Dynamic set.
 				return Vec::new();
 			}
-			let bands = Self::build_bands(
+			let caps = crate::context_build::ContextCaps::from_latched(&self.latched);
+			let bands = crate::context_build::ContextBuild::build_bands_with_caps_and_latched(
 				Arc::clone(&self.workspace),
 				&self.config,
 				&self.workspace_name,
@@ -1742,6 +1747,8 @@ impl SessionActor {
 				cancel,
 				&skills_index,
 				&memory_index,
+				&caps,
+				&self.latched,
 			)
 			.await;
 			if is_cancelled(cancel) {
@@ -1765,6 +1772,9 @@ impl SessionActor {
 	/// boundary; Frozen/Stable stay latched for the session.
 	async fn refresh_latched_dynamic(&mut self) {
 		if self.latched_bands.is_none() {
+			return;
+		}
+		if !self.config.live_app_config().memory_enabled {
 			return;
 		}
 		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
@@ -1793,8 +1803,10 @@ impl SessionActor {
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
-		let mut state = TurnState::new(self.config.max_steps.max(1));
+		let live = self.config.live_app_config();
+		let mut state = TurnState::new(live.execution_max_steps.max(1));
 		state.soft_cap = self.config.subagents.soft_cap;
+		state.retry_sleep_cap_secs = live.execution_retry_sleep_cap_secs;
 		self.last_turn_id = Some(turn_id.to_string());
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
@@ -1802,9 +1814,11 @@ impl SessionActor {
 			sid = %self.session_id,
 			turn_id = %turn_id,
 			model = %input.model,
-			max_steps = self.config.max_steps.max(1),
+			max_steps = live.execution_max_steps.max(1),
 		);
-		Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
+		if live.checkpoints_per_turn {
+			Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
+		}
 		self.hooks.on_turn_start(&TurnStartEvent {
 			session_id: &self.session_id,
 			turn_id,
@@ -1878,7 +1892,7 @@ impl SessionActor {
 				Arc::clone(&self.hooks),
 				Arc::clone(&self.registry),
 				&self.session_id,
-				self.config.stream_retries,
+				live.execution_stream_retries,
 				turn_id,
 				&cancel,
 				&request,
