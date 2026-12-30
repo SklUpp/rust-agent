@@ -156,6 +156,13 @@ class UiHelpersTest {
                     it.item.fontSize == 0.88f.em
             },
         )
+        // Unspecified code background passes through untouched (no
+        // alpha copy applied to the sentinel) in test/theme-less renders.
+        assertTrue(
+            rendered.spanStyles
+                .filter { it.item.fontFamily == AragentMono.label.fontFamily }
+                .all { it.item.background == unspecified },
+        )
     }
 
     @Test
