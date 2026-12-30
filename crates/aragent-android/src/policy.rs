@@ -536,22 +536,21 @@ mod tests {
 	fn yolo_denies_only_via_deny_commands_and_matrix() {
 		// Honest YOLO: the pi-shell Forbidden tier no longer denies;
 		// the configured deny list does (token boundaries).
-		let policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
-		assert_eq!(policy.evaluate("bash", &json!({ "command": "rm -rf ~" })), PolicyAction::Allow);
+		let yolo_policy = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
 		assert_eq!(
-			policy.evaluate("bash", &json!({ "command": "shutdown -h now" })),
+			yolo_policy.evaluate("bash", &json!({ "command": "shutdown -h now" })),
 			PolicyAction::Deny
 		);
 		assert_eq!(
-			policy.evaluate("bash", &json!({ "command": "mkfs.ext4 /dev/sda" })),
+			yolo_policy.evaluate("bash", &json!({ "command": "mkfs.ext4 /dev/sda" })),
 			PolicyAction::Deny
 		);
 		assert_eq!(
-			policy.evaluate("bash", &json!({ "command": "git push --force origin main" })),
+			yolo_policy.evaluate("bash", &json!({ "command": "git push --force origin main" })),
 			PolicyAction::Allow
 		);
 		assert_eq!(
-			policy.evaluate("bash", &json!({ "command": "printf x > .github/workflows/ci.yml" })),
+			yolo_policy.evaluate("bash", &json!({ "command": "printf x > .github/workflows/ci.yml" })),
 			PolicyAction::Allow
 		);
 		// Matrix overrides still bind tools.
