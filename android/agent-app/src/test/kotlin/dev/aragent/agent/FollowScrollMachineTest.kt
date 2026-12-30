@@ -96,4 +96,36 @@ class FollowScrollMachineTest {
         assertEquals(FollowState.PINNED_FOLLOW, state.followState)
         assertTrue(state.detachedFromBottom)
     }
+
+    @Test
+    fun inspectingStoppedFrameAtBottomRepins() {
+        val inspecting = FollowScrollMachineState(
+            followState = FollowState.USER_INSPECTING,
+            detachedFromBottom = true,
+        )
+        val repinned = inspecting.frame(
+            isScrollInProgress = false,
+            distanceFromEndPx = HYSTERESIS_PX / 2f,
+        )
+        assertEquals(FollowState.PINNED_FOLLOW, repinned.followState)
+        assertFalse(repinned.detachedFromBottom)
+
+        val atEnd = inspecting.frame(isScrollInProgress = false, atContentEnd = true)
+        assertEquals(FollowState.PINNED_FOLLOW, atEnd.followState)
+    }
+
+    @Test
+    fun pinnedDetachedStoppedFrameSettlesWithoutScrollFrames() {
+        val detached = FollowScrollMachineState().onGestureUp()
+        val atBottom = detached.frame(
+            isScrollInProgress = false,
+            distanceFromEndPx = HYSTERESIS_PX,
+        )
+        assertEquals(FollowState.PINNED_FOLLOW, atBottom.followState)
+        assertFalse(atBottom.detachedFromBottom)
+
+        val far = detached.frame(isScrollInProgress = false)
+        assertEquals(FollowState.USER_INSPECTING, far.followState)
+        assertTrue(far.detachedFromBottom)
+    }
 }

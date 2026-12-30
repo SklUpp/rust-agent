@@ -60,6 +60,8 @@ internal fun FollowScrollMachineState.onLayoutFrame(
                 followState = FollowState.USER_INSPECTING,
                 detachedFromBottom = true,
             )
+        followState == FollowState.USER_INSPECTING && atBottom ->
+            FollowScrollMachineState()
         else -> this
     }
 }

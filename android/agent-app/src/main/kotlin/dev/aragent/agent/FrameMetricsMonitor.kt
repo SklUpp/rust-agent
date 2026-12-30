@@ -107,10 +107,10 @@ object FrameMetricsMonitor {
     }
 }
 
-private class FrameJankTracker(private val budgetMs: Double) {
+internal class FrameJankTracker(private val budgetMs: Double) {
     private var lastLogMs = 0L
-    private var windowStartMs = 0L
-    private var windowJankCount = 0
+    internal var windowStartMs = 0L
+    internal var windowJankCount = 0
     private var windowMaxMs = 0.0
 
     fun onFrame(totalDurationNanos: Long, nowMs: Long) {

@@ -26,7 +26,10 @@ internal enum class FollowState {
  * changes, and viewport height changes (IME/window resize) are system
  * events and are deliberately NOT inputs here: they never unpin.
  *
- * - [explicitPin] (send, FAB tap, session open) always re-pins.
+ * - [explicitPin] (send, FAB tap, session open) always re-pins. The
+ *   screen now calls this only with `explicitPin = true`; scroll-driven
+ *   transitions live in `FollowScrollMachineState.onLayoutFrame`, and
+ *   the remaining branches stay as the pure reference pinned by tests.
  * - [interacting] (menu open / active interaction) parks the state in
  *   [FollowState.USER_INTERACTING]; when interaction ends the previous
  *   non-interacting state is restored, unless the list has since
@@ -79,10 +82,6 @@ internal data class FeedLayoutSnapshot(
      *  collector must not read it live after programmatic finally
      *  blocks already reset it (conflated emission race). */
     val isProgrammaticScroll: Boolean = false,
-    /** User-drag flag captured inside the snapshot: drives the
-     *  follow machine without reading live interaction state at
-     *  collect time. */
-    val isDragged: Boolean = false,
 )
 
 /**
