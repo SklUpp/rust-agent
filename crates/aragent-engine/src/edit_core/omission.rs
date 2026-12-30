@@ -67,13 +67,20 @@ fn is_omission_line(line: &str) -> bool {
 		match ch {
 			'"' if !in_single => in_double = !in_double,
 			'\'' if !in_double && !in_single => {
-				// Open only when the closing quote precedes any
-				// double quote (a lifetime followed by an apostrophe
-				// inside a later string must not pair with it).
+				// A literal whose first character is not alphanumeric
+				// or '_' (`'"'`, `'//...'`) opens whenever a closing
+				// quote exists. An alphanumeric start (`'a` lifetime
+				// or `'hello'` string) opens only when the closing
+				// quote precedes any double quote, so a lifetime
+				// followed by an apostrophe inside a later string
+				// cannot pair with it into a phantom literal.
 				let rest = &trimmed[index + 1..];
-				let opens = rest
-					.find('\'')
-					.is_some_and(|close| rest.find('"').is_none_or(|open| close < open));
+				let close = rest.find('\'');
+				let opens = match (close, rest.chars().next()) {
+					(Some(_), Some(ch)) if !ch.is_alphanumeric() && ch != '_' => true,
+					(Some(close), Some(_)) => rest.find('"').is_none_or(|open| close < open),
+					_ => false,
+				};
 				if opens {
 					in_single = true;
 				}
