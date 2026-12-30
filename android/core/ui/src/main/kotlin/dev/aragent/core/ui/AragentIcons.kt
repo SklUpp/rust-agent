@@ -2132,17 +2132,21 @@ private const val SERVER_BLOCKS = 3
 /** Rounded-rect contour (top-left corner, size, corner radius) for
  *  stroke icons; starts a new subpath at the top edge. */
 private fun PathBuilder.roundRectPath(x: Float, y: Float, w: Float, h: Float, r: Float) {
+    val c = r * ROUND_RECT_KAPPA
     moveTo(x + r, y)
     lineTo(x + w - r, y)
-    quadraticBezierTo(x + w, y, x + w, y + r)
+    curveTo(x + w - r + c, y, x + w, y + r - c, x + w, y + r)
     lineTo(x + w, y + h - r)
-    quadraticBezierTo(x + w, y + h, x + w - r, y + h)
+    curveTo(x + w, y + h - r + c, x + w - r + c, y + h, x + w - r, y + h)
     lineTo(x + r, y + h)
-    quadraticBezierTo(x, y + h, x, y + h - r)
+    curveTo(x + r - c, y + h, x, y + h - r + c, x, y + h - r)
     lineTo(x, y + r)
-    quadraticBezierTo(x, y, x + r, y)
+    curveTo(x, y + r - c, x + r - c, y, x + r, y)
     close()
 }
+
+/** Cubic Bezier control offset factor approximating a quarter circle. */
+private const val ROUND_RECT_KAPPA = 0.5523f
 
 private inline fun aragentStrokeIcon(
     name: String,
