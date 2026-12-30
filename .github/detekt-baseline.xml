@@ -10,7 +10,6 @@
     <ID>ComplexCondition:AgentSheets.kt$input.none { it == '`' || it == '*' || it == '_' || it == '[' }</ID>
     <ID>ComplexCondition:AskPresentation.kt$!cancelled &amp;&amp; structured.isEmpty() &amp;&amp; (outputText.isBlank() || engineAnswerProse)</ID>
     <ID>ComplexCondition:ChatTimelineComponents.kt$compact &amp;&amp; message.text.isEmpty() &amp;&amp; message.thinking.isEmpty() &amp;&amp; message.errorMessage == null &amp;&amp; !hasStatus &amp;&amp; !isAdvisor</ID>
-    <ID>ComplexCondition:ChatTimelineComponents.kt$showTurnMeta &amp;&amp; !message.streaming &amp;&amp; message.text.isNotBlank() &amp;&amp; turnMetaModel != null</ID>
     <ID>ComplexCondition:DetailsFacts.kt$!detailsJson.contains("exitCode") &amp;&amp; !detailsJson.contains("exit_code") &amp;&amp; !detailsJson.contains("timedOut") &amp;&amp; !detailsJson.contains("timed_out") &amp;&amp; !detailsJson.contains("cancelled") &amp;&amp; !detailsJson.contains("canceled")</ID>
     <ID>ComplexCondition:DetailsFacts.kt$firstKey.isNotEmpty() &amp;&amp; value != null &amp;&amp; !value.contains('\n') &amp;&amp; value.length &lt;= 60 &amp;&amp; collapsedInput == "$firstKey: $value"</ID>
     <ID>ComplexCondition:MarkdownCache.kt$hasBreak &amp;&amp; input[lineEnd] == '\r' &amp;&amp; lineEnd + 1 &lt; input.length &amp;&amp; input[lineEnd + 1] == '\n'</ID>
@@ -42,7 +41,7 @@
     <ID>CyclomaticComplexMethod:BlockContainers.kt$@Composable fun ScrollableBlockBody( modifier: Modifier = Modifier, expanded: Boolean = true, maxHeight: Dp = LocalBlockMaxHeight.current, initialScrollToBottom: Boolean = false, followTail: Boolean = false, nestedScrollGate: Boolean = true, truncated: Boolean = false, forceViewer: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>CyclomaticComplexMethod:ChatModels.kt$fun ToolRun.isBenignSkip(): Boolean</ID>
     <ID>CyclomaticComplexMethod:ChatTimelineComponents.kt$@Composable private fun legacyMessageFooterMetrics(message: ChatMessage): String</ID>
-    <ID>CyclomaticComplexMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
+    <ID>CyclomaticComplexMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
     <ID>CyclomaticComplexMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
     <ID>CyclomaticComplexMethod:ChatToolCards.kt$@Composable private fun DiffLinesView( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
@@ -93,7 +92,7 @@
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun CorruptBanner(state: AgentChatUiState)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun InterruptedBanner(state: AgentChatUiState)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun PendingAttachmentStrip( attachments: List&lt;UiAttachment&gt;, onRemove: (Int) -&gt; Unit, )</ID>
-    <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineMessage( message: ChatMessage, menuActions: MessageMenuActions, showTurnMeta: Boolean = false, modelName: String? = null, thinkingParts: List&lt;String&gt; = emptyList(), )</ID>
+    <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineMessage( message: ChatMessage, menuActions: MessageMenuActions, thinkingParts: List&lt;String&gt; = emptyList(), )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineNotice(message: ChatMessage)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TodoFloatingBar(items: List&lt;TodoUiItem&gt;, sessionKey: String = "", modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun ApprovalCard( approval: UiApproval, error: String?, submitting: Boolean, onRespond: (ApprovalChoice, String?) -&gt; Unit, queuePosition: Int = 1, queueTotal: Int = 1, receiptMode: Boolean = false, onDismiss: () -&gt; Unit = {}, onStopAll: () -&gt; Unit = {}, )</ID>
@@ -130,7 +129,7 @@
     <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable private fun MessageContextMenu( expanded: Boolean, message: ChatMessage, menuActions: MessageMenuActions?, onDismiss: () -&gt; Unit, onCopy: () -&gt; Unit, onSelectFragment: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable private fun MessageSelectionSheet( text: String, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable private fun ThinkingBlock( message: ChatMessage, selectable: Boolean = true, parts: List&lt;String&gt; = listOf(message.thinking), active: Boolean = message.streaming &amp;&amp; message.text.isBlank(), )</ID>
-    <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
+    <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ApprovalArgsPreview( toolName: String, args: String, label: String, copyDescription: String, modifier: Modifier = Modifier, )</ID>
@@ -147,7 +146,6 @@
     <ID>FunctionNaming:ChatToolCards.kt$@Composable private fun TruncatedFooter(label: String, onOpen: () -&gt; Unit)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>FunctionNaming:ChatTurnFooter.kt$@Composable fun ChatTurnFooter( summary: ChatTurnSummary, modifier: Modifier = Modifier, )</ID>
-    <ID>FunctionNaming:ChatTurnFooter.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun TurnMetricsRow( summary: ChatTurnSummary, showDetails: Boolean = false, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:Components.kt$@Composable fun ActionRow( icon: ImageVector, label: String, onClick: () -&gt; Unit, modifier: Modifier = Modifier, enabled: Boolean = true, destructive: Boolean = false, )</ID>
     <ID>FunctionNaming:Components.kt$@Composable fun AragentAlertDialog( title: String, onDismissRequest: () -&gt; Unit, confirmLabel: String, onConfirm: () -&gt; Unit, modifier: Modifier = Modifier, text: String? = null, content: (@Composable () -&gt; Unit)? = null, confirmEnabled: Boolean = true, confirmColor: Color? = null, dismissLabel: String? = null, onDismiss: () -&gt; Unit = onDismissRequest, )</ID>
     <ID>FunctionNaming:Components.kt$@Composable fun AragentMenuItem( text: String, onClick: () -&gt; Unit, modifier: Modifier = Modifier, enabled: Boolean = true, destructive: Boolean = false, textStyle: TextStyle? = null, leadingIcon: (@Composable () -&gt; Unit)? = null, )</ID>
@@ -206,7 +204,7 @@
     <ID>LongMethod:BlockContainers.kt$@Composable fun ScrollableBlockBody( modifier: Modifier = Modifier, expanded: Boolean = true, maxHeight: Dp = LocalBlockMaxHeight.current, initialScrollToBottom: Boolean = false, followTail: Boolean = false, nestedScrollGate: Boolean = true, truncated: Boolean = false, forceViewer: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>LongMethod:ChatTimelineComponents.kt$@Composable private fun MessageContextMenu( expanded: Boolean, message: ChatMessage, menuActions: MessageMenuActions?, onDismiss: () -&gt; Unit, onCopy: () -&gt; Unit, onSelectFragment: () -&gt; Unit, )</ID>
     <ID>LongMethod:ChatTimelineComponents.kt$@Composable private fun ThinkingBlock( message: ChatMessage, selectable: Boolean = true, parts: List&lt;String&gt; = listOf(message.thinking), active: Boolean = message.streaming &amp;&amp; message.text.isBlank(), )</ID>
-    <ID>LongMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
+    <ID>LongMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
     <ID>LongMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable fun ApprovalArgsPreview( toolName: String, args: String, label: String, copyDescription: String, modifier: Modifier = Modifier, )</ID>
@@ -214,7 +212,6 @@
     <ID>LongMethod:ChatToolCards.kt$@Composable private fun GrepGroupsView( groups: List&lt;GrepFileGroup&gt;, trailer: List&lt;String&gt;, query: String?, color: Color, searchPath: String? = null, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>LongMethod:ChatTurnFooter.kt$@Composable fun ChatTurnFooter( summary: ChatTurnSummary, modifier: Modifier = Modifier, )</ID>
-    <ID>LongMethod:ChatTurnFooter.kt$@OptIn(ExperimentalLayoutApi::class) @Composable private fun TurnMetricsRow( summary: ChatTurnSummary, showDetails: Boolean = false, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:Components.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun ListRowItem( title: String, modifier: Modifier = Modifier, leading: (@Composable () -&gt; Unit)? = null, subtitle: String? = null, meta: String? = null, trailing: (@Composable RowScope.() -&gt; Unit)? = null, selected: Boolean = false, selectable: Boolean = false, enabled: Boolean = true, onClick: (() -&gt; Unit)? = null, onLongClick: (() -&gt; Unit)? = null, onClickLabel: String? = null, onLongClickLabel: String? = null, )</ID>
     <ID>LongMethod:JsonAccess.kt$internal fun partialStringField(raw: String, vararg keys: String): String?</ID>
     <ID>LongMethod:MarkdownParser.kt$fun parseMarkdownBlocks(input: String): List&lt;MarkdownBlock&gt;</ID>
@@ -240,7 +237,6 @@
     <ID>LongMethod:ToolPresentation.kt$private fun factsPresentation( toolName: String, args: Map&lt;String, JsonValue&gt;?, collapsedInput: String, detailsRoot: JsonValue.Obj?, ): List&lt;String&gt;</ID>
     <ID>LongMethod:ToolPresentationTest.kt$ToolPresentationTest$@Test fun detailsFactsUseCustomLabelsNotHardcodedEnglish()</ID>
     <ID>LongMethod:ToolRendererRegistryTest.kt$ToolRendererRegistryTest$@Test fun specTableMatchesLegacyCardDispatches()</ID>
-    <ID>LongMethod:TurnDigest.kt$@Composable fun DigestToolRow( tool: ToolRun, forcedExpandedToolIds: Set&lt;String&gt;, onExpansionChange: (String, Boolean) -&gt; Unit, /** Whole-group active state (any tool in the run running): * the group stripe takes this single color for every row. */ groupRunning: Boolean, isLastInGroup: Boolean = false, modifier: Modifier = Modifier, /** Whole-group size; ≥8 rows in an expanded group render the compact * `Collapse (N)` row after the last tool. */ groupToolCount: Int = 0, onCollapseGroup: () -&gt; Unit = {}, )</ID>
     <ID>LongMethod:TurnDigest.kt$@Composable fun TurnDigestHeaderRow( tools: List&lt;ToolRun&gt;, expanded: Boolean, onToggle: () -&gt; Unit, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:TurnDigest.kt$internal fun summarizeTurnDigestWithPresentations( tools: List&lt;ToolRun&gt;, durationMs: Long? = null, grepSkippedLabel: (Int) -&gt; String = { count -&gt; "$count skipped" }, customAnswerLabel: (String) -&gt; String = { text -&gt; "✓ Custom answer: $text" }, factsLabels: DetailsFactsLabels = DetailsFactsLabels.Default, ): TurnDigestResult</ID>
     <ID>LongParameterList:AgentChatScreen.kt$( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
@@ -257,7 +253,7 @@
     <ID>LongParameterList:ChatScrollPolicy.kt$( followState: FollowState, distanceFromEndPx: Float, thresholdPx: Float, totalItemsCount: Int, isScrollInProgress: Boolean = false, previouslyShown: Boolean = false, )</ID>
     <ID>LongParameterList:ChatScrollPolicy.kt$( lastVisibleIndex: Int, lastVisibleSize: Int, lastVisibleOffset: Int, viewportEndOffset: Int, totalItemsCount: Int, avgVisibleSizePx: Float, )</ID>
     <ID>LongParameterList:ChatTimelineComponents.kt$( expanded: Boolean, message: ChatMessage, menuActions: MessageMenuActions?, onDismiss: () -&gt; Unit, onCopy: () -&gt; Unit, onSelectFragment: () -&gt; Unit, )</ID>
-    <ID>LongParameterList:ChatTimelineComponents.kt$( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** True only for the last text part of a completed turn: renders the * weak model/duration/copy meta line under the text. */ showTurnMeta: Boolean = false, /** Current session model name for the meta line; blank hides it. */ modelName: String? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
+    <ID>LongParameterList:ChatTimelineComponents.kt$( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, )</ID>
     <ID>LongParameterList:ChatToolCards.kt$( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
     <ID>LongParameterList:ChatToolCards.kt$( text: String, color: Color, modifier: Modifier = Modifier, style: TextStyle = AragentMono.label, markdown: Boolean = false, fontStyle: FontStyle = FontStyle.Normal, followTail: Boolean = false, initialScrollToBottom: Boolean = false, viewerContentDescription: String? = null, onViewerClick: (() -&gt; Unit)? = null, softFollow: Boolean = false, previewOnly: Boolean = false, onPreviewClick: (() -&gt; Unit)? = null, stateKey: Any? = null, )</ID>
     <ID>LongParameterList:ChatToolCardsTurnDigestTest.kt$ChatToolCardsTurnDigestTest$( id: String = "t1", name: String, args: String = "{}", output: String = "", running: Boolean = false, isError: Boolean = false, detailsJson: String = "", errorCode: String = "", startedAt: Long? = null, finishedAt: Long? = null, durationMs: Long? = null, )</ID>
@@ -301,7 +297,6 @@
     <ID>MagicNumber:AgentChatScreen.kt$3</ID>
     <ID>MagicNumber:AgentChatScreen.kt$30_000L</ID>
     <ID>MagicNumber:AgentChatScreen.kt$8</ID>
-    <ID>MagicNumber:AgentChatScreen.kt$90</ID>
     <ID>MagicNumber:AgentChatViewModel.kt$AgentChatViewModel$0xDC00</ID>
     <ID>MagicNumber:AgentChatViewModel.kt$AgentChatViewModel$0xDFFF</ID>
     <ID>MagicNumber:AgentChatViewModel.kt$AgentChatViewModel$1024</ID>
@@ -562,6 +557,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.43f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.45f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.5f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.76f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.86f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$11.99f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$12.09f</ID>
@@ -601,6 +597,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.5f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.63f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.6f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.76f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.78f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.89f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$14.9f</ID>
@@ -795,6 +792,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.08f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.0f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.17f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.24f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.35f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.3f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$6.45f</ID>
@@ -847,6 +845,7 @@
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.06f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.0f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.17f</ID>
+    <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.24f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.2f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.47f</ID>
     <ID>MagicNumber:AragentIcons.kt$AragentIcons.Outlined$9.4f</ID>
@@ -882,8 +881,6 @@
     <ID>MagicNumber:ChatToolCards.kt$0.55f</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.65f</ID>
     <ID>MagicNumber:ChatToolCards.kt$0.85f</ID>
-    <ID>MagicNumber:ChatTurnFooter.kt$1.2f</ID>
-    <ID>MagicNumber:ChatTurnFooter.kt$8</ID>
     <ID>MagicNumber:DetailsFacts.kt$60</ID>
     <ID>MagicNumber:Formatters.kt$0.01</ID>
     <ID>MagicNumber:Formatters.kt$100</ID>
@@ -1068,7 +1065,6 @@
     <ID>MaxLineLength:TurnDigest.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
     <ID>MaxLineLength:UiHelpersTest.kt$UiHelpersTest$val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""</ID>
     <ID>NestedBlockDepth:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
-    <ID>NestedBlockDepth:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
     <ID>NestedBlockDepth:ChatToolCards.kt$internal fun aggregateDurationMs(tools: List&lt;ToolRun&gt;, nowMs: Long? = null): Long?</ID>
     <ID>NestedBlockDepth:JsonAccess.kt$internal fun partialStringField(raw: String, vararg keys: String): String?</ID>
     <ID>NestedBlockDepth:MarkdownParser.kt$fun parseMarkdownBlocks(input: String): List&lt;MarkdownBlock&gt;</ID>
