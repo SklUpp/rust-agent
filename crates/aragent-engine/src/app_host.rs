@@ -1696,9 +1696,40 @@ impl EventSink for SubagentBridgeSink {
 					let _ = tx.send(outcome);
 				}
 			},
+			AgentEvent::ContextCompacted { usage: Some(usage), .. } => {
+				let mut state = self
+					.state
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				crate::ports::add_usage(&mut state.usage, usage);
+			},
 			_ => {},
 		}
 	}
+}
+
+/// Total billed usage folded from a child journal for the incomplete
+/// spawn path (no `TurnFinished` summary to prefer): every assistant
+/// row — including synthetic accounting rows the live projection skips
+/// (nested subagent usage, pending-attempt billing) — plus compaction
+/// summarizer usage. The child journal holds exactly this one spawn's
+/// turn, so the fold needs no turn filtering.
+fn journal_usage(events: &[JournalEvent]) -> Option<ModelUsage> {
+	let mut usage: Option<ModelUsage> = None;
+	for event in events {
+		match &event.kind {
+			EventKind::AssistantMessage { data, .. } => {
+				if let Some(usage_row) = &data.usage {
+					crate::ports::add_usage(&mut usage, usage_row);
+				}
+			},
+			EventKind::ContextCompacted { usage: Some(usage_row), .. } => {
+				crate::ports::add_usage(&mut usage, usage_row);
+			},
+			_ => {},
+		}
+	}
+	usage
 }
 
 fn incomplete_outcome_from_state(
@@ -2012,7 +2043,24 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 	}
 	let converted = match outcome {
 		Ok(outcome) => Ok(outcome),
-		Err(error) => Ok(incomplete_outcome_from_state(&bridge_state, error)),
+		Err(error) => {
+			let mut outcome = incomplete_outcome_from_state(&bridge_state, error);
+			// The child actor is stopped by now (joined/aborted above),
+			// so its journal can be reopened read-side to fold the usage
+			// the live bridge missed: synthetic rows never reach the
+			// sink, and a lost `TurnFinished` means no summary either.
+			// Any open failure — and a mid-corrupt journal, whose reopen
+			// yields only a valid-prefix fold that would under-report
+			// rows the bridge saw live — keeps the bridge usage.
+			if let Ok(opened) = session_log.open_writer(&child_id).await {
+				if !opened.corrupt {
+					if let Some(usage) = journal_usage(&opened.events) {
+						outcome.usage = Some(usage);
+					}
+				}
+			}
+			Ok(outcome)
+		},
 	};
 	// If the parent was deleted while this child ran, the cascade
 	// could not take the still-locked child journal; sweep it now
@@ -2134,5 +2182,109 @@ mod tests {
 			previous_root.as_deref(),
 			other_child_root.as_deref().unwrap_or("s-sub-other")
 		));
+	}
+
+	#[test]
+	fn bridge_sink_accumulates_compaction_usage_for_incomplete_outcome() {
+		let state = Arc::new(Mutex::new(SubagentBridgeState {
+			child_id:  "s-sub-test".to_string(),
+			progress:  ToolProgress::noop(),
+			last_text: String::new(),
+			deltas:    String::new(),
+			usage:     None,
+			finish_tx: None,
+		}));
+		let sink = SubagentBridgeSink { state: Arc::clone(&state) };
+		sink.emit(AgentEvent::ContextCompacted {
+			session_id:          "s-sub-test".to_string(),
+			seq:                 7,
+			ts:                  0,
+			summary:             "summary".to_string(),
+			compacted_until_seq: 6,
+			tokens_before:       100,
+			tokens_after:        40,
+			model:               None,
+			usage:               Some(ModelUsage {
+				input_tokens: Some(70),
+				output_tokens: Some(30),
+				..ModelUsage::default()
+			}),
+			context:             None,
+		});
+		let outcome = incomplete_outcome_from_state(&state, ApiError::cancelled());
+		let usage = outcome.usage.expect("compaction usage salvaged");
+		assert_eq!(usage.input_tokens, Some(70), "{usage:?}");
+		assert_eq!(usage.output_tokens, Some(30), "{usage:?}");
+	}
+
+	#[test]
+	fn journal_usage_folds_synthetic_compaction_and_normal_rows() {
+		use crate::domain::AssistantMessageData;
+
+		fn usage(into: &mut Option<ModelUsage>, input: u64, output: u64) {
+			crate::ports::add_usage(into, &ModelUsage {
+				input_tokens: Some(input),
+				output_tokens: Some(output),
+				..ModelUsage::default()
+			});
+		}
+		let mut synthetic_usage: Option<ModelUsage> = None;
+		usage(&mut synthetic_usage, 11, 33);
+		let mut compaction_usage: Option<ModelUsage> = None;
+		usage(&mut compaction_usage, 7, 3);
+		let mut normal_usage: Option<ModelUsage> = None;
+		usage(&mut normal_usage, 5, 2);
+		let events = vec![
+			JournalEvent {
+				seq:      2,
+				event_id: "e2".to_string(),
+				ts:       0,
+				kind:     EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data:    AssistantMessageData {
+						text:       String::new(),
+						tool_calls: Vec::new(),
+						reasoning:  String::new(),
+						usage:      synthetic_usage,
+						model:      Some("m".to_string()),
+						synthetic:  true,
+						step_index: 1,
+					},
+				},
+			},
+			JournalEvent {
+				seq:      3,
+				event_id: "e3".to_string(),
+				ts:       0,
+				kind:     EventKind::ContextCompacted {
+					summary:             "summary".to_string(),
+					compacted_until_seq: 2,
+					tokens_before:       100,
+					tokens_after:        40,
+					model:               None,
+					usage:               compaction_usage,
+				},
+			},
+			JournalEvent {
+				seq:      4,
+				event_id: "e4".to_string(),
+				ts:       0,
+				kind:     EventKind::AssistantMessage {
+					turn_id: "t1".to_string(),
+					data:    AssistantMessageData {
+						text:       "report".to_string(),
+						tool_calls: Vec::new(),
+						reasoning:  String::new(),
+						usage:      normal_usage,
+						model:      Some("m".to_string()),
+						synthetic:  false,
+						step_index: 2,
+					},
+				},
+			},
+		];
+		let folded = journal_usage(&events).expect("usage folded");
+		assert_eq!(folded.input_tokens, Some(23), "{folded:?}");
+		assert_eq!(folded.output_tokens, Some(38), "{folded:?}");
 	}
 }
