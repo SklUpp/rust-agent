@@ -10,8 +10,9 @@
     <string name="cancelling_turn">Отмена хода…</string>
     <string name="chat_metrics_cache">кэш %1$s</string>
     <string name="chat_metrics_cache_read">кэш %1$s</string>
-    <string name="chat_metrics_cost">$%1$s</string>
-    <string name="chat_metrics_premium">★ %1$s</string>
+    <string name="chat_metrics_in_arrow">↑ %1$s</string>
+    <string name="chat_metrics_out_arrow">↓ %1$s</string>
+    <string name="chat_metrics_rate">%1$s ток/с</string>
     <string name="chat_metrics_in">вх %1$s</string>
     <string name="chat_metrics_out">исх %1$s</string>
     <string name="chat_metrics_placeholder">…</string>

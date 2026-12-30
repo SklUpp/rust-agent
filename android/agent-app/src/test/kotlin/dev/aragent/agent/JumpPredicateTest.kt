@@ -210,4 +210,26 @@ class JumpPredicateTest {
             0.001f,
         )
     }
+
+    @Test
+    fun scrollDownFabVisibleOnlyBeyond160dpFromBottom() {
+        val threshold = JUMP_TO_LATEST_THRESHOLD_DP.toFloat()
+        assertEquals(160f, threshold, 0.001f)
+        assertFalse(
+            shouldShowJumpToLatest(
+                followState = FollowState.USER_INSPECTING,
+                distanceFromEndPx = threshold,
+                thresholdPx = threshold,
+                totalItemsCount = 5,
+            ),
+        )
+        assertTrue(
+            shouldShowJumpToLatest(
+                followState = FollowState.USER_INSPECTING,
+                distanceFromEndPx = threshold + 1f,
+                thresholdPx = threshold,
+                totalItemsCount = 5,
+            ),
+        )
+    }
 }

@@ -653,4 +653,5 @@ class TimelineProjectorTest {
         assertNotSame(streaming.turns[0], idle.turns[0])
         assertEquals(buildTimelineRows(timeline, running = false), idle.rows)
     }
+
 }

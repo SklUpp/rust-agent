@@ -92,7 +92,7 @@ internal class TimelineProjector(
         val tailRows = buildTimelineRows(listOf(tailTurn), running)
         return TimelineFeed(
             turns = cachedHistoryTurns + tailTurn,
-            rows = cachedHistoryRows + tailRows,
+            rows = mergeFeedRowsWithModelDivider(cachedHistoryRows, tailRows),
         )
     }
 
@@ -517,6 +517,92 @@ internal sealed interface TimelineRow {
         val tool: ToolRun,
     ) : TimelineRow {
         override val key: String get() = "tool-${tool.id}"
+    }
+
+    /** Inline model-change divider inserted before the first assistant
+     *  message whose model differs from the previous assistant message's
+     *  model; [anchorKey] is that message's row key (stable across
+     *  streaming updates and cached prefix reuse). */
+    @Immutable
+    data class ModelDivider(
+        val model: String,
+        val anchorKey: String,
+    ) : TimelineRow {
+        override val key: String get() = "model-divider-$anchorKey"
+    }
+}
+
+/** Model carried by an assistant message row; null for non-assistant
+ *  rows and legacy assistant rows without a model. */
+internal fun TimelineRow.assistantModelOrNull(): String? {
+    val message = ((this as? TimelineRow.Entry)?.entry as? ChatTimelineItem.Message)?.message
+    return message
+        ?.takeIf { it.role == "assistant" }
+        ?.model
+        ?.takeIf { it.isNotBlank() }
+}
+
+/** Inserts [TimelineRow.ModelDivider] before an assistant row whenever
+ *  its model differs from the previous assistant row's model. Existing
+ *  row objects (and keys) are reused untouched; the input list is
+ *  returned as-is when no divider is needed. */
+internal fun insertModelDividers(rows: List<TimelineRow>): List<TimelineRow> {
+    var result: ArrayList<TimelineRow>? = null
+    var lastModel: String? = null
+    for (index in rows.indices) {
+        val row = rows[index]
+        val model = row.assistantModelOrNull()
+        val previousModel = lastModel
+        if (model != null) {
+            if (previousModel != null && model != previousModel) {
+                val target = result ?: ArrayList<TimelineRow>(rows.size + 1).also {
+                    it.addAll(rows.subList(0, index))
+                }
+                result = target
+                target += TimelineRow.ModelDivider(model = model, anchorKey = row.key)
+            }
+            lastModel = model
+        }
+        result?.add(row)
+    }
+    return result ?: rows
+}
+
+/** Concatenates cached historical feed rows with freshly built tail
+ *  rows, inserting a model-change divider at the boundary when the
+ *  first tail assistant model differs from the last historical
+ *  assistant model. The cached prefix rows are never modified or
+ *  copied; only the new combined list (and optional divider) allocates. */
+internal fun mergeFeedRowsWithModelDivider(
+    historyRows: List<TimelineRow>,
+    tailRows: List<TimelineRow>,
+): List<TimelineRow> {
+    val lastHistoryIndex = historyRows.indexOfLast { it.assistantModelOrNull() != null }
+    val lastModel = if (lastHistoryIndex >= 0) {
+        historyRows[lastHistoryIndex].assistantModelOrNull()
+    } else {
+        null
+    }
+    val firstTailIndex = tailRows.indexOfFirst { it.assistantModelOrNull() != null }
+    val firstTailModel = if (firstTailIndex >= 0) {
+        tailRows[firstTailIndex].assistantModelOrNull()
+    } else {
+        null
+    }
+    val changedModel = firstTailModel?.takeIf { lastModel != null && it != lastModel }
+    return if (changedModel != null && firstTailIndex >= 0) {
+        val divider = TimelineRow.ModelDivider(
+            model = changedModel,
+            anchorKey = tailRows[firstTailIndex].key,
+        )
+        val combined = ArrayList<TimelineRow>(historyRows.size + tailRows.size + 1)
+        combined.addAll(historyRows)
+        combined.addAll(tailRows.subList(0, firstTailIndex))
+        combined += divider
+        combined.addAll(tailRows.subList(firstTailIndex, tailRows.size))
+        combined
+    } else {
+        historyRows + tailRows
     }
 }
 
@@ -966,7 +1052,7 @@ internal fun buildTimelineRows(
             }
         }
     }
-    return rows
+    return insertModelDividers(rows)
 }
 
 /**

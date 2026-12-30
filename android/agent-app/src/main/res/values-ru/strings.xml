@@ -22,6 +22,7 @@
     <string name="status_cancelled">Отменено</string>
     <string name="status_error">Ошибка</string>
     <string name="chat_todo_done">Все задачи выполнены</string>
+    <string name="chat_model_changed">Модель · %1$s</string>
     <string name="chat_todo_expand">Показать список задач</string>
     <string name="chat_todo_collapse">Скрыть список задач</string>
     <string name="context_no_session">Нет сессии</string>

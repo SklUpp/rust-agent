@@ -71,7 +71,6 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
 import dev.aragent.core.ui.formatChatTime
-import dev.aragent.core.ui.formatCost
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
@@ -182,62 +181,69 @@ fun UserMessageBubble(
     )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .widthIn(max = maxBubbleWidth)
-                .heightIn(min = 48.dp)
-                .clip(userBubbleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
-                .combinedClickable(
-                    onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (menuActions != null) {
-                            menuExpanded = true
-                        } else {
-                            onContextRequest(message)
-                        }
-                    },
-                )
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-            contentAlignment = Alignment.CenterStart,
+        Column(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            horizontalAlignment = Alignment.End,
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+            Box(
+                modifier = Modifier
+                    .widthIn(max = maxBubbleWidth)
+                    .heightIn(min = 48.dp)
+                    .clip(userBubbleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, userBubbleShape)
+                    .combinedClickable(
+                        onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (menuActions != null) {
+                                menuExpanded = true
+                            } else {
+                                onContextRequest(message)
+                            }
+                        },
+                    )
+                    .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                ChatAttachmentThumbnails(message.attachments)
-                if (message.text.isNotEmpty()) {
-                    if (compact) {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = if (textExpanded) Int.MAX_VALUE else 4,
-                            onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
-                        )
-                        if (textExpanded || textOverflow) {
-                            Icon(
-                                imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                                contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                    .padding(LocalAragentSpacingTokens.current.lg)
-                                    .size(LocalAragentDimensTokens.current.iconSmMd),
-                            )
-                        }
-                    } else {
-                        SelectionContainer {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+                ) {
+                    ChatAttachmentThumbnails(message.attachments)
+                    if (message.text.isNotEmpty()) {
+                        if (compact) {
                             Text(
                                 text = message.text,
                                 style = MaterialTheme.typography.bodyLarge,
+                                maxLines = if (textExpanded) Int.MAX_VALUE else 4,
+                                onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
                             )
+                            if (textExpanded || textOverflow) {
+                                Icon(
+                                    imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
+                                    contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clickable(role = Role.Button) { textExpanded = !textExpanded }
+                                        .padding(LocalAragentSpacingTokens.current.lg)
+                                        .size(LocalAragentDimensTokens.current.iconSmMd),
+                                )
+                            }
+                        } else {
+                            SelectionContainer {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                            }
                         }
                     }
+                    if (!compact) {
+                        LegacyMessageFooter(message = message)
+                    }
                 }
-                if (!compact) {
-                    LegacyMessageFooter(message = message)
-                }
+            }
+            if (menuActions != null) {
+                UserMessageActionsRow(message = message, menuActions = menuActions)
             }
         }
         if (menuActions != null) {
@@ -259,6 +265,74 @@ fun UserMessageBubble(
                 onDismiss = { selectionOpen = false },
             )
         }
+    }
+}
+
+/** One line of icon-only message actions under the user bubble: copy,
+ *  branch, rewind (when wired), then the plain-text time. */
+@Suppress("FunctionNaming")
+@Composable
+private fun UserMessageActionsRow(
+    message: ChatMessage,
+    menuActions: MessageMenuActions,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val time = remember(message.createdAt) { formatChatTime(message.createdAt) }
+    Row(
+        modifier = Modifier.padding(top = spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+    ) {
+        MessageActionIconButton(
+            icon = AragentIcons.Outlined.ContentCopy,
+            description = stringResource(R.string.message_copy_text),
+            onClick = { menuActions.onCopy(message) },
+        )
+        MessageActionIconButton(
+            icon = AragentIcons.Outlined.CallSplit,
+            description = stringResource(R.string.message_branch_here),
+            onClick = { menuActions.onFork(message) },
+        )
+        menuActions.onRewind?.let { onRewind ->
+            MessageActionIconButton(
+                icon = AragentIcons.Outlined.History,
+                description = stringResource(R.string.message_rewind_here),
+                onClick = { onRewind(message) },
+            )
+        }
+        if (time != null) {
+            Text(
+                text = time,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = spacing.xxs),
+            )
+        }
+    }
+}
+
+/** Icon-only message action button: the label exists only as the
+ *  contentDescription (owner directive). */
+@Suppress("FunctionNaming")
+@Composable
+private fun MessageActionIconButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val dimens = LocalAragentDimensTokens.current
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(dimens.touchTarget),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(dimens.iconMd),
+        )
     }
 }
 
@@ -430,17 +504,15 @@ fun AssistantMessageCard(
                     }
                 }
 
-                val turnMetaModel = modelName?.takeIf { it.isNotBlank() }
-                if (showTurnMeta && !message.streaming && message.text.isNotBlank() && turnMetaModel != null) {
-                    Text(
-                        text = turnMetaModel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                if (compact && !message.streaming) {
+                    AssistantMessageFooter(
+                        message = message,
+                        modelName = if (showTurnMeta) modelName?.takeIf { it.isNotBlank() } else null,
+                        onCopy = if (message.text.isNotBlank()) {
+                            { menuActions?.onCopy?.invoke(message) ?: copyMessageText() }
+                        } else {
+                            null
+                        },
                     )
                 }
                 if (message.errorMessage != null && !message.streaming) {
@@ -481,6 +553,146 @@ fun AssistantMessageCard(
         }
     }
 }
+}
+
+/** Minimum output tokens before the assistant footer shows duration + tok/s. */
+internal const val ASSISTANT_FOOTER_MIN_OUTPUT_TOKENS = 5L
+
+/** Minimum duration before the assistant footer shows duration + tok/s. */
+internal const val ASSISTANT_FOOTER_MIN_DURATION_MS = 500L
+
+/** Milliseconds per second for the footer tok/s conversion. */
+private const val ASSISTANT_FOOTER_MS_PER_SECOND = 1_000.0
+
+/** One token bucket rendered on the right of the assistant footer. */
+internal enum class AssistantFooterTokenKind { Input, Output, CacheRead }
+
+/** One assistant footer token bucket with its raw token count. */
+internal data class AssistantFooterToken(
+    val kind: AssistantFooterTokenKind,
+    val count: Long,
+)
+
+/** Output rate for the assistant footer, gated on enough output tokens
+ *  and duration to be meaningful; null hides both duration and tok/s. */
+internal fun assistantFooterRate(tokensOut: Long?, durationMs: Long?): Double? {
+    val out = tokensOut
+    val duration = durationMs
+    return if (out == null || duration == null) {
+        null
+    } else if (
+        out < ASSISTANT_FOOTER_MIN_OUTPUT_TOKENS ||
+        duration < ASSISTANT_FOOTER_MIN_DURATION_MS
+    ) {
+        null
+    } else {
+        out * ASSISTANT_FOOTER_MS_PER_SECOND / duration
+    }
+}
+
+/** Token buckets shown on the right of the assistant footer: input
+ *  (`input_tokens`, cache writes folded upstream), output, and positive
+ *  cache reads. Cache reads stay a separate bucket so the invariant
+ *  `total_prompt = input_tokens + cache_read_tokens` holds; no cost
+ *  segment is ever emitted. */
+internal fun assistantFooterTokens(message: ChatMessage): List<AssistantFooterToken> {
+    val tokens = ArrayList<AssistantFooterToken>()
+    messagePromptTokens(message.tokensIn)?.let {
+        tokens += AssistantFooterToken(AssistantFooterTokenKind.Input, it)
+    }
+    message.tokensOut?.takeIf { it >= 0L }?.let {
+        tokens += AssistantFooterToken(AssistantFooterTokenKind.Output, it)
+    }
+    message.cacheRead?.takeIf { it > 0L }?.let {
+        tokens += AssistantFooterToken(AssistantFooterTokenKind.CacheRead, it)
+    }
+    return tokens
+}
+
+/** Assistant footer: icon-only copy at the left, historical model name
+ *  when provided, gated duration + tok/s, and token buckets (↑, ↓,
+ *  cache read) at the right; never cost. */
+@Suppress("FunctionNaming", "LongMethod", "ComplexCondition")
+@Composable
+private fun AssistantMessageFooter(
+    message: ChatMessage,
+    modelName: String?,
+    onCopy: (() -> Unit)?,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val tokens = remember(message) { assistantFooterTokens(message) }
+    val rate = remember(message.tokensOut, message.durationMs) {
+        assistantFooterRate(message.tokensOut, message.durationMs)
+    }
+    val rateValue = rate
+    val durationValue = message.durationMs
+    if (onCopy == null && modelName == null && tokens.isEmpty() && rateValue == null) return
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.sm),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        if (onCopy != null) {
+            MessageActionIconButton(
+                icon = AragentIcons.Outlined.ContentCopy,
+                description = stringResource(R.string.message_copy_text),
+                onClick = onCopy,
+            )
+        }
+        if (rateValue != null && durationValue != null) {
+            Text(
+                text = stringResource(
+                    R.string.chat_metrics_duration,
+                    formatDuration(durationValue),
+                ),
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = stringResource(
+                    R.string.chat_metrics_rate,
+                    formatRate(rateValue),
+                ),
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+        if (modelName != null) {
+            Text(
+                text = modelName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+        tokens.forEach { token ->
+            val label = when (token.kind) {
+                AssistantFooterTokenKind.Input ->
+                    stringResource(R.string.chat_metrics_in_arrow, formatTokens(token.count))
+                AssistantFooterTokenKind.Output ->
+                    stringResource(R.string.chat_metrics_out_arrow, formatTokens(token.count))
+                AssistantFooterTokenKind.CacheRead ->
+                    stringResource(R.string.chat_metrics_cache_read, formatTokens(token.count))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
 }
 
 /** Bare §1.3 container for one assistant text segment: a single
@@ -860,18 +1072,16 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
         }
     }
     if (isAssistant) {
-        // Duration deliberately omitted: the turn footer carries
-        // the single turn time (details behind its tap); per-message
-        // clocks only confused the feed with three different times.
-        message.tokensPerSecond?.takeIf { it > 0.0 }?.let { parts += "${formatRate(it)} tok/s" }
-        message.cost?.takeIf { it > 0.0 }?.let {
-            parts += stringResource(
-                R.string.chat_metrics_cost,
-                formatCost(it, withSymbol = false),
-            )
-        }
-        message.premiumRequests?.takeIf { it > 0L }?.let {
-            parts += stringResource(R.string.chat_metrics_premium, formatTokens(it))
+        // Duration + tok/s are gated (>=5 output tokens, >=500ms);
+        // cost/premium stay out of the chat footer.
+        assistantFooterRate(message.tokensOut, message.durationMs)?.let { rate ->
+            message.durationMs?.let { duration ->
+                parts += stringResource(
+                    R.string.chat_metrics_duration,
+                    formatDuration(duration),
+                )
+            }
+            parts += stringResource(R.string.chat_metrics_rate, formatRate(rate))
         }
     }
     return parts.joinToString(" ")

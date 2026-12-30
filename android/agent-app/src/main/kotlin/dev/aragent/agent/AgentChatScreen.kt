@@ -722,7 +722,9 @@ private fun ChatContent(
     val bottomHysteresisPx = remember(density) {
         with(density) { FOLLOW_BOTTOM_HYSTERESIS_DP.dp.toPx() }
     }
-    val fabThresholdPx = remember(density) { with(density) { 120.dp.toPx() } }
+    val fabThresholdPx = remember(density) {
+        with(density) { JUMP_TO_LATEST_THRESHOLD_DP.dp.toPx() }
+    }
     var scrimPeakAlpha by remember(state.sessionId) { mutableFloatStateOf(0f) }
     // Explicit auto-follow state machine (design doc §2): PINNED_FOLLOW
     // tracks the newest end through content growth and viewport resizes;
@@ -1255,6 +1257,7 @@ private fun ChatContent(
                             is TimelineRow.TurnDigestHeader -> "digest-header"
                             is TimelineRow.DigestTool -> "digest-tool"
                             is TimelineRow.TurnFooter -> "footer"
+                            is TimelineRow.ModelDivider -> "model-divider"
                         }
                     },
                 ) { index, row ->
@@ -1364,6 +1367,7 @@ private fun ChatContent(
                             },
                         )
                         is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
+                        is TimelineRow.ModelDivider -> ModelChangeDivider(model = row.model)
                     }
                     }
                 }
@@ -1394,7 +1398,11 @@ private fun ChatContent(
                         ),
                 )
             }
-            Column(modifier = Modifier.align(Alignment.BottomCenter)) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = LocalAragentSpacingTokens.current.sm),
+            ) {
             AnimatedVisibility(
                 visible = showJumpToLatest && turnRows.isNotEmpty(),
                 enter = fadeIn(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
@@ -1407,7 +1415,7 @@ private fun ChatContent(
                     shape = MaterialTheme.shapes.extraSmall,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .size(32.dp)
+                        .size(36.dp)
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outline,
@@ -2134,6 +2142,42 @@ private data class PinLayoutSnapshot(
     val isProgrammaticScroll: Boolean,
     val totalItemsCount: Int,
 )
+
+/** Divider shown in the feed when consecutive assistant messages came
+ *  from different models. */
+@Suppress("FunctionNaming")
+@Composable
+private fun ModelChangeDivider(model: String) {
+    val spacing = LocalAragentSpacingTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+    ) {
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        Text(
+            text = stringResource(
+                R.string.chat_model_changed,
+                modelDisplayName(model),
+            ),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        HorizontalDivider(
+            modifier = Modifier.weight(1f),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}
 
 /** True when this row is an expanded digest neighbor: a digest tool
  *  card opened individually or a digest header whose run is expanded. */
