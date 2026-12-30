@@ -125,6 +125,7 @@ import dev.aragent.core.ui.BlockSlot
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.ScrollableBlockBody
+import dev.aragent.core.ui.fileTypeIcon
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -1277,14 +1278,15 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
     }
 }
 
-/** Monochrome outline sheet icon for the diff file-head path. */
+/** Colored file-type icon for the diff file-head path (file heads
+ *  only; meta-pills keep the monochrome outline sheet). */
 @Composable
 private fun filePathIcon(path: String, modifier: Modifier = Modifier) {
     if (path.isBlank()) return
     Icon(
-        imageVector = AragentIcons.Outlined.FileSheet,
+        imageVector = fileTypeIcon(path),
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        tint = Color.Unspecified,
         modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
     )
 }
@@ -1946,9 +1948,9 @@ fun ToolExecutionCard(
                                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                             ) {
                                 Icon(
-                                    imageVector = AragentIcons.Outlined.FileSheet,
+                                    imageVector = fileTypeIcon(displayPath),
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = Color.Unspecified,
                                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                                 )
                                 StartTruncatingPathText(
@@ -2056,9 +2058,9 @@ fun ToolExecutionCard(
                                 horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                             ) {
                                 Icon(
-                                    imageVector = AragentIcons.Outlined.FileSheet,
+                                    imageVector = fileTypeIcon(file.path),
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = Color.Unspecified,
                                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
                                 )
                                 StartTruncatingPathText(

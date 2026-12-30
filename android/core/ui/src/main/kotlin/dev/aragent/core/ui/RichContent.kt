@@ -1283,9 +1283,9 @@ fun CodeBlockCard(
                 ) {
                     if (filePathLabel != null) {
                         Icon(
-                            imageVector = AragentIcons.Outlined.FileSheet,
+                            imageVector = fileTypeIcon(filePathLabel),
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = Color.Unspecified,
                             modifier = Modifier.size(fileIconSize),
                         )
                         Text(
