@@ -21,7 +21,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -48,8 +47,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.Canvas
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.CircularProgressIndicator
@@ -445,13 +442,6 @@ private val FULL_VIEW_NO_WRAP_TOOLS = setOf("bash", "shell", "git", "eval")
 
 internal fun fullViewDefaultsNoWrap(toolName: String): Boolean =
     toolName.trim().lowercase() in FULL_VIEW_NO_WRAP_TOOLS
-
-/** Whether an expanded tool card renders the two-compartment command card
- *  (command compartment + output compartment, each with its own icon-only
- *  copy action): shell-family commands only (bash/shell); eval and every
- *  other renderer keep their single input body. Pure for unit tests. */
-internal fun usesCommandCompartments(toolName: String): Boolean =
-    ToolRendererRegistry.specFor(toolName).commandMode == ToolCommandMode.Shell
 
 /** Output-copy payload shared by the overflow menu and the output
  *  compartment: live partial output while running, else final output
@@ -1083,14 +1073,11 @@ internal fun OneLinePreviewText(
 
 /** One Output slot: [BlockSlot] (Output) + [ScrollableBlockBody]
  *  around arbitrary expanded content (diff, grep groups, todo list,
- *  ask answers, …). The slot paints the visible tonal
- *  `surfaceContainerHigh` background by default (callers pass
- *  [containerFill] transparent explicitly). When [copyText] is non-empty
- *  an icon-only copy action renders in the compartment's top-end header
- *  row (the command-card output compartment). The viewer button draws
- *  top-end when the content overflows or [forceViewer] is set (read
- *  cards always offer the external-open control); tapping the body never
- *  opens it. */
+ *  ask answers, …). The slot paints the tonal `surfaceContainerLowest`
+ *  background by default (callers pass [containerFill] transparent
+ *  explicitly). When [copyText] is non-empty an icon-only copy action
+ *  renders in the compartment's top-end header row (the command-card
+ *  output compartment). */
 @Composable
 @Suppress("LongParameterList", "FunctionNaming", "LongMethod")
 internal fun OutputBlockSlot(
@@ -1099,28 +1086,15 @@ internal fun OutputBlockSlot(
     initialScrollToBottom: Boolean = false,
     nestedScrollGate: Boolean = true,
     containerFill: Color? = null,
-    forceViewer: Boolean = false,
-    viewerContentDescription: String? = null,
-    onViewerClick: (() -> Unit)? = null,
-    truncated: Boolean = false,
     softFollow: Boolean = false,
-    previewOnly: Boolean = false,
-    onPreviewClick: (() -> Unit)? = null,
     stateKey: Any? = null,
-    failed: Boolean = false,
     copyText: String? = null,
     copyDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
-    // Package 9 (owner): failed output paints errSurface; body text
-    // stays primary (header red per package 3).
-    val slotFill = containerFill ?: if (failed) {
-        dev.aragent.core.ui.LocalAragentColors.current.errSurface
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLowest
-    }
+    val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
     val fadeColor = if (slotFill == Color.Transparent) {
         MaterialTheme.colorScheme.background
     } else {
@@ -1159,14 +1133,8 @@ internal fun OutputBlockSlot(
             initialScrollToBottom = initialScrollToBottom,
             followTail = followTail,
             nestedScrollGate = nestedScrollGate,
-            truncated = truncated,
-            forceViewer = forceViewer,
-            viewerContentDescription = viewerContentDescription,
-            onViewerClick = onViewerClick,
             fadeColor = fadeColor,
             softFollow = softFollow,
-            previewOnly = previewOnly,
-            onPreviewClick = onPreviewClick,
             stateKey = stateKey,
         ) {
             content()
@@ -1360,7 +1328,6 @@ fun ToolExecutionCard(
     var multiDiffPath by rememberSaveable(tool.id + "-multidiffpath") { mutableStateOf<String?>(null) }
     var showGrepFull by rememberSaveable(tool.id + "-grep") { mutableStateOf(false) }
     var diffDialogPath by rememberSaveable(tool.id + "-diffpath") { mutableStateOf<String?>(null) }
-    var diffWrap by rememberSaveable(tool.id + "-diffwrap") { mutableStateOf(true) }
     var writeFullContent by rememberSaveable(tool.id + "-writefull") { mutableStateOf<String?>(null) }
     var diffGapExpanded by remember(tool.id) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     // Failed styling keys on the presentation below (error flag or
@@ -2447,79 +2414,21 @@ fun ToolExecutionCard(
             presentation.editFiles.firstOrNull { it.path == path }?.diffLines ?: presentation.diffLines
         }
         if (diffDialogPath != null && !dialogLines.isNullOrEmpty()) {
-            val lines = dialogLines.orEmpty()
-            val lineNumbers = remember(lines) { diffLineNumbers(lines) }
-            FullScreenDialog(
-                title = diffDialogPath.orEmpty().withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                closeDescription = stringResource(R.string.diff_close),
-                onDismiss = { diffDialogPath = null },
-                subtitle = formatDiffStatsSuffix(diffStatsOf(lines)),
-                headerActions = {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(
-                                AnnotatedString(
-                                    lines.joinToString("\n") { line ->
-                                        val sign = when (line.kind) {
-                                            DiffKind.Added -> "+"
-                                            DiffKind.Removed -> "-"
-                                            DiffKind.Context -> " "
-                                        }
-                                        sign + line.text
-                                    },
-                                ),
-                            )
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.full_text_copy),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                    IconButton(
-                        onClick = { diffWrap = !diffWrap },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.WrapText,
-                            contentDescription = stringResource(R.string.diff_wrap_toggle),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
-                },
-            ) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.lg),
-                ) {
-                    CompositionLocalProvider(LocalDiffLanguage provides diffDialogPath.orEmpty()) {
-                        if (diffWrap) {
-                            DiffLinesView(
-                                lines = lines,
-                                foldContext = false,
-                                softWrap = true,
-                                lineNumbers = lineNumbers,
-                            )
-                        } else {
-                            Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                                DiffLinesView(
-                                    lines = lines,
-                                    foldContext = false,
-                                    softWrap = false,
-                                    lineNumbers = lineNumbers,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            val path = diffDialogPath.orEmpty()
+                .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = listOf(
+                    FullViewTab(
+                        title = path.ifBlank { displayName }.substringAfterLast('/'),
+                        fullPath = path,
+                        content = dialogLines.orEmpty()
+                            .joinToString("\n") { fullViewDiffLineText(it) },
+                        language = "diff",
+                        isDiff = true,
+                    ),
+                ),
+            ) { diffDialogPath = null }
         }
     }
 }
@@ -3552,27 +3461,3 @@ private fun approvalArgsBody(
         }
     }
 }
-
-@Suppress("CyclomaticComplexMethod")
-internal fun toolIconFor(name: String): ImageVector =
-    when {
-        name.equals("git", ignoreCase = true) -> AragentIcons.Outlined.GitBranch
-        else -> when (ToolRendererRegistry.specFor(name).iconKind) {
-            ToolIconKind.Edit -> AragentIcons.Outlined.EditNote
-            ToolIconKind.Todo -> AragentIcons.Outlined.TodoChecklist
-            ToolIconKind.Search -> Icons.Outlined.Search
-            ToolIconKind.FileText -> AragentIcons.Outlined.FileText
-            ToolIconKind.TerminalPrompt -> AragentIcons.Outlined.TerminalPrompt
-            ToolIconKind.CodeBrackets -> AragentIcons.Outlined.CodeBrackets
-            ToolIconKind.Psychology -> AragentIcons.Outlined.Psychology
-            ToolIconKind.FolderStroke -> AragentIcons.Outlined.FolderStroke
-            ToolIconKind.FindLetter -> AragentIcons.Outlined.FindLetter
-            ToolIconKind.GlobeDownload -> AragentIcons.Outlined.GlobeDownload
-            ToolIconKind.DoublePencil -> AragentIcons.Outlined.DoublePencil
-            ToolIconKind.LetterPencil -> AragentIcons.Outlined.LetterPencil
-            ToolIconKind.WrenchQuestion -> AragentIcons.Outlined.WrenchQuestion
-            ToolIconKind.Pencil -> AragentIcons.Outlined.Pencil
-            ToolIconKind.Globe -> AragentIcons.Outlined.Language
-            ToolIconKind.Help -> AragentIcons.Outlined.HelpOutline
-        }
-    }

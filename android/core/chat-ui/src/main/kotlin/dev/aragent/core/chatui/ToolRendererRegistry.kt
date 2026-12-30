@@ -13,8 +13,8 @@ internal enum class ToolCardArchetype {
     StructuredCard,
 }
 
-/** Card icon facet: mapped to a concrete `ImageVector` only by
- *  [toolIconFor] in ChatToolCards, so this file stays Compose-free. */
+/** Card icon facet kept as spec data; tool headers render no tool icon,
+ *  so this file stays Compose-free. */
 internal enum class ToolIconKind {
     Edit,
     Todo,
@@ -25,7 +25,7 @@ internal enum class ToolIconKind {
     TerminalPrompt,
     CodeBrackets,
     Psychology,
-    FolderStroke,
+    Folder,
     FindLetter,
     GlobeDownload,
     DoublePencil,
@@ -173,7 +173,7 @@ internal object ToolRendererRegistry {
         showHeaderValueTokens = true,
     )
     private val globSpec = ToolSpec(
-        iconKind = ToolIconKind.FolderStroke,
+        iconKind = ToolIconKind.Folder,
         archetype = ToolCardArchetype.FilePreview,
         digestBucket = ToolDigestBucket.SearchContext,
         splitInJoiner = true,

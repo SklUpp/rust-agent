@@ -86,7 +86,7 @@ internal data class TurnDigest(
     val groupOps: Map<DigestGroupKind, Int> = emptyMap(),
 )
 
-/** Semantic group categories of the digest header (PLAN.md Supplement 6
+/** Semantic group categories of the digest header (PLAN.md Supplement 7
  *  wave 2.2), in fixed display priority order. */
 internal enum class DigestGroupKind {
     Explored,

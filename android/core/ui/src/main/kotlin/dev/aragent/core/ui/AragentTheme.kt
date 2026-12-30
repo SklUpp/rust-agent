@@ -73,7 +73,6 @@ data class AragentExtendedColors(
     val dim: Color,
     val muted: Color,
     val disabled: Color,
-    val errSurface: Color,
     val thinkingText: Color,
     val mdHeading: Color,
     val mdLink: Color,
@@ -155,7 +154,6 @@ private val DarkExtended = AragentExtendedColors(
     dim = Color(0xFF737373),
     muted = Color(0xFF6E6E6E),
     disabled = Color(0xFF4A4A4A),
-    errSurface = Color(0xFF1A0E10),
     thinkingText = Color(0xFFA3A3A3),
     // Package 9 (owner): chat markdown/statusLine monochrome — heading,
     // link, inline code and status accents share the primary text ramp.
@@ -185,7 +183,6 @@ private val LightExtended = AragentExtendedColors(
     dim = Color(0xFF767676),
     muted = Color(0xFF767676),
     disabled = Color(0xFFB5B5B5),
-    errSurface = Color(0xFFFDF0F1),
     thinkingText = Color(0xFF5A5F66),
     mdHeading = Color(0xFF0A0A0A),
     mdLink = Color(0xFF0A0A0A),

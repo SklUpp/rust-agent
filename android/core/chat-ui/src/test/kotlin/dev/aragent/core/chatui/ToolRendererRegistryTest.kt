@@ -1,8 +1,5 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Search
-import dev.aragent.core.ui.AragentIcons
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -67,7 +64,7 @@ class ToolRendererRegistryTest {
             assertTrue(spec(name).isListBody)
             assertTrue(spec(name).showHeaderValueTokens)
         }
-        assertEquals(ToolIconKind.FolderStroke, spec("glob").iconKind)
+        assertEquals(ToolIconKind.Folder, spec("glob").iconKind)
         assertEquals(ToolCardArchetype.FilePreview, spec("glob").archetype)
         assertEquals(ToolDigestBucket.SearchContext, spec("glob").digestBucket)
         assertTrue(spec("glob").splitInJoiner)
@@ -117,27 +114,6 @@ class ToolRendererRegistryTest {
     }
 
     @Test
-    fun toolIconForMapsEveryIconKind() {
-        assertEquals(AragentIcons.Outlined.TerminalPrompt, toolIconFor("shell"))
-        assertEquals(AragentIcons.Outlined.FileText, toolIconFor("read"))
-        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("write"))
-        assertEquals(AragentIcons.Outlined.TodoChecklist, toolIconFor("todo"))
-        assertEquals(Icons.Outlined.Search, toolIconFor("grep"))
-        assertEquals(AragentIcons.Outlined.FolderStroke, toolIconFor("glob"))
-        assertEquals(AragentIcons.Outlined.GitBranch, toolIconFor("git"))
-        assertEquals(AragentIcons.Outlined.CodeBrackets, toolIconFor("eval"))
-        assertEquals(AragentIcons.Outlined.HelpOutline, toolIconFor("ask"))
-        assertEquals(AragentIcons.Outlined.Language, toolIconFor("web_search"))
-        assertEquals(AragentIcons.Outlined.Psychology, toolIconFor("think"))
-        assertEquals(AragentIcons.Outlined.FindLetter, toolIconFor("find"))
-        assertEquals(AragentIcons.Outlined.Pencil, toolIconFor("edit"))
-        assertEquals(AragentIcons.Outlined.DoublePencil, toolIconFor("apply_patch"))
-        assertEquals(AragentIcons.Outlined.LetterPencil, toolIconFor("ast_edit"))
-        assertEquals(AragentIcons.Outlined.GlobeDownload, toolIconFor("web_fetch"))
-        assertEquals(AragentIcons.Outlined.WrenchQuestion, toolIconFor("custom_tool"))
-    }
-
-    @Test
     fun specLookupIsExactLowercaseFullNameWithGenericFallback() {
         val fallback = ToolRendererRegistry.fallback
         assertEquals(ToolIconKind.WrenchQuestion, fallback.iconKind)
@@ -158,9 +134,6 @@ class ToolRendererRegistryTest {
         // Uppercase resolves through lowercasing, like every legacy site.
         assertEquals(spec("bash"), spec("BASH"))
         assertEquals(spec("read"), spec("READ"))
-        assertEquals(toolIconFor("bash"), toolIconFor("BASH"))
-        assertEquals(toolIconFor("bash"), toolIconFor("shell"))
-        assertNotEquals(toolIconFor("bash"), toolIconFor("read"))
 
         // No scheme stripping in the registry: xd:// names never match
         // a plain row, while display naming stays humanized-local.
@@ -216,7 +189,6 @@ class ToolRendererRegistryTest {
         // Name-form devices: resolve/reject dispatch as write.
         assertEquals(spec("write"), spec("xd://resolve"))
         assertEquals(spec("write"), spec("xd://reject"))
-        assertEquals(AragentIcons.Outlined.EditNote, toolIconFor("xd://resolve"))
         // Write-path form (the real Rust shape): path arg targets
         // the device, content is only the reason sentence.
         val writeResolve = parseToolArgs("""{"path":"xd://resolve","content":"go"}""")

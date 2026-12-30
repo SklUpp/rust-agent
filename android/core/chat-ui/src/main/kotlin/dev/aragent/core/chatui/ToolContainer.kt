@@ -409,7 +409,7 @@ internal fun taskCurrentToolFromProgress(partialOutput: String): String? {
 }
 
 /**
- * Unified tool container (PLAN.md Supplement 6 wave 1.2):
+ * Unified tool container (PLAN.md Supplement 7 wave 1.2):
  * - one outlineVariant border, radius 8dp, around header + input + output;
  * - unified header (no tool icon, dim bold tool name, normal-brightness
  *   input, meta pills right, dynamic header-only FullView arrow, chevron);

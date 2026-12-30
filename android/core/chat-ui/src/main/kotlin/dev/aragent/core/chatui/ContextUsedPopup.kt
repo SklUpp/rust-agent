@@ -378,10 +378,12 @@ private fun ContextAddedChartSection(
 private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
     val spacing = LocalAragentSpacingTokens.current
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    // Cache uses onSurfaceVariant: the popup surface is surfaceContainerHigh,
+    // so a surfaceContainerHigh series would paint background-on-background.
     val legend = listOf(
         MaterialTheme.colorScheme.onSurface to stringResource(R.string.context_used_series_added),
         MaterialTheme.colorScheme.outlineVariant to stringResource(R.string.context_used_series_total),
-        MaterialTheme.colorScheme.surfaceContainerHigh to stringResource(R.string.context_used_series_cache),
+        MaterialTheme.colorScheme.onSurfaceVariant to stringResource(R.string.context_used_series_cache),
     )
     val values = bars.joinToString(" · ") { bar ->
         listOf(bar.addedTokens, bar.totalTokens, bar.cacheTokens)

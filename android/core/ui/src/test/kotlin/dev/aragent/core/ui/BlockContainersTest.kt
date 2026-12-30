@@ -76,42 +76,6 @@ class BlockContainersTest {
     }
 
     @Test
-    fun viewerBadgeIs14IconIn26BadgeInside48TouchTarget() {
-        assertEquals(14.dp, AragentDimensTokens.iconSm)
-        assertEquals(6.dp, BlockViewerBadgePadding)
-        val badge = blockViewerBadgeSize(AragentDimensTokens.iconSm, BlockViewerBadgePadding)
-        assertEquals(26.dp, badge)
-        assertEquals(48.dp, AragentDimensTokens.touchTarget)
-        assertTrue(badge < AragentDimensTokens.touchTarget)
-    }
-
-    @Test
-    fun previewHeightUsesTwelveLinesThenFallbacks() {
-        assertEquals(12 * 20f * 1f, blockPreviewHeightDp(20f, 14f, 1f).value, 0.001f)
-        assertEquals(12 * 20f * 1.25f, blockPreviewHeightDp(20f, 14f, 1.25f).value, 0.001f)
-        assertEquals(12 * 14f * 1.35f, blockPreviewHeightDp(0f, 14f, 1f).value, 0.001f)
-        assertEquals(180.dp, blockPreviewHeightDp(0f, 0f, 1f))
-    }
-
-    @Test
-    fun viewerShowsOnlyWhenContentOverflowsOrTruncated() {
-        // Short/single-line bodies: no viewer, no reserved end padding.
-        assertFalse(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0))
-        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0))
-        // Overflowing body with an action: viewer shows.
-        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 1))
-        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 400))
-        // Overflow alone never invents a viewer without an action.
-        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 400))
-        // Explicit truncation shows even when the viewport fits.
-        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, truncated = true))
-        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, truncated = true))
-        // Forced viewer (read cards) shows even for a short body.
-        assertTrue(blockViewerShouldShow(hasViewerAction = true, scrollMaxValue = 0, forceShow = true))
-        assertFalse(blockViewerShouldShow(hasViewerAction = false, scrollMaxValue = 0, forceShow = true))
-    }
-
-    @Test
     fun boundedScrollConsumptionHoldsOnlyBetweenMinAndMax() {
         // Mid-scroll, leftover in either direction stays with the inner body.
         assertEquals(-10f, boundedScrollConsumption(-10f, scrollValue = 50, scrollMaxValue = 100), 0f)

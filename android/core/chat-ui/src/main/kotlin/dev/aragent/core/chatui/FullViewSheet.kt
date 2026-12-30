@@ -70,7 +70,7 @@ private val FULLVIEW_TAB_INDICATOR_HEIGHT = 3.dp
 private const val FULLVIEW_MARKDOWN_LANGUAGE = "markdown"
 
 /**
- * One tab of the full-view sheet (PLAN.md Supplement 6 wave 1.3):
+ * One tab of the full-view sheet (PLAN.md Supplement 7 wave 1.3):
  * [title] is the short tab-strip label (file basename or Command/Result),
  * [fullPath] the full path/name shown in the header for the active tab,
  * [content] the verbatim body, [startLine] the first displayed line number,
@@ -88,7 +88,7 @@ internal data class FullViewTab(
 )
 
 /**
- * Tabbed full-screen viewer (PLAN.md Supplement 6 wave 1.3):
+ * Tabbed full-screen viewer (PLAN.md Supplement 7 wave 1.3):
  * - header: tool name + full path/name of the active tab, with the unified
  *   icon order `[Wrap] [Copy] [×]` and a thin divider underneath;
  * - multi-tab sheets: horizontally scrollable tabs with `1/N` position;

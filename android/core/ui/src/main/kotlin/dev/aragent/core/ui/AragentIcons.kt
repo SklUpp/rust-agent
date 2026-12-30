@@ -1553,26 +1553,10 @@ object AragentIcons {
             }
         }
 
-        // Owner-directed tool glyphs (stroke, Feather set): folder
-        // outline, search+A (find), globe+download (web_fetch),
-        // double pencil (apply_patch), A+pencil (ast_edit),
-        // wrench+question (unknown fallback), wrap-text (full view).
-        val FolderStroke: ImageVector by lazy {
-            aragentStrokeIcon("Outlined.FolderStroke") {
-                moveTo(3.0f, 7.0f)
-                curveToRelative(0.0f, -1.1f, 0.9f, -2.0f, 2.0f, -2.0f)
-                horizontalLineToRelative(4.0f)
-                lineToRelative(2.0f, 2.0f)
-                horizontalLineToRelative(8.0f)
-                curveToRelative(1.1f, 0.0f, 2.0f, 0.9f, 2.0f, 2.0f)
-                verticalLineToRelative(9.0f)
-                curveToRelative(0.0f, 1.1f, -0.9f, 2.0f, -2.0f, 2.0f)
-                horizontalLineTo(5.0f)
-                curveToRelative(-1.1f, 0.0f, -2.0f, -0.9f, -2.0f, -2.0f)
-                close()
-            }
-        }
-
+        // Owner-directed tool glyphs (stroke, Feather set): search+A
+        // (find), globe+download (web_fetch), double pencil
+        // (apply_patch), A+pencil (ast_edit), wrench+question
+        // (unknown fallback), wrap-text (full view).
         val FindLetter: ImageVector by lazy {
             aragentStrokeIcon("Outlined.FindLetter") {
                 moveTo(11.0f, 19.0f)

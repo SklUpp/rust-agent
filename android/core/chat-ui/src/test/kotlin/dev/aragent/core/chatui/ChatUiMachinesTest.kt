@@ -572,17 +572,6 @@ class ChatUiMachinesTest {
     }
 
     @Test
-    fun commandCompartmentsApplyOnlyToShellFamily() {
-        assertTrue(usesCommandCompartments("bash"))
-        assertTrue(usesCommandCompartments("shell"))
-        assertTrue(usesCommandCompartments("BASH"))
-        assertFalse(usesCommandCompartments("eval"))
-        assertFalse(usesCommandCompartments("git"))
-        assertFalse(usesCommandCompartments("read"))
-        assertFalse(usesCommandCompartments("custom_tool"))
-    }
-
-    @Test
     fun outputCopyTextPrefersLivePartialThenFinalThenFallback() {
         // Streaming: live partial output wins over stale final output.
         assertEquals("line 1\nline 2", toolOutputCopyText(true, "line 1\nline 2", "old", "fallback"))
