@@ -549,6 +549,7 @@ impl AppHost {
 								.artifact_store_port()
 								.dispose_session(&params.session_id)
 								.await;
+							self.git_port().dispose_session(&params.session_id).await;
 						}
 						// Cascade: persisted subagent children die with
 						// their parent (best-effort once the parent
@@ -580,6 +581,11 @@ impl AppHost {
 							for child_id in descendants {
 								let _ = self.close_active_if(&child_id).await;
 								let _ = self.store.delete(&child_id).await;
+								if let Some(resolver) = self.workspace_resolver() {
+									resolver.dispose_session(&child_id).await;
+								} else {
+									self.git_port().dispose_session(&child_id).await;
+								}
 							}
 						}
 						result_value(SessionDeleteResult { deleted: true })

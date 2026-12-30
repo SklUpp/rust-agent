@@ -130,6 +130,14 @@ fn delete_stale_runners(dir: &Path, current: &Path, extension: &str) {
 /// staging root (`.aragent-tmp`), never following symlinks and never
 /// touching the freshly staged runner.
 fn sweep_stale_tmp_files(root: &Path, keep: &Path) {
+	// The staging root itself must be a real directory: a symlinked
+	// root (planted by a cloned workspace) would make the sweep delete
+	// files outside the workspace.
+	if !std::fs::symlink_metadata(root)
+		.is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+	{
+		return;
+	}
 	const MAX_DEPTH: usize = 8;
 	fn descend(dir: &Path, keep: &Path, now: SystemTime, depth: usize) {
 		let Ok(entries) = std::fs::read_dir(dir) else {

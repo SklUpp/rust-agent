@@ -433,7 +433,9 @@ impl BoundedText {
 		}
 		let mut incoming = chunk;
 		// Fill the retained head first, never splitting a UTF-8 character.
-		if self.head.len() < self.head_limit {
+		// Once bytes have spilled past the head, later bytes must not
+		// leapfrog into it (multibyte boundary would reorder output).
+		if self.head.len() < self.head_limit && self.chunks.is_empty() && self.dropped == 0 {
 			let room = self.head_limit - self.head.len();
 			let cut = if incoming.len() <= room {
 				incoming.len()

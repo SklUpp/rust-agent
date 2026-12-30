@@ -322,6 +322,17 @@ impl FsArtifactStore {
 			if freed >= needed {
 				break;
 			}
+			// A put may have started after the snapshot: never evict
+			// files of a session that is active now.
+			if self
+				.inner
+				.active_puts
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.contains_key(&sid)
+			{
+				continue;
+			}
 			if fs::remove_file(&path).is_err() {
 				continue;
 			}
@@ -336,6 +347,15 @@ impl FsArtifactStore {
 	/// `.log` artifact and clear its next-id counter.
 	fn drop_empty_session_dir(&self, session_id: &str) {
 		if validate_session_id(session_id).is_err() {
+			return;
+		}
+		if self
+			.inner
+			.active_puts
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.contains_key(session_id)
+		{
 			return;
 		}
 		let dir = self.artifacts_root().join(session_id);

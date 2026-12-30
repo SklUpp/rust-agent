@@ -260,7 +260,7 @@ pub async fn bound_output(
 		return (bound.inline, bound.truncated);
 	}
 	match store
-		.put(session_id, text.as_bytes(), &ArtifactMeta::text(), cancel)
+		.put(session_id, text.as_bytes(), &ArtifactMeta { pin: true, ..ArtifactMeta::text() }, cancel)
 		.await
 	{
 		Ok(artifact_ref) => {

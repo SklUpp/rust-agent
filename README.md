@@ -24,8 +24,9 @@ artifacts are built in CI and smoke-tested on Termux.
   the donor has them, crate-local files: `crates/pi-ast/LICENSE`,
   `crates/pi-builtins/LICENSE` + `LICENSE-MIT`,
   `crates/pi-shell/LICENSE` + `NOTICE`, `crates/pi-walker/LICENSE`,
-  `crates/vendor/brush-core/LICENSE`, `crates/vendor/rmcp/LICENSE`. `packages/coding-agent/LICENSE`
-  covers the prompt assets. `pi-vcs` has no
+  `crates/vendor/brush-core/LICENSE`, `crates/vendor/rmcp/LICENSE`.
+  Prompt assets under `crates/aragent-engine/prompts/` are covered by
+  the root `LICENSE`. `pi-vcs` has no
   crate-local license file and relies on the root `LICENSE`.
 
 ## Extracted closure
@@ -45,9 +46,8 @@ present: Rust sources, tests, build script, embedded assets, licenses, root
 `node_modules`, `target/`, Bazel files, Android assets, and the donor Git
 metadata were not copied.
 
-Assets referenced by `include_str!` live at the same workspace-relative paths as
-in the donor: `packages/coding-agent/src/{prompts,discovery/builtin-rules}` and
-`packages/coding-agent/src/priority.json`.
+Prompt assets referenced by `include_str!` live under
+`crates/aragent-engine/prompts/` inside the engine crate.
 
 ## Diagnostics
 

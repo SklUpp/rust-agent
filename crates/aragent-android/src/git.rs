@@ -509,18 +509,6 @@ impl GitPort for AndroidGitPort {
 	}
 }
 
-impl AndroidGitPort {
-	/// Public lifecycle entry used by the workspace manager on session
-	/// delete; removes the session's private checkpoint refs when the
-	/// workspace is a git repository.
-	pub async fn delete_session_checkpoints(&self, session_id: &str) -> Result<()> {
-		let session_id = session_id.to_owned();
-		self
-			.run_blocking(move |port| port.delete_session_checkpoints_sync(&session_id))
-			.await
-	}
-}
-
 fn status_for_repo(repo: &Repo) -> Result<RepoStatus> {
 	let staged_files = repo
 		.changed_files(&DiffOptions { cached: true, ..DiffOptions::default() })
