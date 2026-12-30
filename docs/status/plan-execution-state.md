@@ -106,6 +106,9 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   и salvage usage done, fd lazy уже реализован, artifacts scan
   отложен до дизайна порта; 5.6 (E.3/Device Smoke) — гейт квоты
   эндпоинта и живого устройства, `PLAN.md` Дополнение 5.
+- ATT-24 (полная доводка UI/UX, `PLAN.md` Дополнение 6) — в исполнении
+  по волнам 1–5; 1.1 включает фикс `Some(128)`
+  (`crates/aragent-engine/src/tools/bash.rs:238`, поправка к брифу).
   Волна 1: 1.1 `23311971` + `9fceab59`; 1.2 `fc415ba9` + `63f5842f`;
   1.3 `0395488f` + `1b73f84b`; 1.4 `a7215e41` + `ce7528db`.
   Волна 2: 2.1 `92e59831` + `3303dab6`; 2.2 `fb7e5464` + `4ddaa130`.

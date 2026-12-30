@@ -746,3 +746,119 @@ delete-метод порта + скан ссылок); 5.6 — заблокир�
   после SwipeUpClean, PSS :router ≤100 МБ, 90 Гц, SAF, drill-in+
   `AllowAlways`, рендер `**3. \`glob\` — \`**/*\`**`, FullView без wrap,
   `ApprovalCard` 360dp).
+
+## Дополнение 6 — ATT-24: полная доводка UI/UX Android-клиента (2026-12-30)
+
+**Статус:** записан и исполняется по волнам ниже. Правила процесса —
+как в Supplement 5 + добавки брифа: 1 подпункт = 1 атомарный коммит
++ независимый Reviewer + Termux-гейты (rustfmt/ktlint/DTO/контракты/
+docs/diff-check); тяжёлое — CI. Никаких заглушек/TODO/дублирующего UI;
+0 захардкоженных цветов вне темы (обе темы AMOLED+Light контрастны);
+новые компоненты — чистыми файлами (`ToolContainer.kt`,
+`ToolMetaPills.kt`, `SyntaxHighlighter.kt`, `FullViewSheet.kt`,
+`MessageActionBar.kt`, `ContextUsedPopup.kt`, `ComposerPanel.kt`),
+без новых подавлений detekt-baseline; зоны касания ≥48dp
+(`minimumInteractiveComponentSize()`); метрики — `tnum`/моноширинно.
+Правок `aragent-engine` нет, кроме точечного фикса ниже и проверки
+статуса `Прервано`, если баг на стороне движка.
+
+**Поправка локации `Some(128)` (верифицировано по коду):** сырого
+`Debug`-формата exit в `crates/aragent-android/src/shell.rs` нет;
+источник — `crates/aragent-engine/src/tools/bash.rs:238`
+(`command exited with {:?}` → `Some(128)`). Фикс 1.1 правит её.
+
+**Добавка владельца про иконки:** иконки рисовать/брать векторами по
+примеру данных, дважды проверять корректность отображения, отдельный
+дизайнер-агент на иконки файлов в духе VS Code при отсутствии
+спецификации в плане. Контракт имён: `AragentIcons.Outlined.FileSheet`
+(простой контур листа, не `FileCopy`), `AragentIcons.Outlined.GrepMatch`
+(пустой кружок сверху + стрелка снизу), Folder/Subject/Memory — по
+существующим Material-именам из `AragentIcons.kt`.
+
+### Волны и коммиты
+
+- **1.1** `fix(shell,ui): format exit code without Some(...) and replace
+  tool headers with icon meta pills`: exit-формат (`bash.rs:238`) +
+  unit-тест; набор контурных иконок 12–13dp в `AragentIcons.kt`
+  (дизайнер-агент) + новый `ToolMetaPills.kt` (пилюли справа:
+  Read `[≡] N|a-b`/`[📄] N`, Write `[📄] N | [≡] M`, Edit `+a/-d`,
+  Bash/Eval время без иконки и без `×1`, Grep `[📄] N | [⭡○] M`,
+  Glob `[📁] N`, Task Explorer/Reviewer+индикатор, Memory `[▣] N|[✓/⊘]`,
+  Todo/Ask счётчики, Git/Web иконки; ошибка — красная пилюля одним
+  словом/числом, кап ≤2× числовой пилюли); unit-тесты форматирования.
+- **1.2** `fix(chat-ui): unified input/output tool container, real nested
+  scroll, header-only FullView, no expand jump`: новый `ToolContainer.kt`;
+  единая шапка (без иконки тула, тул тусклым жирным, ↗ только в шапке
+  при overflow/truncated/tabs>1 — плавающие дубли удалить с `rg`-доказательством,
+  шеврон; перенос input по реальному `TextMeasurer`-overflow);
+  единый бордер `outlineVariant` r8 (без чёрной щели), input без фона
+  всегда wrap, output приглушённый + gutter + плавающая Wrap-иконка,
+  ошибки красным текстом на обычном фоне; multi-file Read строки ≥48dp →
+  FullView на вкладке файла; настоящий nested vertical+horiz скролл
+  (потолки input ~120dp/output ~220–240dp, перехват только при
+  `maxValue>0` в направлении жеста) + fade-полоса скролла; тело в одном
+  `item(key=callId)`, `toggleExpand` → `USER_INSPECTING` до изменения;
+  unit-тесты nested/overflow/follow-state.
+- **1.3** `feat(chat-ui): tabbed FullView with tool title, file paths,
+  dynamic gutter and unified icon order`: новый `FullViewSheet.kt` +
+  модель `FullViewTab`; шапка тул+путь + `[Wrap][Copy][×]`; вкладки
+  multi-file и Bash/Eval (Команда/Вывод), `1/N`, независимые gutter/copy;
+  gutter по числу цифр max-строки; `wrap=false` дефолт Bash/Eval/Git;
+  unit-тесты разбиения вкладок.
+- **2.1** `feat(chat-ui): compact turn-only footer on every turn and fix
+  false Interrupted status`: удалить `AssistantMessageFooter` полностью
+  (`rg`=0); один сжатый `ChatTurnFooter` под каждым ходом (слева время
+  `14:39:28`, справа `↑in ↓out [cache] speed`, tnum, без обрезки 360dp/
+  1.3x, скорость скрывается первой); починить ложное `Прервано`
+  (`TimelineProjector`/`AgentChatViewModel`) + регрессионный тест.
+- **2.2** `feat(chat-ui): semantic group headers with dynamic overflow +K
+  and aligned feed axes`: категории Explored/Ran/Edited/Web searches/
+  Fetched/Subagents/Memory/Todo/Asked через strings; `SubcomposeLayout`/
+  `TextMeasurer` — только целые категории + `+K` + шеврон; глагол тусклый,
+  число обычное; выровнять левую ось, полоса группы только вдоль карточек;
+  unit-тесты группировки и +K.
+- **2.3** `feat(ui): unified top contextual action bar on long-press and
+  lag-free text selection modal`: удалить `UserMessageActionsRow` и
+  копирование из футеров (`rg`=0); убрать `SelectionContainer` с ленты;
+  новый `MessageActionBar.kt` — верхний контекстный бар по long-press
+  (User: ←/Копировать/Выделить/??Ответвить/Перемотать без History;
+  Assistant: ←/Копировать Markdown/Выделить/⋮), модальный лист выделения
+  одного сообщения (Копировать/Цитировать `> ...` в композер);
+  unit-тесты выбора/закрытия/цитаты.
+- **3.1** `feat(ui): unified 2-row Gemini-style composer with 4-state
+  indicator, smooth growth and bottom-center jump FAB`: новый
+  `ComposerPanel.kt` поверх `ChatComposerCore`/`ChatStatusBar`: 2 ряда
+  в окне с рамкой, `[+]`, единый `BasicTextField` (Enter=`\n`, send кнопкой/
+  Ctrl+Enter, `×` удалён), рост до 280dp с `animateContentSize` + fullscreen
+  handle без пересоздания поля; нижний ряд: 4-state индикатор
+  (idle/working/waiting/error), блок модель+thinking (2 тап-зоны ≥48dp),
+  режим разрешений одним словом (YOLO/Авто/Спрос/Чтение); оверхед-баннер
+  сессии над композером со стеком Composer→Approval→Banner→TodoBar(48dp);
+  FAB `[↓]` низ-центр, показ только >240dp/>1 экрана.
+- **3.2** `feat(ui): enlarged real-scale TopBar ctx bar, Context Used
+  popup, server-stack compact popover, TopBar scrim`: новый
+  `ContextUsedPopup.kt`; ctx-бар реальной доли `context_window`
+  (мин. риска 2dp, разделение cache/fresh), кликабельный; попап:
+  тремап `ContextBreakdown` + сноска о масштабировании, `Added over time`
+  график по `TurnSummary.usage`, списки Session/Setup & rules; кнопка
+  сжатия (стек серверов) + confirm-popover; scrim 8–12dp + hairline при
+  `canScrollBackward`.
+- **4.1** `feat(chat-ui): async monochrome foreground syntax highlighting
+  across tools and Markdown`: новый `SyntaxHighlighter.kt`
+  (`Dispatchers.Default`, LRU `(lang,hash)`, порог ≤500 строк/≤64КБ);
+  языки Kotlin/Rust/Python/JS/TS/JSON/YAML/TOML/Bash/SQL/HTML/XML/CSS/C/C++/Go/Java;
+  только foreground 3–4 монохромных оттенка темы, 0 цветных фонов; дифф-строки:
+  `+`/`-` цвета главенствуют. Unit-тесты токенизатор/кэш/порог.
+- **4.2** `feat(chat-ui): drawBehind inline-code pills, unified Markdown
+  special containers, 90Hz Compose optimizations`: inline-code на
+  `drawBehind` r4 с разбиением по визуальным строкам + кэш layoutResult;
+  отступ после списков; спецконтейнеры: файл-иконка+путь `…/dir/file.py`,
+  `[Wrap][Copy]`, шапка темнее output но светлее чата, без пустой 34dp
+  полосы; `LazyLayoutCacheWindow(150/100dp)` + `contentType`; приглушить
+  разделитель ходов; `HapticFeedback` на раскрытие/копирование/композер/Stop.
+- **Волна 5:** docs-sync (`pr-d-interface-rules.md`, `PLAN.md`,
+  `plan-execution-state.md`) + обязательный чеклист: `rg`=0 для
+  `AssistantMessageFooter`, плавающих `↗`, `UserMessageActionsRow`,
+  `SelectionContainer` вокруг `LazyColumn`, `Some(` в exit-сообщениях,
+  захардкоженных `#000/#FFF` в новых файлах; проверки 360dp+1.3x, обе
+  темы, CI (Rust+Gradle+detekt+ktlint).
