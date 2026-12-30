@@ -1089,58 +1089,6 @@ internal fun OneLinePreviewText(
     )
 }
 
-/** Expanded plain/markdown text body: wraps by width and vertically
- *  scrolls within [LocalBlockMaxHeight] (core/ui threshold gate);
- *  the viewer button draws top-end whenever [onViewerClick] is
- *  non-null. No horizontal scroll, no line-cap truncation. */
-@Composable
-internal fun TextBlockBody(
-    text: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-    style: TextStyle = AragentMono.label,
-    markdown: Boolean = false,
-    fontStyle: FontStyle = FontStyle.Normal,
-    followTail: Boolean = false,
-    initialScrollToBottom: Boolean = false,
-    viewerContentDescription: String? = null,
-    onViewerClick: (() -> Unit)? = null,
-    softFollow: Boolean = false,
-    previewOnly: Boolean = false,
-    onPreviewClick: (() -> Unit)? = null,
-    stateKey: Any? = null,
-) {
-    if (text.isEmpty()) return
-    ScrollableBlockBody(
-        modifier = modifier.fillMaxWidth(),
-        expanded = true,
-        maxHeight = LocalBlockMaxHeight.current,
-        initialScrollToBottom = initialScrollToBottom,
-        followTail = followTail,
-        viewerContentDescription = viewerContentDescription,
-        onViewerClick = onViewerClick,
-        fadeColor = MaterialTheme.colorScheme.background,
-        softFollow = softFollow,
-        previewOnly = previewOnly,
-        onPreviewClick = onPreviewClick,
-        stateKey = stateKey,
-    ) {
-        if (markdown) {
-            MarkdownText(text = text, modifier = Modifier.fillMaxWidth())
-        } else {
-            SelectionContainer {
-                Text(
-                    text = text,
-                    style = style.copy(fontStyle = fontStyle),
-                    color = color,
-                    softWrap = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
 /** One Output slot: [BlockSlot] (Output) + [ScrollableBlockBody]
  *  around arbitrary expanded content (diff, grep groups, todo list,
  *  ask answers, …). The slot paints the visible tonal

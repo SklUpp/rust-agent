@@ -28,9 +28,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import android.widget.Toast
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -212,10 +209,8 @@ fun UserMessageBubble(
 
 /** Whether the compact assistant status row carries anything visible:
  *  an advisor label or a status pill. Without either, the row would be
- *  an empty 48 dp overflow strip above the thinking/text body, so it is
- *  suppressed entirely (the compact dropdown menu then has no trigger
- *  for plain completed messages; non-compact cards keep their row).
- *  Pure so the gating stays unit-testable. */
+ *  an empty strip above the thinking/text body, so it is suppressed
+ *  entirely. Pure so the gating stays unit-testable. */
 internal fun assistantCompactHeaderVisible(isAdvisor: Boolean, hasStatus: Boolean): Boolean =
     isAdvisor || hasStatus
 
@@ -235,14 +230,6 @@ fun AssistantMessageCard(
     thinkingActive: Boolean = message.streaming,
 ) {
     val haptic = LocalHapticFeedback.current
-    val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
-    val copiedLabel = stringResource(R.string.tool_copied)
-    fun copyMessageText() {
-        clipboard.setText(AnnotatedString(message.text))
-        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-        Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-    }
     // Assistant text and error bodies are always fully expanded (variant A);
     // only ThinkingBlock stays collapsible.
     val compact = menuActions != null
@@ -283,10 +270,8 @@ fun AssistantMessageCard(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
             ) {
                 if (compact && assistantCompactHeaderVisible(isAdvisor, hasStatus)) {
-                    // Compact overflow button on the status row: the
-                    // menu target that replaces whole-card long-press
-                    // (see the note above the card box). Suppressed when
-                    // the row has no visible content (see
+                    // Compact status row (advisor label / status pill),
+                    // suppressed when it carries nothing visible (see
                     // assistantCompactHeaderVisible).
                     Row(
                         modifier = Modifier

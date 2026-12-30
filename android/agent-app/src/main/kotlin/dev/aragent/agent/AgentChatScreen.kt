@@ -1803,7 +1803,7 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
-                                onLongPress = { actionBarState = actionBarState.open(it) },
+                                onLongPress = { actionBarState = actionBarState.show(it) },
                                 thinkingParts = row.thinkingParts,
                             )
                             is ChatTimelineItem.Tool -> StandaloneToolCard(

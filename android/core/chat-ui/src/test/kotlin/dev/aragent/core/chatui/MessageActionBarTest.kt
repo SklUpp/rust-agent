@@ -35,7 +35,6 @@ class MessageActionBarTest {
                 MessageAction.Back,
                 MessageAction.CopyMarkdown,
                 MessageAction.Select,
-                MessageAction.More,
             ),
             messageActionSet("assistant"),
         )

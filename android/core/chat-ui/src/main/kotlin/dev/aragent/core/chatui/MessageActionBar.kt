@@ -46,10 +46,11 @@ internal enum class MessageAction {
     Select,
     Fork,
     Rewind,
-    More,
 }
 
-/** Plan action set for a user message: back, copy, select, fork, rewind. */
+/** Plan action set for a user message: back, copy, select, fork, rewind.
+ *  The plan text carries Fork literally unresolved ("??Ответвить");
+ *  it stays wired to the existing fork path pending an owner ruling. */
 internal val userMessageActions: List<MessageAction> = listOf(
     MessageAction.Back,
     MessageAction.Copy,
@@ -58,12 +59,13 @@ internal val userMessageActions: List<MessageAction> = listOf(
     MessageAction.Rewind,
 )
 
-/** Plan action set for an assistant message: back, copy markdown, select, overflow. */
+/** Plan action set for an assistant message: back, copy markdown, select.
+ *  The plan's overflow glyph contents are unspecified, so no overflow
+ *  action is offered until they are defined (no dead button). */
 internal val assistantMessageActions: List<MessageAction> = listOf(
     MessageAction.Back,
     MessageAction.CopyMarkdown,
     MessageAction.Select,
-    MessageAction.More,
 )
 
 /** Role-based action set; every non-user message uses the assistant set. */
@@ -127,7 +129,6 @@ fun MessageActionBar(
     menuActions: MessageMenuActions,
     onDismiss: () -> Unit,
     onSelect: () -> Unit,
-    onMore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -148,7 +149,6 @@ fun MessageActionBar(
                 menuActions = menuActions,
                 onDismiss = onDismiss,
                 onSelect = onSelect,
-                onMore = onMore,
             )
         }
     }
@@ -161,7 +161,6 @@ private fun messageActionIcon(action: MessageAction): ImageVector = when (action
     MessageAction.Select -> AragentIcons.Outlined.EditNote
     MessageAction.Fork -> AragentIcons.Outlined.CallSplit
     MessageAction.Rewind -> AragentIcons.Outlined.Undo
-    MessageAction.More -> Icons.Outlined.MoreVert
 }
 
 private fun messageActionLabelRes(action: MessageAction): Int = when (action) {
@@ -171,7 +170,6 @@ private fun messageActionLabelRes(action: MessageAction): Int = when (action) {
     MessageAction.Select -> R.string.message_action_select
     MessageAction.Fork -> R.string.message_branch_here
     MessageAction.Rewind -> R.string.message_rewind_here
-    MessageAction.More -> R.string.message_action_more
 }
 
 @Suppress("FunctionNaming", "LongParameterList")
@@ -182,7 +180,6 @@ private fun MessageActionBarButton(
     menuActions: MessageMenuActions,
     onDismiss: () -> Unit,
     onSelect: () -> Unit,
-    onMore: (() -> Unit)?,
 ) {
     val icon = messageActionIcon(action)
     val description = stringResource(messageActionLabelRes(action))
@@ -207,9 +204,6 @@ private fun MessageActionBarButton(
                 rewind?.invoke(message)
                 onDismiss()
             }
-        }
-        MessageAction.More -> {
-            { onMore?.invoke() }
         }
     }
     MessageActionBarIconButton(
