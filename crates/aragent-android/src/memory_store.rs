@@ -1696,15 +1696,19 @@ mod tests {
 		}
 		// Batch size 1 forces two independent cleanup transactions.
 		assert_eq!(store.cleanup_expired(1).expect("cleanup"), 2);
-		let connection = store.lock();
-		let remaining: i64 = connection
-			.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
-			.expect("count rows");
-		assert_eq!(remaining, 1, "only the asserted row survives");
-		let id: String = connection
-			.query_row("SELECT id FROM memories", [], |row| row.get(0))
-			.expect("survivor id");
-		assert_eq!(id, asserted.id);
+		// The read guard must drop before `recall` re-locks the
+		// same connection mutex on this thread (self-deadlock).
+		{
+			let connection = store.lock();
+			let remaining: i64 = connection
+				.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))
+				.expect("count rows");
+			assert_eq!(remaining, 1, "only the asserted row survives");
+			let id: String = connection
+				.query_row("SELECT id FROM memories", [], |row| row.get(0))
+				.expect("survivor id");
+			assert_eq!(id, asserted.id);
+		}
 		assert!(
 			store
 				.recall("expiring asserted", None, None)
