@@ -3,6 +3,7 @@
 package dev.aragent.core.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,22 +13,24 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.res.stringResource
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -37,11 +40,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -54,6 +59,7 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 
 /** Wraps [content] in a [SelectionContainer] when [selectable], else
  *  renders it bare. The chat feed passes selectable=false where a
@@ -124,7 +130,7 @@ fun MarkdownText(
     // Selection is scoped per text block inside each branch below (code fences
     // via CodeBlockCard's own container): a whole-turn SelectionContainer made
     // handle drags traverse every Text in the turn and lagged severely.
-    // Inline-code tokens: neutral container tone + onSurface text (no tinted fill).
+    // Inline-code tokens: neutral container tone at soft alpha + onSurface text.
     val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val inlineCodeFg = MaterialTheme.colorScheme.onSurface
     // Shell+Tokens (owner): monochrome links — mdLink shares the
@@ -897,6 +903,8 @@ private fun appendInlineText(nodes: MutableList<InlineNode>, value: String) {
 }
 
 private const val MAX_INLINE_NESTING = 64
+private const val INLINE_CODE_FONT_SCALE = 0.88f
+private const val INLINE_CODE_BG_ALPHA = 0.5f
 
 private fun AnnotatedString.Builder.appendInlineNodes(
     nodes: List<InlineNode>,
@@ -947,15 +955,25 @@ private fun inlineEmphasisSpan(
     InlineEmphasis.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
 }
 
+/** Inline-code pill: 0.88em JetBrains Mono over a soft 50%-alpha container
+ *  fill (variant B). The AnnotatedString is shared by every markdown Text
+ *  site, so variant A (per-range drawBehind rectangles from onTextLayout)
+ *  would need layout-rect plumbing at each of those sites; the SpanStyle
+ *  fill keeps the pill at this single builder site. */
 private fun AnnotatedString.Builder.appendInlineCodePill(
     content: String,
     style: InlineMarkdownStyle,
 ) {
+    val background = if (style.codeBg == Color.Unspecified) {
+        Color.Unspecified
+    } else {
+        style.codeBg.copy(alpha = INLINE_CODE_BG_ALPHA)
+    }
     withStyle(
         SpanStyle(
             fontFamily = AragentMono.label.fontFamily,
-            fontSize = AragentMono.label.fontSize,
-            background = style.codeBg,
+            fontSize = INLINE_CODE_FONT_SCALE.em,
+            background = background,
             color = style.codeFg,
         ),
     ) {
@@ -1001,6 +1019,22 @@ private fun AnnotatedString.Builder.appendInlineLink(
     }
 }
 
+/** Code-block header action target: compact 34dp square with a centered
+ *  icon-only glyph; the description carries the control's meaning. */
+private const val CODE_HEADER_ACTION_MIN_SIZE_DP = 34
+
+private fun Modifier.codeHeaderAction(
+    description: String,
+    onClick: () -> Unit,
+): Modifier = this
+    .defaultMinSize(
+        minWidth = CODE_HEADER_ACTION_MIN_SIZE_DP.dp,
+        minHeight = CODE_HEADER_ACTION_MIN_SIZE_DP.dp,
+    )
+    .clip(RoundedCornerShape(6.dp))
+    .clickable(role = Role.Button, onClick = onClick)
+    .semantics { contentDescription = description }
+
 @Composable
 fun CodeBlockCard(
     code: String,
@@ -1008,7 +1042,7 @@ fun CodeBlockCard(
     modifier: Modifier = Modifier,
     selectable: Boolean = true,
 ) {
-    // Compact language label sits top-start; Wrap + Copy stay top-end.
+    // Compact language label sits left; icon-only Wrap + Copy stay right.
     val spacing = LocalAragentSpacingTokens.current
     val colorScheme = MaterialTheme.colorScheme
     val highlightPalette = remember(colorScheme) {
@@ -1025,27 +1059,26 @@ fun CodeBlockCard(
     }
     val languageLabel = language.trim().takeIf { it.isNotEmpty() }
     var wrapped by rememberSaveable { mutableStateOf(false) }
-    var actionsHeightPx by remember { mutableIntStateOf(0) }
-    val actionsHeight = with(LocalDensity.current) { actionsHeightPx.toDp() }
-    val contentTopPadding = if (actionsHeightPx > 0) actionsHeight + spacing.xs else spacing.sm
+    val copiedState = rememberCopiedState(code)
+    val copyText = rememberClipboardCopy()
+    val wrapLabel = stringResource(R.string.code_wrap)
+    val copyLabel = stringResource(R.string.copy_code)
+    val copiedLabel = stringResource(R.string.copied)
+    val iconSize = LocalAragentDimensTokens.current.iconMd
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(6.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-        // Package 8 (mockup): L2 header strip 28dp — language left,
-        // Wrap/Copy actions right; body below on L1.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(horizontal = spacing.sm),
-            contentAlignment = Alignment.CenterStart,
-        ) {
+            // Package 8 (mockup): L2 header strip — language left,
+            // Wrap/Copy icon actions right; body below on L1.
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = CODE_HEADER_ACTION_MIN_SIZE_DP.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(start = spacing.sm, end = spacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (languageLabel != null) {
@@ -1061,57 +1094,66 @@ fun CodeBlockCard(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-                TextButton(
-                    onClick = { wrapped = !wrapped },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = if (wrapped) {
+                Box(
+                    modifier = Modifier.codeHeaderAction(
+                        description = wrapLabel,
+                        onClick = { wrapped = !wrapped },
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.WrapText,
+                        contentDescription = null,
+                        tint = if (wrapped) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                    ),
-                ) {
-                    Text(
-                        text = stringResource(R.string.code_wrap),
-                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.size(iconSize),
                     )
                 }
-                AragentCopyButton(
-                    text = code,
-                    variant = AragentCopyButtonVariant.Text,
-                    contentDescription = stringResource(R.string.copy_code),
-                    labelStyle = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth()) {
-            MaybeSelectableContainer(selectable = selectable) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (wrapped) {
-                                Modifier
-                            } else {
-                                Modifier.horizontalScroll(rememberScrollState())
-                            },
-                        )
-                        .padding(
-                            start = spacing.sm,
-                            top = contentTopPadding,
-                            bottom = spacing.sm,
-                            end = spacing.sm,
-                        ),
+                    modifier = Modifier.codeHeaderAction(
+                        description = if (copiedState.copied) copiedLabel else copyLabel,
+                        onClick = { copyText(code) { copiedState.markCopied() } },
+                    ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = highlightedCode,
-                        style = AragentMono.bodyStyle(),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = wrapped,
+                    Icon(
+                        imageVector = if (copiedState.copied) {
+                            AragentIcons.Outlined.Check
+                        } else {
+                            AragentIcons.Outlined.ContentCopy
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(iconSize),
                     )
                 }
             }
-        }
+            Box(modifier = Modifier.fillMaxWidth()) {
+                MaybeSelectableContainer(selectable = selectable) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (wrapped) {
+                                    Modifier
+                                } else {
+                                    Modifier.horizontalScroll(rememberScrollState())
+                                },
+                            )
+                            .padding(spacing.sm),
+                    ) {
+                        Text(
+                            text = highlightedCode,
+                            style = AragentMono.bodyStyle(),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = wrapped,
+                        )
+                    }
+                }
+            }
         }
     }
 }

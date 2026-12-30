@@ -1,5 +1,6 @@
 package dev.aragent.core.ui
 
+import androidx.compose.ui.unit.em
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,8 +101,37 @@ class UiHelpersTest {
         assertTrue(
             rendered.spanStyles.any {
                 it.item.fontFamily == AragentMono.label.fontFamily &&
-                    it.item.fontSize == AragentMono.label.fontSize
+                    it.item.fontSize == 0.88f.em
             },
+        )
+    }
+
+    @Test
+    fun inlineMarkdownCodePillUsesSoftAlphaAndRelativeMonoSize() {
+        val codeBg = androidx.compose.ui.graphics.Color(0xFF445566)
+        val codeFg = androidx.compose.ui.graphics.Color(0xFFEEEEEE)
+        val rendered = renderInlineMarkdown(
+            "run `glob` and `path/to/file.kt` here",
+            codeBg,
+            codeFg,
+        )
+        assertEquals("run \u2009glob\u2009 and \u2009path/to/file.kt\u2009 here", rendered.text)
+        val codeSpans = rendered.spanStyles.filter {
+            it.item.fontFamily == AragentMono.label.fontFamily
+        }
+        assertEquals(2, codeSpans.size)
+        codeSpans.forEach { span ->
+            assertEquals(0.88f.em, span.item.fontSize)
+            assertEquals(codeFg, span.item.color)
+            val background = span.item.background
+            assertTrue(background.alpha in 0.45f..0.55f)
+            assertEquals(codeBg.red, background.red, 0.001f)
+            assertEquals(codeBg.green, background.green, 0.001f)
+            assertEquals(codeBg.blue, background.blue, 0.001f)
+        }
+        assertEquals(
+            "\u2009glob\u2009",
+            rendered.text.substring(codeSpans[0].start, codeSpans[0].end),
         )
     }
 
@@ -123,7 +153,7 @@ class UiHelpersTest {
             2,
             rendered.spanStyles.count {
                 it.item.fontFamily == AragentMono.label.fontFamily &&
-                    it.item.fontSize == AragentMono.label.fontSize
+                    it.item.fontSize == 0.88f.em
             },
         )
     }
@@ -139,7 +169,7 @@ class UiHelpersTest {
         assertEquals("see \u2009code ` tick\u2009 and bold", rendered.text)
         val code = rendered.spanStyles.single {
             it.item.fontFamily == AragentMono.label.fontFamily &&
-                it.item.fontSize == AragentMono.label.fontSize
+                it.item.fontSize == 0.88f.em
         }
         assertEquals("\u2009code ` tick\u2009", rendered.text.substring(code.start, code.end))
     }
@@ -156,7 +186,7 @@ class UiHelpersTest {
         assertTrue(
             rendered.spanStyles.none {
                 it.item.fontFamily == AragentMono.label.fontFamily &&
-                    it.item.fontSize == AragentMono.label.fontSize
+                    it.item.fontSize == 0.88f.em
             },
         )
         assertTrue(
