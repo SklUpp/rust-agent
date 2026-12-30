@@ -114,6 +114,7 @@ import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
+import dev.aragent.core.chatui.LocalOpenChildSession
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
 import dev.aragent.core.chatui.MessageMenuActions
@@ -1108,6 +1109,7 @@ private fun ChatContent(
             CompositionLocalProvider(
                 LocalWorkspaceRoot provides state.sessionInfo.workspace,
                 LocalTickerMs provides viewModel.tickerMs,
+                LocalOpenChildSession provides viewModel::openChildSession,
             ) {
             LazyColumn(
                 state = listState,

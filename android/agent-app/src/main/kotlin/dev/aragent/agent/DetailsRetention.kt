@@ -1,6 +1,11 @@
 package dev.aragent.agent
 
 import dev.aragent.core.chatui.ChatTimelineItem
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 
 /*
  * Retention budget for per-card `detailsJson`.
@@ -20,6 +25,16 @@ internal fun retainedDetailsChars(timeline: List<ChatTimelineItem>): Int =
     timeline.fold(0) { acc, entry ->
         if (entry is ChatTimelineItem.Tool) acc + entry.tool.detailsJson.length else acc
     }
+
+/** Evicted details shed everything except a drill-in child id, so
+ *  older task cards keep their open-subagent affordance. */
+internal fun shedDetailsJson(detailsJson: String): String {
+    if (!detailsJson.contains("child_session_id")) return ""
+    val childId = runCatching {
+        Json.parseToJsonElement(detailsJson).jsonObject["child_session_id"]?.jsonPrimitive?.content
+    }.getOrNull() ?: return ""
+    return buildJsonObject { put("child_session_id", childId) }.toString()
+}
 
 /** Applies the retention budget in ONE pass: compute the
  *  total once, walk oldest-first subtracting evicted lengths until
@@ -51,7 +66,9 @@ internal fun withDetailsRetentionBudget(
         if (evict.any { it }) {
             timeline.mapIndexed { index, entry ->
                 if (evict[index] && entry is ChatTimelineItem.Tool) {
-                    ChatTimelineItem.Tool(entry.tool.copy(detailsJson = ""))
+                    ChatTimelineItem.Tool(
+                        entry.tool.copy(detailsJson = shedDetailsJson(entry.tool.detailsJson)),
+                    )
                 } else {
                     entry
                 }

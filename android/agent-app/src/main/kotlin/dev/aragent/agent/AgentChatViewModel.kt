@@ -1353,7 +1353,7 @@ class AgentChatViewModel(
     fun newSession() {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true) }
+        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
         viewModelScope.launch {
             try {
                 createSession()
@@ -1408,7 +1408,7 @@ class AgentChatViewModel(
     fun openSession(id: String) {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true) }
+        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
         viewModelScope.launch {
             try {
                 openSessionInternal(id)
@@ -1440,7 +1440,7 @@ class AgentChatViewModel(
      *  engine single-active model closes the parent actor. */
     fun openChildSession(childId: String, roleLabel: String) {
         val snapshot = _state.value
-        if (!snapshot.connected) return
+        if (!snapshot.connected || snapshot.sessionBusy) return
         if (snapshot.running) {
             _state.update {
                 it.copy(error = "Cannot open a subagent session while a turn is running")
@@ -1448,20 +1448,39 @@ class AgentChatViewModel(
             return
         }
         val context = drillContext(snapshot.sessionId, childId, roleLabel) ?: return
+        _state.update { it.copy(sessionBusy = true) }
         viewModelScope.launch {
-            openSessionInternal(childId)
-            if (_state.value.sessionId == childId) {
-                _state.update { it.copy(drillStack = it.drillStack + context) }
+            try {
+                openSessionInternal(childId)
+                if (_state.value.sessionId == childId) {
+                    _state.update { current ->
+                        if (current.drillStack.lastOrNull()?.childId == context.childId) {
+                            current
+                        } else {
+                            current.copy(drillStack = current.drillStack + context)
+                        }
+                    }
+                }
+            } finally {
+                _state.update { it.copy(sessionBusy = false) }
             }
         }
     }
 
     /** Pop one drill-in level, reopening the parent session. */
     fun closeDrillIn() {
-        val (remaining, context) = drillStackAfterPop(_state.value.drillStack)
-        if (context == null) return
-        _state.update { it.copy(drillStack = remaining) }
-        viewModelScope.launch { openSessionInternal(context.parentId) }
+        val snapshot = _state.value
+        if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
+        val context = snapshot.drillStack.lastOrNull() ?: return
+        viewModelScope.launch {
+            openSessionInternal(context.parentId)
+            if (_state.value.sessionId == context.parentId) {
+                _state.update { current ->
+                    val (remaining, _) = drillStackAfterPop(current.drillStack)
+                    current.copy(drillStack = remaining)
+                }
+            }
+        }
     }
 
     private suspend fun openSessionInternal(id: String) {
@@ -1614,6 +1633,10 @@ class AgentChatViewModel(
                 draftStore.remove(id)
             }
             return
+        }
+        _state.update { current ->
+            val stack = current.drillStack.filter { it.parentId != id && it.childId != id }
+            if (stack == current.drillStack) current else current.copy(drillStack = stack)
         }
         if (_state.value.sessionId == id) {
             resetActiveSession()

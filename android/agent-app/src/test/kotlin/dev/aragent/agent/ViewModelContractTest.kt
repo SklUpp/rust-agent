@@ -44,6 +44,14 @@ class ViewModelContractTest {
         assertNull(emptyPopped)
     }
 
+    @Test
+    fun shedDetailsJsonKeepsOnlyChildSessionId() {
+        val taskDetails = """{"child_session_id":"s-sub-abc123","status":"completed"}"""
+        assertEquals("""{"child_session_id":"s-sub-abc123"}""", shedDetailsJson(taskDetails))
+        assertEquals("", shedDetailsJson("""{"quality":"high"}"""))
+        assertEquals("", shedDetailsJson(""))
+    }
+
     private fun obj(raw: String) = Json.parseToJsonElement(raw).jsonObject
 
     // Fixture 1 — interrupted snapshot tool row (finished=false).
