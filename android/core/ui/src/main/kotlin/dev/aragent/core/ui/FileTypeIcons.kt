@@ -126,8 +126,35 @@ private const val DIFF_ARGB = 0xFF388E3Cu
 private const val TABLE_ARGB = 0xFF2F7D4Fu
 private const val TXT_ARGB = 0xFF7A8794u
 
+/** Red channel shift inside a packed ARGB UInt. */
+private const val ARGB_RED_SHIFT = 16
+
+/** Green channel shift inside a packed ARGB UInt. */
+private const val ARGB_GREEN_SHIFT = 8
+
+/** Alpha channel shift inside a packed ARGB UInt. */
+private const val ARGB_ALPHA_SHIFT = 24
+
+/** Single-byte channel mask inside a packed ARGB UInt. */
+private const val ARGB_CHANNEL_MASK = 0xFFu
+
+/** Divisor scaling a 0..255 channel into 0..1 alpha components. */
+private const val ARGB_CHANNEL_SCALE = 255f
+
+/**
+ * Builds an sRGB [Color] from a packed ARGB UInt. `Color(ULong)` is the
+ * packed color+colorspace representation, NOT raw ARGB — feeding it raw
+ * ARGB bits corrupts the colorspace id and breaks `copy()` callers.
+ */
+private fun argbColor(argb: UInt): Color = Color(
+    red = ((argb shr ARGB_RED_SHIFT) and ARGB_CHANNEL_MASK).toFloat() / ARGB_CHANNEL_SCALE,
+    green = ((argb shr ARGB_GREEN_SHIFT) and ARGB_CHANNEL_MASK).toFloat() / ARGB_CHANNEL_SCALE,
+    blue = (argb and ARGB_CHANNEL_MASK).toFloat() / ARGB_CHANNEL_SCALE,
+    alpha = ((argb shr ARGB_ALPHA_SHIFT) and ARGB_CHANNEL_MASK).toFloat() / ARGB_CHANNEL_SCALE,
+)
+
 /** Dark glyph color that stays legible on a yellow sheet. */
-private val DARK_GLYPH = Color(DARK_GLYPH_ARGB.toULong())
+private val DARK_GLYPH = argbColor(DARK_GLYPH_ARGB)
 
 /** Darkens [color] for the folded corner. */
 private fun darken(color: Color): Color = Color(
@@ -155,7 +182,7 @@ private fun fileSheetIcon(
     viewportWidth = VIEWPORT_DIMENSION,
     viewportHeight = VIEWPORT_DIMENSION,
 ).apply {
-    path(fill = SolidColor(Color(bodyArgb.toULong()))) {
+    path(fill = SolidColor(argbColor(bodyArgb))) {
         moveTo(SHEET_LEFT, SHEET_TOP)
         lineTo(FOLD_START_X, SHEET_TOP)
         lineTo(SHEET_RIGHT, FOLD_END_Y)
@@ -163,7 +190,7 @@ private fun fileSheetIcon(
         lineTo(SHEET_LEFT, SHEET_BOTTOM)
         close()
     }
-    path(fill = SolidColor(darken(Color(bodyArgb.toULong())))) {
+    path(fill = SolidColor(darken(argbColor(bodyArgb)))) {
         moveTo(FOLD_START_X, SHEET_TOP)
         lineTo(SHEET_RIGHT, FOLD_END_Y)
         lineTo(FOLD_START_X, FOLD_END_Y)
