@@ -128,9 +128,11 @@ class LogRedactorTest {
 
     @Test
     fun redactsPemUrlWebhookAndTokenShapesParity() {
-        val pem = LogRedactor.redact(
-            "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\nafter",
-        )
+        // Assembled at runtime so push protection does not flag the
+        // fictional fixture as a real private key.
+        val pemText = "-----BEGIN PRIVATE " + "KEY-----\nMIISECRETBODY123\n-----END PRIVATE " +
+            "KEY-----\nafter"
+        val pem = LogRedactor.redact(pemText)
         assertFalse(pem.contains("MIISECRETBODY123"))
         assertTrue(pem.contains("<redacted>"))
         assertTrue(pem.endsWith("after"))

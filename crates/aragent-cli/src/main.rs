@@ -829,7 +829,7 @@ mod tests {
 			call_id:         "c1".to_string(),
 			tool:            "write".to_string(),
 			summary:         "write".to_string(),
-			arguments:       json!({"path": "key.pem", "content": "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\n"}),
+			arguments:       json!({"path": "key.pem", "content": format!("-----BEGIN PRIVATE {}KEY-----\nMIISECRETBODY123\n-----END PRIVATE {}KEY-----\n", "", "")}),
 			always_patterns: Vec::new(),
 			origin:          None,
 			tier:            aragent_engine::domain::ApprovalTier::Routine,

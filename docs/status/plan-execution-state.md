@@ -84,6 +84,13 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   (projection-only схлопывание superseded read внутри
   `compact_history`; замеров `tool_result` не потребовалось —
   объём ограничен маркером, журнал не мутируется).
+- ATT-21 Волна 2 (secrets/omission/outline-find/CLI): выполнена,
+  WAVE SHIP свежего reviewer; Волна 3 (Approval tiers:
+  `AllowAlways`+кэш паттернов после `protected_write`-пересчёта,
+  `DenyWithFeedback`, tier/origin на wire, Kotlin-карточка с
+  «Разрешать всегда»/причиной/Dismiss/Stop): выполнена, WAVE SHIP
+  свежего reviewer. Остаются Волны 4–5 (сессии субагентов + drill-in
+  UI; UI/UX-полировка + E.3).
 
 ## Отложенные модули
 
