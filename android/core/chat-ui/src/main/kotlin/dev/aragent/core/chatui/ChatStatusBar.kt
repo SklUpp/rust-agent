@@ -21,8 +21,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +54,15 @@ enum class ChatStatusKind {
     Unreachable,
 }
 
+/** Four-state composer indicator derived from the chat status kind:
+ *  idle (ready/stopped), working, waiting (approval/ask pending), error. */
+enum class ComposerIndicatorState {
+    Idle,
+    Working,
+    Waiting,
+    Error,
+}
+
 /**
  * True when the rounded context percent is 0 but usage is actually above
  * zero (backend rounds the percent, so a small live context would read
@@ -64,11 +73,6 @@ internal fun contextUsageUnderOnePercent(
     contextPercent: Int?,
     contextUsedTokens: Long?,
 ): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
-
-/** Normal/connected state shows no status dot; only activity/attention
- *  states render an indicator. */
-internal fun chatStatusIndicatorVisible(statusKind: ChatStatusKind): Boolean =
-    statusKind != ChatStatusKind.Ready
 
 /** Localized display label for a known thinking level; custom values
  *  render verbatim. */
@@ -148,63 +152,30 @@ internal const val CHAT_STATUS_CONTEXT_WARNING_PERCENT = 65
 internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
 
 /**
- * One-line under-composer status bar.
+ * Composer bottom status row.
  *
- * One compact line: status indicator (a static warning dot while
- * Working; no indicator in the normal Ready state; Paused/Stopped/
- * Unreachable keep their distinct icons),
- * clickable model, workspace (or session fallback), context percentage
- * when the backend exposes a context window (hidden while unknown). No
- * activity text segment: the live turn state is shown by the timeline's
- * live row instead.
- *
- * Thinking level is shown next to the model; the permission pill is
- * the action-permission mechanism, visually separate. The bar is at
- * least [ChatStatusBarMinHeight] tall and its tap areas at least
- * [ChatStatusBarTouchMinHeight] tall. Legacy
- * `status`/`active`/token parameters remain for source
- * compatibility; the compact bar renders icons and context percent
- * instead of token totals.
+ * One compact line: the four-state indicator (idle/working/waiting/
+ * error), the model and thinking tap zones (each at least
+ * [ChatStatusBarTouchMinHeight] tall), and the permission mode as a
+ * single word. The row renders inside the [ComposerPanel] frame, which
+ * owns the background and border.
  */
 @Composable
-@Suppress("UnusedParameter", "FunctionNaming", "LongMethod", "LongParameterList", "CyclomaticComplexMethod")
+@Suppress("FunctionNaming", "LongMethod", "LongParameterList")
 fun ChatStatusBar(
-    status: String,
-    active: Boolean,
     model: String,
-    session: String,
     permissionMode: String = "yolo",
     thinkingLevel: String? = null,
     customThinkingLevel: String? = null,
     thinkingLevels: List<String> = emptyList(),
     onPermissionModeChange: ((String) -> Unit)? = null,
     onThinkingLevelChange: ((String) -> Unit)? = null,
-    tokensIn: Long? = null,
-    tokensOut: Long? = null,
-    cacheRead: Long? = null,
     onModelClick: (() -> Unit)? = null,
-    onSessionInfoClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    trailing: @Composable () -> Unit = {},
-    statusKind: ChatStatusKind = if (active) ChatStatusKind.Working else ChatStatusKind.Ready,
-    workspace: String = "",
-    contextPercent: Int? = null,
-    contextUsedTokens: Long? = null,
+    statusKind: ChatStatusKind = ChatStatusKind.Ready,
 ) {
     val statusColors = LocalStatusColors.current
-    val statusIcon = when (statusKind) {
-        ChatStatusKind.Ready, ChatStatusKind.Working -> null
-        ChatStatusKind.Paused -> AragentIcons.Outlined.Pause
-        ChatStatusKind.Stopped -> AragentIcons.Outlined.Stop
-        ChatStatusKind.Unreachable -> AragentIcons.Outlined.ErrorOutline
-    }
-    val statusTint = when (statusKind) {
-        ChatStatusKind.Ready -> MaterialTheme.colorScheme.onSurfaceVariant
-        ChatStatusKind.Working -> statusColors.warning
-        ChatStatusKind.Paused -> statusColors.warning
-        ChatStatusKind.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
-        ChatStatusKind.Unreachable -> MaterialTheme.colorScheme.error
-    }
+    val indicatorState = composerIndicatorState(statusKind)
     val statusDescription = stringResource(
         when (statusKind) {
             ChatStatusKind.Ready -> R.string.chat_status_ready
@@ -217,110 +188,100 @@ fun ChatStatusBar(
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
     val fontWeightAdjustment = systemFontWeightAdjustment()
 
-    val working = statusKind == ChatStatusKind.Working
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 2.dp,
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = ChatStatusBarMinHeight)
+            .padding(
+                horizontal = LocalAragentSpacingTokens.current.lg,
+                vertical = LocalAragentSpacingTokens.current.xs,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = ChatStatusBarMinHeight)
-                .padding(
-                    horizontal = LocalAragentSpacingTokens.current.lg,
-                    vertical = LocalAragentSpacingTokens.current.xs,
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+        // The indicator owns a fixed slot (never an overlay on the model
+        // text); every state renders exactly one marker.
+        Box(
+            modifier = Modifier.size(
+                width = ChatStatusBarIndicatorSlotWidth,
+                height = LocalAragentDimensTokens.current.iconMd,
+            ),
+            contentAlignment = Alignment.Center,
         ) {
-            // Status indicator owns a fixed slot (never an overlay on the
-            // model text); the Row's spacedBy separates slot and model.
-            // Normal connected state renders no dot at all.
-            if (chatStatusIndicatorVisible(statusKind)) {
-                Box(
-                    modifier = Modifier.size(
-                        width = ChatStatusBarIndicatorSlotWidth,
-                        height = LocalAragentDimensTokens.current.iconMd,
-                    ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (working) {
-                        Box(
-                            modifier = Modifier
-                                .size(LocalAragentSpacingTokens.current.sm)
-                                .background(color = statusTint, shape = CircleShape)
-                                .semantics { contentDescription = statusDescription },
-                        )
-                    } else {
-                        statusIcon?.let { icon ->
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = statusDescription,
-                                tint = statusTint,
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                            )
-                        }
-                    }
-                }
-            }
-            if (model.isNotBlank()) {
-                Box(
+            when (indicatorState) {
+                ComposerIndicatorState.Idle -> Box(
                     modifier = Modifier
-                        // Full-height chip: heightIn before clickable so the
-                        // tap/ripple bounds cover the min height and the chip
-                        // padding below. Still below the 48 dp touch floor
-                        // (§13 dense-bar deviation); the padding-inclusive
-                        // bounds are the easily tapped part of the bar.
-                        .heightIn(min = ChatStatusBarTouchMinHeight)
-                        .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-                        .padding(
-                            horizontal = LocalAragentSpacingTokens.current.md,
-                            vertical = LocalAragentSpacingTokens.current.sm,
+                        .size(LocalAragentSpacingTokens.current.sm)
+                        .background(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            shape = CircleShape,
                         )
-                        .semantics { contentDescription = modelDescription },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = modelDisplayName(model),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp),
+                        .semantics { contentDescription = statusDescription },
+                )
+                ComposerIndicatorState.Working -> Box(
+                    modifier = Modifier
+                        .size(LocalAragentSpacingTokens.current.sm)
+                        .background(color = statusColors.warning, shape = CircleShape)
+                        .semantics { contentDescription = statusDescription },
+                )
+                ComposerIndicatorState.Waiting -> Icon(
+                    imageVector = AragentIcons.Outlined.Pause,
+                    contentDescription = statusDescription,
+                    tint = statusColors.warning,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+                ComposerIndicatorState.Error -> Icon(
+                    imageVector = AragentIcons.Outlined.ErrorOutline,
+                    contentDescription = statusDescription,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
+        }
+        if (model.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .heightIn(min = ChatStatusBarTouchMinHeight)
+                    .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.md,
+                        vertical = LocalAragentSpacingTokens.current.sm,
                     )
-                }
+                    .semantics { contentDescription = modelDescription },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = modelDisplayName(model),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 200.dp),
+                )
             }
-            // Thinking level sits next to the model; it is not joined to
-            // the permission mode.
-            val resolvedThinkingLevel = resolveCurrentThinkingLevel(
-                thinkingLevel,
-                customThinkingLevel,
-                thinkingLevels,
+        }
+        // Thinking level sits next to the model; it is a separate tap
+        // zone from the model and from the permission mode.
+        val resolvedThinkingLevel = resolveCurrentThinkingLevel(
+            thinkingLevel,
+            customThinkingLevel,
+            thinkingLevels,
+        )
+        if (resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()) {
+            ThinkingLevelSegment(
+                level = resolvedThinkingLevel,
+                thinkingLevels = thinkingLevels,
+                onThinkingLevelChange = onThinkingLevelChange,
             )
-            if (resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()) {
-                ThinkingLevelSegment(
-                    level = resolvedThinkingLevel,
-                    thinkingLevels = thinkingLevels,
-                    onThinkingLevelChange = onThinkingLevelChange,
-                )
-            }
-            Box(modifier = Modifier.weight(1f))
-            // Permission mode is its own action-permission mechanism:
-            // a separate pill at the right, visually distinct from the
-            // thinking level next to the model.
-            if (permissionMode.isNotBlank()) {
-                PermissionModePill(
-                    permissionMode = permissionMode,
-                    onPermissionModeChange = onPermissionModeChange,
-                )
-            }
-            // Shell+Tokens (owner): ctx pill moved to TopBar; the bar
-            // keeps model/thinking/permission and the trailing
-            // diagnostics affordance.
-            trailing()
+        }
+        Box(modifier = Modifier.weight(1f))
+        if (permissionMode.isNotBlank()) {
+            PermissionModePill(
+                permissionMode = permissionMode,
+                onPermissionModeChange = onPermissionModeChange,
+            )
         }
     }
 }
@@ -363,6 +324,7 @@ private fun ThinkingLevelSegment(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
                 .clickable { showThinkingMenu = true }
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
@@ -436,6 +398,7 @@ private fun PermissionModePill(
     Box {
         Row(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
                 .then(
                     if (onPermissionModeChange != null) {
@@ -449,7 +412,7 @@ private fun PermissionModePill(
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         ) {
             Text(
-                text = permissionModeLabel(permissionMode),
+                text = permissionModeShortLabel(permissionMode),
                 style = labelStyle,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,

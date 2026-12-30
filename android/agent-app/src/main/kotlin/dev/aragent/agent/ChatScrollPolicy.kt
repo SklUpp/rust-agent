@@ -120,14 +120,22 @@ internal class ProgrammaticScrollGuard {
 
 /** Scroll-down FAB visibility threshold: shown only when the feed is
  *  scrolled more than this distance from the bottom. */
-internal const val JUMP_TO_LATEST_THRESHOLD_DP = 160
+internal const val JUMP_TO_LATEST_THRESHOLD_DP = 240
+
+/**
+ * Effective FAB distance threshold: the 240dp base or one full viewport,
+ * whichever is smaller, so the FAB appears only past >240dp or >1 screen
+ * of unseen feed.
+ */
+internal fun scrollFabThresholdPx(baseThresholdPx: Float, viewportHeightPx: Float): Float =
+    if (viewportHeightPx > 0f) minOf(baseThresholdPx, viewportHeightPx) else baseThresholdPx
 
 /**
  * Jump-to-latest pill visibility (design doc §8): hidden while pinned
  * at the end; shown once the feed is away from the end by more than
- * [thresholdPx] (160dp at the call site), held steady while a scroll
- * is in progress so a fast fling crossing the threshold does not flap
- * the pill.
+ * [thresholdPx] (240dp or one viewport at the call site), held steady
+ * while a scroll is in progress so a fast fling crossing the threshold
+ * does not flap the pill.
  */
 internal fun shouldShowJumpToLatest(
     followState: FollowState,

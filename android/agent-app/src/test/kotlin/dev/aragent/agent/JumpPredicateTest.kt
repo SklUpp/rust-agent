@@ -213,11 +213,11 @@ class JumpPredicateTest {
 
     @Test
     fun scrollDownFabVisibleOnlyBeyondThresholdPxFromBottom() {
-        // Threshold arrives in px: the call site converts the 160dp
+        // Threshold arrives in px: the call site converts the 240dp
         // constant via density (AgentChatScreen); this pins the constant
         // value and the strict-greater-than predicate only.
         val threshold = JUMP_TO_LATEST_THRESHOLD_DP.toFloat()
-        assertEquals(160f, threshold, 0.001f)
+        assertEquals(240f, threshold, 0.001f)
         assertFalse(
             shouldShowJumpToLatest(
                 followState = FollowState.USER_INSPECTING,
@@ -230,6 +230,31 @@ class JumpPredicateTest {
             shouldShowJumpToLatest(
                 followState = FollowState.USER_INSPECTING,
                 distanceFromEndPx = threshold + 1f,
+                thresholdPx = threshold,
+                totalItemsCount = 5,
+            ),
+        )
+    }
+
+    @Test
+    fun effectiveFabThresholdUsesOneViewportWhenShorterThan240dp() {
+        assertEquals(240f, scrollFabThresholdPx(240f, 800f), 0.001f)
+        assertEquals(200f, scrollFabThresholdPx(240f, 200f), 0.001f)
+        assertEquals(240f, scrollFabThresholdPx(240f, 0f), 0.001f)
+        // Shorter viewport: the FAB shows past one full screen.
+        val threshold = scrollFabThresholdPx(240f, 200f)
+        assertFalse(
+            shouldShowJumpToLatest(
+                followState = FollowState.USER_INSPECTING,
+                distanceFromEndPx = 200f,
+                thresholdPx = threshold,
+                totalItemsCount = 5,
+            ),
+        )
+        assertTrue(
+            shouldShowJumpToLatest(
+                followState = FollowState.USER_INSPECTING,
+                distanceFromEndPx = 201f,
                 thresholdPx = threshold,
                 totalItemsCount = 5,
             ),

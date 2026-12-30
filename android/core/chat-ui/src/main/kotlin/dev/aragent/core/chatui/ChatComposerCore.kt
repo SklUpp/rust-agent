@@ -22,14 +22,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Close
@@ -63,6 +60,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -74,7 +77,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,10 +93,18 @@ private val DRAG_HANDLE_WIDTH = 32.dp
 private val DRAG_HANDLE_HEIGHT = 4.dp
 private val DRAG_HANDLE_DRAG_THRESHOLD = 24.dp
 
-/** Expanded editor window: at least 320dp, at most 75% of screen height;
- *  past that the field scrolls internally. */
+/** Inline input height ceiling before the fullscreen handle appears. */
+internal val ComposerInputMaxHeight = 280.dp
+
+/** Fullscreen editor window: at least 320dp, at most 75% of screen
+ *  height; past that the field scrolls internally. */
 private val EXPANDED_INPUT_MIN_HEIGHT = 320.dp
 private const val EXPANDED_INPUT_MAX_SCREEN_FRACTION = 0.75f
+
+/** Field height ceiling: 280dp inline, 75% of the window in fullscreen.
+ *  The same field stays composed across both heights. */
+internal fun composerFieldMaxHeight(expanded: Boolean, screenHeightDp: Int): Dp =
+    if (expanded) screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION else ComposerInputMaxHeight
 
 /** Primary send button dim: onSurface at ~88% (§4 dimmed send). */
 internal const val COMPOSER_SEND_BUTTON_ALPHA = 0.88f
@@ -148,16 +158,11 @@ fun ChatComposerCore(
     aborting: Boolean = false,
     queuedPrompts: List<String> = emptyList(),
     onDropQueued: ((Int) -> Unit)? = null,
-    maxLines: Int = 6,
-    applyImePadding: Boolean = true,
     onAttachClick: (() -> Unit)? = null,
     /** File-document import callback; null hides the menu item. */
     onAttachFileClick: (() -> Unit)? = null,
     hasAttachments: Boolean = false,
     attachmentStrip: @Composable () -> Unit = {},
-    /** Small caption under the editor (e.g. `default | <model>`); null hides it. */
-    modelCaption: String? = null,
-    onModelCaptionClick: (() -> Unit)? = null,
     /** Slash-menu entries; the bar renders while the draft is a bare `/query`. */
     slashCommands: List<ChatSlashCommand> = emptyList(),
     onSlashCommand: ((ChatSlashCommand) -> Unit)? = null,
@@ -191,21 +196,17 @@ fun ChatComposerCore(
         expandVertically(tween(animMs), expandFrom = Alignment.Bottom)
     val stripExit = fadeOut(tween(animMs)) +
         shrinkVertically(tween(animMs), shrinkTowards = Alignment.Bottom)
-    val collapsedMaxLines = maxLines.coerceAtLeast(1)
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    // Handle visibility: expanded always shows it (rotation included);
-    // collapsed shows it when the laid-out field hit the line cap AND
-    // the draft actually has hidden content. onTextLayout survives
-    // rotation via recomposition; the cap check needs both signals
-    // because lineCount is capped at maxLines on the String path.
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // Handle visibility: fullscreen always shows it (rotation included);
+    // inline shows it once the laid-out field overflows its 280dp cap.
     var fieldHasHiddenContent by remember { mutableStateOf(false) }
-    val showDragHandle = expanded || fieldHasHiddenContent
+    val showFullscreenHandle = fullscreen || fieldHasHiddenContent
     LaunchedEffect(draft) {
-        if (draft.isEmpty()) expanded = false
+        if (draft.isEmpty()) fullscreen = false
     }
-    // Expanded editor swallows unconsumed vertical scroll at its edges
+    // Fullscreen editor swallows unconsumed vertical scroll at its edges
     // so overscroll does not leak into the chat LazyColumn behind it.
-    val expandedBlocker = remember {
+    val fullscreenBlocker = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
@@ -214,33 +215,26 @@ fun ChatComposerCore(
             ): Offset = Offset(x = 0f, y = available.y)
         }
     }
-    val expandedMaxHeight =
-        LocalConfiguration.current.screenHeightDp.dp * EXPANDED_INPUT_MAX_SCREEN_FRACTION
-    // animateContentSize is intentionally NOT used on this container:
-    // animating the text field's parent fights IME layout on 90 Hz.
-    Surface(
-        shape = RoundedCornerShape(
-            topStart = 16.dp,
-            topEnd = 16.dp,
-            bottomStart = 0.dp,
-            bottomEnd = 0.dp,
-        ),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 2.dp,
+    val fieldMaxHeight = composerFieldMaxHeight(
+        expanded = fullscreen,
+        screenHeightDp = LocalConfiguration.current.screenHeightDp,
+    )
+    // The ComposerPanel frame owns the fill, border, and content-size
+    // animation; this row owns only the editor content.
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (expanded) Modifier.nestedScroll(expandedBlocker) else Modifier)
-            .then(if (applyImePadding) Modifier.imePadding() else Modifier),
+            .then(if (fullscreen) Modifier.nestedScroll(fullscreenBlocker) else Modifier),
     ) {
+        if (showFullscreenHandle) {
+            ComposerFullscreenHandle(
+                expanded = fullscreen,
+                onToggle = { fullscreen = !fullscreen },
+                onExpand = { fullscreen = true },
+                onCollapse = { fullscreen = false },
+            )
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (showDragHandle) {
-                ComposerDragHandle(
-                    expanded = expanded,
-                    onToggle = { expanded = !expanded },
-                    onExpand = { expanded = true },
-                    onCollapse = { expanded = false },
-                )
-            }
             AnimatedVisibility(
                 visible = hasAttachments,
                 enter = stripEnter,
@@ -311,7 +305,7 @@ fun ChatComposerCore(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                 ) {
                     if (onAttachClick != null || onAttachFileClick != null) {
@@ -326,14 +320,34 @@ fun ChatComposerCore(
                         onValueChange = onDraftChange,
                         enabled = enabled,
                         // Borderless field between attach and send: the
-                        // unified block owns the fill, the field owns
-                        // only the middle of the one row.
+                        // framed panel owns the fill, the field owns only
+                        // the middle of the editor row. Enter inserts a
+                        // newline; Ctrl+Enter submits from a hardware
+                        // keyboard, the send button covers touch/IME.
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(
-                                min = if (expanded) EXPANDED_INPUT_MIN_HEIGHT else Dp.Unspecified,
-                                max = if (expanded) expandedMaxHeight else Dp.Unspecified,
-                            ),
+                                min = if (fullscreen) {
+                                    minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
+                                } else {
+                                    Dp.Unspecified
+                                },
+                                max = fieldMaxHeight,
+                            )
+                            .onPreviewKeyEvent { event ->
+                                val primary = event.key == Key.Enter ||
+                                    event.key == Key.NumPadEnter
+                                if (
+                                    event.type == KeyEventType.KeyDown &&
+                                    event.isCtrlPressed &&
+                                    primary
+                                ) {
+                                    submitDraft()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             color = if (enabled) {
                                 MaterialTheme.colorScheme.onSurface
@@ -341,21 +355,8 @@ fun ChatComposerCore(
                                 LocalAragentColors.current.disabled
                             },
                         ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(
-                            onSend = { submitDraft() },
-                        ),
-                        maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
                         onTextLayout = { result ->
-                            fieldHasHiddenContent = !expanded && (
-                                result.lineCount > collapsedMaxLines ||
-                                    (
-                                        result.lineCount >= collapsedMaxLines &&
-                                            result.lineCount > 0 &&
-                                            result.getLineEnd(result.lineCount - 1) < draft.length
-                                        ) ||
-                                    draft.count { it == '\n' } + 1 > collapsedMaxLines
-                                )
+                            fieldHasHiddenContent = !fullscreen && result.didOverflowHeight
                         },
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                         decorationBox = { innerTextField ->
@@ -364,7 +365,7 @@ fun ChatComposerCore(
                                     .fillMaxWidth()
                                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
-                                verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
+                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (draft.isEmpty() && placeholder.isNotBlank()) {
@@ -377,19 +378,6 @@ fun ChatComposerCore(
                                         )
                                     }
                                     innerTextField()
-                                }
-                                if (draft.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { onDraftChange("") },
-                                        enabled = enabled,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = stringResource(R.string.clear),
-                                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                                        )
-                                    }
                                 }
                             }
                         },
@@ -471,24 +459,6 @@ fun ChatComposerCore(
                         }
                     }
                 }
-                if (!modelCaption.isNullOrBlank()) {
-                    Text(
-                        text = modelCaption,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(bottom = LocalAragentSpacingTokens.current.xs)
-                            .then(
-                                if (onModelCaptionClick != null) {
-                                    Modifier.clickable { onModelCaptionClick() }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    )
-                }
             }
         }
     }
@@ -533,11 +503,13 @@ private fun Modifier.composerHandleGesture(
     }
 }
 
-/** Centered drag pill above the editor; click toggles, vertical drag
- *  expands on upward and collapses on downward past the threshold. */
+/** Centered fullscreen handle above the editor; click toggles, vertical
+ *  drag expands on upward and collapses on downward past the threshold.
+ *  Toggling only changes the field's height constraint, never its
+ *  composition identity, so the draft text survives. */
 @Composable
 @Suppress("FunctionNaming")
-private fun ComposerDragHandle(
+private fun ComposerFullscreenHandle(
     expanded: Boolean,
     onToggle: () -> Unit,
     onExpand: () -> Unit,

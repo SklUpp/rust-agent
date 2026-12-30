@@ -18,12 +18,12 @@ class ChatStatusBarSlotTest {
     }
 
     @Test
-    fun statusIndicatorHiddenOnlyForNormalConnectedReady() {
-        assertFalse(chatStatusIndicatorVisible(ChatStatusKind.Ready))
-        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Working))
-        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Paused))
-        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Stopped))
-        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Unreachable))
+    fun fourStateIndicatorMapsEveryStatusKind() {
+        assertEquals(ComposerIndicatorState.Idle, composerIndicatorState(ChatStatusKind.Ready))
+        assertEquals(ComposerIndicatorState.Idle, composerIndicatorState(ChatStatusKind.Stopped))
+        assertEquals(ComposerIndicatorState.Working, composerIndicatorState(ChatStatusKind.Working))
+        assertEquals(ComposerIndicatorState.Waiting, composerIndicatorState(ChatStatusKind.Paused))
+        assertEquals(ComposerIndicatorState.Error, composerIndicatorState(ChatStatusKind.Unreachable))
     }
 
     @Test
@@ -73,7 +73,11 @@ class ChatStatusBarSlotTest {
         assertNull(permissionModeLabelKey("custom-mode"))
         CHAT_PERMISSION_MODES.forEach { mode ->
             assertEquals(mode, permissionModeLabelKey(mode))
+            assertEquals(mode, permissionModeShortLabelKey(mode))
         }
+        assertEquals("yolo", permissionModeShortLabelKey("YOLO"))
+        assertEquals("readonly", permissionModeShortLabelKey(" readonly "))
+        assertNull(permissionModeShortLabelKey("custom-mode"))
     }
 
     @Test

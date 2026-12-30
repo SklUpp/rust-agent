@@ -16,6 +16,10 @@
     <string name="permission_mode_accept">Спрашивать при записи</string>
     <string name="permission_mode_prompt">Спрашивать всегда</string>
     <string name="permission_mode_readonly">Только чтение</string>
+    <string name="permission_mode_short_yolo">YOLO</string>
+    <string name="permission_mode_short_accept">Авто</string>
+    <string name="permission_mode_short_prompt">Спрос</string>
+    <string name="permission_mode_short_readonly">Чтение</string>
     <string name="cancelled">Отменено</string>
     <string name="cancelling_turn">Отмена хода…</string>
     <string name="chat_metrics_cache">кэш %1$s</string>
@@ -48,7 +52,6 @@
     <string name="attach_file">Прикрепить файл</string>
     <string name="composer_expand_input">Развернуть поле ввода</string>
     <string name="composer_collapse_input">Свернуть поле ввода</string>
-    <string name="clear">Очистить</string>
     <string name="clear_search">Очистить поиск</string>
     <string name="completed">Завершено</string>
     <string name="copy_options">Опции копирования</string>

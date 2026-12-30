@@ -16,6 +16,10 @@
     <string name="permission_mode_accept">Ask on writes</string>
     <string name="permission_mode_prompt">Ask every time</string>
     <string name="permission_mode_readonly">Read only</string>
+    <string name="permission_mode_short_yolo">YOLO</string>
+    <string name="permission_mode_short_accept">Auto</string>
+    <string name="permission_mode_short_prompt">Ask</string>
+    <string name="permission_mode_short_readonly">Read</string>
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
@@ -48,7 +52,6 @@
     <string name="attach_file">Attach file</string>
     <string name="composer_expand_input">Expand input</string>
     <string name="composer_collapse_input">Collapse input</string>
-    <string name="clear">Clear</string>
     <string name="clear_search">Clear search</string>
     <string name="completed">Completed</string>
     <string name="copy_options">Copy options</string>

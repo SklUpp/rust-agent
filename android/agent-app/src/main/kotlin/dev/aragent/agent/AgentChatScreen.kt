@@ -127,6 +127,7 @@ import dev.aragent.core.chatui.ContextTurnUsage
 import dev.aragent.core.chatui.ContextUsedBreakdown
 import dev.aragent.core.chatui.ContextUsedPopup
 import dev.aragent.core.chatui.ChatStatusBar
+import dev.aragent.core.chatui.ComposerPanel
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalOpenChildSession
@@ -457,13 +458,6 @@ fun AgentChatScreen(
     } else {
         state.model
     }
-    val workspaceLabel = remember(state.sessionInfo.workspace) {
-        val workspace = state.sessionInfo.workspace.trim()
-        if (workspace.isNotEmpty()) workspaceDisplayName(workspace) else ""
-    }
-    val sessionShort = state.sessionId?.takeIf { it.isNotBlank() }?.let(::shortSessionId).orEmpty()
-    val sessionFallback = sessionContextLabel(state)
-    val statusLabel = agentStatusLabel(state)
     val statusKind = chatStatusKindFor(state)
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val resolvedStripeColors = stripeColors ?: LocalAragentStripeColors.current
@@ -683,31 +677,18 @@ fun AgentChatScreen(
                         },
                         otherSheetOpen = modelPickerOpen || sessionInfoOpen,
                         statusBar = {
-                            val contextPercent = state.contextPercent
                             val statusModelOption = state.modelOptions.firstOrNull { option ->
                                 option.modelId == state.model ||
                                     option.label == state.model ||
                                     "${option.provider}/${option.modelId}" == state.model
                             }
                             ChatStatusBar(
-                                status = statusLabel,
-                                active = state.running,
                                 model = modelPillText,
-                                session = if (workspaceLabel.isNotBlank()) {
-                                    sessionShort
-                                } else {
-                                    sessionFallback
-                                },
                                 statusKind = statusKind,
-                                workspace = workspaceLabel,
                                 onModelClick = if (state.connected && !state.connecting) {
                                     { modelPickerOpen = true }
                                 } else {
                                     null
-                                },
-                                onSessionInfoClick = {
-                                    sessionInfoSessionId = null
-                                    sessionInfoOpen = true
                                 },
                                 permissionMode = state.permissionMode,
                                 thinkingLevel = state.thinkingLevel,
@@ -1209,14 +1190,12 @@ private fun ChatContent(
             showJumpToLatest = shouldShowJumpToLatest(
                 followState = nextFollowState,
                 distanceFromEndPx = snapshot.distanceFromEndPx,
-                // An inspecting settle anywhere beyond the repin band
-                // must surface the pill, or static content strands the
-                // user with no way back except a manual fling to end.
-                thresholdPx = if (nextFollowState == FollowState.USER_INSPECTING) {
-                    bottomHysteresisPx
-                } else {
-                    fabThresholdPx
-                },
+                // Plan 3.1: show only beyond 240dp or one full viewport
+                // of unseen feed (no inspecting-band override).
+                thresholdPx = scrollFabThresholdPx(
+                    baseThresholdPx = fabThresholdPx,
+                    viewportHeightPx = snapshot.viewportHeightPx.toFloat(),
+                ),
                 totalItemsCount = snapshot.totalItemsCount,
                 isScrollInProgress = snapshot.isScrollInProgress,
                 previouslyShown = showJumpToLatest,
@@ -1323,18 +1302,7 @@ private fun ChatContent(
                     vertical = LocalAragentSpacingTokens.current.dense,
                 ),
             )
-        } else if (error != null) {
-            ErrorBannerCard(
-                errorText = error,
-                onDismiss = viewModel::dismissError,
-                modifier = Modifier.padding(
-                    horizontal = LocalAragentSpacingTokens.current.sm,
-                    vertical = LocalAragentSpacingTokens.current.xs,
-                ),
-            )
         }
-        InterruptedBanner(state)
-        CorruptBanner(state)
         val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
             .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
         val contextUsedBreakdown = remember(state.contextBreakdown) {
@@ -1581,25 +1549,8 @@ private fun ChatContent(
                 )
             }
         }
+        val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
         Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val todoItems = remember(state.timeline) { latestTodoItems(state.timeline) }
-            if (state.running) {
-                val hasActiveTodo = todoItems.any {
-                    it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
-                }
-                val allTodoDone = todoItems.isNotEmpty() && todoItems.all {
-                    it.status == "completed" || it.status == "abandoned" || it.status == "skipped"
-                }
-                if (hasActiveTodo && !allTodoDone) {
-                    TodoFloatingBar(
-                        items = todoItems,
-                        sessionKey = state.sessionId.orEmpty(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = LocalAragentSpacingTokens.current.sm, top = LocalAragentSpacingTokens.current.sm, end = LocalAragentSpacingTokens.current.sm, bottom = LocalAragentSpacingTokens.current.xs),
-                    )
-                }
-            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Fold compensation lives nowhere in the feed (design doc
             // §1): toggles only flip state, rows keep key identity.
@@ -1916,10 +1867,10 @@ private fun ChatContent(
                         ),
                 )
             }
-            Column(
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = LocalAragentSpacingTokens.current.sm),
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = LocalAragentSpacingTokens.current.sm),
             ) {
             AnimatedVisibility(
                 visible = showJumpToLatest && turnRows.isNotEmpty(),
@@ -1927,7 +1878,6 @@ private fun ChatContent(
                     scaleIn(tween(JUMP_TO_LATEST_ANIMATION_MS), initialScale = JUMP_TO_LATEST_SCALE),
                 exit = fadeOut(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
                     scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
-                modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.sm),
             ) {
                 SmallFloatingActionButton(
                     shape = MaterialTheme.shapes.extraSmall,
@@ -1965,6 +1915,36 @@ private fun ChatContent(
             }
         }
         }
+        val hasActiveTodo = todoItems.any {
+            it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
+        }
+        val allTodoDone = todoItems.isNotEmpty() && todoItems.all {
+            it.status == "completed" || it.status == "abandoned" || it.status == "skipped"
+        }
+        if (state.running && hasActiveTodo && !allTodoDone) {
+            TodoFloatingBar(
+                items = todoItems,
+                sessionKey = state.sessionId.orEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xs,
+                    ),
+            )
+        }
+        if ((state.connected || state.connecting) && error != null) {
+            ErrorBannerCard(
+                errorText = error,
+                onDismiss = viewModel::dismissError,
+                modifier = Modifier.padding(
+                    horizontal = LocalAragentSpacingTokens.current.sm,
+                    vertical = LocalAragentSpacingTokens.current.xs,
+                ),
+            )
+        }
+        InterruptedBanner(state)
+        CorruptBanner(state)
         val contextPercent = state.contextPercent
         if (contextPercent != null && shouldShowCompactionBanner(contextPercent)) {
             Surface(
@@ -2241,90 +2221,93 @@ private fun ChatContent(
             it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
         }
         val modelSupportsImages = currentModelOption.supportsImagesOrNullModelPermit()
-        ChatComposerCore(
-            draft = state.input,
-            streaming = state.running,
-            enabled = state.connected && state.sessionId != null,
-            sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,
-            placeholder = placeholder,
-            onDraftChange = viewModel::updateInput,
-            onSend = { text ->
-                // Own-message send pins explicitly, but only once the
-                // send is accepted: a rejected send (disconnected,
-                // busy, corrupt, empty) must not yank the viewport
-                // away from the user's reading position. The composer
-                // cleared the draft optimistically, so restore the
-                // text into VM state first: sendMessage() reads
-                // state.input.
-                val sendable = state.connected && state.sessionId != null && state.model.isNotBlank()
-                val notBlocked = !state.sessionInfo.corrupt && !state.sessionBusy
-                val hasContent = text.isNotBlank() || state.pendingAttachments.isNotEmpty()
-                val accepted = sendable && notBlocked && hasContent
-                if (accepted) {
-                    val pinned = resolveFollowState(followState, explicitPin = true)
-                    if (pinned != followState) logFollowTransition(followState, pinned, "send")
-                    followState = pinned
-                    followDetachedFromBottom = false
-                    viewModel.updateInput(text)
-                    viewModel.sendMessage()
-                }
-                accepted
-            },
-            queuedPrompts = state.queuedPrompts.map { it.text },
-            onDropQueued = { index ->
-                state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
-            },
-            onAbort = viewModel::cancelTurn,
-            aborting = state.cancelling,
+        ComposerPanel(
             applyImePadding = false,
-            onAttachClick = if (state.connected && state.sessionId != null && modelSupportsImages) {
-                { pickImage.launch("image/*") }
-            } else {
-                null
-            },
-            onAttachFileClick = if (state.connected && state.sessionId != null) {
-                {
-                    // */* is the SAF contract for maximal provider coverage:
-                    // code/text files often arrive as octet-stream from
-                    // third-party managers; the reader sniffs content.
-                    pickFile.launch(arrayOf("*/*"))
-                }
-            } else {
-                null
-            },
-            hasAttachments = state.pendingAttachments.isNotEmpty(),
-            slashCommands = listOf(
-                ChatSlashCommand("new", stringResource(R.string.slash_new_description)),
-                ChatSlashCommand("model", stringResource(R.string.slash_model_description)),
-                ChatSlashCommand(
-                    "thinking",
-                    stringResource(R.string.slash_thinking_description),
+            statusRow = statusBar,
+        ) {
+            ChatComposerCore(
+                draft = state.input,
+                streaming = state.running,
+                enabled = state.connected && state.sessionId != null,
+                sendEnabled = state.model.isNotBlank() && !state.sessionInfo.corrupt && !state.sessionBusy,
+                placeholder = placeholder,
+                onDraftChange = viewModel::updateInput,
+                onSend = { text ->
+                    // Own-message send pins explicitly, but only once the
+                    // send is accepted: a rejected send (disconnected,
+                    // busy, corrupt, empty) must not yank the viewport
+                    // away from the user's reading position. The composer
+                    // cleared the draft optimistically, so restore the
+                    // text into VM state first: sendMessage() reads
+                    // state.input.
+                    val sendable = state.connected && state.sessionId != null && state.model.isNotBlank()
+                    val notBlocked = !state.sessionInfo.corrupt && !state.sessionBusy
+                    val hasContent = text.isNotBlank() || state.pendingAttachments.isNotEmpty()
+                    val accepted = sendable && notBlocked && hasContent
+                    if (accepted) {
+                        val pinned = resolveFollowState(followState, explicitPin = true)
+                        if (pinned != followState) logFollowTransition(followState, pinned, "send")
+                        followState = pinned
+                        followDetachedFromBottom = false
+                        viewModel.updateInput(text)
+                        viewModel.sendMessage()
+                    }
+                    accepted
+                },
+                queuedPrompts = state.queuedPrompts.map { it.text },
+                onDropQueued = { index ->
+                    state.queuedPrompts.getOrNull(index)?.let { viewModel.dropQueuedPrompt(it.promptId) }
+                },
+                onAbort = viewModel::cancelTurn,
+                aborting = state.cancelling,
+                onAttachClick = if (state.connected && state.sessionId != null && modelSupportsImages) {
+                    { pickImage.launch("image/*") }
+                } else {
+                    null
+                },
+                onAttachFileClick = if (state.connected && state.sessionId != null) {
+                    {
+                        // */* is the SAF contract for maximal provider coverage:
+                        // code/text files often arrive as octet-stream from
+                        // third-party managers; the reader sniffs content.
+                        pickFile.launch(arrayOf("*/*"))
+                    }
+                } else {
+                    null
+                },
+                hasAttachments = state.pendingAttachments.isNotEmpty(),
+                slashCommands = listOf(
+                    ChatSlashCommand("new", stringResource(R.string.slash_new_description)),
+                    ChatSlashCommand("model", stringResource(R.string.slash_model_description)),
+                    ChatSlashCommand(
+                        "thinking",
+                        stringResource(R.string.slash_thinking_description),
+                    ),
                 ),
-            ),
-            onSlashCommand = { command ->
-                when (command.name) {
-                    "new" -> viewModel.newSession()
-                    "model" -> onOpenModelPicker()
-                    "thinking" -> {
-                        val levels = currentModelOption?.effectiveThinkingLevels().orEmpty()
-                        if (levels.isNotEmpty()) {
-                            val next = levels[
-                                (levels.indexOf(state.thinkingLevel) + 1).mod(levels.size)
-                            ]
-                            viewModel.selectThinkingLevel(next)
+                onSlashCommand = { command ->
+                    when (command.name) {
+                        "new" -> viewModel.newSession()
+                        "model" -> onOpenModelPicker()
+                        "thinking" -> {
+                            val levels = currentModelOption?.effectiveThinkingLevels().orEmpty()
+                            if (levels.isNotEmpty()) {
+                                val next = levels[
+                                    (levels.indexOf(state.thinkingLevel) + 1).mod(levels.size)
+                                ]
+                                viewModel.selectThinkingLevel(next)
+                            }
                         }
                     }
-                }
-            },
-            fileSuggestions = state.fileSuggestions,
-            attachmentStrip = {
-                PendingAttachmentStrip(
-                    attachments = state.pendingAttachments,
-                    onRemove = viewModel::removePendingAttachment,
-                )
-            },
-        )
-        statusBar()
+                },
+                fileSuggestions = state.fileSuggestions,
+                attachmentStrip = {
+                    PendingAttachmentStrip(
+                        attachments = state.pendingAttachments,
+                        onRemove = viewModel::removePendingAttachment,
+                    )
+                },
+            )
+        }
         val selectionMessage = actionBarState.message
         if (selectionMessage != null && actionBarState.selectionOpen) {
             MessageSelectionSheet(
@@ -2643,9 +2626,9 @@ private fun CorruptBanner(state: AgentChatUiState) {
 
 @Composable
 private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", modifier: Modifier = Modifier) {
-    // Shell+Tokens (owner): flat bar — 30dp summary row and a
-    // 1dp divider above the expanded list; no chevron button, the
-    // whole row toggles expansion.
+        // Shell+Tokens (owner): flat 48dp summary row and a 1dp divider
+        // above the expanded list; no chevron button, the whole row
+        // toggles expansion.
     var listExpanded by rememberSaveable(sessionKey) { mutableStateOf(false) }
     val canExpand = items.size > 1
     val current = items.firstOrNull { it.status == "in_progress" }
@@ -2661,7 +2644,7 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(30.dp)
+                    .height(LocalAragentDimensTokens.current.touchTarget)
                     .clickable { if (canExpand) listExpanded = !listExpanded }
                     .padding(horizontal = LocalAragentSpacingTokens.current.md),
                 verticalAlignment = Alignment.CenterVertically,
