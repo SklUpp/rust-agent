@@ -2186,9 +2186,22 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		Err(_) => Err(ApiError::internal("subagent actor is not running")),
 	};
 	let mut finish_rx = finish_rx;
+	let finish_wait = Duration::from_secs(
+		config
+			.live_app_config()
+			.subagents_finish_timeout_secs
+			.max(1),
+	);
 	let (outcome, join_finished) = match prompt_result {
 		Ok(()) => {
-			wait_for_subagent_turn(&mut finish_rx, &mut join, &cancel_slot, parent_cancel).await
+			wait_for_subagent_turn_within(
+				&mut finish_rx,
+				&mut join,
+				&cancel_slot,
+				parent_cancel,
+				finish_wait,
+			)
+			.await
 		},
 		Err(error) => (Err(error), false),
 	};

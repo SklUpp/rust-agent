@@ -67,6 +67,8 @@ impl EditMode {
 pub struct EditSettings {
 	pub mode:               EditMode,
 	pub enforce_seen_lines: bool,
+	/// `edit.syntax_check`: run the post-edit syntax checker.
+	pub syntax_check:       bool,
 }
 
 impl Default for EditSettings {

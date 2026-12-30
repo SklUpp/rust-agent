@@ -153,6 +153,13 @@ impl SkillSnapshot {
 	/// (single-line), total at most [`SKILL_INDEX_MAX_BYTES`] bytes.
 	#[must_use]
 	pub fn render_index(&self) -> String {
+		self.render_index_with_cap(SKILL_INDEX_MAX_BYTES)
+	}
+
+	/// [`Self::render_index`] under an explicit byte cap
+	/// (`context.skills_index_bytes` from the latched config).
+	pub fn render_index_with_cap(&self, cap_bytes: usize) -> String {
+		let cap_bytes = cap_bytes.max(512);
 		let mut out = String::new();
 		let mut omitted = false;
 		for skill in &self.entries {
@@ -160,7 +167,7 @@ impl SkillSnapshot {
 				continue;
 			}
 			let line = skill_index_line(skill);
-			if out.len() + line.len() > SKILL_INDEX_MAX_BYTES {
+			if out.len() + line.len() > cap_bytes {
 				omitted = true;
 				continue;
 			}
@@ -168,14 +175,14 @@ impl SkillSnapshot {
 		}
 		if omitted {
 			let marker = "- ... (more skills omitted)\n";
-			while out.len() + marker.len() > SKILL_INDEX_MAX_BYTES {
+			while out.len() + marker.len() > cap_bytes {
 				let Some(previous) = out[..out.len().saturating_sub(1)].rfind('\n') else {
 					out.clear();
 					break;
 				};
 				out.truncate(previous + 1);
 			}
-			if out.len() + marker.len() <= SKILL_INDEX_MAX_BYTES {
+			if out.len() + marker.len() <= cap_bytes {
 				out.push_str(marker);
 			}
 		}

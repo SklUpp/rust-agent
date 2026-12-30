@@ -266,7 +266,7 @@ impl TaskTool {
 		spawner: Arc<dyn SubagentSpawner>,
 		semaphore: Arc<SubagentSemaphore>,
 	) -> Self {
-		Self { depth, max_depth: max_depth.max(1), spawner, semaphore }
+		Self { depth, max_depth, spawner, semaphore }
 	}
 }
 

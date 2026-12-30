@@ -204,8 +204,11 @@ impl WriteTool {
 			.write_text_cancelled(path, content, ctx.cancel.clone())
 			.await?;
 		publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, content);
-		let mut warnings =
-			crate::syntax_check::syntax_delta(path, pre_write.as_deref().unwrap_or(""), content);
+		let mut warnings = if ctx.edit_settings.syntax_check {
+			crate::syntax_check::syntax_delta(path, pre_write.as_deref().unwrap_or(""), content)
+		} else {
+			Vec::new()
+		};
 		if existed {
 			warnings.extend(
 				crate::edit_core::omission::find(path, content)

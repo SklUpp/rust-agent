@@ -59,6 +59,10 @@ impl Tool for EvalTool {
 	}
 
 	fn prepare(&self, args: &Value, max_text_bytes: usize) -> Result<crate::ports::ParsedArgs> {
+		// `timeout_ms: 0` here means "absent" at prepare time (the
+		// configured default applies at execute, where
+		// `ToolLimits` is available); explicit `timeout: 0` ("no
+		// deadline") arrives as MAX and is preserved below.
 		let (code, timeout_ms, reset) = Self::parse_eval_args(args, max_text_bytes)?;
 		Ok(crate::ports::ParsedArgs::Eval { code, timeout_ms, reset })
 	}
@@ -95,6 +99,8 @@ impl Tool for EvalTool {
 
 impl EvalTool {
 	fn parse_eval_args(args: &Value, max_text_bytes: usize) -> Result<(String, u64, bool)> {
+		// Returns timeout_ms with 0 == absent (caller substitutes
+		// the configured default); explicit zero stays MAX.
 		ensure_only_keys(args, &["language", "code", "title", "timeout", "reset"])?;
 		let language = required_nonempty_str(args, "language")?;
 		if language != "py" {
@@ -107,8 +113,11 @@ impl EvalTool {
 			return Err(ApiError::invalid_request("eval code exceeds maximum size"));
 		}
 		let _ = optional_str(args, "title")?;
-		let timeout = eval_timeout_duration(args)?;
-		let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+		let timeout_ms = match crate::args::optional_usize(args, "timeout")? {
+			None => 0,
+			Some(0) => u64::MAX,
+			Some(seconds) => u64::try_from(seconds.min(3600)).unwrap_or(3600) * 1000,
+		};
 		let reset = optional_bool(args, "reset")?.unwrap_or(false);
 		Ok((code.to_string(), timeout_ms, reset))
 	}
@@ -120,6 +129,11 @@ impl EvalTool {
 		timeout_ms: u64,
 		reset: bool,
 	) -> Result<ToolExecution> {
+		let timeout_ms = if timeout_ms == 0 {
+			ctx.limits.eval_timeout_secs.saturating_mul(1000)
+		} else {
+			timeout_ms
+		};
 		if is_cancelled(&ctx.cancel) {
 			return Err(ApiError::cancelled());
 		}

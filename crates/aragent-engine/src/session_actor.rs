@@ -1886,10 +1886,14 @@ impl SessionActor {
 				self.sanitize_in_place();
 			}
 			state.resolve_pending_loop_warnings(&self.history);
+			let thinking = input
+				.thinking_level
+				.as_deref()
+				.or_else(|| live.execution_thinking_level.as_deref());
 			let mut request = self.build_model_request(
 				&input.model,
 				&context_blocks,
-				input.thinking_level.as_deref(),
+				thinking,
 				input.max_output_tokens,
 			);
 			self.hooks.before_model_call(&mut BeforeModelCall {

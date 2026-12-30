@@ -72,8 +72,8 @@ pub(crate) fn subjects_for_call(
 fn approval_context(
 	subjects: &[crate::policy::CallSubject],
 	session_id: &str,
+	protected: bool,
 ) -> (Vec<String>, Option<String>, ApprovalTier) {
-	let protected = crate::policy::protected_write(subjects);
 	let tier = if protected
 		|| subjects
 			.iter()
@@ -254,7 +254,7 @@ impl SessionActor {
 			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
 		// Remembered approvals skip the prompt, but protected
 		// writes always prompt regardless of the cache.
-		if !crate::policy::protected_write(&subjects) && self.policy.allow_always_matches(&subjects) {
+		if !self.policy.protected_floor(&subjects) && self.policy.allow_always_matches(&subjects) {
 			tracing::info!(
 				ev = "approval.remembered",
 				turn_id = %turn_id,
@@ -265,7 +265,8 @@ impl SessionActor {
 				.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
 				.await;
 		}
-		let (always_patterns, origin, tier) = approval_context(&subjects, &self.session_id);
+		let (always_patterns, origin, tier) =
+			approval_context(&subjects, &self.session_id, self.policy.protected_floor(&subjects));
 		let offered_patterns = always_patterns.clone();
 		let prompt = ApprovalPrompt {
 			session_id: self.session_id.clone(),
@@ -484,6 +485,7 @@ impl SessionActor {
 		ctx.edit_settings = EditSettings {
 			mode:               self.latched.edit_mode,
 			enforce_seen_lines: self.latched.enforce_seen_lines,
+			syntax_check:       self.config.live_app_config().edit_syntax_check,
 		};
 		ctx.session_id = self.session_id.clone();
 		ctx.session_max_steps = Some(self.config.live_app_config().execution_max_steps.max(1));
@@ -696,11 +698,14 @@ impl ToolInvoker for ActorToolInvoker {
 						cid = %nested_call_id,
 						tool = %name,
 					);
-					let remembered = !crate::policy::protected_write(&subjects)
+					let remembered = !self.policy.protected_floor(&subjects)
 						&& self.policy.allow_always_matches(&subjects);
 					if !remembered {
-						let (always_patterns, origin, tier) =
-							approval_context(&subjects, &ctx.session_id);
+						let (always_patterns, origin, tier) = approval_context(
+							&subjects,
+							&ctx.session_id,
+							self.policy.protected_floor(&subjects),
+						);
 						let offered_patterns = always_patterns.clone();
 						let prompt = ApprovalPrompt {
 							session_id: ctx.session_id.clone(),

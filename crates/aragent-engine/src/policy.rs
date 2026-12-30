@@ -684,8 +684,11 @@ pub struct ToolPolicy {
 impl Clone for ToolPolicy {
 	fn clone(&self) -> Self {
 		Self {
-			config:       RwLock::new(self.config()),
-			allow_always: std::sync::Arc::clone(&self.allow_always),
+			config:          RwLock::new(self.config()),
+			mode:            RwLock::new(self.mode()),
+			deny_commands:   RwLock::new(self.deny_commands()),
+			protected_paths: RwLock::new(self.protected_paths()),
+			allow_always:    std::sync::Arc::clone(&self.allow_always),
 		}
 	}
 }
@@ -694,8 +697,11 @@ impl ToolPolicy {
 	#[must_use]
 	pub fn new(config: PolicyConfig) -> Self {
 		Self {
-			config:       RwLock::new(config),
-			allow_always: std::sync::Arc::new(RwLock::new(std::collections::HashSet::new())),
+			config:          RwLock::new(config),
+			mode:            RwLock::new(mode),
+			deny_commands:   RwLock::new(crate::config::default_deny_commands()),
+			protected_paths: RwLock::new(crate::config::default_protected_paths()),
+			allow_always:    std::sync::Arc::new(RwLock::new(std::collections::HashSet::new())),
 		}
 	}
 
@@ -740,7 +746,9 @@ impl ToolPolicy {
 	}
 
 	/// Install a [`PermissionMode`] preset as the live matrix and
-	/// drop remembered `AllowAlways` patterns.
+	/// drop remembered `AllowAlways` patterns. `deny_commands` and
+	/// `protected_paths` keep their configured values (a mode
+	/// switch alone never weakens the lists).
 	pub fn apply_mode(&self, mode: PermissionMode) {
 		// Clear first: a call evaluated between install and clear would
 		// otherwise execute under the new mode using old remembered
@@ -799,7 +807,7 @@ impl Policy for ToolPolicy {
 	fn evaluate_subjects_parsed_known(
 		&self,
 		subjects: &[CallSubject],
-		_parsed: &crate::ports::ParsedArgs,
+		parsed: &crate::ports::ParsedArgs,
 		_raw_args: &Value,
 		known: bool,
 	) -> PolicyAction {
@@ -807,7 +815,12 @@ impl Policy for ToolPolicy {
 			.config
 			.read()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		let mut acc = if hooks_dir_write(subjects) {
+		// Honest YOLO: only explicit deny_commands / tool_overrides
+		// can deny; the protected-write Ask floor is dropped. In
+		// every other mode the floor Asks with configured globs.
+		let mut acc = if self.mode() != PermissionMode::Yolo
+			&& protected_write_with(subjects, &self.protected_paths())
+		{
 			PolicyAction::Ask
 		} else {
 			PolicyAction::Allow

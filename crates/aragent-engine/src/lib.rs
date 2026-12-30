@@ -62,7 +62,8 @@ pub use hooks::{
 };
 pub use policy::{
 	CallSubject, PermissionMode, PolicyAction, PolicyConfig, ToolPolicy, call_subjects,
-	hooks_dir_write, is_protected_path, protected_write,
+	deny_command_matches, hooks_dir_write, is_configured_protected_path, is_protected_path,
+	protected_write, protected_write_with,
 };
 pub use ports::*;
 pub use tools::SubagentSemaphorePolicy;

@@ -285,7 +285,13 @@ impl LatchedConfig {
 impl EngineConfig {
 	#[must_use]
 	pub fn tool_limits(&self) -> ToolLimits {
-		ToolLimits::new(self.max_output_bytes, self.max_text_bytes)
+		let live = self.live_app_config();
+		let mut limits = ToolLimits::new(self.max_output_bytes, self.max_text_bytes);
+		limits.bash_timeout_secs = live.tools_bash_timeout_secs;
+		limits.eval_timeout_secs = live.tools_eval_timeout_secs;
+		limits.memory_recall_limit = live.memory_recall_limit.max(1);
+		limits.syntax_check = live.edit_syntax_check;
+		limits
 	}
 
 	/// Overlay an effective `AppConfig` onto this engine config:

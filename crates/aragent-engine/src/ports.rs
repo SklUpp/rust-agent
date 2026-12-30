@@ -911,7 +911,14 @@ pub struct ToolLimits {
 impl ToolLimits {
 	#[must_use]
 	pub const fn new(max_output_bytes: usize, max_text_bytes: usize) -> Self {
-		Self { max_output_bytes, max_text_bytes }
+		Self {
+			max_output_bytes,
+			max_text_bytes,
+			bash_timeout_secs: 300,
+			eval_timeout_secs: 30,
+			memory_recall_limit: 20,
+			syntax_check: true,
+		}
 	}
 }
 
@@ -2517,13 +2524,19 @@ pub trait Policy: Send + Sync {
 		self.evaluate(tool, raw_args)
 	}
 
+	/// Protected-write Ask floor: true when a filesystem write
+	/// targets a protected path under the CURRENT mode. Default:
+	/// built-in protected paths always floor. `ToolPolicy`
+	/// overrides: in YOLO the floor drops (honest YOLO — only
+	/// explicit `deny_commands`/`tool_overrides` deny); other
+	/// modes floor with the configured globs.
+	fn protected_floor(&self, subjects: &[crate::policy::CallSubject]) -> bool {
+		crate::policy::protected_write(subjects)
+	}
+
 	/// Subject-based policy: folds per-subject verdicts through the
-	/// lattice (`Deny > Ask > Allow`) after the hard hooks-dir rule —
-	/// any `FsWrite` under `.aragent/hooks/**` is `Ask` regardless of
-	/// the matrix (including YOLO). The default implementation
-	/// delegates to [`Policy::evaluate`] once per distinct subject
-	/// tool, preserving existing host behavior; hosts overriding
-	/// this method own the hard rule themselves.
+	/// lattice (`Deny > Ask > Allow`) after the protected-write
+	/// floor ([`Policy::protected_floor`]).
 	fn evaluate_subjects(
 		&self,
 		subjects: &[crate::policy::CallSubject],
@@ -2531,7 +2544,7 @@ pub trait Policy: Send + Sync {
 	) -> crate::policy::PolicyAction {
 		use crate::policy::PolicyAction;
 
-		if crate::policy::hooks_dir_write(subjects) {
+		if self.protected_floor(subjects) {
 			// Fold continues below; Ask is the floor the rule sets.
 			let folded = subjects.iter().fold(PolicyAction::Ask, |acc, subject| {
 				acc.restrictive(self.evaluate(&subject.tool, raw_args))
@@ -2567,7 +2580,7 @@ pub trait Policy: Send + Sync {
 	) -> crate::policy::PolicyAction {
 		use crate::policy::PolicyAction;
 
-		let mut acc = if crate::policy::hooks_dir_write(subjects) {
+		let mut acc = if self.protected_floor(subjects) {
 			PolicyAction::Ask
 		} else {
 			PolicyAction::Allow

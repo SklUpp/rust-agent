@@ -310,8 +310,11 @@ async fn execute_replace(
 	match engine.commit().await {
 		Ok(_report) => {
 			publish_snapshot(ctx.snapshots.as_ref(), ctx.workspace.root(), path, &prepared.after);
-			let mut warnings =
-				crate::syntax_check::syntax_delta(path, &prepared.before, &prepared.after);
+			let mut warnings = if ctx.edit_settings.syntax_check {
+				crate::syntax_check::syntax_delta(path, &prepared.before, &prepared.after)
+			} else {
+				Vec::new()
+			};
 			warnings.extend(omission_warnings(path, entries));
 			let warning_suffix = if warnings.is_empty() {
 				String::new()
@@ -357,6 +360,7 @@ async fn execute_replace(
 			&prepared.before,
 			&prepared.after,
 			&commit_failure,
+			ctx.edit_settings.syntax_check,
 		)),
 	}
 }
@@ -368,6 +372,7 @@ fn replace_commit_failure(
 	before: &str,
 	after: &str,
 	commit_failure: &CommitFailure,
+	syntax_check: bool,
 ) -> ToolExecution {
 	let total = entries.len();
 	let report = &commit_failure.report;
@@ -375,7 +380,11 @@ fn replace_commit_failure(
 	let applied_count = if still_applied { total } else { 0 };
 	let actual_after = if still_applied { after } else { before };
 	let warnings = if still_applied {
-		let mut warnings = crate::syntax_check::syntax_delta(path, before, after);
+		let mut warnings = if syntax_check {
+			crate::syntax_check::syntax_delta(path, before, after)
+		} else {
+			Vec::new()
+		};
 		warnings.extend(omission_warnings(path, entries));
 		warnings
 	} else {
@@ -790,7 +799,8 @@ mod tests {
 
 	fn hashline_ctx<'a>(ctx: &'a ToolContext<'a>, enforce_seen_lines: bool) -> ToolContext<'a> {
 		let mut ctx = ctx.clone();
-		ctx.edit_settings = EditSettings { mode: EditMode::Hashline, enforce_seen_lines };
+		ctx.edit_settings =
+			EditSettings { mode: EditMode::Hashline, enforce_seen_lines, syntax_check: true };
 		ctx
 	}
 

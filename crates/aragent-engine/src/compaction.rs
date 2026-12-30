@@ -355,8 +355,8 @@ impl SessionActor {
 			.or_else(|| {
 				self
 					.config
-					.fast_model
-					.clone()
+					.live_app_config()
+					.compaction_fast_model
 					.filter(|model| !model.trim().is_empty())
 			})
 			.ok_or_else(|| {
@@ -604,8 +604,8 @@ impl SessionActor {
 	) -> bool {
 		let summarizer_model = self
 			.config
-			.fast_model
-			.clone()
+			.live_app_config()
+			.compaction_fast_model
 			.filter(|model| !model.is_empty())
 			.unwrap_or_else(|| model_id.to_string());
 		let mut conversation = conversation;
