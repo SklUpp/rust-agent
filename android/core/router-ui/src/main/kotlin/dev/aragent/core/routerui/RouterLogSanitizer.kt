@@ -1,5 +1,6 @@
 package dev.aragent.core.routerui
 
+import dev.aragent.core.diagnostics.LogRedactor
 import java.net.URI
 import java.util.Locale
 
@@ -73,11 +74,16 @@ object RouterLogSanitizer {
         return cap(stripUserInfo(sanitized), maxLength)
     }
 
-    /** Collapses whitespace, redacts embedded URLs/secrets, and bounds length. */
+    /** Collapses whitespace, redacts via [LogRedactor] plus router
+     *  cookie/session/management-key patterns, strips URLs, and bounds length. */
     fun redactMessage(raw: String, maxLength: Int = MAX_LENGTH): String {
         val collapsed = raw.replace(WHITESPACE, " ").trim()
         if (collapsed.isEmpty()) return ""
-        val noSecrets = JSON_SECRET_PATTERN.replace(collapsed) { match ->
+        // Token shapes (sk-/ghp_/JWT/PEM/webhooks), suffix keys, and URL
+        // userinfo come from the shared diagnostics redactor; the router
+        // patterns below stay unioned for cookies/session/management keys.
+        val sharedRedacted = LogRedactor.redact(collapsed)
+        val noSecrets = JSON_SECRET_PATTERN.replace(sharedRedacted) { match ->
             "\"${match.groupValues[1]}\":\"[redacted]\""
         }.let { BEARER_PATTERN.replace(it) { match -> "${match.groupValues[1]} [redacted]" } }
             .let { HEADER_PATTERN.replace(it) { match -> "${match.groupValues[1]}=[redacted]" } }

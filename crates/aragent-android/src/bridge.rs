@@ -8,16 +8,20 @@ use std::{
 };
 
 use aragent_engine::{
-	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, EngineConfig, EventSink, FileSearch,
+	AgentEvent, ApiError, AppHost, ApprovalPort, AskPort, AstGrepOutput, CancelSignal, EngineConfig,
+	ErrorCode, EventSink, FileSearch, GlobOutput, GrepOutput, GrepRequest,
 	MAX_STAGED_ATTACHMENT_BYTES, MemoryPort, ModelGateway, Policy, Result, SessionLog, Shell,
-	SubagentSemaphorePolicy, WebFetchPort, WebSearchPort, Workspace, encode_base64, now_ms,
+	SubagentSemaphorePolicy, UnavailableShell, WebFetchPort, WebSearchPort, Workspace,
+	encode_base64, now_ms,
 	protocol::{encode_error, encode_event, encode_response, parse_command, parse_id_only},
 };
+use async_trait::async_trait;
 use serde_json::value::RawValue;
 
 use crate::{
 	approval::ApprovalQueue,
 	ask::AskQueue,
+	git::AndroidGitPort,
 	memory_store::SqliteMemoryPort,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
@@ -1376,6 +1380,68 @@ fn materialize_staged_attachments(
 	Ok(done)
 }
 
+/// Constructor-time placeholders until [`WorkspaceManager`] is installed
+/// as the host resolver: every session opens from a resolved bundle, so
+/// these never serve a request. They keep `Bridge::new` from pinning an
+/// initial workspace bundle in `AppHost`'s fallback fields.
+struct PlaceholderWorkspace;
+
+fn placeholder_port() -> ApiError {
+	ApiError::new(ErrorCode::Unavailable, "workspace ports are not configured in this host")
+}
+
+#[async_trait]
+impl Workspace for PlaceholderWorkspace {
+	async fn read_text(
+		&self,
+		_path: &str,
+		_offset: Option<i64>,
+		_limit: Option<usize>,
+	) -> Result<String> {
+		Err(placeholder_port())
+	}
+
+	async fn write_text(&self, _path: &str, _content: &str) -> Result<()> {
+		Err(placeholder_port())
+	}
+
+	async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+		Err(placeholder_port())
+	}
+}
+
+struct PlaceholderFileSearch;
+
+#[async_trait]
+impl FileSearch for PlaceholderFileSearch {
+	async fn list_files(
+		&self,
+		_pattern: Option<&str>,
+		_sub_path: Option<&str>,
+		_hidden: bool,
+		_gitignore: bool,
+		_limit: usize,
+		_cancel: CancelSignal,
+	) -> Result<GlobOutput> {
+		Err(placeholder_port())
+	}
+
+	async fn grep_text(&self, _request: &GrepRequest, _cancel: CancelSignal) -> Result<GrepOutput> {
+		Err(placeholder_port())
+	}
+
+	async fn ast_grep_text(
+		&self,
+		_pat: &str,
+		_sub_path: Option<&str>,
+		_skip: usize,
+		_limit: usize,
+		_cancel: CancelSignal,
+	) -> Result<AstGrepOutput> {
+		Err(placeholder_port())
+	}
+}
+
 impl Bridge {
 	pub fn new(
 		sessions_dir: String,
@@ -1416,10 +1482,12 @@ impl Bridge {
 		let user_context_dir = PathBuf::from(&sessions_dir).parent().map(Path::to_path_buf);
 		// The manager is seeded with only the canonical initial
 		// workspace from JNI; it is the strict allowlist for every
-		// later `session.create`/`session.open` resolution. Its
-		// initial bundle supplies the AppHost fallback ports, and the
-		// installed resolver supersedes them (including the former
-		// singleton `set_eval_kernel` wiring) for opened sessions.
+		// later `session.create`/`session.open` resolution. Do not
+		// build an initial bundle here: it would pin a `PiShellAdapter`
+		// (and its shell session) in the host fallback fields for the
+		// process lifetime and occupy an LRU slot before the first
+		// resolve. Every opened session takes its ports from a resolved
+		// bundle; the placeholders only satisfy the AppHost constructor.
 		let manager = Arc::new(WorkspaceManager::new(
 			PathBuf::from(&workspace_dir),
 			PathBuf::from(&sessions_dir),
@@ -1427,10 +1495,9 @@ impl Bridge {
 			config.max_output_bytes,
 			profile.max_cached_workspaces,
 		)?);
-		let initial = manager.initial_bundle()?;
-		let workspace: Arc<dyn Workspace> = initial.workspace.clone();
-		let shell: Arc<dyn Shell> = initial.shell.clone();
-		let file_search: Arc<dyn FileSearch> = initial.file_search.clone();
+		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
+		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
+		let file_search: Arc<dyn FileSearch> = Arc::new(PlaceholderFileSearch);
 		// Web search rides the same loopback gateway as the model router
 		// (POST /v1/search, Bearer key) — one configured endpoint, no new
 		// credentials. Built from clones before the router consumes them.
@@ -1474,7 +1541,11 @@ impl Bridge {
 			sink.clone(),
 			config,
 		);
-		host.set_git(Some(initial.git.clone()));
+		// Lazy git fallback for inactive-rewind peek misses: rooted at
+		// the seeded workspace without pinning a bundle or shell.
+		let fallback_git_root =
+			std::fs::canonicalize(&workspace_dir).unwrap_or_else(|_| PathBuf::from(&workspace_dir));
+		host.set_git(Some(Arc::new(AndroidGitPort::new(fallback_git_root))));
 		host.set_session_search(Some(search_store));
 		host.set_memory(memory);
 		host.set_skills(skills);

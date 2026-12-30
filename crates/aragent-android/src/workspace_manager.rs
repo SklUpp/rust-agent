@@ -15,7 +15,10 @@
 //! always takes the oldest non-active entry. Evicted bundles are
 //! snapshotted out under the lock, then their eval kernels are disposed
 //! after the lock is dropped, so disposal never blocks (or deadlocks
-//! against) concurrent resolution.
+//! against) concurrent resolution. The create path (`resolve_create`)
+//! instead returns evicted kernels to the host for disposal after it
+//! closes the active session, so a still-live actor's kernel is never
+//! torn down underneath it.
 
 use std::{
 	path::{Path, PathBuf},
@@ -312,14 +315,26 @@ impl WorkspaceResolver for WorkspaceManager {
 	}
 
 	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle> {
+		let (bundle, kernels) = self.resolve_create(requested).await?;
+		Self::dispose_kernels(kernels).await;
+		Ok(bundle)
+	}
+
+	/// Create-path resolution: snapshots the evicted bundles' kernels
+	/// out under the lock and returns them without disposing, so the
+	/// host can wait for `close_active()` (a still-live actor may own
+	/// the evicted workspace's kernel).
+	async fn resolve_create(
+		&self,
+		requested: &str,
+	) -> Result<(WorkspaceBundle, Vec<Arc<dyn aragent_engine::EvalKernelPort>>)> {
 		let root = self.root_for(requested)?;
 		let (bundle, evicted) = self.bundle_for_root(&root)?;
 		let kernels: Vec<Arc<dyn aragent_engine::EvalKernelPort>> = evicted
 			.iter()
 			.filter_map(|entry| entry.eval_kernel.clone())
 			.collect();
-		Self::dispose_kernels(kernels).await;
-		Ok(bundle)
+		Ok((bundle, kernels))
 	}
 
 	async fn dispose_session(&self, session_id: &str) {
@@ -528,6 +543,45 @@ mod tests {
 			manager.resolve(id).await.expect("resolve");
 		}
 		assert_eq!(cached_ids(&manager), ids[1..3].to_vec(), "low-RAM cap of 2 evicts LRU");
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn resolve_create_returns_evicted_kernels_without_disposing() {
+		let base = temp_base();
+		let roots: Vec<PathBuf> = (0..3).map(|i| base.join(format!("ws{i}"))).collect();
+		for root in &roots {
+			std::fs::create_dir_all(root).expect("root");
+		}
+		let manager = manager_with_cap(&roots, 2);
+		let ids: Vec<String> = roots
+			.iter()
+			.map(|root| {
+				std::fs::canonicalize(root)
+					.expect("canonical")
+					.to_string_lossy()
+					.into_owned()
+			})
+			.collect();
+		manager.resolve(&ids[0]).await.expect("resolve 0");
+		manager.resolve(&ids[1]).await.expect("resolve 1");
+
+		// Third workspace evicts ws0; its kernel is handed back to the
+		// caller for disposal after the active session closes.
+		let (bundle, evicted) = manager
+			.resolve_create(&ids[2])
+			.await
+			.expect("resolve_create 2");
+		assert_eq!(bundle.workspace_id, ids[2]);
+		assert_eq!(evicted.len(), 1, "ws0 kernel deferred to caller");
+		assert_eq!(cached_ids(&manager), ids[1..3].to_vec());
+
+		// A cache hit returns no deferred kernels.
+		let (_, hit_evicted) = manager.resolve_create(&ids[1]).await.expect("cache hit");
+		assert!(hit_evicted.is_empty());
+		for kernel in &evicted {
+			kernel.dispose_all().await;
+		}
 		let _ = std::fs::remove_dir_all(&base);
 	}
 

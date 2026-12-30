@@ -53,6 +53,16 @@ class RouterLogSanitizerTest {
     }
 
     @Test
+    fun redactMessageRedactsBareProviderTokensFromWebViewConsole() {
+        val message = "WebView console: sk-proj-1234567890abcdef ghp_1234567890abcdef"
+        val redacted = RouterLogSanitizer.redactMessage(message)
+        assertFalse(redacted.contains("sk-proj-1234567890abcdef"))
+        assertFalse(redacted.contains("ghp_1234567890abcdef"))
+        assertTrue(redacted.contains("WebView console"))
+        assertTrue(redacted.length <= RouterLogSanitizer.MAX_LENGTH)
+    }
+
+    @Test
     fun formatMessageIncludesOnlySanitizedExceptionSummary() {
         val formatted = RouterLogSanitizer.formatMessage(
             "No browser for http://127.0.0.1:8199/management.html?key=secret",

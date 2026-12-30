@@ -2045,6 +2045,18 @@ pub struct WorkspaceBundle {
 pub trait WorkspaceResolver: Send + Sync {
 	async fn resolve(&self, requested: &str) -> Result<WorkspaceBundle>;
 
+	/// Create-path resolution that returns any evicted workspace kernels
+	/// instead of disposing them: the host disposes them only after it
+	/// closes the active session, so an eviction cannot tear down a
+	/// still-live actor's kernel. Default: delegates to [`resolve`],
+	/// retaining nothing (hosts without an eviction cache dispose eagerly).
+	async fn resolve_create(
+		&self,
+		requested: &str,
+	) -> Result<(WorkspaceBundle, Vec<Arc<dyn EvalKernelPort>>)> {
+		Ok((self.resolve(requested).await?, Vec::new()))
+	}
+
 	/// Non-activating cached-bundle lookup by stored workspace id,
 	/// for best-effort side operations (inactive-rewind checkpoint
 	/// restore) that must not mark the bundle active, build a new

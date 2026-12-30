@@ -468,12 +468,15 @@ impl AppHost {
 				let params: SessionCreateParams = parse_params(params)?;
 				// Resolve before the lifecycle gate/close: a rejected
 				// workspace must leave the active session untouched.
+				// Evicted workspace kernels come back deferred so they
+				// are disposed only after the old actor has closed.
 				// The header stores the bundle's canonical
 				// `workspace_id`, never the requested string.
-				let bundle = match self.workspace_resolver() {
+				let (bundle, evicted_kernels) = match self.workspace_resolver() {
 					Some(resolver) => {
 						let requested = params.workspace.as_deref().unwrap_or("");
-						Some(resolver.resolve(requested).await?)
+						let (bundle, evicted) = resolver.resolve_create(requested).await?;
+						(Some(bundle), evicted)
 					},
 					None => {
 						let workspace = params
@@ -482,7 +485,7 @@ impl AppHost {
 						if workspace != self.config.default_workspace {
 							return Err(ApiError::invalid_request("unsupported workspace"));
 						}
-						None
+						(None, Vec::new())
 					},
 				};
 				let stored_workspace = match &bundle {
@@ -493,6 +496,11 @@ impl AppHost {
 				let session_id = unique_id("s");
 				self.clear_allow_always_on_root_open(&session_id).await;
 				self.close_active().await;
+				// The previous active actor is closed: dispose the
+				// kernels of workspaces evicted by the resolution above.
+				for kernel in &evicted_kernels {
+					kernel.dispose_all().await;
+				}
 				self.store.create(&session_id, &stored_workspace).await?;
 				let snapshot = self.open_session_with_bundle(&session_id, bundle).await?;
 				result_value(SessionResult { session: snapshot, limits: SessionLimits::current() })

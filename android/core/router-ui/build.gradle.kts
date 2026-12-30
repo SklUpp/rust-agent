@@ -24,6 +24,7 @@ android {
 
 dependencies {
     implementation(project(":core:ui"))
+    implementation(project(":core:diagnostics"))
 
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

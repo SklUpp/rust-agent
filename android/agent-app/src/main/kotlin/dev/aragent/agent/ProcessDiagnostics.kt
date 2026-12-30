@@ -26,6 +26,12 @@ private const val MAIN_STALL_THRESHOLD_MS = 2_500L
 private const val EXIT_REASON_LIMIT = 10
 private const val MAX_CRASH_FILES = 20
 private const val SWIPE_UP_CLEAN_MARKER = "SwipeUpClean"
+private const val EXIT_STATUS_SIGKILL = 9
+private const val MEMORY_LIMITER_MARKER = "MemoryLimiter"
+// Exit reasons added in SDK 37.2 (compileSdk here is 37.1, so the
+// ApplicationExitInfo constants do not exist yet).
+private const val REASON_MEMORY_LIMITER = 17
+private const val REASON_ANOMALY = 18
 
 /**
  * UI-process memory, ANR and process-exit telemetry.
@@ -313,18 +319,27 @@ private fun buildExitPayload(info: ApplicationExitInfo): String = buildJsonObjec
     put("realUid", info.realUid)
 }.toString()
 
-/** True only for system-recorded fatal exits: allowlisted reason, non-zero
- *  exit status, and no OEM recents-swipe marker. */
+/** True only for system-recorded fatal exits: an allowlisted fatal reason
+ *  (or SIGKILL / MemoryLimiter fallback), and no OEM recents-swipe or
+ *  user-stop marker. Status is not required to be non-zero: LMK and
+ *  freezer kills can report status 0. */
 @TargetApi(Build.VERSION_CODES.R)
 internal fun isCrashExit(reason: Int, status: Int, description: String): Boolean =
-    status != 0 &&
-        !description.contains(SWIPE_UP_CLEAN_MARKER, ignoreCase = true) &&
+    !description.contains(SWIPE_UP_CLEAN_MARKER, ignoreCase = true) &&
         when (reason) {
             ApplicationExitInfo.REASON_CRASH,
             ApplicationExitInfo.REASON_CRASH_NATIVE,
             ApplicationExitInfo.REASON_ANR,
             ApplicationExitInfo.REASON_LOW_MEMORY,
-            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> true
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+            ApplicationExitInfo.REASON_FREEZER,
+            REASON_MEMORY_LIMITER,
+            REASON_ANOMALY -> true
+            ApplicationExitInfo.REASON_SIGNALED -> status == EXIT_STATUS_SIGKILL
+            ApplicationExitInfo.REASON_OTHER ->
+                description.contains(MEMORY_LIMITER_MARKER, ignoreCase = true)
+            // REASON_USER_REQUESTED / REASON_USER_STOPPED and every other
+            // reason are intentional or non-fatal.
             else -> false
         }
 
@@ -337,11 +352,7 @@ private fun pruneNonCrashExitFiles(crashesDir: File) {
         val reason = extractJsonLong(text, "reason")?.toInt()
         val status = extractJsonLong(text, "status")?.toInt()
         if (reason != null && status != null) {
-            val description = if (text.contains(SWIPE_UP_CLEAN_MARKER, ignoreCase = true)) {
-                SWIPE_UP_CLEAN_MARKER
-            } else {
-                ""
-            }
+            val description = extractJsonString(text, "description").orEmpty()
             if (!isCrashExit(reason, status, description)) {
                 runCatching { file.delete() }
             }
@@ -374,6 +385,35 @@ private fun extractJsonLong(text: String, key: String): Long? {
         while (end < text.length && text[end].isDigit()) end++
         text.substring(start, end).toLongOrNull()
     }
+}
+
+private fun extractJsonString(text: String, key: String): String? {
+    val marker = "\"$key\":\""
+    val start = text.indexOf(marker)
+    if (start < 0) return null
+    val out = StringBuilder()
+    var index = start + marker.length
+    while (index < text.length) {
+        val ch = text[index]
+        if (ch == '"') return out.toString()
+        if (ch == '\\' && index + 1 < text.length) {
+            out.append(
+                when (val escaped = text[index + 1]) {
+                    'n' -> '\n'
+                    'r' -> '\r'
+                    't' -> '\t'
+                    'b' -> '\b'
+                    'f' -> '\u000C'
+                    else -> escaped
+                },
+            )
+            index += 2
+        } else {
+            out.append(ch)
+            index++
+        }
+    }
+    return null
 }
 
 private fun writeCrashFile(crashesDir: File, name: String, content: String, filesDir: File) {
@@ -429,5 +469,7 @@ internal fun exitReasonName(reason: Int): String = when (reason) {
     ApplicationExitInfo.REASON_FREEZER -> "REASON_FREEZER"
     ApplicationExitInfo.REASON_CRASH_NATIVE -> "REASON_CRASH_NATIVE"
     ApplicationExitInfo.REASON_ANR -> "REASON_ANR"
+    REASON_MEMORY_LIMITER -> "REASON_MEMORY_LIMITER"
+    REASON_ANOMALY -> "REASON_ANOMALY"
     else -> "REASON_$reason"
 }
