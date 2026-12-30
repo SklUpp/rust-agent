@@ -125,4 +125,52 @@ class LogRedactorTest {
         assertFalse(LogRedactor.isSensitiveKey("tokens"))
         assertFalse(LogRedactor.isSensitiveKey("module"))
     }
+
+    @Test
+    fun redactsPemUrlWebhookAndTokenShapesParity() {
+        val pem = LogRedactor.redact(
+            "-----BEGIN PRIVATE KEY-----\nMIISECRETBODY123\n-----END PRIVATE KEY-----\nafter",
+        )
+        assertFalse(pem.contains("MIISECRETBODY123"))
+        assertTrue(pem.contains("<redacted>"))
+        assertTrue(pem.endsWith("after"))
+
+        val url = LogRedactor.redact("postgres://user:s3cr3tpass@db.internal:5432/app")
+        assertFalse(url.contains("s3cr3tpass"))
+        assertTrue(url.contains("user:<redacted>@db.internal"))
+
+        val slackUrl = "https://hooks.slack.com/services/" + "T00000000/B00000000/" + "X".repeat(24)
+        assertFalse(LogRedactor.redact(slackUrl).contains("X".repeat(24)))
+        val discordUrl =
+            "https://discord.com/api/webhooks/123456789012345678/" + "a".repeat(24)
+        assertFalse(LogRedactor.redact(discordUrl).contains("a".repeat(24)))
+
+        val shapes = listOf(
+            "glpat-abcdefghijklmnopqrst",
+            "dop_v1_abcdefghijklmnopqrst",
+            "npm_abcdefghijklmnopqrstuvwxyz1234",
+            "AIza" + "a".repeat(32),
+            "AKIA1234567890ABCDEF",
+            "github_pat_abcdefghijklmnopqrst",
+            "xoxb-1234567890ab",
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart",
+        )
+        for (shape in shapes) {
+            val result = LogRedactor.redact("value $shape end")
+            assertFalse("leaked $shape -> $result", result.contains(shape))
+        }
+    }
+
+    @Test
+    fun redactsJsonScalarAndContainerValuesAndBareSecretKey() {
+        val numeric = LogRedactor.redact("""{"password": 12345678}""")
+        assertFalse(numeric.contains("12345678"))
+        val container = LogRedactor.redact("""{"api_key": ["s1secret99", "s2"]}""")
+        assertFalse(container.contains("s1secret99"))
+        val bare = LogRedactor.redact("secret_key=abcdefghij")
+        assertFalse(bare.contains("abcdefghij"))
+        assertTrue(LogRedactor.isSensitiveKey("secret_key"))
+        assertTrue(LogRedactor.isSensitiveKey("bearer"))
+        assertFalse(LogRedactor.isSensitiveKey("token_count"))
+    }
 }
