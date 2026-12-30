@@ -149,8 +149,9 @@ pub struct SessionRewindParams {
 }
 
 /// `session.compact`: manual single-flight compaction of the active
-/// session. `model` optionally overrides the summarizer model
-/// (falls back to `fast_model`).
+/// session. `model` is used as the summarizer only when no
+/// `fast_model` is configured (`fast_model` always wins, as in
+/// automatic compaction).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCompactParams {

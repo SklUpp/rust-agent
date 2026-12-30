@@ -187,6 +187,9 @@ pub(crate) struct SessionActor {
 	/// second compaction over the same crossing. The actor is
 	/// sequential (`&mut self`), so this is belt-and-braces.
 	pub(crate) compaction_in_flight: Arc<std::sync::atomic::AtomicBool>,
+	/// Last real turn id run by this actor (manual compaction folds
+	/// billed usage under it instead of minting a phantom turn).
+	pub(crate) last_turn_id: Option<String>,
 	/// Summarizer-error cooldown deadline: while `Some` and in the
 	/// future, compaction triggers return without hitting the model.
 	/// Set by compaction.rs on summarizer error/empty reply, cleared
@@ -338,6 +341,7 @@ impl SessionActor {
 			prompt_records,
 			last_context,
 			compaction_in_flight: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+			last_turn_id: None,
 			compaction_cooldown_until: None,
 			model,
 			workspace,
@@ -1218,7 +1222,18 @@ impl SessionActor {
 				let percent = window.map(|w| {
 					u32::try_from((*tokens_after).saturating_mul(100) / w.max(1)).unwrap_or(100)
 				});
-				Some(ContextUsage { used_tokens: *tokens_after, window, percent })
+				let input_limit = self.last_context.as_ref().and_then(|ctx| ctx.input_limit);
+				let max_output_tokens = self
+					.last_context
+					.as_ref()
+					.and_then(|ctx| ctx.max_output_tokens);
+				Some(ContextUsage {
+					used_tokens: *tokens_after,
+					window,
+					percent,
+					input_limit,
+					max_output_tokens,
+				})
 			},
 			_ => None,
 		};
@@ -1706,6 +1721,7 @@ impl SessionActor {
 	) -> Result<()> {
 		let mut state = TurnState::new(self.config.max_steps.max(1));
 		state.soft_cap = self.config.subagents.soft_cap;
+		self.last_turn_id = Some(turn_id.to_string());
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
 			ev = "turn.start",

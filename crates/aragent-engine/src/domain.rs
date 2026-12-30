@@ -1619,7 +1619,7 @@ impl ContextUsage {
 		let window = window.filter(|w| *w > 0);
 		let percent = window
 			.map(|w| u32::try_from((used_tokens.saturating_mul(100) / w).min(100)).unwrap_or(100));
-		Self { used_tokens, window, percent }
+		Self { used_tokens, window, percent, input_limit: None, max_output_tokens: None }
 	}
 }
 

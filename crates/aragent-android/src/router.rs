@@ -1269,6 +1269,9 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 				.or_else(|| positive(get("max_input_tokens")))
 				.or_else(|| positive(nested(limit, "context")))
 				.or_else(|| positive(nested(model_info, "max_input_tokens")));
+			let input_limit = positive(get("input_limit"))
+				.or_else(|| positive(get("input_token_limit")))
+				.or_else(|| positive(nested(limit, "input")));
 			let max_output_tokens = positive(get("max_output_tokens"))
 				.or_else(|| positive(get("max_tokens")))
 				.or_else(|| positive(get("max_completion_tokens")))
@@ -1293,6 +1296,7 @@ fn parse_models(body: &[u8]) -> Result<Vec<ModelInfo>> {
 			Some(ModelInfo {
 				id,
 				context_window,
+				input_limit,
 				max_output_tokens,
 				display_name: text(get("display_name")).or_else(|| text(get("name"))),
 				owned_by: text(get("owned_by")),
