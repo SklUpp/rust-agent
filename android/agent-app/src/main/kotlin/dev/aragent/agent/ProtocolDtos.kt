@@ -433,7 +433,7 @@ sealed class AgentEvent {
         val arguments: JsonElement = JsonNull,
         @SerialName("always_patterns") val alwaysPatterns: List<String> = emptyList(),
         val origin: String? = null,
-        val tier: ApprovalTier,
+        val tier: ApprovalTier = ApprovalTier.Routine,
         val ts: Long? = null
     ) : AgentEvent()
 
@@ -512,6 +512,16 @@ sealed class AgentEvent {
 }
 
 @Serializable
+enum class RewindMode {
+    @SerialName("both")
+    Both,
+    @SerialName("chat_only")
+    ChatOnly,
+    @SerialName("files_only")
+    FilesOnly
+}
+
+@Serializable
 enum class ErrorCode {
     InvalidRequest,
     NotFound,
@@ -579,6 +589,13 @@ data class SessionForkParams(
 
 @Serializable
 data class SessionRewindParams(
+    @SerialName("session_id") val sessionId: String,
+    val seq: Long,
+    val mode: RewindMode = RewindMode.Both
+)
+
+@Serializable
+data class SessionRewindPreviewParams(
     @SerialName("session_id") val sessionId: String,
     val seq: Long
 )
@@ -682,6 +699,14 @@ data class SessionRewindResult(
     @SerialName("session_id") val sessionId: String,
     val seq: Long,
     val text: String
+)
+
+@Serializable
+data class SessionRewindPreviewResult(
+    @SerialName("session_id") val sessionId: String,
+    val seq: Long,
+    val diff: String,
+    val truncated: Boolean
 )
 
 @Serializable

@@ -89,7 +89,15 @@ ALIASES = {
 
 # Domain enums emitted as Kotlin enums/sealed classes when referenced
 # (plus TimelineItem/AgentEvent, always emitted as event DTO roots).
-ENUM_NAMES = {"ErrorCode", "TurnStatus", "MessageRole", "TimelineItem", "AgentEvent", "ApprovalTier"}
+ENUM_NAMES = {
+    "ErrorCode",
+    "TurnStatus",
+    "MessageRole",
+    "TimelineItem",
+    "AgentEvent",
+    "ApprovalTier",
+    "RewindMode",
+}
 ENUM_ROOTS = ("TimelineItem", "AgentEvent")
 
 # Hand-maintained Kotlin serializers for fields whose wire decoding must
@@ -431,7 +439,11 @@ def map_type(
     return Mapped("JsonElement", fallback=True)
 
 
-def default_for(mapped: Mapped, has_serde_default: bool) -> str | None:
+def default_for(
+    mapped: Mapped,
+    has_serde_default: bool,
+    enum_defs: dict[str, EnumDef],
+) -> str | None:
     if mapped.kotlin_type.endswith("?"):
         return "null"
     if not has_serde_default:
@@ -440,6 +452,11 @@ def default_for(mapped: Mapped, has_serde_default: bool) -> str | None:
         return "emptyList()"
     if mapped.kotlin_type.startswith("Map<"):
         return "emptyMap()"
+    # A serde-defaulted unit enum takes its first declared variant
+    # (Rust `#[default]` convention for the whitelisted enums).
+    ed = enum_defs.get(mapped.kotlin_type)
+    if ed is not None and not ed.tag and ed.variants:
+        return f"{mapped.kotlin_type}.{ed.variants[0].name}"
     return DEFAULTS.get(mapped.kotlin_type)
 
 
@@ -447,6 +464,7 @@ def render_fields(
     fields: list[Field],
     known_structs: dict[str, Struct],
     enum_names: frozenset[str],
+    enum_defs: dict[str, EnumDef],
     owner: str,
     indent: str = "    ",
 ) -> tuple[list[str], bool]:
@@ -460,7 +478,7 @@ def render_fields(
         wire = rename_m.group(1) if rename_m else f.rust_name
         prop = camel_case(wire)
         has_default = "default" in f.serde_attrs
-        default = default_for(mapped, has_default)
+        default = default_for(mapped, has_default, enum_defs)
         for doc in f.docs:
             rendered.append(f"{indent}// {doc}")
         annotations: list[str] = []
@@ -485,6 +503,7 @@ def render_struct(
     st: Struct,
     known_structs: dict[str, Struct],
     enum_names: frozenset[str],
+    enum_defs: dict[str, EnumDef],
 ) -> tuple[str, bool]:
     rename_all_m = re.search(r'rename_all\s*=\s*"([^"]+)"', st.struct_attrs)
     rename_all = rename_all_m.group(1) if rename_all_m else None
@@ -508,7 +527,9 @@ def render_struct(
     if not fields:
         return "\n".join(["@Serializable", f"object {st.name}"]), False
     lines = ["@Serializable", f"data class {st.name}("]
-    rendered, uses_fallback = render_fields(fields, known_structs, enum_names, st.name)
+    rendered, uses_fallback = render_fields(
+        fields, known_structs, enum_names, enum_defs, st.name
+    )
     lines += rendered
     lines.append(")")
     return "\n".join(lines), uses_fallback
@@ -532,6 +553,7 @@ def render_tagged_enum(
     ed: EnumDef,
     known_structs: dict[str, Struct],
     enum_names: frozenset[str],
+    enum_defs: dict[str, EnumDef],
 ) -> tuple[str, bool]:
     uses_fallback = False
     variant_blocks: list[str] = []
@@ -553,7 +575,12 @@ def render_tagged_enum(
             f"    data class {v.name}(",
         ]
         rendered, fb = render_fields(
-            v.fields, known_structs, enum_names, f"{ed.name}.{v.name}", indent="        "
+            v.fields,
+            known_structs,
+            enum_names,
+            enum_defs,
+            f"{ed.name}.{v.name}",
+            indent="        ",
         )
         uses_fallback = uses_fallback or fb
         lines += rendered
@@ -616,20 +643,20 @@ def generate() -> str:
     fallback_used = False
     tagged_used = False
     for name in nested_order:
-        block, fb = render_struct(domain[name], known, enum_names)
+        block, fb = render_struct(domain[name], known, enum_names, enum_defs)
         fallback_used = fallback_used or fb
         blocks.append(block)
     for name in enum_order:
         ed = enum_defs[name]
         if ed.tag:
             tagged_used = True
-            block, fb = render_tagged_enum(ed, known, enum_names)
+            block, fb = render_tagged_enum(ed, known, enum_names, enum_defs)
             fallback_used = fallback_used or fb
         else:
             block = render_unit_enum(ed)
         blocks.append(block)
     for st in params + results:
-        block, fb = render_struct(st, known, enum_names)
+        block, fb = render_struct(st, known, enum_names, enum_defs)
         fallback_used = fallback_used or fb
         blocks.append(block)
 

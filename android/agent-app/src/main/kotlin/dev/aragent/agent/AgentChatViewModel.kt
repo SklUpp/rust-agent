@@ -97,6 +97,12 @@ data class DrillInContext(
     val roleLabel: String,
 )
 
+/** Bounded preview of files a rewind would restore (`session.rewind_preview`). */
+data class RewindPreviewData(
+    val diff: String,
+    val truncated: Boolean,
+)
+
 /** Drill context for opening [childId] from [parentId]; null when the
  *  parent is blank or already the child (no-op cases). Pure. */
 internal fun drillContext(parentId: String?, childId: String, roleLabel: String): DrillInContext? =
@@ -1795,19 +1801,24 @@ class AgentChatViewModel(
 
     /**
      * Rewinds [sessionId] in place to just before the user message at
-     * [atSeq] (exclusive): the engine cancels any running turn first
-     * (abort-drop), truncates the journal, and returns the rewound text.
+     * [atSeq] (exclusive), with [mode] selecting which halves rewind:
+     * `both` (default) truncates the journal and restores files,
+     * `chat_only` truncates the journal only, `files_only` restores files
+     * without touching the journal. The engine cancels any running turn
+     * first (abort-drop), and journal modes return the rewound text.
      * On success the snapshot is reloaded through the regular open flow
      * (authoritative timeline + replay watermark reset for the reused
-     * seqs) and [fallbackText] — or the engine-returned text — becomes
-     * the composer draft. Unlike fork, a running turn does not block:
-     * the engine cancels it. [onFailure] runs when the rewind cannot be
-     * performed (busy, corrupt, or a backend error).
+     * seqs) and, for journal modes, [fallbackText] — or the
+     * engine-returned text — becomes the composer draft. Unlike fork, a
+     * running turn does not block: the engine cancels it. [onFailure]
+     * runs when the rewind cannot be performed (busy, corrupt, or a
+     * backend error).
      */
     fun rewindFromMessage(
         sessionId: String,
         atSeq: Long,
         fallbackText: String,
+        mode: RewindMode = RewindMode.Both,
         onFailure: () -> Unit = {},
     ) {
         val snapshot = _state.value
@@ -1830,7 +1841,9 @@ class AgentChatViewModel(
             try {
                 val response = sendRequest(
                     "session.rewind",
-                    Json.encodeToJsonElement(SessionRewindParams(sessionId = sessionId, seq = atSeq)).jsonObject,
+                    Json.encodeToJsonElement(
+                        SessionRewindParams(sessionId = sessionId, seq = atSeq, mode = mode),
+                    ).jsonObject,
                 )
                 if (response.boolOrNull("ok") != true) {
                     onFailure()
@@ -1845,7 +1858,8 @@ class AgentChatViewModel(
                     if (state.sessionId == sessionId) {
                         state.copy(
                             input = if (
-                                state.input == inputAtStart &&
+                                mode != RewindMode.FilesOnly &&
+                                    state.input == inputAtStart &&
                                     state.pendingAttachments == attachmentsAtStart
                             ) text else state.input,
                             running = false,
@@ -1876,7 +1890,11 @@ class AgentChatViewModel(
      * [forkFromMessage]: message seq first, side map as fallback;
      * messages without a known seq fail via [onFailure].
      */
-    fun rewindFromMessage(message: ChatMessage, onFailure: () -> Unit = {}) {
+    fun rewindFromMessage(
+        message: ChatMessage,
+        mode: RewindMode = RewindMode.Both,
+        onFailure: () -> Unit = {},
+    ) {
         val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() }
         if (sessionId == null || message.role != "user") {
             onFailure()
@@ -1887,7 +1905,32 @@ class AgentChatViewModel(
             onFailure()
             return
         }
-        rewindFromMessage(sessionId, seq, message.text, onFailure)
+        rewindFromMessage(sessionId, seq, message.text, mode, onFailure)
+    }
+
+    /**
+     * Fetches the bounded file-diff preview for rewinding [message]
+     * (`session.rewind_preview`). Null when the message has no resolvable
+     * session/seq or the backend rejects the preview.
+     */
+    suspend fun rewindPreviewFromMessage(message: ChatMessage): RewindPreviewData? {
+        val snapshot = _state.value
+        val sessionId = snapshot.sessionId?.takeIf { it.isNotBlank() }
+        val seq = message.seq ?: messageSeqById[message.id]
+        val eligible = snapshot.connected && message.role == "user"
+        if (sessionId == null || seq == null || !eligible) return null
+        val response = sendRequest(
+            "session.rewind_preview",
+            Json.encodeToJsonElement(
+                SessionRewindPreviewParams(sessionId = sessionId, seq = seq),
+            ).jsonObject,
+        )
+        val result = if (response.boolOrNull("ok") == true) {
+            response.resultOrNull<SessionRewindPreviewResult>()
+        } else {
+            null
+        }
+        return result?.let { RewindPreviewData(diff = it.diff, truncated = it.truncated) }
     }
 
     private fun resetActiveSession() {

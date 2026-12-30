@@ -129,6 +129,32 @@ pub enum ApprovalTier {
 	ActionRequired,
 }
 
+/// Which halves of a session `session.rewind` restores. `Both` is the
+/// default (journal truncation + file restore); `chat_only` truncates
+/// the journal only; `files_only` restores files only.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RewindMode {
+	#[default]
+	Both,
+	ChatOnly,
+	FilesOnly,
+}
+
+impl RewindMode {
+	/// Whether this mode truncates the session journal.
+	#[must_use]
+	pub const fn truncates_journal(self) -> bool {
+		!matches!(self, Self::FilesOnly)
+	}
+
+	/// Whether this mode restores workspace files from the checkpoint.
+	#[must_use]
+	pub const fn restores_files(self) -> bool {
+		!matches!(self, Self::ChatOnly)
+	}
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageRole {

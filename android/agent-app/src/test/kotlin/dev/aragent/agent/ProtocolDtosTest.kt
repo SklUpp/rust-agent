@@ -64,6 +64,55 @@ class ProtocolDtosTest {
     }
 
     @Test
+    fun rewindParamsDefaultBothAndEncodeExplicitModes() {
+        assertEquals(
+            Json.parseToJsonElement("""{"session_id":"s1","seq":3}""").jsonObject,
+            Json.encodeToJsonElement(SessionRewindParams(sessionId = "s1", seq = 3L)).jsonObject,
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"session_id":"s1","seq":3,"mode":"files_only"}""").jsonObject,
+            Json.encodeToJsonElement(
+                SessionRewindParams(sessionId = "s1", seq = 3L, mode = RewindMode.FilesOnly),
+            ).jsonObject,
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"session_id":"s1","seq":3,"mode":"chat_only"}""").jsonObject,
+            Json.encodeToJsonElement(
+                SessionRewindParams(sessionId = "s1", seq = 3L, mode = RewindMode.ChatOnly),
+            ).jsonObject,
+        )
+        assertEquals(
+            SessionRewindParams(sessionId = "s1", seq = 3L, mode = RewindMode.ChatOnly),
+            Json.decodeFromJsonElement<SessionRewindParams>(
+                Json.parseToJsonElement("""{"session_id":"s1","seq":3,"mode":"chat_only"}"""),
+            ),
+        )
+        assertEquals(
+            RewindMode.Both,
+            Json.decodeFromJsonElement<SessionRewindParams>(
+                Json.parseToJsonElement("""{"session_id":"s1","seq":3}"""),
+            ).mode,
+        )
+    }
+
+    @Test
+    fun rewindPreviewDecodesBoundedDiffResult() {
+        assertEquals(
+            SessionRewindPreviewResult(
+                sessionId = "s1",
+                seq = 7L,
+                diff = "diff --git a/a b/a\n",
+                truncated = true,
+            ),
+            Json.decodeFromJsonElement<SessionRewindPreviewResult>(
+                Json.parseToJsonElement(
+                    """{"session_id":"s1","seq":7,"diff":"diff --git a/a b/a\n","truncated":true}""",
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun approvalRespondEncodesAllowFalse() {
         assertEquals(
             Json.parseToJsonElement("""{"request_id":"r1","allow":false}""").jsonObject,

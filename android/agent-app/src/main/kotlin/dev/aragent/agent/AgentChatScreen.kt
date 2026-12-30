@@ -36,12 +36,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -97,8 +99,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Date
@@ -133,7 +137,6 @@ import dev.aragent.core.chatui.TodoStatusIcon
 import androidx.compose.foundation.gestures.scrollBy
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.tnum
-import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.routerui.RouterScreen
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.AragentIcons
@@ -156,6 +159,14 @@ private const val JUMP_TO_LATEST_ANIMATION_MS = 120
 
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
+
+private data class RewindModeChoice(val mode: RewindMode, val labelRes: Int)
+
+private val RewindModeChoices = listOf(
+    RewindModeChoice(RewindMode.Both, R.string.rewind_mode_both),
+    RewindModeChoice(RewindMode.ChatOnly, R.string.rewind_mode_chat_only),
+    RewindModeChoice(RewindMode.FilesOnly, R.string.rewind_mode_files_only),
+)
 
 /** TopBar ctx pill thresholds (owner): amber at 65%, error red at 85%. */
 private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
@@ -204,8 +215,29 @@ fun AgentChatScreen(
     val quotedMessage = stringResource(R.string.message_quoted)
     val forkFailed = stringResource(R.string.message_fork_failed)
     val rewindFailed = stringResource(R.string.message_rewind_failed)
-    // Pending rewind confirmation target (destructive + irreversible).
+    // Pending rewind confirmation target (destructive + irreversible),
+    // chosen mode, and bounded file preview for file-restoring modes.
     var rewindTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var rewindMode by remember { mutableStateOf(RewindMode.Both) }
+    var rewindPreview by remember { mutableStateOf<RewindPreviewData?>(null) }
+    var rewindPreviewLoading by remember { mutableStateOf(false) }
+    var rewindPreviewFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(rewindTarget, rewindMode) {
+        val target = rewindTarget
+        if (target == null) return@LaunchedEffect
+        if (rewindMode == RewindMode.ChatOnly) {
+            rewindPreview = null
+            rewindPreviewLoading = false
+            rewindPreviewFailed = false
+            return@LaunchedEffect
+        }
+        rewindPreviewLoading = true
+        rewindPreviewFailed = false
+        val preview = runCatching { viewModel.rewindPreviewFromMessage(target) }.getOrNull()
+        rewindPreview = preview
+        rewindPreviewLoading = false
+        rewindPreviewFailed = preview == null
+    }
     val menuActions = remember(
         scope,
         copyText,
@@ -232,27 +264,152 @@ fun AgentChatScreen(
                 }
             },
             onRewind = { message ->
+                rewindMode = RewindMode.Both
+                rewindPreview = null
+                rewindPreviewFailed = false
                 rewindTarget = message
             },
         )
     }
     rewindTarget?.let { target ->
-        AragentAlertDialog(
-            title = stringResource(R.string.message_rewind_title),
+        AlertDialog(
             onDismissRequest = { rewindTarget = null },
-            text = stringResource(R.string.message_rewind_message),
-            confirmLabel = stringResource(R.string.message_rewind_confirm),
-            confirmColor = MaterialTheme.colorScheme.error,
-            onConfirm = {
-                rewindTarget = null
-                viewModel.rewindFromMessage(target, onFailure = {
-                    scope.launch {
-                        snackbarHostState.showSnackbar(rewindFailed)
+            title = { Text(stringResource(R.string.message_rewind_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.message_rewind_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    RewindModeChoices.forEach { option ->
+                        val selected = rewindMode == option.mode
+                        val modeIcon = when (option.mode) {
+                            RewindMode.Both -> AragentIcons.Outlined.SwapHorizontal
+                            RewindMode.ChatOnly -> AragentIcons.AutoMirrored.Outlined.Chat
+                            RewindMode.FilesOnly -> AragentIcons.Outlined.Description
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = { rewindMode = option.mode },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (selected) {
+                                    AragentIcons.Outlined.CheckBoxChecked
+                                } else {
+                                    AragentIcons.Outlined.CheckBoxOutline
+                                },
+                                contentDescription = null,
+                                tint = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                            Icon(
+                                imageVector = modeIcon,
+                                contentDescription = null,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                            Text(
+                                text = stringResource(option.labelRes),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
-                })
+                    if (rewindMode != RewindMode.ChatOnly) {
+                        when {
+                            rewindPreviewLoading -> Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = stringResource(R.string.rewind_preview_loading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            rewindPreviewFailed -> Text(
+                                text = stringResource(R.string.rewind_preview_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            rewindPreview != null -> {
+                                val preview = rewindPreview!!
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (preview.truncated) {
+                                        Text(
+                                            text = stringResource(R.string.rewind_preview_truncated),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (preview.diff.isBlank()) {
+                                        Text(
+                                            text = stringResource(R.string.rewind_preview_empty),
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = preview.diff,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 180.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             },
-            dismissLabel = stringResource(R.string.cancel),
-            onDismiss = { rewindTarget = null },
+            confirmButton = {
+                IconButton(
+                    enabled = !state.sessionBusy &&
+                        !(rewindMode != RewindMode.ChatOnly && rewindPreviewLoading),
+                    onClick = {
+                        val mode = rewindMode
+                        rewindTarget = null
+                        viewModel.rewindFromMessage(
+                            target,
+                            mode,
+                            onFailure = {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(rewindFailed)
+                                }
+                            },
+                        )
+                    },
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.Outlined.Check,
+                        contentDescription = stringResource(R.string.message_rewind_confirm),
+                    )
+                }
+            },
+            dismissButton = {
+                IconButton(onClick = { rewindTarget = null }) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = stringResource(R.string.cancel),
+                    )
+                }
+            },
         )
     }
     val modelPillText = if (state.model.isBlank()) {

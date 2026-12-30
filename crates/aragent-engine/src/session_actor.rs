@@ -11,7 +11,7 @@ use crate::{
 	context_build::LatchedBands,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ContextUsage, ErrorCode, EventKind, HistoryEntry,
-		JournalEvent, Message, MessageRole, ModelUsage, Result, ToolCall, ToolResultData,
+		JournalEvent, Message, MessageRole, ModelUsage, Result, RewindMode, ToolCall, ToolResultData,
 		TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms, unique_id,
 	},
 	engine::{
@@ -490,8 +490,8 @@ impl SessionActor {
 						.map(|_| ());
 					let _ = reply.send(result);
 				},
-				ActorCommand::Rewind { seq, reply } => {
-					let result = self.apply_rewind(seq).await;
+				ActorCommand::Rewind { seq, mode, reply } => {
+					let result = self.apply_rewind(seq, mode).await;
 					let _ = reply.send(result);
 				},
 				ActorCommand::Compact { model, reply } => {
@@ -586,9 +586,9 @@ impl SessionActor {
 							}
 							*self.lock_cancel_slot() = None;
 						},
-						TurnInterrupt::Rewind { seq, reply } => {
+						TurnInterrupt::Rewind { seq, mode, reply } => {
 							*self.lock_cancel_slot() = None;
-							let result = self.apply_rewind(seq).await;
+							let result = self.apply_rewind(seq, mode).await;
 							let _ = reply.send(result);
 						},
 						TurnInterrupt::Shutdown => {
@@ -633,74 +633,95 @@ impl SessionActor {
 		}
 	}
 
-	/// Truncate this session's journal before the user message at `seq`
-	/// (exclusive) and rebuild actor state from the kept prefix. The writer
-	/// validates the target before dropping any byte, so a rejection leaves
-	/// history, queue, and journal untouched. On success, not-yet-journaled
-	/// work does not survive (abort-drop semantics, cf.
-	/// `drop_pending_followups` above): queued prompts are dropped and the
-	/// pending mid-turn rename is cleared. Emits `session.rewound` so
-	/// clients reload the snapshot and restore the returned text to the
-	/// composer draft.
-	pub(crate) async fn apply_rewind(&mut self, seq: u64) -> Result<String> {
-		let rewound = self.writer.truncate_before(seq).await?;
-		self.drop_pending_followups();
-		*self
-			.pending_rename
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-		let folded = history_snapshot_from_events(&rewound.events);
-		self.history = folded.entries;
-		self.history_messages_stale_from = 0;
-		self.prompt_records = folded.prompt_records;
-		*self
-			.todo_phases
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner) = todo_phases_from_events(&rewound.events)
-			.into_iter()
-			.filter_map(|value| serde_json::from_value(value).ok())
-			.collect();
-		// Drop pre-rewind context/pending state: the discarded tail
-		// must not feed the next compaction cut. Surviving entries
-		// keep their folded `parent_seq` chain (the fold stops at the
-		// rewind target, so every parent points at a kept seq).
-		self
-			.rewind_tracker
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.rebuild(&rewound.events);
-		// Re-sanitize the folded prefix once and reset clean-tracking
-		// (pending batch of the discarded tail must not leak).
-		self.sanitize_in_place();
-		self.last_context = None;
-		self.last_turn_id = None;
-		self.turn_accounting = None;
-		self.current_step_index = 0;
-		self.cross_turn_warning_pending = false;
-		self
-			.compaction_in_flight
-			.store(false, std::sync::atomic::Ordering::SeqCst);
-		self.hooks.reset_session(&self.session_id);
-		self.compaction_cooldown_until = None;
-		self.staging_store.clear();
-		self
-			.hashline_registers
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.clear();
-		self.snapshots.clear();
-		self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-		self.exec_since_tree = false;
-		// Rewind is a Dynamic-band boundary: re-read the memory index
-		// without touching the latched Frozen/Stable bands.
-		self.refresh_latched_dynamic().await;
-		Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
-		self.emit(AgentEvent::SessionRewound {
-			session_id: self.session_id.clone(),
-			target_seq: seq,
-			text:       rewound.text.clone(),
-		});
-		Ok(rewound.text)
+	/// Apply `session.rewind` at the user message `seq` per `mode`.
+	///
+	/// Journal modes truncate before `seq` (exclusive) and rebuild actor
+	/// state from the kept prefix. The writer validates the target before
+	/// dropping any byte, so a rejection leaves history, queue, and
+	/// journal untouched. On success, not-yet-journaled work does not
+	/// survive (abort-drop semantics, cf. `drop_pending_followups`
+	/// above): queued prompts are dropped and the pending mid-turn rename
+	/// is cleared. Emits `session.rewound` so clients reload the snapshot
+	/// and restore the returned text to the composer draft.
+	///
+	/// `files_only` validates `seq` against the tracked journal, leaves
+	/// the journal and chat state untouched, restores files from the
+	/// checkpoint, clears file caches, and bumps `mutation_epoch`
+	/// (workspace files mutated through `GitPort`). `chat_only` skips
+	/// every filesystem restore and cache reset.
+	pub(crate) async fn apply_rewind(&mut self, seq: u64, mode: RewindMode) -> Result<String> {
+		let rewound_text = if mode.truncates_journal() {
+			let rewound = self.writer.truncate_before(seq).await?;
+			self.drop_pending_followups();
+			*self
+				.pending_rename
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+			let folded = history_snapshot_from_events(&rewound.events);
+			self.history = folded.entries;
+			self.history_messages_stale_from = 0;
+			self.prompt_records = folded.prompt_records;
+			*self
+				.todo_phases
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner) = todo_phases_from_events(&rewound.events)
+				.into_iter()
+				.filter_map(|value| serde_json::from_value(value).ok())
+				.collect();
+			// Drop pre-rewind context/pending state: the discarded tail
+			// must not feed the next compaction cut. Surviving entries
+			// keep their folded `parent_seq` chain (the fold stops at the
+			// rewind target, so every parent points at a kept seq).
+			self
+				.rewind_tracker
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.rebuild(&rewound.events);
+			// Re-sanitize the folded prefix once and reset clean-tracking
+			// (pending batch of the discarded tail must not leak).
+			self.sanitize_in_place();
+			self.last_context = None;
+			self.last_turn_id = None;
+			self.turn_accounting = None;
+			self.current_step_index = 0;
+			self.cross_turn_warning_pending = false;
+			self
+				.compaction_in_flight
+				.store(false, std::sync::atomic::Ordering::SeqCst);
+			self.hooks.reset_session(&self.session_id);
+			self.compaction_cooldown_until = None;
+			// Rewind is a Dynamic-band boundary: re-read the memory index
+			// without touching the latched Frozen/Stable bands.
+			self.refresh_latched_dynamic().await;
+			Some(rewound.text)
+		} else {
+			self
+				.rewind_tracker
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.validate(seq)?;
+			None
+		};
+		if mode.restores_files() {
+			self.staging_store.clear();
+			self
+				.hashline_registers
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clear();
+			self.snapshots.clear();
+			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+			self.exec_since_tree = false;
+			Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
+		}
+		if let Some(text) = &rewound_text {
+			self.emit(AgentEvent::SessionRewound {
+				session_id: self.session_id.clone(),
+				target_seq: seq,
+				text:       text.clone(),
+			});
+		}
+		Ok(rewound_text.unwrap_or_default())
 	}
 
 	/// Per-turn checkpoint hook: capture the worktree as it stands
@@ -797,8 +818,8 @@ impl SessionActor {
 					.await;
 				TurnInterrupt::Finished(Ok(()))
 			},
-			TurnInterrupt::Rewind { seq, reply } => {
-				let result = self.apply_rewind(seq).await;
+			TurnInterrupt::Rewind { seq, mode, reply } => {
+				let result = self.apply_rewind(seq, mode).await;
 				let _ = reply.send(result);
 				TurnInterrupt::Finished(Ok(()))
 			},
@@ -936,7 +957,7 @@ impl SessionActor {
 								"session.compact rejected: turn in progress",
 							)));
 						},
-						Some(ActorCommand::Rewind { seq, reply }) => {
+						Some(ActorCommand::Rewind { seq, mode, reply }) => {
 							// Validate first: an invalid seq must not
 							// abort the running turn. A valid seq cancels
 							// the turn (abort-drop: the caller drops
@@ -956,7 +977,7 @@ impl SessionActor {
 							}
 							signal_cancel(&cancel_slot);
 							let _ = tokio::time::timeout(SHUTDOWN_TURN_GRACE, &mut turn).await;
-							return (TurnInterrupt::Rewind { seq, reply }, records, false);
+							return (TurnInterrupt::Rewind { seq, mode, reply }, records, false);
 						},
 						Some(ActorCommand::Shutdown { reply }) => {
 							signal_cancel(&cancel_slot);

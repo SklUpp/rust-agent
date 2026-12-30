@@ -197,13 +197,11 @@ async fn staging_store_cap_four_evicts_oldest_and_generation_grows() {
 	assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
 }
 
-#[tokio::test]
-async fn rewind_clears_staging_store_and_hashline_registers() {
-	let events = Arc::new(Mutex::new(Vec::new()));
-	let mut actor = SessionActor::new(
-		"s-rewind-staging".to_string(),
+fn rewind_test_actor(session_id: &str, events: Arc<Mutex<Vec<JournalEvent>>>) -> SessionActor {
+	SessionActor::new(
+		session_id.to_string(),
 		TEST_SESSION_CREATED_AT,
-		Box::new(MemoryWriter { events: Arc::clone(&events), seq: 0 }),
+		Box::new(MemoryWriter { events, seq: 0 }),
 		Vec::new(),
 		HashMap::new(),
 		None,
@@ -225,7 +223,13 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 		Arc::new(std::sync::RwLock::new(HashMap::new())),
 		Arc::new(Mutex::new(None)),
 		crate::tools::shared_registry_arc(),
-	);
+	)
+}
+
+#[tokio::test]
+async fn rewind_clears_staging_store_and_hashline_registers() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-rewind-staging", Arc::clone(&events));
 	actor
 		.writer
 		.append(EventKind::UserMessage {
@@ -262,7 +266,7 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 	assert_eq!(actor.staging_store.len(), 1);
 	let generation_before = actor.staging_store.generation();
 	let text = actor
-		.apply_rewind(1)
+		.apply_rewind(1, RewindMode::Both)
 		.await
 		.expect("rewind to the user message");
 	assert_eq!(text, "hello");
@@ -285,6 +289,100 @@ async fn rewind_clears_staging_store_and_hashline_registers() {
 		vec![("s-rewind-staging".to_string(), 1)],
 		"rewind invokes the checkpoint restore hook for the rewound turn"
 	);
+}
+
+#[tokio::test]
+async fn rewind_chat_only_truncates_journal_without_restoring_files_or_bumping_epoch() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-rewind-chat", Arc::clone(&events));
+	for (turn_id, text, prompt_id) in [("t1", "first", "p1"), ("t2", "second", "p2")] {
+		actor
+			.append_event(EventKind::UserMessage {
+				turn_id: turn_id.to_string(),
+				data:    UserMessageData {
+					text:        text.to_string(),
+					prompt_id:   Some(prompt_id.to_string()),
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append user event");
+	}
+	let git = Arc::new(RecordingGit::new());
+	actor.git = git.clone();
+	actor
+		.snapshots
+		.record("a.txt", "foo", None)
+		.expect("snapshot recorded");
+	let epoch_before = actor.mutation_epoch();
+	let text = actor
+		.apply_rewind(2, RewindMode::ChatOnly)
+		.await
+		.expect("chat_only rewind");
+	assert_eq!(text, "second");
+	let stored = events.lock().expect("events");
+	assert_eq!(stored.len(), 1, "chat_only truncates before the target seq");
+	assert!(matches!(&stored[0].kind, EventKind::UserMessage { data, .. } if data.text == "first"));
+	drop(stored);
+	assert!(git.restored.lock().expect("restored").is_empty(), "chat_only must not restore files");
+	assert_eq!(
+		actor.mutation_epoch(),
+		epoch_before,
+		"chat_only mutates no files, so the mutation epoch stays put"
+	);
+	assert!(actor.snapshots.head("a.txt").is_some(), "chat_only leaves file caches untouched");
+}
+
+#[tokio::test]
+async fn rewind_files_only_restores_files_bumps_epoch_and_keeps_journal() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-rewind-files", Arc::clone(&events));
+	for (turn_id, text, prompt_id) in [("t1", "first", "p1"), ("t2", "second", "p2")] {
+		actor
+			.append_event(EventKind::UserMessage {
+				turn_id: turn_id.to_string(),
+				data:    UserMessageData {
+					text:        text.to_string(),
+					prompt_id:   Some(prompt_id.to_string()),
+					attachments: Vec::new(),
+				},
+			})
+			.await
+			.expect("append user event");
+	}
+	let git = Arc::new(RecordingGit::new());
+	actor.git = git.clone();
+	actor
+		.snapshots
+		.record("a.txt", "foo", None)
+		.expect("snapshot recorded");
+	assert!(
+		actor.apply_rewind(99, RewindMode::FilesOnly).await.is_err(),
+		"files_only still validates the rewind target"
+	);
+	assert!(git.restored.lock().expect("restored").is_empty());
+	let epoch_before = actor.mutation_epoch();
+	let text = actor
+		.apply_rewind(2, RewindMode::FilesOnly)
+		.await
+		.expect("files_only rewind");
+	assert_eq!(text, "", "files_only leaves chat text unrewound");
+	let stored = events.lock().expect("events");
+	assert_eq!(stored.len(), 2, "files_only must not truncate the journal");
+	assert_eq!(stored[0].seq, 1);
+	assert_eq!(stored[1].seq, 2);
+	drop(stored);
+	assert_eq!(
+		*git.restored.lock().expect("restored"),
+		vec![("s-rewind-files".to_string(), 2)],
+		"files_only restores the checkpoint for the target seq"
+	);
+	assert_eq!(
+		actor.mutation_epoch(),
+		epoch_before.wrapping_add(1),
+		"files_only bumps the mutation epoch because files changed"
+	);
+	assert!(actor.snapshots.head("a.txt").is_none(), "file caches clear on file restore");
 }
 
 #[tokio::test]
@@ -363,7 +461,7 @@ async fn checkpoint_failures_are_best_effort_and_restore_error_keeps_rewind_ok()
 		.expect("checkpoint create failure must not fail the turn");
 	assert_eq!(*git.created.lock().expect("created"), vec![("s-test".to_string(), 1)]);
 	let text = actor
-		.apply_rewind(1)
+		.apply_rewind(1, RewindMode::Both)
 		.await
 		.expect("checkpoint restore failure must not fail rewind");
 	assert_eq!(text, "hello");

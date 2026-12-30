@@ -1084,6 +1084,74 @@ async fn rewind_rejects_unknown_and_non_user_seq_without_mutating() {
 }
 
 #[tokio::test]
+async fn rewind_wire_modes_route_to_actor_per_mode() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["ok-one", "ok-two"]);
+	let git = Arc::new(RecordingGit::new());
+	host.set_git(Some(git.clone()));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	for (prompt_id, text, completed) in [("p1", "first", 1), ("p2", "second", 2)] {
+		host
+			.execute(
+				"turn.prompt",
+				json!({"session_id": session_id, "prompt_id": prompt_id, "text": text, "model": "m"}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_completed(&sink_events, completed).await;
+	}
+	assert_eq!(stored_events(&store, &session_id).len(), 6);
+
+	// files_only at the second user message seq 4: files restore, journal
+	// stays intact, and no session.rewound event is emitted.
+	let files_only = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 4, "mode": "files_only"}))
+		.await
+		.expect("files_only");
+	assert_eq!(files_only["text"], "");
+	assert_eq!(stored_events(&store, &session_id).len(), 6);
+	assert_eq!(
+		*git.restored.lock().expect("restored"),
+		vec![(session_id.clone(), 4)],
+		"files_only restores the target checkpoint"
+	);
+	assert!(
+		!sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| matches!(event, AgentEvent::SessionRewound { .. })),
+		"files_only does not emit session.rewound"
+	);
+
+	// chat_only at seq 4: journal truncates, files stay untouched.
+	let chat_only = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 4, "mode": "chat_only"}))
+		.await
+		.expect("chat_only");
+	assert_eq!(chat_only["text"], "second");
+	assert_eq!(stored_events(&store, &session_id).len(), 3);
+	assert_eq!(git.restored.lock().expect("restored").len(), 1, "chat_only does not restore files");
+	assert!(
+		sink_events
+			.lock()
+			.expect("sink")
+			.iter()
+			.any(|event| matches!(event, AgentEvent::SessionRewound { target_seq: 4, .. })),
+		"chat_only emits session.rewound for journal reload"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
 async fn rewind_running_turn_cancels_first_and_drops_queue() {
 	struct GateFirstModel {
 		release:  Arc<tokio::sync::Notify>,

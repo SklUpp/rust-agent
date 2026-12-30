@@ -2,8 +2,27 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::domain::{
-	AgentEvent, ApiError, Attachment, ErrorCode, ModelInfo, Result, SessionSnapshot, SessionSummary,
+	AgentEvent, ApiError, Attachment, ErrorCode, ModelInfo, Result, RewindMode, SessionSnapshot,
+	SessionSummary,
 };
+
+/// Hard cap for the `session.rewind_preview` diff text (64 KiB).
+pub const REWIND_PREVIEW_MAX_BYTES: usize = 64 * 1024;
+
+/// Bound a rewind diff preview to [`REWIND_PREVIEW_MAX_BYTES`],
+/// truncating on a UTF-8 char boundary. Returns the kept text and
+/// whether anything was dropped.
+#[must_use]
+pub fn truncate_rewind_preview(diff: &str) -> (String, bool) {
+	if diff.len() <= REWIND_PREVIEW_MAX_BYTES {
+		return (diff.to_owned(), false);
+	}
+	let mut end = REWIND_PREVIEW_MAX_BYTES;
+	while !diff.is_char_boundary(end) {
+		end -= 1;
+	}
+	(diff[..end].to_owned(), true)
+}
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -139,11 +158,24 @@ pub struct SessionForkParams {
 	pub at_seq:     Option<u64>,
 }
 
-/// `session.rewind`: truncate this session's journal before the user
-/// message at `seq` (exclusive), returning its text for draft restore.
+/// `session.rewind`: rewind this session at the user message `seq`.
+/// `mode` defaults to `both` (journal truncation + file restore);
+/// `chat_only` truncates the journal only; `files_only` restores files
+/// only without touching the journal.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionRewindParams {
+	pub session_id: String,
+	pub seq:        u64,
+	#[serde(default)]
+	pub mode:       RewindMode,
+}
+
+/// `session.rewind_preview`: bounded (≤64 KiB) diff of the files that
+/// `session.rewind` would restore from the checkpoint at `seq`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRewindPreviewParams {
 	pub session_id: String,
 	pub seq:        u64,
 }
@@ -315,6 +347,14 @@ pub struct SessionRewindResult {
 	pub text:       String,
 }
 
+#[derive(Debug, Serialize)]
+pub struct SessionRewindPreviewResult {
+	pub session_id: String,
+	pub seq:        u64,
+	pub diff:       String,
+	pub truncated:  bool,
+}
+
 /// `session.status` result. `turn_id` is double-optional to keep the
 /// wire byte-identical: outer `None` omits the key (no active session /
 /// unanswered actor shapes), `Some(None)` serializes explicit `null`
@@ -428,6 +468,7 @@ mod tests {
 		check!(SessionRenameParams, r#"{"session_id":"s","title":"t"}"#);
 		check!(SessionForkParams, r#"{"session_id":"s"}"#);
 		check!(SessionRewindParams, r#"{"session_id":"s","seq":1}"#);
+		check!(SessionRewindPreviewParams, r#"{"session_id":"s","seq":1}"#);
 		check!(SessionStatusParams, r#"{"session_id":"s"}"#);
 		check!(TurnPromptParams, r#"{"session_id":"s","prompt_id":"p","text":"hi","model":"m"}"#);
 		check!(TurnCancelParams, "{}");
@@ -435,6 +476,52 @@ mod tests {
 		check!(QueueDropParams, r#"{"prompt_id":"p"}"#);
 		check!(ApprovalRespondParams, r#"{"request_id":"r","allow":true}"#);
 		check!(AskRespondParams, r#"{"request_id":"r"}"#);
+	}
+
+	#[test]
+	fn session_rewind_mode_defaults_to_both_and_parses_wire_names() {
+		let params = parse_params::<SessionRewindParams>(serde_json::json!({
+			"session_id": "s",
+			"seq": 1
+		}))
+		.expect("minimal rewind params");
+		assert_eq!(params.mode, RewindMode::Both);
+		for (wire, expected) in [
+			("both", RewindMode::Both),
+			("chat_only", RewindMode::ChatOnly),
+			("files_only", RewindMode::FilesOnly),
+		] {
+			let params = parse_params::<SessionRewindParams>(serde_json::json!({
+				"session_id": "s",
+				"seq": 1,
+				"mode": wire
+			}))
+			.unwrap_or_else(|error| panic!("mode {wire}: {}", error.message));
+			assert_eq!(params.mode, expected);
+		}
+		let error = parse_params::<SessionRewindParams>(serde_json::json!({
+			"session_id": "s",
+			"seq": 1,
+			"mode": "bogus"
+		}))
+		.expect_err("unknown rewind mode must be rejected");
+		assert!(error.message.contains("mode"), "error: {}", error.message);
+	}
+
+	#[test]
+	fn rewind_preview_cap_truncates_on_a_char_boundary() {
+		let short = "diff";
+		let (kept, truncated) = truncate_rewind_preview(short);
+		assert_eq!(kept, short);
+		assert!(!truncated);
+
+		let mut oversized = "a".repeat(REWIND_PREVIEW_MAX_BYTES - 1);
+		oversized.push('é');
+		oversized.push_str("tail");
+		let (kept, truncated) = truncate_rewind_preview(&oversized);
+		assert!(truncated);
+		assert!(kept.len() <= REWIND_PREVIEW_MAX_BYTES);
+		assert_eq!(kept, "a".repeat(REWIND_PREVIEW_MAX_BYTES - 1));
 	}
 
 	#[test]

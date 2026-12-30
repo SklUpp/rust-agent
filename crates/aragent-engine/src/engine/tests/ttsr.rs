@@ -270,7 +270,10 @@ async fn rewind_resets_ttsr_session_state() {
 			.check_stream_rules("s-test", "t1", Some("d1"), &[])
 			.is_empty()
 	);
-	actor.apply_rewind(1).await.expect("rewind succeeds");
+	actor
+		.apply_rewind(1, RewindMode::Both)
+		.await
+		.expect("rewind succeeds");
 	assert_eq!(
 		actor
 			.hooks

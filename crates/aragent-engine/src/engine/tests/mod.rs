@@ -27,19 +27,23 @@ use harness::*;
 const TEST_SESSION_CREATED_AT: u64 = 1_705_363_199_000;
 
 struct RecordingGit {
-	created:      Mutex<Vec<(String, u64)>>,
-	restored:     Mutex<Vec<(String, u64)>>,
-	fail_create:  bool,
-	fail_restore: bool,
+	created:       Mutex<Vec<(String, u64)>>,
+	restored:      Mutex<Vec<(String, u64)>>,
+	diff_text:     Mutex<String>,
+	diff_requests: Mutex<Vec<crate::ports::GitDiffRequest>>,
+	fail_create:   bool,
+	fail_restore:  bool,
 }
 
 impl RecordingGit {
 	fn new() -> Self {
 		Self {
-			created:      Mutex::new(Vec::new()),
-			restored:     Mutex::new(Vec::new()),
-			fail_create:  false,
-			fail_restore: false,
+			created:       Mutex::new(Vec::new()),
+			restored:      Mutex::new(Vec::new()),
+			diff_text:     Mutex::new(String::new()),
+			diff_requests: Mutex::new(Vec::new()),
+			fail_create:   false,
+			fail_restore:  false,
 		}
 	}
 }
@@ -54,8 +58,13 @@ impl GitPort for RecordingGit {
 		panic!("unused in checkpoint tests")
 	}
 
-	async fn diff(&self, _request: &crate::ports::GitDiffRequest) -> Result<String> {
-		panic!("unused in checkpoint tests")
+	async fn diff(&self, request: &crate::ports::GitDiffRequest) -> Result<String> {
+		self
+			.diff_requests
+			.lock()
+			.expect("diff requests")
+			.push(request.clone());
+		Ok(self.diff_text.lock().expect("diff text").clone())
 	}
 
 	async fn log(
@@ -244,6 +253,114 @@ async fn inactive_rewind_falls_back_to_git_port_and_keeps_restore_failure_best_e
 		vec![(session_id, 1)],
 		"inactive rewind restores the rewound turn's checkpoint"
 	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn inactive_rewind_modes_touch_only_their_half() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(Arc::clone(&store), Arc::clone(&sink_events), &["done"]);
+	let git = Arc::new(RecordingGit::new());
+	host.set_git(Some(git.clone()));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create second closes first");
+	assert_eq!(stored_events(&store, &session_id).len(), 3);
+
+	let files_only = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 1, "mode": "files_only"}))
+		.await
+		.expect("files_only");
+	assert_eq!(files_only["text"], "");
+	assert_eq!(
+		stored_events(&store, &session_id).len(),
+		3,
+		"files_only leaves the journal untouched"
+	);
+	assert_eq!(
+		*git.restored.lock().expect("restored"),
+		vec![(session_id.clone(), 1)],
+		"files_only restores files"
+	);
+
+	let chat_only = host
+		.execute("session.rewind", json!({"session_id": session_id, "seq": 1, "mode": "chat_only"}))
+		.await
+		.expect("chat_only");
+	assert_eq!(chat_only["text"], "hello");
+	assert!(stored_events(&store, &session_id).is_empty(), "chat_only truncates the journal");
+	assert_eq!(
+		git.restored.lock().expect("restored").len(),
+		1,
+		"chat_only does not restore files again"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn rewind_preview_uses_checkpoint_diff_and_caps_at_64k() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = test_host(store, Arc::clone(&sink_events), &[]);
+	let recording = RecordingGit::new();
+	*recording.diff_text.lock().expect("diff text") =
+		"x".repeat(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 128);
+	let git = Arc::new(recording);
+	host.set_git(Some(git.clone()));
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("id")
+		.to_string();
+
+	let preview = host
+		.execute("session.rewind_preview", json!({"session_id": session_id, "seq": 1}))
+		.await
+		.expect("preview");
+	assert_eq!(preview["session_id"], session_id.as_str());
+	assert_eq!(preview["seq"], 1);
+	assert_eq!(preview["truncated"], true);
+	assert_eq!(
+		preview["diff"].as_str().expect("diff").len(),
+		crate::protocol::REWIND_PREVIEW_MAX_BYTES
+	);
+	let expected_ref = format!("refs/aragent/checkpoints/{session_id}/1");
+	{
+		let requests = git.diff_requests.lock().expect("diff requests");
+		assert_eq!(requests.len(), 1);
+		assert_eq!(requests[0].base.as_deref(), Some(expected_ref.as_str()));
+		assert!(requests[0].head.is_none());
+		assert!(!requests[0].staged);
+	}
+
+	*git.diff_text.lock().expect("diff text") = "diff --git a/a b/a\n".to_string();
+	let small = host
+		.execute("session.rewind_preview", json!({"session_id": session_id, "seq": 1}))
+		.await
+		.expect("small preview");
+	assert_eq!(small["truncated"], false);
+	assert_eq!(small["diff"], "diff --git a/a b/a\n");
 	host.shutdown().await;
 }
 

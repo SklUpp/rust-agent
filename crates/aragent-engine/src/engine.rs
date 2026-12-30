@@ -16,8 +16,8 @@ use crate::{
 	domain::{
 		AgentEvent, ApiError, AskAnswer, AskQuestion, AssistantMessageData, ContextUsage, ErrorCode,
 		EventKind, HistoryEntry, JournalEvent, Message, MessageRole, ModelDelta, ModelRequest,
-		ModelUsage, Result, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData, TurnStatus,
-		UserMessageData, now_ms, unique_id, validate_session_id,
+		ModelUsage, Result, RewindMode, SessionSnapshot, ToolCall, ToolResultData, TurnFinishedData,
+		TurnStatus, UserMessageData, now_ms, unique_id, validate_session_id,
 	},
 	edit_core::EditMode,
 	hooks::{
@@ -42,9 +42,9 @@ use crate::{
 		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCreateParams,
 		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionListResult,
 		SessionOpenParams, SessionRenameParams, SessionRenameResult, SessionResult,
-		SessionRewindParams, SessionRewindResult, SessionStatusParams, SessionStatusResult,
-		TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method, parse_params,
-		result_value,
+		SessionRewindParams, SessionRewindPreviewParams, SessionRewindPreviewResult,
+		SessionRewindResult, SessionStatusParams, SessionStatusResult, TurnCancelParams,
+		TurnPromptParams, TurnPromptResult, invalid_method, parse_params, result_value,
 	},
 	todo::*,
 	tools::{SubagentSemaphorePolicy, parse_ask_questions, prepare_call_with},

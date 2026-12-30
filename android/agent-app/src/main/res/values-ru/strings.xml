@@ -82,6 +82,13 @@
     <string name="message_rewind_title">Перемотать разговор?</string>
     <string name="message_rewind_message">Это сообщение и всё после него будет удалено из этой сессии. Это нельзя отменить. Текст сообщения будет возвращён в поле ввода.</string>
     <string name="message_rewind_confirm">Перемотать</string>
+    <string name="rewind_mode_both">Чат и файлы</string>
+    <string name="rewind_mode_chat_only">Только чат</string>
+    <string name="rewind_mode_files_only">Только файлы</string>
+    <string name="rewind_preview_loading">Загрузка диффа…</string>
+    <string name="rewind_preview_failed">Не удалось загрузить дифф файлов</string>
+    <string name="rewind_preview_empty">Файлы не изменятся</string>
+    <string name="rewind_preview_truncated">Дифф обрезан</string>
     <string name="timeline_status">Статус</string>
     <string name="timeline_compaction">Сжато</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>

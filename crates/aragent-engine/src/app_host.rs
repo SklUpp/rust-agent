@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
 	domain::{
 		AgentEvent, ApiError, ContextUsage, ErrorCode, EventKind, JournalEvent, ModelUsage, Result,
-		SessionHeader, SessionSnapshot, SessionSummary, TurnStatus, now_ms, unique_id,
+		RewindMode, SessionHeader, SessionSnapshot, SessionSummary, TurnStatus, now_ms, unique_id,
 		validate_session_id,
 	},
 	engine::{
@@ -21,13 +21,13 @@ use crate::{
 	hooks::HookPipeline,
 	ports::{
 		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
-		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
-		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
-		RewoundJournal, SessionExportFormat, SessionHit, SessionLog, SessionSearchPort,
-		SessionWriter, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
-		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
-		WorkspaceBundle, WorkspaceResolver, wait_cancelled,
+		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitDiffRequest, GitPort, GitUrlHandler,
+		HttpUrlHandler, InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway,
+		OpenedSession, Policy, RewoundJournal, SessionExportFormat, SessionHit, SessionLog,
+		SessionSearchPort, SessionWriter, Shell, SkillUrlHandler, ToolProgress,
+		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
+		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
+		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
@@ -35,9 +35,10 @@ use crate::{
 		QueueListResult, SessionCompactParams, SessionCompactResult, SessionCreateParams,
 		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionLimits,
 		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
-		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
-		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method,
-		parse_params, result_value,
+		SessionResult, SessionRewindParams, SessionRewindPreviewParams, SessionRewindPreviewResult,
+		SessionRewindResult, SessionStatusParams, SessionStatusResult, TurnCancelParams,
+		TurnPromptParams, TurnPromptResult, invalid_method, parse_params, result_value,
+		truncate_rewind_preview,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
@@ -586,12 +587,20 @@ impl AppHost {
 			"session.rewind" => {
 				let params: SessionRewindParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
-				let text = self.rewind_session(&params.session_id, params.seq).await?;
+				let text = self
+					.rewind_session(&params.session_id, params.seq, params.mode)
+					.await?;
 				result_value(SessionRewindResult {
 					session_id: params.session_id,
 					seq: params.seq,
 					text,
 				})
+			},
+			"session.rewind_preview" => {
+				let params: SessionRewindPreviewParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let preview = self.rewind_preview(&params.session_id, params.seq).await?;
+				result_value(preview)
 			},
 			"session.compact" => {
 				let params: SessionCompactParams = parse_params(params)?;
@@ -840,8 +849,9 @@ impl AppHost {
 
 	/// `session.rewind` routing: the active session's actor owns the writer
 	/// (and cancels any running turn first); an inactive session rewinds
-	/// through the store directly. Returns the rewound user text.
-	async fn rewind_session(&self, session_id: &str, seq: u64) -> Result<String> {
+	/// through the store directly. Returns the rewound user text (empty
+	/// for `files_only`, which leaves the journal untouched).
+	async fn rewind_session(&self, session_id: &str, seq: u64, mode: RewindMode) -> Result<String> {
 		let _lifecycle = self.lifecycle_gate.lock().await;
 		let tx = {
 			let guard = self.active.lock().await;
@@ -853,7 +863,7 @@ impl AppHost {
 		if let Some(tx) = tx {
 			let (reply_tx, reply_rx) = oneshot::channel();
 			if tx
-				.send(ActorCommand::Rewind { seq, reply: reply_tx })
+				.send(ActorCommand::Rewind { seq, mode, reply: reply_tx })
 				.await
 				.is_err()
 			{
@@ -864,12 +874,64 @@ impl AppHost {
 				Err(_) => Err(ApiError::internal("session actor dropped reply")),
 			}
 		} else {
-			let text = self.store.rewind(session_id, seq).await?.text;
-			self
-				.restore_inactive_rewind_checkpoint(session_id, seq)
-				.await;
+			let text = if mode.truncates_journal() {
+				self.store.rewind(session_id, seq).await?.text
+			} else {
+				let opened = self.store.open_writer(session_id).await?;
+				crate::ports::rewind_target(&opened.events, seq)?;
+				String::new()
+			};
+			if mode.restores_files() {
+				self
+					.restore_inactive_rewind_checkpoint(session_id, seq)
+					.await;
+			}
 			Ok(text)
 		}
+	}
+
+	/// `session.rewind_preview`: bounded diff of files that a file-restoring
+	/// rewind at `seq` would modify. Resolves the session workspace git port
+	/// directly from the stored header without opening or disturbing the
+	/// session (active or inactive).
+	async fn rewind_preview(
+		&self,
+		session_id: &str,
+		seq: u64,
+	) -> Result<SessionRewindPreviewResult> {
+		let git = self.session_git_port(session_id).await?;
+		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
+		let request = GitDiffRequest {
+			base:    Some(checkpoint.ref_name()),
+			head:    None,
+			staged:  false,
+			paths:   Vec::new(),
+			context: None,
+		};
+		let raw = git.diff(&request).await?;
+		let (diff, truncated) = truncate_rewind_preview(&raw);
+		Ok(SessionRewindPreviewResult { session_id: session_id.to_owned(), seq, diff, truncated })
+	}
+
+	/// Git port for a stored session's workspace without activation:
+	/// resolve via the workspace resolver's non-activating peek, falling
+	/// back to the singleton git port.
+	async fn session_git_port(&self, session_id: &str) -> Result<Arc<dyn GitPort>> {
+		let summary = self
+			.store
+			.list()
+			.await?
+			.into_iter()
+			.find(|summary| summary.id == session_id)
+			.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "session not found"))?;
+		Ok(match self.workspace_resolver() {
+			Some(resolver) => resolver
+				.peek_bundle(&summary.workspace)
+				.await
+				.map(|bundle| bundle.git)
+				.unwrap_or_else(|| self.git_port()),
+			None => self.git_port(),
+		})
 	}
 
 	/// `session.compact` routing: only the active session's actor can
@@ -910,10 +972,8 @@ impl AppHost {
 	/// a peek miss. Any failure is logged and never turns a successful
 	/// rewind into an error.
 	async fn restore_inactive_rewind_checkpoint(&self, session_id: &str, seq: u64) {
-		let summary = match self.store.list().await {
-			Ok(summaries) => summaries
-				.into_iter()
-				.find(|summary| summary.id == session_id),
+		let git = match self.session_git_port(session_id).await {
+			Ok(git) => git,
 			Err(error) => {
 				tracing::warn!(
 					ev = "rewind.checkpoint_restore_skipped",
@@ -923,26 +983,6 @@ impl AppHost {
 				);
 				return;
 			},
-		};
-		let Some(summary) = summary else {
-			tracing::warn!(
-				ev = "rewind.checkpoint_restore_skipped",
-				sid = %session_id,
-				seq = seq,
-				reason = "session header missing",
-			);
-			return;
-		};
-		// Non-activating peek only: resolve_open would mark the
-		// rewound workspace active and could evict/dispose the live
-		// session's bundle (and its eval kernel) at capacity.
-		let git = match self.workspace_resolver() {
-			Some(resolver) => resolver
-				.peek_bundle(&summary.workspace)
-				.await
-				.map(|bundle| bundle.git)
-				.unwrap_or_else(|| self.git_port()),
-			None => self.git_port(),
 		};
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
 		if let Err(error) = git.restore_checkpoint(&checkpoint).await {

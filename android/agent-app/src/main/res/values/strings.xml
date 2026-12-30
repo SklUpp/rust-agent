@@ -88,6 +88,13 @@
     <string name="message_rewind_title">Rewind conversation?</string>
     <string name="message_rewind_message">This message and everything after it will be removed from this session. This cannot be undone. The message text will be restored to the composer.</string>
     <string name="message_rewind_confirm">Rewind</string>
+    <string name="rewind_mode_both">Chat and files</string>
+    <string name="rewind_mode_chat_only">Chat only</string>
+    <string name="rewind_mode_files_only">Files only</string>
+    <string name="rewind_preview_loading">Loading diff…</string>
+    <string name="rewind_preview_failed">Could not load file diff</string>
+    <string name="rewind_preview_empty">No file changes</string>
+    <string name="rewind_preview_truncated">Diff truncated</string>
     <string name="timeline_status">Status</string>
     <string name="timeline_compaction">Compacted</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>

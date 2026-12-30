@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-	domain::{ApiError, ErrorCode, EventKind, JournalEvent, Result},
+	domain::{ApiError, ErrorCode, EventKind, JournalEvent, Result, RewindMode},
 	engine::{CancelSlot, MAX_PENDING_FOLLOWUPS, SessionStatusView},
 	ports::PromptRecord,
 };
@@ -17,7 +17,7 @@ pub(crate) enum ActorCommand {
 	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
 	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
 	Status { reply: oneshot::Sender<SessionStatusView> },
-	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
+	Rewind { seq: u64, mode: RewindMode, reply: oneshot::Sender<Result<String>> },
 	Compact { model: Option<String>, reply: oneshot::Sender<Result<bool>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
@@ -122,6 +122,7 @@ pub(crate) enum TurnInterrupt {
 	/// after the turn future is dropped).
 	Rewind {
 		seq:   u64,
+		mode:  RewindMode,
 		reply: oneshot::Sender<Result<String>>,
 	},
 }
