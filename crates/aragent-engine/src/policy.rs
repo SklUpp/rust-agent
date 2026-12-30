@@ -628,9 +628,9 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		// and a plain final token never prefix-matches, so
 		// `mkfs` cannot trip on `mkfs.rs`.
 		let last = &needle[needle.len() - 1];
-		let last_ok = |token: &str| {
-			token == last.as_str() || (last.ends_with('/') && token.starts_with(last.as_str()))
-		};
+		let prefix_ok = last.len() > 1 && last.ends_with('/');
+		let last_ok =
+			|token: &str| token == last.as_str() || (prefix_ok && token.starts_with(last.as_str()));
 		if haystack.windows(needle.len()).any(|window| {
 			window[..needle.len() - 1] == needle[..needle.len() - 1]
 				&& last_ok(&window[needle.len() - 1])
