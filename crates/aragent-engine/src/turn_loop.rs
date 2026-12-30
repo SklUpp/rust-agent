@@ -962,6 +962,13 @@ impl SessionActor {
 				},
 				None => base_request.clone(),
 			};
+			// A cancel that landed after the previous attempt's
+			// check (retry continues land here) must not record or
+			// send another request; pending usage/reasoning from
+			// the aborted attempt is already folded.
+			if is_cancelled(cancel) {
+				return AttemptOutcome::Cancelled;
+			}
 			let stream_result = model
 				.stream(stream_request, child_receiver, on_delta.clone())
 				.await;
