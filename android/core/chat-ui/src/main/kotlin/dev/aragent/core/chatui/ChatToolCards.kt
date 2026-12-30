@@ -104,7 +104,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -123,7 +122,6 @@ import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.BlockOutputShape
 import dev.aragent.core.ui.BlockRole
 import dev.aragent.core.ui.BlockSlot
-import dev.aragent.core.ui.FileIcons
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.verticalStripeRail
 import dev.aragent.core.ui.ScrollableBlockBody
@@ -834,7 +832,6 @@ internal fun UnifiedBlockCard(
     factsColor: Color? = null,
     warningBadge: Int = 0,
     trailingBadge: (@Composable () -> Unit)? = null,
-    headerExternalAction: (() -> Unit)? = null,
     expandStateDescription: String? = null,
     collapsedInput: (@Composable () -> Unit)? = null,
     expandedInput: (@Composable () -> Unit)? = null,
@@ -918,19 +915,6 @@ internal fun UnifiedBlockCard(
                 }
             } else if (!headerExtraWeighted) {
                 Spacer(modifier = Modifier.weight(1f))
-            }
-            if (expanded && headerExternalAction != null) {
-                IconButton(
-                    onClick = headerExternalAction,
-                    modifier = Modifier.size(dimens.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = stringResource(R.string.tool_open_full_view),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(dimens.iconSm),
-                    )
-                }
             }
             if (warningBadge > 0) {
                 Text(
@@ -1293,15 +1277,14 @@ internal fun StartTruncatingPathText(path: String, modifier: Modifier = Modifier
     }
 }
 
-/** 14dp file-type icon for a path (Material Icon Theme MIT drawable,
- *  explicit SVG colors so tint stays Unspecified). */
+/** Monochrome outline sheet icon for the diff file-head path. */
 @Composable
 private fun filePathIcon(path: String, modifier: Modifier = Modifier) {
     if (path.isBlank()) return
     Icon(
-        painter = painterResource(FileIcons.drawableForPath(path)),
+        imageVector = AragentIcons.Outlined.FileSheet,
         contentDescription = null,
-        tint = Color.Unspecified,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier.size(LocalAragentDimensTokens.current.iconSm),
     )
 }
@@ -1460,7 +1443,7 @@ fun ToolExecutionCard(
     }
     val denied = tool.isDenied()
     // A policy denial is not a tool failure: no red border/error fill,
-    // while the refusal reason still renders in monochrome below.
+    // while the refusal reason still renders in the error color below.
     val failed = (tool.isError || presentation.detailsFailed) && !denied
     val showErrorBadge = failed && !tool.isBenignSkip()
     val canonicalToolName = presentation.canonicalToolName.ifBlank { tool.name.lowercase() }
@@ -1777,7 +1760,7 @@ fun ToolExecutionCard(
                     Text(
                         text = errorText.ifEmpty { " " },
                         style = AragentMono.label,
-                        color = syntax.output,
+                        color = MaterialTheme.colorScheme.error,
                         softWrap = wrap,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -2343,8 +2326,12 @@ fun ToolExecutionCard(
             ) { showGrepFull = false }
         }
         val openedFromOutput = showOutputFull && !showInputFull
-        val showPairFull = (showInputFull && expandedText.isNotBlank()) ||
-            (showOutputFull && outputFullText.isNotBlank())
+        // Command/Output pair tabs belong to canonical bash/eval only;
+        // every other tool renders a single output tab.
+        val isPairFullTool = canonicalToolName == "bash" || canonicalToolName == "eval"
+        val showPairFull = isPairFullTool &&
+            ((showInputFull && expandedText.isNotBlank()) ||
+                (showOutputFull && outputFullText.isNotBlank()))
         if (showPairFull) {
             val tabs = fullViewPairTabs(
                 FullViewPairSpec(
@@ -2361,6 +2348,20 @@ fun ToolExecutionCard(
                 initialTab = if (openedFromOutput) 1 else 0,
             ) {
                 showInputFull = false
+                showOutputFull = false
+            }
+        } else if (!isPairFullTool && showOutputFull && outputFullText.isNotBlank()) {
+            FullViewSheet(
+                toolTitle = displayName,
+                tabs = listOf(
+                    FullViewTab(
+                        title = stringResource(R.string.tool_output),
+                        fullPath = displayName,
+                        content = outputFullText,
+                        defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
+                    ),
+                ),
+            ) {
                 showOutputFull = false
             }
         }
@@ -3397,6 +3398,7 @@ fun ApprovalArgsPreview(
         expandedText = args,
         argsText = args,
     )
+    val canOpenFull = !lines.isNullOrEmpty() || args.isNotEmpty()
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -3406,6 +3408,17 @@ fun ApprovalArgsPreview(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                    .then(
+                        if (canOpenFull) {
+                            Modifier.clickable(
+                                onClickLabel = viewerDescription,
+                                role = Role.Button,
+                            ) { showFull = true }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(start = LocalAragentSpacingTokens.current.md),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -3420,19 +3433,6 @@ fun ApprovalArgsPreview(
                         text = args,
                         contentDescription = copyDescription,
                     )
-                }
-                if (!lines.isNullOrEmpty() || args.isNotEmpty()) {
-                    IconButton(
-                        onClick = { showFull = true },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                            contentDescription = viewerDescription,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                        )
-                    }
                 }
             }
         approvalArgsBody(lines = lines, args = args, markdown = markdown, language = diffLanguage)

@@ -22,7 +22,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -34,8 +33,6 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.formatChatTime
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
-import dev.aragent.core.ui.normalizedFontWeight
-import dev.aragent.core.ui.systemFontWeightAdjustment
 import dev.aragent.core.ui.tnum
 
 /** Milliseconds per second for the turn speed metric. */
@@ -46,6 +43,9 @@ private const val SPEED_SEGMENT_KEY = "speed"
 
 /** Fixed 12dp cache icon size. */
 private const val CACHE_ICON_DP = 12
+
+/** Visible separator between adjacent footer metric segments. */
+internal const val TURN_FOOTER_SEGMENT_SEPARATOR = "·"
 
 enum class ChatTurnOutcome {
     Completed,
@@ -73,6 +73,26 @@ data class ChatTurnSummary(
     val premiumRequests: Long? = null,
     val outcome: ChatTurnOutcome = ChatTurnOutcome.Completed,
 )
+
+/** Timestamp shown on the left: finish time for completed turns, start
+ *  time otherwise (falling back to whichever exists). */
+internal fun turnFooterShownTimestamp(summary: ChatTurnSummary): Long? =
+    if (summary.outcome == ChatTurnOutcome.Completed) {
+        summary.finishedAt ?: summary.startedAt
+    } else {
+        summary.startedAt ?: summary.finishedAt
+    }
+
+/** Left-side clock label: time only (plan 2.1), never an outcome badge. */
+internal fun turnFooterTimeLabel(
+    summary: ChatTurnSummary,
+    formatTime: (Long?) -> String?,
+): String? = formatTime(turnFooterShownTimestamp(summary))
+
+/** Cache segment text from the localized `cache %1$s` / `кэш %1$s`
+ *  pattern, so the visible word is always present next to the value. */
+internal fun turnFooterCacheText(cachePattern: String, formatted: String): String =
+    cachePattern.replace("%1\$s", formatted)
 
 /** Backend-reported turn cache-read value, straight from the summary
  *  (never locally summed); null when absent or non-positive. */
@@ -113,6 +133,15 @@ internal fun turnFooterCollapsedSegmentKeys(
     }
 }
 
+/** Visual metric order with visible `·` separators between adjacent
+ *  visible segments (separators collapse with hidden segments). */
+internal fun turnFooterItems(visibleKeys: List<String>): List<String> = buildList {
+    visibleKeys.forEachIndexed { index, key ->
+        if (index > 0) add(TURN_FOOTER_SEGMENT_SEPARATOR)
+        add(key)
+    }
+}
+
 /**
  * Drops `speed` first when the row is too narrow for every segment.
  * Time, in/out, and cache are never dropped: the metrics line stays
@@ -147,8 +176,9 @@ private data class TurnMetricSegment(
 /**
  * Compact turn-level footer rendered under every turn: local time
  * (`HH:mm:ss`, finished time for completed turns, start time otherwise)
- * and an outcome badge on the left; in/out, cache read, and speed on the
- * right. No duration, no copy button, no per-message footer.
+ * only on the left; `↑in · ↓out · [cache] cache · speed` on the right,
+ * with visible `·` separators. No outcome badge, no duration, no copy
+ * button, no per-message footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -160,40 +190,16 @@ fun ChatTurnFooter(
     // Completed turns show the finish time; non-completed turns show the
     // start time (mockup/rules: completed → end, otherwise → start).
     val time = remember(startedAt, finishedAt, summary.outcome) {
-        val shownAt = if (summary.outcome == ChatTurnOutcome.Completed) {
-            finishedAt ?: startedAt
-        } else {
-            startedAt ?: finishedAt
-        }
-        formatChatTime(shownAt)
-    }
-    val showOutcome = summary.outcome != ChatTurnOutcome.Completed
-    val outcomeLabel = if (showOutcome) {
-        when (summary.outcome) {
-            ChatTurnOutcome.Completed -> stringResource(R.string.completed)
-            ChatTurnOutcome.Cancelled -> stringResource(R.string.cancelled)
-            ChatTurnOutcome.Interrupted -> stringResource(R.string.interrupted)
-            ChatTurnOutcome.Failed -> stringResource(R.string.failed)
-        }
-    } else {
-        null
-    }
-    val outcomeColor = if (summary.outcome == ChatTurnOutcome.Failed) {
-        MaterialTheme.colorScheme.error
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        turnFooterTimeLabel(summary, ::formatChatTime)
     }
     val spacing = LocalAragentSpacingTokens.current
     val density = LocalDensity.current
-    val fontWeightAdjustment = systemFontWeightAdjustment()
     val measurer = rememberTextMeasurer()
     val metricsScrollState = rememberScrollState()
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
+    val cachePattern = stringResource(R.string.chat_metrics_cache)
     val metricStyle = MaterialTheme.typography.labelSmall.tnum
     val timeStyle = MaterialTheme.typography.labelSmall.tnum
-    val outcomeStyle = MaterialTheme.typography.labelSmall.copy(
-        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-    )
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
     val iconSm = LocalAragentDimensTokens.current.iconSm
     val cacheIconSize = CACHE_ICON_DP.dp
@@ -231,7 +237,7 @@ fun ChatTurnFooter(
                     key = "cache",
                     icon = AragentIcons.Outlined.FloppyDisk,
                     iconSize = cacheIconSize,
-                    text = formatted,
+                    text = turnFooterCacheText(cachePattern, formatted),
                     description = stringResource(R.string.chat_metrics_cache_read, formatted),
                 ),
             )
@@ -251,7 +257,7 @@ fun ChatTurnFooter(
         }
     }
     val orderedKeys = turnFooterCollapsedSegmentKeys(summary).filter { it in segmentsByKey }
-    if (time == null && outcomeLabel == null && orderedKeys.isEmpty()) return
+    if (time == null && orderedKeys.isEmpty()) return
 
     BoxWithConstraints(
         modifier = modifier
@@ -261,17 +267,20 @@ fun ChatTurnFooter(
             // nits: the xs bottom variant shrank the tap target).
             .padding(top = 0.dp, bottom = spacing.md),
     ) {
-        val gapPx = with(density) { spacing.sm.roundToPx() }
-        val leftInnerGapPx = with(density) { spacing.dense.roundToPx() }
+        val rowGapPx = with(density) { spacing.sm.roundToPx() }
+        val itemGapPx = with(density) { spacing.xs.roundToPx() }
         val iconGapPx = with(density) { spacing.xxs.roundToPx() }
-        val outcomeWidthPx = outcomeLabel?.let {
-            measurer.measure(it, outcomeStyle, maxLines = 1, softWrap = false).size.width
-        } ?: 0
+        val separatorWidthPx = measurer.measure(
+            TURN_FOOTER_SEGMENT_SEPARATOR,
+            metricStyle,
+            maxLines = 1,
+            softWrap = false,
+        ).size.width
+        val gapPx = separatorWidthPx + itemGapPx * 2
         val timeWidthPx = time?.let {
             measurer.measure(it, timeStyle, maxLines = 1, softWrap = false).size.width
         } ?: 0
-        val leftWidthPx = outcomeWidthPx + timeWidthPx +
-            if (outcomeWidthPx > 0 && timeWidthPx > 0) leftInnerGapPx else 0
+        val leftWidthPx = timeWidthPx
         val segmentWidths = orderedKeys.associateWith { key ->
             val segment = segmentsByKey.getValue(key)
             val textWidthPx = measurer.measure(
@@ -288,7 +297,7 @@ fun ChatTurnFooter(
             iconWidthPx + textWidthPx
         }
         val metricsAvailablePx = (
-            constraints.maxWidth - leftWidthPx - if (leftWidthPx > 0) gapPx else 0
+            constraints.maxWidth - leftWidthPx - if (leftWidthPx > 0) rowGapPx else 0
             ).coerceAtLeast(0)
         val visibleKeys = selectTurnFooterSegmentKeys(
             keys = orderedKeys,
@@ -301,32 +310,16 @@ fun ChatTurnFooter(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            if (outcomeLabel != null || time != null) {
-                // Left: clock time first, then outcome (non-completed only),
-                // at intrinsic width — never ellipsized or compressed.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.dense),
-                ) {
-                    if (time != null) {
-                        Text(
-                            text = time,
-                            style = timeStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                    if (outcomeLabel != null) {
-                        Text(
-                            text = outcomeLabel,
-                            style = outcomeStyle,
-                            color = outcomeColor,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
+            if (time != null) {
+                // Left: clock time only, at intrinsic width — never
+                // ellipsized, compressed, or paired with an outcome badge.
+                Text(
+                    text = time,
+                    style = timeStyle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
             if (visibleKeys.isNotEmpty()) {
                 Box(
@@ -342,30 +335,40 @@ fun ChatTurnFooter(
                     Row(
                         modifier = Modifier.horizontalScroll(metricsScrollState),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                     ) {
-                        visibleKeys.forEach { key ->
-                            val segment = segmentsByKey.getValue(key)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                            ) {
-                                if (segment.icon != null) {
-                                    Icon(
-                                        imageVector = segment.icon,
-                                        contentDescription = null,
-                                        tint = tint,
-                                        modifier = Modifier.size(segment.iconSize),
-                                    )
-                                }
+                        turnFooterItems(visibleKeys).forEach { item ->
+                            if (item == TURN_FOOTER_SEGMENT_SEPARATOR) {
                                 Text(
-                                    text = segment.text,
+                                    text = TURN_FOOTER_SEGMENT_SEPARATOR,
                                     style = metricStyle,
                                     color = tint,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Visible,
                                 )
+                            } else {
+                                val segment = segmentsByKey.getValue(item)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                                ) {
+                                    if (segment.icon != null) {
+                                        Icon(
+                                            imageVector = segment.icon,
+                                            contentDescription = null,
+                                            tint = tint,
+                                            modifier = Modifier.size(segment.iconSize),
+                                        )
+                                    }
+                                    Text(
+                                        text = segment.text,
+                                        style = metricStyle,
+                                        color = tint,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Visible,
+                                    )
+                                }
                             }
                         }
                     }

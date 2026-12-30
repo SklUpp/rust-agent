@@ -130,7 +130,7 @@
     <string name="tool_no_output_grep">Совпадений не найдено</string>
     <string name="tool_no_output_read">Чтение файла…</string>
     <string name="tool_no_output_cancelled">Остановлено пользователем</string>
-    <string name="tool_output">Результат</string>
+    <string name="tool_output">Вывод</string>
     <string name="tool_input">Команда</string>
     <string name="attach">Прикрепить</string>
     <string name="tool_close_full_view">Закрыть</string>

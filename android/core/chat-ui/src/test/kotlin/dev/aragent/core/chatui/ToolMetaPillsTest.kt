@@ -149,9 +149,15 @@ class ToolMetaPillsTest {
     // ---- edit / apply_patch / ast_edit ----
 
     @Test
-    fun editSingleShowsDiffStatsOnly() {
+    fun editSingleSplitsAddedAndRemovedTones() {
         val pills = editMetaPills(DiffStats(added = 3, removed = 2), fileCount = 1)
-        assertEquals(listOf(MetaPillSegment("+3/-2")), pills)
+        assertEquals(
+            listOf(
+                MetaPillSegment("+3", tone = MetaPillTone.Added),
+                MetaPillSegment("-2", tone = MetaPillTone.Removed),
+            ),
+            pills,
+        )
     }
 
     @Test
@@ -160,9 +166,13 @@ class ToolMetaPillsTest {
         assertEquals(
             listOf(
                 MetaPillSegment("2", MetaPillIcon.File),
-                MetaPillSegment("+5"),
+                MetaPillSegment("+5", tone = MetaPillTone.Added),
             ),
             pills,
+        )
+        assertEquals(
+            listOf(MetaPillSegment("-4", tone = MetaPillTone.Removed)),
+            editMetaPills(DiffStats(added = 0, removed = 4), fileCount = 1),
         )
     }
 
@@ -338,6 +348,26 @@ class ToolMetaPillsTest {
     }
 
     @Test
+    fun memoryRunningOmitsCheckStateSegment() {
+        assertEquals(
+            listOf(MetaPillSegment("2", MetaPillIcon.Memory)),
+            memoryMetaPills(count = 2, failed = false, running = true),
+        )
+        assertTrue(memoryMetaPills(count = null, failed = false, running = true).isEmpty())
+        // Failure still reports its blocked error segment.
+        assertEquals(
+            listOf(MetaPillSegment(icon = MetaPillIcon.Blocked, tone = MetaPillTone.Error)),
+            memoryMetaPills(count = null, failed = true, running = true),
+        )
+        // Dispatcher passes the running flag through.
+        val running = pills(
+            tool("retain", args = """{"items":[{"content":"x"}]}""", detailsJson = """{"count":1}""")
+                .copy(running = true),
+        )
+        assertEquals(listOf(MetaPillSegment("1", MetaPillIcon.Memory)), running)
+    }
+
+    @Test
     fun retainMemoryToolDispatchesCountAndState() {
         val result = pills(
             tool("retain", args = """{"items":[{"content":"x"}]}""", detailsJson = """{"count":2}"""),
@@ -354,20 +384,20 @@ class ToolMetaPillsTest {
     // ---- todo ----
 
     @Test
-    fun todoMetaPillShowsDoneOverTotal() {
+    fun todoMetaPillShowsDoneOverTotalWithCheckboxIcon() {
         val counts = TodoCounts(active = 1, upcoming = 1, done = 2, inProgress = 1, blocked = 0, total = 4)
-        assertEquals(MetaPillSegment("2/4"), todoMetaPill(counts))
+        assertEquals(MetaPillSegment("2/4", MetaPillIcon.Todo), todoMetaPill(counts))
         assertNull(todoMetaPill(null))
         assertNull(todoMetaPill(TodoCounts(active = 0, upcoming = 0, done = 0, total = 0)))
     }
 
     @Test
-    fun todoToolDispatchesProgress() {
+    fun todoToolDispatchesProgressWithCheckboxIcon() {
         val details = """{"phases":[{"tasks":[""" +
             """{"content":"a","status":"completed"},""" +
             """{"content":"b","status":"pending"}]}]}"""
         val result = pills(tool("todo", detailsJson = details))
-        assertEquals(listOf(MetaPillSegment("1/2")), result)
+        assertEquals(listOf(MetaPillSegment("1/2", MetaPillIcon.Todo)), result)
     }
 
     // ---- ask ----
@@ -375,26 +405,27 @@ class ToolMetaPillsTest {
     @Test
     fun askMetaPillShowsAnsweredOverTotalAndClamps() {
         assertEquals("1/3", askMetaPill(answered = 1, total = 3)?.text)
+        assertEquals(MetaPillIcon.Ask, askMetaPill(answered = 1, total = 3)?.icon)
         assertEquals("3/3", askMetaPill(answered = 5, total = 3)?.text)
         assertEquals("0/2", askMetaPill(answered = -1, total = 2)?.text)
         assertNull(askMetaPill(answered = 0, total = 0))
     }
 
     @Test
-    fun askToolDispatchesAnsweredOverTotal() {
+    fun askToolDispatchesAnsweredOverTotalWithHelpIcon() {
         val result = pills(
             tool(
                 "ask",
                 args = """{"questions":[{"question":"q1"},{"question":"q2"}]}""",
             ),
         )
-        assertEquals(listOf(MetaPillSegment("0/2")), result)
+        assertEquals(listOf(MetaPillSegment("0/2", MetaPillIcon.Ask)), result)
     }
 
     // ---- git ----
 
     @Test
-    fun gitMetaPillsShowBranchOrFileCount() {
+    fun gitMetaPillsShowBranchOrFileCountNeverBoth() {
         assertEquals(
             listOf(MetaPillSegment("main", MetaPillIcon.Branch)),
             gitMetaPills(branch = "main", fileCount = null),
@@ -403,12 +434,14 @@ class ToolMetaPillsTest {
             listOf(MetaPillSegment("5", MetaPillIcon.File)),
             gitMetaPills(branch = null, fileCount = 5),
         )
+        // Branch wins when both are present; never two segments.
         assertEquals(
-            listOf(
-                MetaPillSegment("main", MetaPillIcon.Branch),
-                MetaPillSegment("5", MetaPillIcon.File),
-            ),
+            listOf(MetaPillSegment("main", MetaPillIcon.Branch)),
             gitMetaPills(branch = "main", fileCount = 5),
+        )
+        assertEquals(
+            listOf(MetaPillSegment("5", MetaPillIcon.File)),
+            gitMetaPills(branch = "  ", fileCount = 5),
         )
         assertTrue(gitMetaPills(branch = "  ", fileCount = null).isEmpty())
     }

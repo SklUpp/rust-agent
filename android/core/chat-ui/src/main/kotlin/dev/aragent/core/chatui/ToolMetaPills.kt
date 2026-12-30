@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatSessionSize
 import dev.aragent.core.ui.tnum
@@ -49,13 +50,16 @@ internal enum class MetaPillIcon {
     Branch,
     Globe,
     Link,
+    Todo,
+    Ask,
 }
 
 /** Semantic color class resolved by [ToolMetaPill] from theme tokens. */
-internal enum class MetaPillTone { Neutral, Error }
+internal enum class MetaPillTone { Neutral, Error, Added, Removed }
 
 /** One compact meta pill: optional icon token + text. [tone] picks the
- *  container/content color pair (neutral surface vs error container). */
+ *  container/content colors (neutral surface, error container, or the
+ *  theme's muted diff added/removed text colors on the neutral surface). */
 @Immutable
 internal data class MetaPillSegment(
     val text: String = "",
@@ -161,9 +165,9 @@ internal fun writeMetaPills(
     }
 }
 
-/** Edit/apply_patch/ast_edit pills: `+a/-d` (only non-zero parts, via
- *  [formatDiffStats]) with a leading file-count pill for multi-file
- *  edits. Empty when nothing changed. */
+/** Edit/apply_patch/ast_edit pills: split `+a` (added tone) and `-d`
+ *  (removed tone) segments for the non-zero parts, with a leading
+ *  file-count pill for multi-file edits. Empty when nothing changed. */
 internal fun editMetaPills(
     stats: DiffStats,
     fileCount: Int,
@@ -177,9 +181,21 @@ internal fun editMetaPills(
             ),
         )
     }
-    val statsText = formatDiffStats(stats)
-    if (statsText.isNotEmpty()) {
-        add(MetaPillSegment(text = metaPillTruncate(statsText, maxChars)))
+    if (stats.added > 0) {
+        add(
+            MetaPillSegment(
+                text = metaPillTruncate("+${stats.added}", maxChars),
+                tone = MetaPillTone.Added,
+            ),
+        )
+    }
+    if (stats.removed > 0) {
+        add(
+            MetaPillSegment(
+                text = metaPillTruncate("-${stats.removed}", maxChars),
+                tone = MetaPillTone.Removed,
+            ),
+        )
     }
 }
 
@@ -241,10 +257,12 @@ internal fun taskMetaPill(
 }
 
 /** Memory pills: remembered/hit count (memory icon) plus a state icon
- *  (`Check` on success, `Blocked` with error tone on failure). */
+ *  (`Check` only when settled successfully, `Blocked` with error tone
+ *  on failure; running calls add no second segment). */
 internal fun memoryMetaPills(
     count: Int?,
     failed: Boolean,
+    running: Boolean = false,
     maxChars: Int = META_PILL_MAX_CHARS,
 ): List<MetaPillSegment> = buildList {
     count?.takeIf { it >= 0 }?.let {
@@ -255,23 +273,31 @@ internal fun memoryMetaPills(
             ),
         )
     }
-    add(
-        MetaPillSegment(
-            icon = if (failed) MetaPillIcon.Blocked else MetaPillIcon.Check,
-            tone = if (failed) MetaPillTone.Error else MetaPillTone.Neutral,
-        ),
-    )
+    when {
+        failed -> add(
+            MetaPillSegment(
+                icon = MetaPillIcon.Blocked,
+                tone = MetaPillTone.Error,
+            ),
+        )
+        !running -> add(MetaPillSegment(icon = MetaPillIcon.Check))
+    }
 }
 
-/** Todo pill: `done/total` progress (empty when nothing is countable). */
+/** Todo pill: `done/total` progress with the checkbox icon (empty when
+ *  nothing is countable). */
 internal fun todoMetaPill(
     counts: TodoCounts?,
     maxChars: Int = META_PILL_MAX_CHARS,
 ): MetaPillSegment? = todoHeaderProgress(counts)?.let {
-    MetaPillSegment(text = metaPillTruncate(it, maxChars))
+    MetaPillSegment(
+        text = metaPillTruncate(it, maxChars),
+        icon = MetaPillIcon.Todo,
+    )
 }
 
-/** Ask pill: `answered/total` questions; null when total is unknown. */
+/** Ask pill: `answered/total` questions with the help icon; null when
+ *  total is unknown. */
 internal fun askMetaPill(
     answered: Int,
     total: Int,
@@ -279,31 +305,35 @@ internal fun askMetaPill(
 ): MetaPillSegment? {
     if (total <= 0) return null
     val clamped = answered.coerceIn(0, total)
-    return MetaPillSegment(text = metaPillTruncate("$clamped/$total", maxChars))
+    return MetaPillSegment(
+        text = metaPillTruncate("$clamped/$total", maxChars),
+        icon = MetaPillIcon.Ask,
+    )
 }
 
-/** Git pills: current branch (branch icon) and/or changed-file count
- *  (file icon); absent parts are omitted. */
+/** Git pill: current branch (branch icon) when present, otherwise the
+ *  changed-file count (file icon) — never both. */
 internal fun gitMetaPills(
     branch: String?,
     fileCount: Int?,
     maxChars: Int = META_PILL_MAX_CHARS,
-): List<MetaPillSegment> = buildList {
-    branch?.trim()?.takeIf { it.isNotEmpty() }?.let {
-        add(
+): List<MetaPillSegment> {
+    val branchLabel = branch?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        branchLabel != null -> listOf(
             MetaPillSegment(
-                text = metaPillTruncate(it, maxChars),
+                text = metaPillTruncate(branchLabel, maxChars),
                 icon = MetaPillIcon.Branch,
             ),
         )
-    }
-    fileCount?.takeIf { it >= 0 }?.let {
-        add(
-            MetaPillSegment(
-                text = metaPillTruncate(it.toString(), maxChars),
-                icon = MetaPillIcon.File,
-            ),
-        )
+        else -> fileCount?.takeIf { it >= 0 }?.let {
+            listOf(
+                MetaPillSegment(
+                    text = metaPillTruncate(it.toString(), maxChars),
+                    icon = MetaPillIcon.File,
+                ),
+            )
+        } ?: emptyList()
     }
 }
 
@@ -442,6 +472,7 @@ internal fun toolMetaPills(
             memoryMetaPills(
                 count = count,
                 failed = tool.isError || presentation.detailsFailed,
+                running = tool.running,
                 maxChars = maxChars,
             )
         }
@@ -511,15 +542,19 @@ internal fun metaPillIconVector(icon: MetaPillIcon): ImageVector? = when (icon) 
     MetaPillIcon.Blocked -> AragentIcons.Outlined.ErrorOutline
     MetaPillIcon.Globe -> AragentIcons.Outlined.Language
     MetaPillIcon.Link -> AragentIcons.Outlined.GlobeDownload
+    MetaPillIcon.Todo -> AragentIcons.Outlined.CheckBoxOutline
+    MetaPillIcon.Ask -> AragentIcons.Outlined.HelpOutline
 }
 
 /**
  * One compact tool meta pill: `surfaceContainerHigh` fill (or
  * `errorContainer` for [MetaPillTone.Error]), 6dp corners, no border,
  * tnum text, and a 12-13dp leading icon resolved through [iconFor].
- * Long text is hard-capped via [metaPillTruncate] first; the single-line
- * ellipsis overflow is a second visual guard when measured width is
- * tighter than the char cap. Non-clickable, so it stays compact.
+ * Diff tones keep the neutral fill and tint text with the theme stripe
+ * `diffAdded`/`diffRemoved` colors. Long text is hard-capped via
+ * [metaPillTruncate] first; the single-line ellipsis overflow is a
+ * second visual guard when measured width is tighter than the char cap.
+ * Non-clickable, so it stays compact.
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -535,13 +570,17 @@ internal fun ToolMetaPill(
     val icon = token?.let(iconFor)
     if (text.isEmpty() && icon == null) return
     val spacing = LocalAragentSpacingTokens.current
+    val stripeColors = LocalAragentStripeColors.current
     val container = when (spec.tone) {
-        MetaPillTone.Neutral -> MaterialTheme.colorScheme.surfaceContainerHigh
+        MetaPillTone.Neutral, MetaPillTone.Added, MetaPillTone.Removed ->
+            MaterialTheme.colorScheme.surfaceContainerHigh
         MetaPillTone.Error -> MaterialTheme.colorScheme.errorContainer
     }
     val content = when (spec.tone) {
         MetaPillTone.Neutral -> MaterialTheme.colorScheme.onSurfaceVariant
         MetaPillTone.Error -> MaterialTheme.colorScheme.onErrorContainer
+        MetaPillTone.Added -> stripeColors.diffAdded
+        MetaPillTone.Removed -> stripeColors.diffRemoved
     }
     val shape = RoundedCornerShape(META_PILL_CORNER_RADIUS)
     Row(
