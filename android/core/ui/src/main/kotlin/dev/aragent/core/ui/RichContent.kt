@@ -754,7 +754,11 @@ private fun pairClosingDelimiter(
     while (remaining > 0 && stack.isNotEmpty()) {
         val openIndex = stack.last()
         val opener = tokens[openIndex] as InlineToken.Delimiter
-        val width = inlinePairWidth(token.marker, opener.remaining, remaining)
+        val width = if (modThreeDiscards(token.marker, opener.remaining, remaining)) {
+            0
+        } else {
+            inlinePairWidth(token.marker, opener.remaining, remaining)
+        }
         if (width == 0) {
             stack.removeLast()
             globalOpeners.remove(openIndex)
@@ -794,6 +798,22 @@ private fun discardOpenersAbove(
         val discardedToken = tokens[discarded] as InlineToken.Delimiter
         openersByMarker[discardedToken.marker]?.removeLast()
     }
+}
+
+private const val EMPHASIS_MOD_RULE = 3
+
+/** CommonMark rule of three: a closer whose remaining count plus the
+ *  opener's sums to a multiple of three (without both being multiples
+ *  of three) must not pair with that opener; the opener is discarded. */
+private fun modThreeDiscards(
+    marker: Char,
+    openerRemaining: Int,
+    closerRemaining: Int,
+): Boolean {
+    val bothMultiple = openerRemaining % EMPHASIS_MOD_RULE == 0 &&
+        closerRemaining % EMPHASIS_MOD_RULE == 0
+    val sumMultiple = (openerRemaining + closerRemaining) % EMPHASIS_MOD_RULE == 0
+    return marker != '~' && sumMultiple && !bothMultiple
 }
 
 private fun inlinePairWidth(marker: Char, openerRemaining: Int, closerRemaining: Int): Int = when {
@@ -876,20 +896,42 @@ private fun appendInlineText(nodes: MutableList<InlineNode>, value: String) {
     }
 }
 
+private const val MAX_INLINE_NESTING = 64
+
 private fun AnnotatedString.Builder.appendInlineNodes(
     nodes: List<InlineNode>,
     style: InlineMarkdownStyle,
+    depth: Int = 0,
 ) {
     for (node in nodes) {
         when (node) {
             is InlineNode.Text -> append(node.value)
             is InlineNode.Code -> appendInlineCodePill(node.content, style)
-            is InlineNode.Link -> appendInlineLink(node, style)
+            is InlineNode.Link -> appendInlineLink(node, style, depth)
             is InlineNode.Styled -> {
-                withStyle(inlineEmphasisSpan(node.emphasis, style)) {
-                    appendInlineNodes(node.children, style)
+                if (depth >= MAX_INLINE_NESTING) {
+                    appendInlinePlain(node.children)
+                } else {
+                    withStyle(inlineEmphasisSpan(node.emphasis, style)) {
+                        appendInlineNodes(node.children, style, depth + 1)
+                    }
                 }
             }
+        }
+    }
+}
+
+/** Iterative plain-text flattening for subtrees beyond the nesting cap,
+ *  so pathological inputs cannot overflow the stack on the main thread. */
+private fun AnnotatedString.Builder.appendInlinePlain(nodes: List<InlineNode>) {
+    val pending = ArrayDeque<InlineNode>()
+    nodes.asReversed().forEach { pending.addLast(it) }
+    while (pending.isNotEmpty()) {
+        when (val node = pending.removeLast()) {
+            is InlineNode.Text -> append(node.value)
+            is InlineNode.Code -> append(node.content)
+            is InlineNode.Link -> append(node.label)
+            is InlineNode.Styled -> node.children.asReversed().forEach { pending.addLast(it) }
         }
     }
 }
@@ -933,7 +975,12 @@ private fun AnnotatedString.Builder.appendInlineCodePill(
 private fun AnnotatedString.Builder.appendInlineLink(
     link: InlineNode.Link,
     style: InlineMarkdownStyle,
+    depth: Int = 0,
 ) {
+    if (depth > MAX_INLINE_NESTING) {
+        append(link.label)
+        return
+    }
     val labelNodes = buildInlineNodes(link.label)
     if (isClickableMarkdownUrl(link.url)) {
         withLink(
@@ -947,10 +994,10 @@ private fun AnnotatedString.Builder.appendInlineLink(
                 ),
             ),
         ) {
-            appendInlineNodes(labelNodes, style)
+            appendInlineNodes(labelNodes, style, depth + 1)
         }
     } else {
-        appendInlineNodes(labelNodes, style)
+        appendInlineNodes(labelNodes, style, depth + 1)
     }
 }
 

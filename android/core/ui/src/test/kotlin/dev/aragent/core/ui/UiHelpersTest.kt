@@ -226,6 +226,52 @@ class UiHelpersTest {
     }
 
     @Test
+    fun inlineMarkdownModThreeRuleKeepsBoldOverCrossingItalic() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val rendered = renderInlineMarkdown("**a *b** c*", unspecified, unspecified)
+        assertEquals("a *b c*", rendered.text)
+        val bold = rendered.spanStyles.single {
+            it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold
+        }
+        assertEquals("a *b", rendered.text.substring(bold.start, bold.end))
+        assertTrue(
+            rendered.spanStyles.none {
+                it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            },
+        )
+
+        val partial = renderInlineMarkdown("**x*", unspecified, unspecified)
+        assertEquals("**x*", partial.text)
+        assertTrue(partial.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun inlineMarkdownKeepsSpaceFlankedEmphasisLiteral() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val spaced = renderInlineMarkdown("** foo **", unspecified, unspecified)
+        assertEquals("** foo **", spaced.text)
+        assertTrue(spaced.spanStyles.isEmpty())
+
+        val trailing = renderInlineMarkdown("*a *", unspecified, unspecified)
+        assertEquals("*a *", trailing.text)
+        assertTrue(trailing.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun inlineMarkdownPinsStrikethroughRangeAndMalformedLinkLiteral() {
+        val unspecified = androidx.compose.ui.graphics.Color.Unspecified
+        val struck = renderInlineMarkdown("~~old~~", unspecified, unspecified)
+        val strike = struck.spanStyles.single {
+            it.item.textDecoration == androidx.compose.ui.text.style.TextDecoration.LineThrough
+        }
+        assertEquals("old", struck.text.substring(strike.start, strike.end))
+
+        val malformed = renderInlineMarkdown("[label](not a url)", unspecified, unspecified)
+        assertEquals("[label](not a url)", malformed.text)
+        assertTrue(malformed.getLinkAnnotations(0, malformed.length).isEmpty())
+    }
+
+    @Test
     fun summarizeErrorExtractsHttp429AndModel() {
         val raw = """pi-agent run failed: Model provider error: HTTP status 429: {"error":{"code":429,"message":"You exceeded your current quota.\nMore details","model":"gemini-3.5-flash-lite"}}"""
         val parsed = summarizeError(raw)
