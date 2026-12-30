@@ -12,6 +12,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 
 /**
  * Shared sheet search field: single-line outlined field at the 48dp touch
@@ -32,7 +33,13 @@ fun SearchField(
         onValueChange = onValueChange,
         singleLine = true,
         shape = MaterialTheme.shapes.large,
-        placeholder = { Text(placeholder) },
+        placeholder = {
+            Text(
+                text = placeholder,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
         leadingIcon = {
             Icon(
                 imageVector = Icons.Outlined.Search,

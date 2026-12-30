@@ -54,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.geometry.Offset
@@ -95,7 +96,34 @@ private val DRAG_HANDLE_DRAG_THRESHOLD = 24.dp
 private val EXPANDED_INPUT_MIN_HEIGHT = 320.dp
 private const val EXPANDED_INPUT_MAX_SCREEN_FRACTION = 0.75f
 
-private enum class ComposerAction { Send, Stop, Cancelling }
+/** Primary send button dim: onSurface at ~88% (§4 dimmed send). */
+internal const val COMPOSER_SEND_BUTTON_ALPHA = 0.88f
+
+internal enum class ComposerAction { Send, Stop, Cancelling }
+
+internal fun composerCanSend(
+    enabled: Boolean,
+    sendEnabled: Boolean,
+    draft: String,
+    hasAttachments: Boolean,
+): Boolean = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
+
+/** One face-swapping primary button: aborting spinner while cancelling, a
+ *  stop affordance while streaming an empty draft, otherwise send/steer
+ *  (steer is the same send path when a running turn receives text). */
+internal fun composerAction(
+    streaming: Boolean,
+    aborting: Boolean,
+    draft: String,
+    hasAttachments: Boolean,
+): ComposerAction = when {
+    streaming && aborting -> ComposerAction.Cancelling
+    streaming && draft.isBlank() && !hasAttachments -> ComposerAction.Stop
+    else -> ComposerAction.Send
+}
+
+internal fun composerSendContainerColor(onSurface: Color): Color =
+    onSurface.copy(alpha = COMPOSER_SEND_BUTTON_ALPHA)
 
 /** Reduce Motion: system animator scale 0 disables all durations (§4). */
 private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching {
@@ -136,7 +164,7 @@ fun ChatComposerCore(
     /** Pre-filtered `@` file suggestions for the trailing `@token`. */
     fileSuggestions: List<String> = emptyList(),
 ) {
-    val canSend = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
+    val canSend = composerCanSend(enabled, sendEnabled, draft, hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
     val context = LocalContext.current
     val reduceMotion = remember(context) { isAnimatorDurationScaleZero(context) }
@@ -155,11 +183,7 @@ fun ChatComposerCore(
             }
         }
     }
-    val action = when {
-        streaming && aborting -> ComposerAction.Cancelling
-        streaming && draft.isBlank() && !hasAttachments -> ComposerAction.Stop
-        else -> ComposerAction.Send
-    }
+    val action = composerAction(streaming, aborting, draft, hasAttachments)
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
     // Auxiliary strips above the editor fade/slide in briefly;
     // Reduce Motion collapses every duration to zero (§4).
@@ -196,8 +220,8 @@ fun ChatComposerCore(
     // animating the text field's parent fights IME layout on 90 Hz.
     Surface(
         shape = RoundedCornerShape(
-            topStart = 28.dp,
-            topEnd = 28.dp,
+            topStart = 16.dp,
+            topEnd = 16.dp,
             bottomStart = 0.dp,
             bottomEnd = 0.dp,
         ),
@@ -382,13 +406,7 @@ fun ChatComposerCore(
                             ComposerAction.Send -> canSend
                         },
                         modifier = Modifier
-                            .then(
-                                if (action == ComposerAction.Cancelling) {
-                                    Modifier.height(LocalAragentDimensTokens.current.touchTarget)
-                                } else {
-                                    Modifier.size(LocalAragentDimensTokens.current.touchTarget)
-                                },
-                            )
+                            .size(LocalAragentDimensTokens.current.touchTarget)
                             .then(
                                 if (action == ComposerAction.Cancelling) {
                                     Modifier.semantics {
@@ -399,10 +417,12 @@ fun ChatComposerCore(
                                 },
                             ),
                         // Stop/cancelling: neutral fill with the semantic error
-                        // accent; Send/Steer uses the full primary accent.
+                        // accent; Send/Steer uses the dimmed onSurface fill.
                         colors = if (action == ComposerAction.Send) {
                             ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.onSurface,
+                                containerColor = composerSendContainerColor(
+                                    MaterialTheme.colorScheme.onSurface,
+                                ),
                                 contentColor = MaterialTheme.colorScheme.surface,
                             )
                         } else {
@@ -413,11 +433,7 @@ fun ChatComposerCore(
                                 disabledContentColor = LocalAragentColors.current.disabled,
                             )
                         },
-                        contentPadding = if (action == ComposerAction.Cancelling) {
-                            PaddingValues(horizontal = LocalAragentSpacingTokens.current.md)
-                        } else {
-                            PaddingValues(0.dp)
-                        },
+                        contentPadding = PaddingValues(0.dp),
                     ) {
                         AnimatedContent(
                             targetState = action,
@@ -430,21 +446,11 @@ fun ChatComposerCore(
                             label = "composerAction",
                         ) { state ->
                             when (state) {
-                                ComposerAction.Cancelling -> Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.stopping_turn),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                    )
-                                }
+                                ComposerAction.Cancelling -> CircularProgressIndicator(
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                                 ComposerAction.Stop -> Icon(
                                     AragentIcons.Outlined.Stop,
                                     contentDescription = stringResource(R.string.stop_turn),

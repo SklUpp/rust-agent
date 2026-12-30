@@ -1,6 +1,8 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,5 +15,74 @@ class ChatStatusBarSlotTest {
         assertTrue(ChatStatusBarMinHeight <= ChatStatusBarTouchMinHeight)
         assertEquals(40f, ChatStatusBarMinHeight.value, 0.001f)
         assertEquals(48f, ChatStatusBarTouchMinHeight.value, 0.001f)
+    }
+
+    @Test
+    fun statusIndicatorHiddenOnlyForNormalConnectedReady() {
+        assertFalse(chatStatusIndicatorVisible(ChatStatusKind.Ready))
+        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Working))
+        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Paused))
+        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Stopped))
+        assertTrue(chatStatusIndicatorVisible(ChatStatusKind.Unreachable))
+    }
+
+    @Test
+    fun thinkingMenuHiddenWhenReasoningUnsupportedEvenWithCustomLevel() {
+        assertEquals(
+            emptyList<String>(),
+            chatThinkingMenuLevels(
+                modelReasoning = false,
+                declaredLevels = listOf("low", "high"),
+                customThinkingLevel = "turbo",
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            chatThinkingMenuLevels(
+                modelReasoning = false,
+                declaredLevels = emptyList(),
+                customThinkingLevel = "turbo",
+            ),
+        )
+        assertEquals(
+            listOf("low", "high", "turbo"),
+            chatThinkingMenuLevels(
+                modelReasoning = true,
+                declaredLevels = listOf("low", "high"),
+                customThinkingLevel = " turbo ",
+            ),
+        )
+        assertEquals(
+            listOf("turbo"),
+            chatThinkingMenuLevels(
+                modelReasoning = null,
+                declaredLevels = emptyList(),
+                customThinkingLevel = "turbo",
+            ),
+        )
+    }
+
+    @Test
+    fun menuLabelsClassifyKnownValuesAndLeaveCustomVerbatim() {
+        assertEquals("none", thinkingLevelLabelKey(" None "))
+        assertEquals("xhigh", thinkingLevelLabelKey("XHIGH"))
+        assertNull(thinkingLevelLabelKey("turbo"))
+        assertNull(thinkingLevelLabelKey(""))
+        assertEquals("yolo", permissionModeLabelKey("YOLO"))
+        assertEquals("readonly", permissionModeLabelKey(" readonly "))
+        assertNull(permissionModeLabelKey("custom-mode"))
+        CHAT_PERMISSION_MODES.forEach { mode ->
+            assertEquals(mode, permissionModeLabelKey(mode))
+        }
+    }
+
+    @Test
+    fun dropdownActiveMarkingUsesExactThinkingAndCaseInsensitivePermission() {
+        assertTrue(isDropdownOptionActive("high", "high"))
+        assertFalse(isDropdownOptionActive("HIGH", "high"))
+        assertFalse(isDropdownOptionActive("high", null))
+        assertTrue(isDropdownOptionActive("yolo", "YOLO", ignoreCase = true))
+        assertTrue(isDropdownOptionActive(" readonly ", "readonly", ignoreCase = true))
+        assertFalse(isDropdownOptionActive("accept", "prompt", ignoreCase = true))
     }
 }

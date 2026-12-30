@@ -1,7 +1,10 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComposerTokenLogicTest {
@@ -32,5 +35,56 @@ class ComposerTokenLogicTest {
     fun replaceAtTokenReplacesTrailingTokenOnly() {
         assertEquals("hello @src/main.kt ", replaceAtToken("hello @src/ma", 6, "src/main.kt"))
         assertEquals("@a.kt ", replaceAtToken("@a", 0, "a.kt"))
+    }
+
+    @Test
+    fun composerActionStopsEmptyDraftAndSteersWithTextWhileRunning() {
+        assertEquals(
+            ComposerAction.Stop,
+            composerAction(streaming = true, aborting = false, draft = "", hasAttachments = false),
+        )
+        assertEquals(
+            ComposerAction.Stop,
+            composerAction(streaming = true, aborting = false, draft = "  ", hasAttachments = false),
+        )
+        assertEquals(
+            ComposerAction.Send,
+            composerAction(streaming = true, aborting = false, draft = "follow up", hasAttachments = false),
+        )
+        assertEquals(
+            ComposerAction.Send,
+            composerAction(streaming = true, aborting = false, draft = "", hasAttachments = true),
+        )
+        assertEquals(
+            ComposerAction.Cancelling,
+            composerAction(streaming = true, aborting = true, draft = "", hasAttachments = false),
+        )
+        assertEquals(
+            ComposerAction.Cancelling,
+            composerAction(streaming = true, aborting = true, draft = "follow up", hasAttachments = false),
+        )
+        assertEquals(
+            ComposerAction.Send,
+            composerAction(streaming = false, aborting = true, draft = "", hasAttachments = false),
+        )
+    }
+
+    @Test
+    fun composerCanSendRequiresEnabledAndContent() {
+        assertTrue(composerCanSend(enabled = true, sendEnabled = true, draft = "hi", hasAttachments = false))
+        assertTrue(composerCanSend(enabled = true, sendEnabled = true, draft = "", hasAttachments = true))
+        assertFalse(composerCanSend(enabled = true, sendEnabled = true, draft = " \n", hasAttachments = false))
+        assertFalse(composerCanSend(enabled = false, sendEnabled = true, draft = "hi", hasAttachments = false))
+        assertFalse(composerCanSend(enabled = true, sendEnabled = false, draft = "hi", hasAttachments = false))
+    }
+
+    @Test
+    fun sendButtonUsesDimmedOnSurfaceFill() {
+        val base = Color(0xFF112233)
+        val dimmed = composerSendContainerColor(base)
+        assertEquals(base.red, dimmed.red, 0.0001f)
+        assertEquals(base.green, dimmed.green, 0.0001f)
+        assertEquals(base.blue, dimmed.blue, 0.0001f)
+        assertEquals(0.88f, dimmed.alpha, 0.0001f)
     }
 }

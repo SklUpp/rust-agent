@@ -73,6 +73,26 @@ internal const val MODEL_PICKER_RECENT_CAP = 5
 /** Picker identity for a model: the modelId the select callback receives. */
 internal fun modelPickerKey(model: ChatModelOption): String = model.modelId.trim()
 
+/** Capability glyphs rendered in a model row's right-side metadata. */
+internal enum class ModelCapability { Reasoning, Vision }
+
+/** Explicit capability metadata only: reasoning requires `reasoning == true`
+ *  and vision requires a declared `image` modality (undeclared tri-state
+ *  permits picking but must not paint an icon). */
+internal fun modelCapabilities(model: ChatModelOption): List<ModelCapability> = buildList {
+    if (model.reasoning == true) add(ModelCapability.Reasoning)
+    if (model.inputModalities.any { it.equals("image", ignoreCase = true) }) {
+        add(ModelCapability.Vision)
+    }
+}
+
+/** Provider + context metadata line; capability glyphs are icon-only and
+ *  carry no text duplicate in this subtitle. */
+internal fun modelPickerSubtitle(model: ChatModelOption, contextBadge: String?): String = buildList {
+    if (model.provider.isNotBlank()) add(model.provider)
+    contextBadge?.let { add(it) }
+}.joinToString(" ")
+
 /** Move-to-front, dedupe, cap — the recents list invariant. */
 internal fun addRecentModel(recents: List<String>, modelId: String, cap: Int = MODEL_PICKER_RECENT_CAP): List<String> {
     val id = modelId.trim()
@@ -323,7 +343,7 @@ fun ModelPickerSheet(
                 IconButton(onClick = onRefresh, enabled = !loading) {
                     if (loading) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
                             strokeWidth = 2.dp,
                         )
                     } else {
@@ -423,31 +443,24 @@ fun ModelPickerSheet(
     }
 }
 
-/** Leading modality vectors for a model row (Cards+Cleanup):
- *  reasoning -> Psychology, vision -> Image; empty when metadata
- *  is absent. Extracted to keep [ModelPickerRow] under the length gate. */
+/** Right-side modality metadata for a model row: reasoning -> Psychology,
+ *  vision -> Image; empty when metadata is absent. Extracted to keep
+ *  [ModelPickerRow] under the length gate. */
 @Composable
 @Suppress("FunctionNaming")
 private fun ModelModalityIcons(model: ChatModelOption) {
-    // Badge only on explicit declaration; supportsVision is tri-state
-    // (undeclared permits picking) and must not paint a vision icon.
-    val declaresVision = model.inputModalities.any { it.equals("image", ignoreCase = true) }
-    if (model.reasoning != true && !declaresVision) return
+    val capabilities = modelCapabilities(model)
+    if (capabilities.isEmpty()) return
     Row(
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         modifier = Modifier.padding(end = LocalAragentSpacingTokens.current.xs),
     ) {
-        if (model.reasoning == true) {
+        capabilities.forEach { capability ->
             Icon(
-                imageVector = AragentIcons.Outlined.Psychology,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
-        }
-        if (declaresVision) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Image,
+                imageVector = when (capability) {
+                    ModelCapability.Reasoning -> AragentIcons.Outlined.Psychology
+                    ModelCapability.Vision -> AragentIcons.Outlined.Image
+                },
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
@@ -469,40 +482,40 @@ private fun ModelPickerRow(
     onThinkingLevelChange: ((String) -> Unit)? = null,
 ) {
     // Badges only for metadata the upstream actually sent; absent
-    // metadata keeps the plain provider line.
-    val visionBadge = stringResource(R.string.model_badge_vision)
+    // metadata keeps the plain provider line. Capability glyphs live in
+    // the trailing metadata, never as duplicated subtitle text.
     val contextBadge = model.contextWindow?.takeIf { it > 0L }?.let {
         stringResource(R.string.model_badge_context, formatTokens(it))
     }
     val favoriteDescription = stringResource(
         if (favorite) R.string.model_favorite_remove else R.string.model_favorite_add,
     )
-    val subtitle = buildList {
-        if (model.provider.isNotBlank()) add(model.provider)
-        if (model.inputModalities.any { it.equals("image", ignoreCase = true) }) add(visionBadge)
-        contextBadge?.let { add(it) }
-    }.joinToString(" ")
+    val subtitle = modelPickerSubtitle(model, contextBadge)
     ListRowItem(
         title = model.headline,
         subtitle = subtitle,
         selected = selected,
         selectable = true,
         onClick = onSelect,
-        leading = { ModelModalityIcons(model) },
             trailing = {
+            ModelModalityIcons(model)
             if (selected) {
-                val levels = model.effectiveThinkingLevels()
+                val levels = chatThinkingMenuLevels(
+                    modelReasoning = model.reasoning,
+                    declaredLevels = model.effectiveThinkingLevels(),
+                    customThinkingLevel = customThinkingLevel,
+                )
                 val currentLevel = resolveCurrentThinkingLevel(
                     thinkingLevel,
-                    customThinkingLevel,
+                    customThinkingLevel?.takeIf { model.reasoning != false },
                     levels,
                 )
-                if (onThinkingLevelChange != null) {
+                if (onThinkingLevelChange != null && currentLevel != null && levels.isNotEmpty()) {
                     var showLevels by remember { mutableStateOf(false) }
                     var showCustom by remember { mutableStateOf(false) }
                     Box {
                         Text(
-                            text = currentLevel.orEmpty(),
+                            text = thinkingLevelLabel(currentLevel),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -516,26 +529,18 @@ private fun ModelPickerRow(
                             onDismissRequest = { showLevels = false },
                         ) {
                             levels.forEach { option ->
-                                androidx.compose.material3.DropdownMenuItem(
-                                    text = {
-                                        androidx.compose.material3.Text(
-                                            text = option,
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                    },
+                                ChatMenuOptionRow(
+                                    label = thinkingLevelLabel(option),
+                                    active = isDropdownOptionActive(option, currentLevel),
                                     onClick = {
                                         showLevels = false
                                         onThinkingLevelChange(option)
                                     },
                                 )
                             }
-                            androidx.compose.material3.DropdownMenuItem(
-                                text = {
-                                    androidx.compose.material3.Text(
-                                        text = stringResource(R.string.thinking_custom_entry),
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                },
+                            ChatMenuOptionRow(
+                                label = stringResource(R.string.thinking_custom_entry),
+                                active = currentLevel.isNotBlank() && currentLevel !in levels,
                                 onClick = {
                                     showLevels = false
                                     showCustom = true

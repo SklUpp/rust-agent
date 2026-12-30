@@ -76,6 +76,7 @@
     <string name="live_status_thinking">Thinking…</string>
     <string name="composer_placeholder_no_model">Select a model to send</string>
     <string name="composer_placeholder_message">Message</string>
+    <string name="composer_placeholder_follow_up">Add a follow-up message…</string>
     <string name="approval_details_label">Details</string>
     <string name="attachment_remove_description">Remove attachment</string>
 

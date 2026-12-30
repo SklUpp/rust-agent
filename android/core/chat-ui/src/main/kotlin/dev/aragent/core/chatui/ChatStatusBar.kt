@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -39,7 +37,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
@@ -69,6 +66,70 @@ internal fun contextUsageUnderOnePercent(
     contextUsedTokens: Long?,
 ): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
 
+/** Normal/connected state shows no status dot; only activity/attention
+ *  states render an indicator. */
+internal fun chatStatusIndicatorVisible(statusKind: ChatStatusKind): Boolean =
+    statusKind != ChatStatusKind.Ready
+
+/** Localized display label for a known thinking level; custom values
+ *  render verbatim. */
+@Composable
+internal fun thinkingLevelLabel(level: String): String = when (thinkingLevelLabelKey(level)) {
+    "none" -> stringResource(R.string.thinking_level_none)
+    "minimal" -> stringResource(R.string.thinking_level_minimal)
+    "low" -> stringResource(R.string.thinking_level_low)
+    "medium" -> stringResource(R.string.thinking_level_medium)
+    "high" -> stringResource(R.string.thinking_level_high)
+    "xhigh" -> stringResource(R.string.thinking_level_xhigh)
+    else -> level
+}
+
+/** Localized display label for a known permission mode; unknown wire
+ *  values render verbatim. */
+@Composable
+internal fun permissionModeLabel(mode: String): String = when (permissionModeLabelKey(mode)) {
+    "yolo" -> stringResource(R.string.permission_mode_yolo)
+    "accept" -> stringResource(R.string.permission_mode_accept)
+    "prompt" -> stringResource(R.string.permission_mode_prompt)
+    "readonly" -> stringResource(R.string.permission_mode_readonly)
+    else -> mode
+}
+
+/** One dropdown entry with the active item marked by a check and
+ *  emphasis (shared by the thinking and permission menus). */
+@Composable
+@Suppress("FunctionNaming")
+internal fun ChatMenuOptionRow(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.tnum,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
+        },
+        trailingIcon = if (active) {
+            {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Check,
+                    contentDescription = stringResource(R.string.active),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+    )
+}
+
 /** Minimum height of the one-line status bar. */
 internal val ChatStatusBarMinHeight = 40.dp
 
@@ -90,9 +151,9 @@ internal const val CHAT_STATUS_CONTEXT_ERROR_PERCENT = 85
 /**
  * One-line under-composer status bar.
  *
- * One compact line: status indicator (a standard Material 3
- * [CircularProgressIndicator] while Working; a single static dimmed dot
- * when Ready; Paused/Stopped/Unreachable keep their distinct icons),
+ * One compact line: status indicator (a static warning dot while
+ * Working; no indicator in the normal Ready state; Paused/Stopped/
+ * Unreachable keep their distinct icons),
  * clickable model, workspace (or session fallback), context percentage
  * when the backend exposes a context window (hidden while unknown). No
  * activity text segment: the live turn state is shown by the timeline's
@@ -133,14 +194,13 @@ fun ChatStatusBar(
 ) {
     val statusColors = LocalStatusColors.current
     val statusIcon = when (statusKind) {
-        ChatStatusKind.Ready -> Icons.Outlined.CheckCircle
-        ChatStatusKind.Working -> Icons.Outlined.PlayArrow
+        ChatStatusKind.Ready, ChatStatusKind.Working -> null
         ChatStatusKind.Paused -> AragentIcons.Outlined.Pause
         ChatStatusKind.Stopped -> AragentIcons.Outlined.Stop
         ChatStatusKind.Unreachable -> AragentIcons.Outlined.ErrorOutline
     }
     val statusTint = when (statusKind) {
-        ChatStatusKind.Ready -> statusColors.success
+        ChatStatusKind.Ready -> MaterialTheme.colorScheme.onSurfaceVariant
         ChatStatusKind.Working -> statusColors.warning
         ChatStatusKind.Paused -> statusColors.warning
         ChatStatusKind.Stopped -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -178,36 +238,32 @@ fun ChatStatusBar(
         ) {
             // Status indicator owns a fixed slot (never an overlay on the
             // model text); the Row's spacedBy separates slot and model.
-            Box(
-                modifier = Modifier.size(
-                    width = ChatStatusBarIndicatorSlotWidth,
-                    height = LocalAragentDimensTokens.current.iconMd,
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    working -> Box(
-                        modifier = Modifier
-                            .size(LocalAragentSpacingTokens.current.sm)
-                            .background(color = statusTint, shape = CircleShape)
-                            .semantics { contentDescription = statusDescription },
-                    )
-                    statusKind == ChatStatusKind.Ready -> Box(
-                        modifier = Modifier
-                            .size(LocalAragentSpacingTokens.current.sm)
-                            .background(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    .copy(alpha = AragentAlpha.alpha45),
-                                shape = CircleShape,
+            // Normal connected state renders no dot at all.
+            if (chatStatusIndicatorVisible(statusKind)) {
+                Box(
+                    modifier = Modifier.size(
+                        width = ChatStatusBarIndicatorSlotWidth,
+                        height = LocalAragentDimensTokens.current.iconMd,
+                    ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (working) {
+                        Box(
+                            modifier = Modifier
+                                .size(LocalAragentSpacingTokens.current.sm)
+                                .background(color = statusTint, shape = CircleShape)
+                                .semantics { contentDescription = statusDescription },
+                        )
+                    } else {
+                        statusIcon?.let { icon ->
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = statusDescription,
+                                tint = statusTint,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                             )
-                            .semantics { contentDescription = statusDescription },
-                    )
-                    else -> Icon(
-                        imageVector = statusIcon,
-                        contentDescription = statusDescription,
-                        tint = statusTint,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                    )
+                        }
+                    }
                 }
             }
             if (model.isNotBlank()) {
@@ -245,7 +301,7 @@ fun ChatStatusBar(
                 customThinkingLevel,
                 thinkingLevels,
             )
-            if (resolvedThinkingLevel != null) {
+            if (resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()) {
                 ThinkingLevelSegment(
                     level = resolvedThinkingLevel,
                     thinkingLevels = thinkingLevels,
@@ -313,7 +369,7 @@ private fun ThinkingLevelSegment(
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
         ) {
             Text(
-                text = level,
+                text = thinkingLevelLabel(level),
                 style = labelStyle,
                 color = labelColor,
                 maxLines = 1,
@@ -332,21 +388,18 @@ private fun ThinkingLevelSegment(
         }
         DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
             thinkingLevels.forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(text = option, style = MaterialTheme.typography.labelMedium.tnum) },
+                ChatMenuOptionRow(
+                    label = thinkingLevelLabel(option),
+                    active = isDropdownOptionActive(option, level),
                     onClick = {
                         showThinkingMenu = false
                         onThinkingLevelChange(option)
                     },
                 )
             }
-            DropdownMenuItem(
-                text = {
-                    Text(
-                        text = stringResource(R.string.thinking_custom_entry),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                },
+            ChatMenuOptionRow(
+                label = stringResource(R.string.thinking_custom_entry),
+                active = level.isNotBlank() && level !in thinkingLevels,
                 onClick = {
                     showThinkingMenu = false
                     showCustom = true
@@ -397,7 +450,7 @@ private fun PermissionModePill(
             horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
         ) {
             Text(
-                text = permissionMode,
+                text = permissionModeLabel(permissionMode),
                 style = labelStyle,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -419,8 +472,9 @@ private fun PermissionModePill(
         if (onPermissionModeChange != null) {
             DropdownMenu(expanded = showPermissionMenu, onDismissRequest = { showPermissionMenu = false }) {
                 CHAT_PERMISSION_MODES.forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(text = mode, style = MaterialTheme.typography.labelMedium.tnum) },
+                    ChatMenuOptionRow(
+                        label = permissionModeLabel(mode),
+                        active = isDropdownOptionActive(mode, permissionMode, ignoreCase = true),
                         onClick = {
                             showPermissionMenu = false
                             onPermissionModeChange(mode)

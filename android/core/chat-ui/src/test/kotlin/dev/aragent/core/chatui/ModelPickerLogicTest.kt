@@ -11,6 +11,62 @@ class ModelPickerLogicTest {
         ChatModelOption(provider = provider, modelId = id, displayName = name)
 
     @Test
+    fun capabilityBadgesUseExplicitMetadataOnly() {
+        val visionDeclared = ChatModelOption(
+            provider = "p",
+            modelId = "m",
+            inputModalities = listOf("text", "image"),
+        )
+        assertEquals(listOf(ModelCapability.Vision), modelCapabilities(visionDeclared))
+        assertEquals(
+            listOf(ModelCapability.Reasoning),
+            modelCapabilities(ChatModelOption(provider = "p", modelId = "m", reasoning = true)),
+        )
+        assertEquals(
+            listOf(ModelCapability.Reasoning, ModelCapability.Vision),
+            modelCapabilities(
+                ChatModelOption(
+                    provider = "p",
+                    modelId = "m",
+                    reasoning = true,
+                    inputModalities = listOf("image"),
+                ),
+            ),
+        )
+        // Undeclared tri-state modalities must not paint a vision icon.
+        assertEquals(
+            emptyList<ModelCapability>(),
+            modelCapabilities(ChatModelOption(provider = "p", modelId = "m")),
+        )
+        assertEquals(
+            emptyList<ModelCapability>(),
+            modelCapabilities(ChatModelOption(provider = "p", modelId = "m", reasoning = false)),
+        )
+        assertEquals(
+            emptyList<ModelCapability>(),
+            modelCapabilities(
+                ChatModelOption(provider = "p", modelId = "m", inputModalities = listOf("text")),
+            ),
+        )
+    }
+
+    @Test
+    fun modelPickerSubtitleHasNoVisionTextDuplicate() {
+        val vision = ChatModelOption(
+            provider = "prov",
+            modelId = "m",
+            inputModalities = listOf("text", "image"),
+        )
+        assertEquals("prov", modelPickerSubtitle(vision, contextBadge = null))
+        assertEquals("prov 128k ctx", modelPickerSubtitle(vision, contextBadge = "128k ctx"))
+        assertFalse(modelPickerSubtitle(vision, "128k ctx").contains("vision", ignoreCase = true))
+        assertEquals(
+            "",
+            modelPickerSubtitle(ChatModelOption(provider = "", modelId = "m"), contextBadge = null),
+        )
+    }
+
+    @Test
     fun recentsMoveToFrontDedupeAndCap() {
         var recents = listOf("a", "b", "c")
         recents = addRecentModel(recents, "b")

@@ -194,6 +194,49 @@ fun resolveCurrentThinkingLevel(
     }
 }
 
+private val LOCALIZED_THINKING_LEVEL_KEYS: Set<String> =
+    setOf("none", "minimal", "low", "medium", "high", "xhigh")
+
+/**
+ * Status-bar thinking selector options: hidden entirely when the model
+ * declares `reasoning == false`; otherwise the declared/default ladder
+ * plus a normalized custom value, deduped.
+ */
+fun chatThinkingMenuLevels(
+    modelReasoning: Boolean?,
+    declaredLevels: List<String>,
+    customThinkingLevel: String?,
+): List<String> {
+    if (modelReasoning == false) return emptyList()
+    val custom = normalizeCustomThinkingLevel(customThinkingLevel)
+    return (declaredLevels + listOfNotNull(custom)).distinct()
+}
+
+/** Canonical localization key for a known thinking level; null for a
+ *  free-form/custom value (rendered verbatim). */
+internal fun thinkingLevelLabelKey(level: String): String? =
+    level.trim().lowercase().takeIf { it in LOCALIZED_THINKING_LEVEL_KEYS }
+
+/** Canonical localization key for a known permission mode; null for an
+ *  unknown wire value (rendered verbatim). */
+internal fun permissionModeLabelKey(mode: String): String? =
+    mode.trim().lowercase().takeIf { it in CHAT_PERMISSION_MODES }
+
+/** Menu active-item check: thinking levels compare verbatim; permission
+ *  modes (wire values) compare case-insensitively. */
+internal fun isDropdownOptionActive(
+    option: String,
+    current: String?,
+    ignoreCase: Boolean = false,
+): Boolean {
+    if (current == null) return false
+    return if (ignoreCase) {
+        option.trim().equals(current.trim(), ignoreCase = true)
+    } else {
+        option == current
+    }
+}
+
 /** Policy/persona refusal: the engine emits `ErrorCode::Denied`,
  *  decoded from the wire as `"Denied"` (ProtocolDtos enum `.name`).
  *  Deliberately NOT a benign skip — benign skips suppress ask bodies,

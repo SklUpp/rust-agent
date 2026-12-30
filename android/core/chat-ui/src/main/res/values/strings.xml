@@ -6,6 +6,16 @@
     <string name="thinking_custom_entry">custom…</string>
     <string name="thinking_custom_label">custom thinking level</string>
     <string name="thinking_custom_clear">Clear</string>
+    <string name="thinking_level_none">Off</string>
+    <string name="thinking_level_minimal">Minimal</string>
+    <string name="thinking_level_low">Low</string>
+    <string name="thinking_level_medium">Medium</string>
+    <string name="thinking_level_high">High</string>
+    <string name="thinking_level_xhigh">Extra high</string>
+    <string name="permission_mode_yolo">Allow all</string>
+    <string name="permission_mode_accept">Ask on writes</string>
+    <string name="permission_mode_prompt">Ask every time</string>
+    <string name="permission_mode_readonly">Read only</string>
     <string name="cancelled">Cancelled</string>
     <string name="cancelling_turn">Cancelling turn…</string>
     <string name="chat_metrics_cache">cache %1$s</string>
@@ -61,7 +71,6 @@
     <string name="models_loading">Loading models…</string>
     <string name="models_refresh">Refresh models</string>
     <string name="model_badge_context">%1$s ctx</string>
-    <string name="model_badge_vision">vision</string>
     <string name="no_matching_models">No matching models.</string>
     <string name="no_models_advertised_yet_ensure_the_router_is_ru">No models advertised yet. Ensure the router is running and providers are signed in.</string>
     <string name="open_router_panel">Open Router panel</string>
@@ -71,7 +80,6 @@
     <string name="select_model">Select model</string>
     <string name="send">Send</string>
     <string name="steer_message">Steer message</string>
-    <string name="stopping_turn">Stopping…</string>
     <string name="queued_prompt_label">Queued: %1$s</string>
     <string name="queued_prompt_remove">Remove queued message</string>
     <string name="chat_status_session_info_description" formatted="false">Session info: %1$s</string>

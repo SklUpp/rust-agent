@@ -6,6 +6,16 @@
     <string name="thinking_custom_entry">своё…</string>
     <string name="thinking_custom_label">своё значение уровня</string>
     <string name="thinking_custom_clear">Сбросить</string>
+    <string name="thinking_level_none">Выкл.</string>
+    <string name="thinking_level_minimal">Минимальный</string>
+    <string name="thinking_level_low">Низкий</string>
+    <string name="thinking_level_medium">Средний</string>
+    <string name="thinking_level_high">Высокий</string>
+    <string name="thinking_level_xhigh">Очень высокий</string>
+    <string name="permission_mode_yolo">Разрешить всё</string>
+    <string name="permission_mode_accept">Спрашивать при записи</string>
+    <string name="permission_mode_prompt">Спрашивать всегда</string>
+    <string name="permission_mode_readonly">Только чтение</string>
     <string name="cancelled">Отменено</string>
     <string name="cancelling_turn">Отмена хода…</string>
     <string name="chat_metrics_cache">кэш %1$s</string>
@@ -61,7 +71,6 @@
     <string name="models_loading">Загрузка моделей…</string>
     <string name="models_refresh">Обновить модели</string>
     <string name="model_badge_context">%1$s ctx</string>
-    <string name="model_badge_vision">зрение</string>
     <string name="no_matching_models">Нет подходящих моделей.</string>
     <string name="no_models_advertised_yet_ensure_the_router_is_ru">Модели пока не объявлены. Убедитесь, что роутер запущен и провайдеры авторизованы.</string>
     <string name="open_router_panel">Открыть панель роутера</string>
@@ -71,7 +80,6 @@
     <string name="select_model">Выберите модель</string>
     <string name="send">Отправить</string>
     <string name="steer_message">Сообщение с корректировкой</string>
-    <string name="stopping_turn">Остановка…</string>
     <string name="queued_prompt_label">В очереди: %1$s</string>
     <string name="queued_prompt_remove">Удалить сообщение из очереди</string>
     <string name="chat_status_session_info_description" formatted="false">Информация о сессии: %1$s</string>

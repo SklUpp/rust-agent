@@ -110,6 +110,7 @@ import dev.aragent.core.chatui.ChatComposerCore
 import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatSlashCommand
+import dev.aragent.core.chatui.chatThinkingMenuLevels
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ChatTimelineItem
@@ -486,6 +487,11 @@ fun AgentChatScreen(
                         otherSheetOpen = modelPickerOpen || sessionInfoOpen,
                         statusBar = {
                             val contextPercent = state.contextPercent
+                            val statusModelOption = state.modelOptions.firstOrNull { option ->
+                                option.modelId == state.model ||
+                                    option.label == state.model ||
+                                    "${option.provider}/${option.modelId}" == state.model
+                            }
                             ChatStatusBar(
                                 status = statusLabel,
                                 active = state.running,
@@ -508,14 +514,14 @@ fun AgentChatScreen(
                                 },
                                 permissionMode = state.permissionMode,
                                 thinkingLevel = state.thinkingLevel,
-                                customThinkingLevel = state.customThinkingLevel,
-                                thinkingLevels = (state.modelOptions.firstOrNull { option ->
-                                    option.modelId == state.model ||
-                                        option.label == state.model ||
-                                        "${option.provider}/${option.modelId}" == state.model
-                                }?.effectiveThinkingLevels().orEmpty() +
-                                    listOfNotNull(state.customThinkingLevel?.takeIf { it.isNotBlank() }))
-                                    .distinct(),
+                                thinkingLevels = chatThinkingMenuLevels(
+                                    modelReasoning = statusModelOption?.reasoning,
+                                    declaredLevels = statusModelOption?.effectiveThinkingLevels().orEmpty(),
+                                    customThinkingLevel = state.customThinkingLevel,
+                                ),
+                                customThinkingLevel = state.customThinkingLevel?.takeIf {
+                                    statusModelOption?.reasoning != false
+                                },
                                 onPermissionModeChange = viewModel::selectPermissionMode,
                                 onThinkingLevelChange = viewModel::selectThinkingLevel,
                                 modifier = Modifier.fillMaxWidth(),
@@ -986,10 +992,10 @@ private fun ChatContent(
     val connectionLostTitle = stringResource(R.string.connection_lost_title)
     val serverUnreachable = stringResource(R.string.server_unreachable)
     val retryLabel = stringResource(R.string.retry)
-    val placeholder = if (state.model.isBlank()) {
-        stringResource(R.string.composer_placeholder_no_model)
-    } else {
-        stringResource(R.string.composer_placeholder_message)
+    val placeholder = when {
+        state.model.isBlank() -> stringResource(R.string.composer_placeholder_no_model)
+        state.running -> stringResource(R.string.composer_placeholder_follow_up)
+        else -> stringResource(R.string.composer_placeholder_message)
     }
     Column(modifier = Modifier.fillMaxSize()) {
         val error = state.error
