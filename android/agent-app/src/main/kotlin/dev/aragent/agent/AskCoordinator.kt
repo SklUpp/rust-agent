@@ -106,9 +106,6 @@ internal class AskCoordinator(
         return token
     }
 
-    private fun isApprovalAttempt(requestId: String, token: Long): Boolean =
-        approvalAttempts[requestId] == token
-
     private fun endApprovalAttempt(requestId: String, token: Long): Boolean {
         if (approvalAttempts[requestId] != token) return false
         approvalAttempts.remove(requestId)
@@ -381,11 +378,13 @@ internal class AskCoordinator(
                     // cannot dequeue this gate later outside the queue.
                     endApprovalAttempt(queued.requestId, attempt)
                     val error = responseError(timeoutResponse("approval.respond"))
-                    state.update { current ->
-                        current.copy(
-                            approvalSubmitting = if (drained) false else current.approvalSubmitting,
-                            error = error,
-                        )
+                    if (sessionId == state.value.sessionId) {
+                        state.update { current ->
+                            current.copy(
+                                approvalSubmitting = if (drained) false else current.approvalSubmitting,
+                                error = error,
+                            )
+                        }
                     }
                     warn("approval.respond timed out request_id=${queued.requestId}")
                     return@launch
@@ -396,7 +395,7 @@ internal class AskCoordinator(
                 }
                 if (response.boolOrNull("ok") == true || responseErrorCode(response) == "NotFound") {
                     applyApprovalResolved(queued, sessionId, drained)
-                } else {
+                } else if (sessionId == state.value.sessionId) {
                     state.update { current ->
                         current.copy(
                             approvalSubmitting = if (drained) false else current.approvalSubmitting,
@@ -728,8 +727,10 @@ internal class AskCoordinator(
     private fun restoreMissingGates(sessionId: String, status: SessionStatusResult) {
         val missingApprovals = status.pendingGates
             .mapNotNull { gate -> if (gate.kind == "approval") restoredApproval(gate) else null }
+            .distinctBy { it.requestId }
         val missingAsks = status.pendingGates
             .mapNotNull { gate -> if (gate.kind == "ask") restoredAsk(gate) else null }
+            .distinctBy { it.requestId }
         var added = 0
         state.update { current ->
             var next = current
