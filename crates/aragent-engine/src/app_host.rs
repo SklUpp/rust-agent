@@ -89,14 +89,11 @@ fn root_session_id_in(sessions: &[SessionSummary], session_id: &str) -> Option<S
 	Some(current)
 }
 
-/// Whether opening `next_session_id` clears remembered `AllowAlways`
-/// patterns: switching to a different root does; drill-in to an
-/// `s-sub-*` child never does.
-fn root_switch_clears_allow_always(previous_root: Option<&str>, next_session_id: &str) -> bool {
-	if is_subagent_session_id(next_session_id) {
-		return false;
-	}
-	previous_root != Some(next_session_id)
+/// Whether opening the resolved root `next_root` clears remembered
+/// `AllowAlways` patterns: switching to a different root does;
+/// staying within the same root (incl. drill-in/return) does not.
+fn root_switch_clears_allow_always(previous_root: Option<&str>, next_root: &str) -> bool {
+	previous_root != Some(next_root)
 }
 
 /// Application service: owns session lifecycle and dispatches protocol
@@ -1041,11 +1038,25 @@ impl AppHost {
 	}
 
 	async fn clear_allow_always_on_root_open(&self, next_session_id: &str) {
-		if is_subagent_session_id(next_session_id) {
-			return;
-		}
 		let previous_root = self.active_root_session_id().await;
-		if root_switch_clears_allow_always(previous_root.as_deref(), next_session_id) {
+		let next_root = if is_subagent_session_id(next_session_id) {
+			// Drill-in resolves through the parent chain like the
+			// previous side; an unresolved child fails closed (its raw
+			// id never equals a root, so the switch check clears).
+			match self
+				.store
+				.list()
+				.await
+				.ok()
+				.and_then(|sessions| root_session_id_in(&sessions, next_session_id))
+			{
+				Some(root) => root,
+				None => next_session_id.to_string(),
+			}
+		} else {
+			next_session_id.to_string()
+		};
+		if root_switch_clears_allow_always(previous_root.as_deref(), &next_root) {
 			self.policy.clear_allow_always();
 		}
 	}
@@ -1972,7 +1983,7 @@ mod tests {
 		assert_eq!(root_session_id_in(&sessions, "s-root").as_deref(), Some("s-root"));
 		assert_eq!(root_session_id_in(&sessions, "s-sub-a").as_deref(), Some("s-root"));
 		assert_eq!(root_session_id_in(&sessions, "s-sub-b").as_deref(), Some("s-root"));
-		assert_eq!(root_session_id_in(&sessions, "s-missing"), None);
+		assert_eq!(root_session_id_in(&sessions, "s-missing").as_deref(), Some("s-missing"));
 		assert_eq!(root_session_id_in(&sessions, "s-sub-lost"), None);
 	}
 
@@ -1981,18 +1992,24 @@ mod tests {
 		assert!(root_switch_clears_allow_always(Some("s-a"), "s-b"));
 		assert!(root_switch_clears_allow_always(None, "s-b"));
 		assert!(!root_switch_clears_allow_always(Some("s-a"), "s-a"));
-		assert!(!root_switch_clears_allow_always(Some("s-a"), "s-sub-child"));
-		assert!(!root_switch_clears_allow_always(None, "s-sub-child"));
 
 		// Drill-in child and return to its owning root keep the cache;
-		// switching from a drilled-in child to another root clears it.
+		// switching from a drilled-in child to another root clears it,
+		// as does opening a child of a different root (resolved through
+		// the parent chain, never unconditionally exempted).
 		let sessions = vec![
 			summary("s-root", None),
 			summary("s-sub-child", Some("s-root")),
 			summary("s-other", None),
+			summary("s-sub-other", Some("s-other")),
 		];
 		let previous_root = root_session_id_in(&sessions, "s-sub-child");
 		assert!(!root_switch_clears_allow_always(previous_root.as_deref(), "s-root"));
 		assert!(root_switch_clears_allow_always(previous_root.as_deref(), "s-other"));
+		let other_child_root = root_session_id_in(&sessions, "s-sub-other");
+		assert!(root_switch_clears_allow_always(
+			previous_root.as_deref(),
+			other_child_root.as_deref().unwrap_or("s-sub-other")
+		));
 	}
 }
