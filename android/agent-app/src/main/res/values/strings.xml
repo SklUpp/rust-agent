@@ -96,6 +96,7 @@
     <string name="context_compact_action">Compress context</string>
     <string name="compaction_feedback">Context compressed: %1$s</string>
     <string name="compaction_feedback_dismiss">Dismiss compaction notice</string>
+    <string name="compaction_not_applied">Context could not be compressed: nothing to compact or the summary was empty. Try again after more context accumulates.</string>
     <string name="rate_limit_title">Rate limit | retry in %1$ds</string>
     <string name="rate_limit_switch_model_description">Switch model</string>
     <string name="rate_limit_dismiss_description">Dismiss</string>

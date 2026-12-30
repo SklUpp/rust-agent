@@ -90,6 +90,7 @@
     <string name="context_compact_action">Сжать контекст</string>
     <string name="compaction_feedback">Контекст сжат: %1$s</string>
     <string name="compaction_feedback_dismiss">Скрыть уведомление о сжатии</string>
+    <string name="compaction_not_applied">Контекст не удалось сжать: нечего резать или сводка пуста. Повторите после накопления контекста.</string>
     <string name="rate_limit_title">Лимит запросов | повтор через %1$d с</string>
     <string name="rate_limit_switch_model_description">Сменить модель</string>
     <string name="rate_limit_dismiss_description">Скрыть</string>

@@ -1223,9 +1223,30 @@ class AgentChatViewModel(
                             state
                         }
                     }
+                } else if (response.resultOrNull<SessionCompactResult>()?.compacted != true) {
+                    // Engine accepted the request but journaled nothing
+                    // (nothing to cut / summarizer produced no summary):
+                    // surface it instead of leaving the banner silently.
+                    _state.update { state ->
+                        if (state.sessionId == sessionId) {
+                            state.copy(
+                                error = resources.getString(
+                                    dev.aragent.agent.R.string.compaction_not_applied,
+                                ),
+                            )
+                        } else {
+                            state
+                        }
+                    }
                 }
             } finally {
-                _state.update { it.copy(compactionInFlight = false) }
+                _state.update { state ->
+                    if (state.sessionId == sessionId) {
+                        state.copy(compactionInFlight = false)
+                    } else {
+                        state
+                    }
+                }
             }
         }
     }
@@ -1635,6 +1656,7 @@ class AgentChatViewModel(
                 contextPercent = snapshotContext?.first,
                 contextUsedTokens = snapshotContext?.second ?: 0L,
                 compactionFeedback = null,
+                compactionInFlight = false,
                 // Null stats must not wipe live counters;
                 // keep the previous stats (folds resume on them).
                 sessionStats = snapshot.stats?.let { stats ->
@@ -1899,6 +1921,7 @@ class AgentChatViewModel(
                 contextPercent = null,
                 contextUsedTokens = 0L,
                 compactionFeedback = null,
+                compactionInFlight = false,
                 sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
                 input = "",
@@ -2437,6 +2460,7 @@ class AgentChatViewModel(
                 contextPercent = null,
                 contextUsedTokens = 0L,
                 compactionFeedback = null,
+                compactionInFlight = false,
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()
@@ -2595,6 +2619,7 @@ class AgentChatViewModel(
                 contextPercent = null,
                 contextUsedTokens = 0L,
                 compactionFeedback = null,
+                compactionInFlight = false,
                 input = "",
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()

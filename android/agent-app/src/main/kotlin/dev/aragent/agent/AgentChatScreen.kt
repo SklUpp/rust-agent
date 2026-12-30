@@ -813,10 +813,13 @@ private fun ChatContent(
         val target = pendingApprovalScroll ?: return@LaunchedEffect
         val index = displayedRows.indexOfFirst { it.key == target.rowKey }
         if (index < 0) return@LaunchedEffect
-        pendingApprovalScroll = null
         programmaticScrollGuard.withProgrammaticScroll {
             listState.animateScrollToItem(index)
         }
+        // Clear only after the animation completes: clearing before it
+        // would change this effect's key and cancel the scroll in flight.
+        // On cancellation (rows changed) the restarted effect retries.
+        pendingApprovalScroll = null
     }
     // Real user drag toward history (positive nested-scroll delta) records
     // detachment without changing state; content growth and viewport
