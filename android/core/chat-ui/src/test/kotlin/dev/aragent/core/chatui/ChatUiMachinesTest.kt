@@ -355,7 +355,7 @@ class ChatUiMachinesTest {
     }
 
     @Test
-    fun footerDetailKeysExcludeCacheNoDuplication() {
+    fun footerKeysIncludeSpeedWithoutDuplicatesOrCost() {
         val summary = ChatTurnSummary(
             hasAssistant = true,
             tokensIn = 100L,
@@ -366,15 +366,12 @@ class ChatUiMachinesTest {
             premiumRequests = 3L,
         )
         val collapsed = turnFooterCollapsedSegmentKeys(summary)
-        val detail = turnFooterDetailSegmentKeys(summary)
-        // D.1: tok/s rate segment removed from the footer entirely.
-        assertFalse("rate" in collapsed)
-        assertFalse("rate" in detail)
-        // Package 6: cost/premium removed from UI entirely.
-        assertEquals(emptyList<String>(), detail)
-        assertFalse("cache" in detail)
+        // Wave 2.1: compact footer carries speed (tok/s) alongside usage.
+        assertEquals(listOf("in", "out", "cache", "speed"), collapsed)
         assertEquals(1, collapsed.count { it == "cache" })
-        assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
+        assertEquals(1, collapsed.count { it == "speed" })
+        // Cost/premium never surface as footer keys.
+        assertFalse(collapsed.any { it == "cost" || it == "premium" })
     }
 
 

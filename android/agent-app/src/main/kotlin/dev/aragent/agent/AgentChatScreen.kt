@@ -1599,14 +1599,6 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
-                                // Turn-meta model duplicates the status
-                                // bar pill when it is the active model;
-                                // show it only for historical turns.
-                                showTurnMeta = row.isLastAssistantText &&
-                                    entry.message.model != state.model &&
-                                    dev.aragent.core.ui.modelDisplayName(entry.message.model.orEmpty()) !=
-                                        dev.aragent.core.ui.modelDisplayName(state.model),
-                                modelName = entry.message.model,
                                 thinkingParts = row.thinkingParts,
                             )
                             is ChatTimelineItem.Tool -> StandaloneToolCard(
@@ -2207,8 +2199,6 @@ private fun PendingAttachmentStrip(
 private fun TimelineMessage(
     message: ChatMessage,
     menuActions: MessageMenuActions,
-    showTurnMeta: Boolean = false,
-    modelName: String? = null,
     thinkingParts: List<String> = emptyList(),
 ) {
     when (message.role) {
@@ -2219,16 +2209,12 @@ private fun TimelineMessage(
         "assistant" -> AssistantMessageCard(
             message = message,
             menuActions = menuActions,
-            showTurnMeta = showTurnMeta,
-            modelName = modelName,
             thinkingParts = thinkingParts.ifEmpty { null },
         )
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
             menuActions = menuActions,
-            showTurnMeta = showTurnMeta,
-            modelName = modelName,
             thinkingParts = thinkingParts.ifEmpty { null },
         )
     }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -354,11 +353,6 @@ fun AssistantMessageCard(
     onCopyRequest: (ChatMessage) -> Unit = {},
     onContextRequest: (ChatMessage) -> Unit = {},
     menuActions: MessageMenuActions? = null,
-    /** True only for the last text part of a completed turn: renders the
-     *  weak model/duration/copy meta line under the text. */
-    showTurnMeta: Boolean = false,
-    /** Current session model name for the meta line; blank hides it. */
-    modelName: String? = null,
     /** Merged consecutive-thinking parts (one stripe segment each in the
      *  expanded body); null falls back to the single [ChatMessage.thinking]. */
     thinkingParts: List<String>? = null,
@@ -506,17 +500,6 @@ fun AssistantMessageCard(
                     }
                 }
 
-                if (compact && !message.streaming) {
-                    AssistantMessageFooter(
-                        message = message,
-                        modelName = if (showTurnMeta) modelName?.takeIf { it.isNotBlank() } else null,
-                        onCopy = if (message.text.isNotBlank()) {
-                            { menuActions?.onCopy?.invoke(message) ?: copyMessageText() }
-                        } else {
-                            null
-                        },
-                    )
-                }
                 if (message.errorMessage != null && !message.streaming) {
                     Text(
                         text = message.errorMessage,
@@ -555,146 +538,6 @@ fun AssistantMessageCard(
         }
     }
 }
-}
-
-/** Minimum output tokens before the assistant footer shows duration + tok/s. */
-internal const val ASSISTANT_FOOTER_MIN_OUTPUT_TOKENS = 5L
-
-/** Minimum duration before the assistant footer shows duration + tok/s. */
-internal const val ASSISTANT_FOOTER_MIN_DURATION_MS = 500L
-
-/** Milliseconds per second for the footer tok/s conversion. */
-private const val ASSISTANT_FOOTER_MS_PER_SECOND = 1_000.0
-
-/** One token bucket rendered on the right of the assistant footer. */
-internal enum class AssistantFooterTokenKind { Input, Output, CacheRead }
-
-/** One assistant footer token bucket with its raw token count. */
-internal data class AssistantFooterToken(
-    val kind: AssistantFooterTokenKind,
-    val count: Long,
-)
-
-/** Output rate for the assistant footer, gated on enough output tokens
- *  and duration to be meaningful; null hides both duration and tok/s. */
-internal fun assistantFooterRate(tokensOut: Long?, durationMs: Long?): Double? {
-    val out = tokensOut
-    val duration = durationMs
-    return if (out == null || duration == null) {
-        null
-    } else if (
-        out < ASSISTANT_FOOTER_MIN_OUTPUT_TOKENS ||
-        duration < ASSISTANT_FOOTER_MIN_DURATION_MS
-    ) {
-        null
-    } else {
-        out * ASSISTANT_FOOTER_MS_PER_SECOND / duration
-    }
-}
-
-/** Token buckets shown on the right of the assistant footer: input
- *  (`input_tokens`, cache writes folded upstream), output, and positive
- *  cache reads. Cache reads stay a separate bucket so the invariant
- *  `total_prompt = input_tokens + cache_read_tokens` holds; no cost
- *  segment is ever emitted. */
-internal fun assistantFooterTokens(message: ChatMessage): List<AssistantFooterToken> {
-    val tokens = ArrayList<AssistantFooterToken>()
-    messagePromptTokens(message.tokensIn)?.let {
-        tokens += AssistantFooterToken(AssistantFooterTokenKind.Input, it)
-    }
-    message.tokensOut?.takeIf { it >= 0L }?.let {
-        tokens += AssistantFooterToken(AssistantFooterTokenKind.Output, it)
-    }
-    message.cacheRead?.takeIf { it > 0L }?.let {
-        tokens += AssistantFooterToken(AssistantFooterTokenKind.CacheRead, it)
-    }
-    return tokens
-}
-
-/** Assistant footer: icon-only copy at the left, historical model name
- *  when provided, gated duration + tok/s, and token buckets (↑, ↓,
- *  cache read) at the right; never cost. */
-@Suppress("FunctionNaming", "LongMethod", "ComplexCondition")
-@Composable
-private fun AssistantMessageFooter(
-    message: ChatMessage,
-    modelName: String?,
-    onCopy: (() -> Unit)?,
-) {
-    val spacing = LocalAragentSpacingTokens.current
-    val tokens = remember(message) { assistantFooterTokens(message) }
-    val rate = remember(message.tokensOut, message.durationMs) {
-        assistantFooterRate(message.tokensOut, message.durationMs)
-    }
-    val rateValue = rate
-    val durationValue = message.durationMs
-    if (onCopy == null && modelName == null && tokens.isEmpty() && rateValue == null) return
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.sm),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-    ) {
-        if (onCopy != null) {
-            MessageActionIconButton(
-                icon = AragentIcons.Outlined.ContentCopy,
-                description = stringResource(R.string.message_copy_text),
-                onClick = onCopy,
-            )
-        }
-        if (rateValue != null && durationValue != null) {
-            Text(
-                text = stringResource(
-                    R.string.chat_metrics_duration,
-                    formatDuration(durationValue),
-                ),
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-            )
-            Text(
-                text = stringResource(
-                    R.string.chat_metrics_rate,
-                    formatRate(rateValue),
-                ),
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-        if (modelName != null) {
-            Text(
-                text = modelName,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-        }
-        tokens.forEach { token ->
-            val label = when (token.kind) {
-                AssistantFooterTokenKind.Input ->
-                    stringResource(R.string.chat_metrics_in_arrow, formatTokens(token.count))
-                AssistantFooterTokenKind.Output ->
-                    stringResource(R.string.chat_metrics_out_arrow, formatTokens(token.count))
-                AssistantFooterTokenKind.CacheRead ->
-                    stringResource(R.string.chat_metrics_cache_read, formatTokens(token.count))
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.tnum,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
-    }
 }
 
 /** Bare §1.3 container for one assistant text segment: a single
@@ -1076,7 +919,7 @@ private fun legacyMessageFooterMetrics(message: ChatMessage): String {
     if (isAssistant) {
         // Duration + tok/s are gated (>=5 output tokens, >=500ms);
         // cost/premium stay out of the chat footer.
-        assistantFooterRate(message.tokensOut, message.durationMs)?.let { rate ->
+        turnFooterRate(message.tokensOut, message.durationMs)?.let { rate ->
             message.durationMs?.let { duration ->
                 parts += stringResource(
                     R.string.chat_metrics_duration,

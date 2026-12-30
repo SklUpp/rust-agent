@@ -2,7 +2,6 @@ package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatTurnFooterMetricsTest {
@@ -76,10 +75,10 @@ class ChatTurnFooterMetricsTest {
         assertEquals(listOf("in", "out", "cache"), keys)
     }
 
-    // ---- collapsed keys: no throughput rate segment ----
+    // ---- speed segment: output rate from tokens out and request duration ----
 
     @Test
-    fun collapsedKeysOmitRateEvenWithDurationAndCacheZero() {
+    fun collapsedKeysShowSpeedWithDurationAndCacheZero() {
         val keys = turnFooterCollapsedSegmentKeys(
             summary(
                 cacheRead = 0L,
@@ -88,11 +87,11 @@ class ChatTurnFooterMetricsTest {
                 requestDurationMs = 5_000L,
             ),
         )
-        assertEquals(listOf("in", "out"), keys)
+        assertEquals(listOf("in", "out", "speed"), keys)
     }
 
     @Test
-    fun collapsedKeysFullOrderWithCacheNoRate() {
+    fun collapsedKeysFullOrderWithCacheAndSpeed() {
         val keys = turnFooterCollapsedSegmentKeys(
             summary(
                 cacheRead = 300_000L,
@@ -101,16 +100,47 @@ class ChatTurnFooterMetricsTest {
                 requestDurationMs = 5_000L,
             ),
         )
-        assertEquals(listOf("in", "out", "cache"), keys)
+        assertEquals(listOf("in", "out", "cache", "speed"), keys)
     }
 
     @Test
-    fun detailKeysNeverContainCache() {
-        val sample = summary(cacheRead = 2_048L).copy(cost = 0.5, premiumRequests = 3L)
-        val collapsed = turnFooterCollapsedSegmentKeys(sample)
-        val detail = turnFooterDetailSegmentKeys(sample)
-        assertEquals(1, collapsed.count { it == "cache" })
-        assertTrue("cache" !in detail)
-        assertTrue(collapsed.intersect(detail.toSet()).isEmpty())
+    fun speedRequiresPositiveOutputAndDuration() {
+        assertEquals(850_000.0 * 1000.0 / 5_000L, turnFooterRate(850_000L, 5_000L)!!, 0.0001)
+        assertNull(turnFooterRate(0L, 5_000L))
+        assertNull(turnFooterRate(-1L, 5_000L))
+        assertNull(turnFooterRate(50L, 0L))
+        assertNull(turnFooterRate(50L, -10L))
+        assertNull(turnFooterRate(null, 5_000L))
+        assertNull(turnFooterRate(50L, null))
+        // Speed key appears only when both inputs yield a rate.
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(summary(tokensOut = 0L, requestDurationMs = 5_000L)),
+        )
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(summary(tokensOut = 50L, requestDurationMs = 0L)),
+        )
+    }
+
+    @Test
+    fun selectKeysHidesSpeedFirstUnderWidthPressure() {
+        val keys = listOf("in", "out", "cache", "speed")
+        val widths = mapOf("in" to 40, "out" to 50, "cache" to 90, "speed" to 70)
+        // 250 + 3*10 gap = 280 fits every segment.
+        assertEquals(keys, selectTurnFooterSegmentKeys(keys, widths, 280, 10))
+        // 270 is one pixel short: speed (the last/tallest optional segment) drops.
+        assertEquals(listOf("in", "out", "cache"), selectTurnFooterSegmentKeys(keys, widths, 270, 10))
+        // Extreme shortage still keeps in/out/cache; only speed disappears.
+        assertEquals(listOf("in", "out", "cache"), selectTurnFooterSegmentKeys(keys, widths, 0, 10))
+        assertEquals(listOf("in", "out", "cache"), selectTurnFooterSegmentKeys(keys, widths, -20, 10))
+    }
+
+    @Test
+    fun selectKeysNeverDropsCoreSegmentsWhenSpeedAbsent() {
+        val keys = listOf("in", "out", "cache")
+        val widths = mapOf("in" to 400, "out" to 400, "cache" to 400)
+        assertEquals(keys, selectTurnFooterSegmentKeys(keys, widths, 10, 10))
+        assertEquals(emptyList<String>(), selectTurnFooterSegmentKeys(emptyList(), emptyMap(), 0, 0))
     }
 }

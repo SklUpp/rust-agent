@@ -112,11 +112,31 @@ pub struct OpenSessionFold {
 	pub last_compaction:   Option<(u64, u64, Option<String>)>,
 }
 
+/// Tracks the last turn-scoped event at/below the fork boundary: its
+/// turn is the cut turn, its `ts` is the boundary instant, and a terminal
+/// assistant answer (`!synthetic`, no tool calls) marks that turn as
+/// answered rather than interrupted.
+fn set_fork_boundary_turn(
+	boundary_turn: &mut Option<String>,
+	boundary_ts: &mut Option<u64>,
+	boundary_terminal: &mut bool,
+	turn_id: &str,
+	ts: u64,
+) {
+	if boundary_turn.as_deref() != Some(turn_id) {
+		*boundary_turn = Some(turn_id.to_string());
+		*boundary_terminal = false;
+	}
+	*boundary_ts = Some(ts);
+}
+
 /// Single-pass open fold. `fork_boundary` is the session header's
 /// `forked_from_seq`: at/below it, unfinished turns/calls were cut by
-/// construction, so their interrupted markers are suppressed, their
-/// turn summary folds to `interrupted`, and their timeline tool row
-/// folds to a finished error row (the former `_forked` variants).
+/// construction, so their interrupted markers are suppressed, a
+/// boundary turn with a terminal assistant answer folds to `completed`
+/// at the boundary instant (genuinely interrupted or mid-turn cuts
+/// stay `interrupted`), and their timeline tool row folds to a finished
+/// error row (the former `_forked` variants).
 #[must_use]
 pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) -> OpenSessionFold {
 	let mut history = HistorySnapshot::default();
@@ -144,6 +164,14 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 	let mut last_compaction: Option<(u64, u64, Option<String>)> = None;
 	let mut watermark_seq: Option<u64> = None;
 	let mut watermark_ts: Option<u64> = None;
+	// Fork prefix boundary state: the last turn-scoped event at/below
+	// `fork_boundary` is the turn cut by the fork (its latest event ts
+	// is that turn's boundary instant). A non-synthetic assistant answer
+	// with no tool calls is terminal: the cut turn was answered, its
+	// `turn.finished` simply lives past the fork.
+	let mut fork_boundary_turn: Option<String> = None;
+	let mut fork_boundary_ts: Option<u64> = None;
+	let mut fork_boundary_terminal = false;
 
 	for event in events {
 		watermark_seq = Some(match watermark_seq {
@@ -154,6 +182,33 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			Some(ts) => ts.max(event.ts),
 			None => event.ts,
 		});
+		if fork_boundary.is_some_and(|boundary| event.seq <= boundary) {
+			match &event.kind {
+				EventKind::UserMessage { turn_id, .. }
+				| EventKind::ToolResult { turn_id, .. }
+				| EventKind::TurnFinished { turn_id, .. }
+				| EventKind::TtsrInjection { turn_id, .. } => {
+					set_fork_boundary_turn(
+						&mut fork_boundary_turn,
+						&mut fork_boundary_ts,
+						&mut fork_boundary_terminal,
+						turn_id,
+						event.ts,
+					);
+				},
+				EventKind::AssistantMessage { turn_id, data } => {
+					set_fork_boundary_turn(
+						&mut fork_boundary_turn,
+						&mut fork_boundary_ts,
+						&mut fork_boundary_terminal,
+						turn_id,
+						event.ts,
+					);
+					fork_boundary_terminal = !data.synthetic && data.tool_calls.is_empty();
+				},
+				_ => {},
+			}
+		}
 		apply_history_event(&mut history.entries, &mut history.prompt_records, event);
 		let entry_step_index = history.entries.last().map_or(0, |entry| entry.step_index);
 		match &event.kind {
@@ -480,6 +535,18 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 			.map(|(_, call_id)| call_id.clone())
 			.collect();
 		interrupted_turns.retain(|id| user_seq.get(id.as_str()).is_none_or(|seq| *seq > boundary));
+		// The fork cut its active turn at the boundary. If that turn
+		// already has a terminal assistant answer at/below the boundary
+		// (its `turn.finished` lives past the fork), it was answered in
+		// the parent, not interrupted here: fold it to `completed` at its
+		// boundary instant. Other unfinished turns at/below the boundary
+		// (and earlier parent-interrupted turns) stay `interrupted`.
+		let boundary_ts = fork_boundary_ts.or(watermark_ts);
+		let boundary_completed_turn = if fork_boundary_terminal {
+			fork_boundary_turn.as_deref()
+		} else {
+			None
+		};
 		for summary in &mut turns {
 			if summary.status == "open"
 				&& user_seq
@@ -487,6 +554,12 @@ pub fn fold_open_session(events: &[JournalEvent], fork_boundary: Option<u64>) ->
 					.is_none_or(|seq| *seq <= boundary)
 			{
 				summary.status = "interrupted".to_string();
+			}
+			if boundary_completed_turn.is_some_and(|turn_id| turn_id == summary.turn_id.as_str())
+				&& summary.status == "interrupted"
+			{
+				summary.status = "completed".to_string();
+				summary.finished_at = boundary_ts;
 			}
 		}
 		for item in &mut timeline {
@@ -605,13 +678,14 @@ pub fn project_timeline(events: &[JournalEvent]) -> Vec<TimelineItem> {
 	fold_open_session(events, None).timeline
 }
 
-/// Fork-boundary turn summaries: a fork prefix cut at `boundary` leaves
-/// its last turn open by construction, not by interruption. The snapshot
-/// assembly suppresses the `interrupted_turns` marker for that turn, so
-/// the summary must not keep rendering it as a perpetually-running open
-/// turn either: an open turn whose initiating user seq is at/below the
-/// boundary folds to `interrupted` (finished turns are untouched, and
-/// genuinely interrupted post-boundary turns already fold that way).
+/// Fork-boundary turn summaries: a fork prefix cut at `boundary` likely
+/// leaves an answered turn open by construction (its `turn.finished`
+/// lives past the fork). The snapshot assembly suppresses the
+/// `interrupted_turns` marker for that turn, and the summary folds it to
+/// `completed` at the boundary instant instead of rendering a completed
+/// assistant answer as `interrupted`. Boundary turns without a terminal
+/// assistant answer, and earlier unfinished parent turns, stay
+/// `interrupted`; finished turns are untouched.
 #[must_use]
 pub fn turn_summaries_forked(events: &[JournalEvent], boundary: u64) -> Vec<TurnSummary> {
 	fold_open_session(events, Some(boundary)).turns
@@ -875,6 +949,50 @@ mod tests {
 			"c1".to_string(),
 			"c2".to_string()
 		]);
+	}
+
+	#[test]
+	fn fork_boundary_completed_answer_folds_completed_not_interrupted() {
+		// A fork cut at the final assistant answer (its turn.finished
+		// lives past the fork) is an answered turn, not an interrupted
+		// one: the summary must not render "Прервано" under it.
+		let answered = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m", 10, &[], false),
+			user(3, "t2"),
+			assistant(4, "t2", "m", 20, &[], false),
+			finished(5, "t2"),
+		];
+		let fold = fold_open_session(&answered, Some(2));
+		assert_eq!(fold.turns[0].turn_id, "t1");
+		assert_eq!(fold.turns[0].status, "completed");
+		assert_eq!(fold.turns[0].finished_at, Some(200));
+		assert_eq!(fold.turns[1].status, "completed");
+		assert!(fold.interrupted_turns.is_empty());
+
+		// An unfinished earlier parent turn stays interrupted when the
+		// boundary turn itself was answered.
+		let mixed = vec![
+			user(1, "t1"),
+			assistant(2, "t1", "m", 10, &[], false),
+			user(3, "t2"),
+			assistant(4, "t2", "m", 20, &[], false),
+		];
+		let fold_mixed = fold_open_session(&mixed, Some(4));
+		assert_eq!(fold_mixed.turns[0].status, "interrupted");
+		assert_eq!(fold_mixed.turns[0].finished_at, None);
+		assert_eq!(fold_mixed.turns[1].status, "completed");
+		assert_eq!(fold_mixed.turns[1].finished_at, Some(400));
+		// Snapshot interrupted-turn markers are suppressed at/below the
+		// fork boundary; t1 stays interrupted only in the summary.
+		assert!(fold_mixed.interrupted_turns.is_empty());
+
+		// A mid-turn cut (tool call, no terminal answer) still reads as
+		// interrupted: only answered turns shed the marker.
+		let tool_cut = vec![user(1, "t1"), assistant(2, "t1", "m", 10, &["c1"], false)];
+		let fold_tool = fold_open_session(&tool_cut, Some(2));
+		assert_eq!(fold_tool.turns[0].status, "interrupted");
+		assert_eq!(fold_tool.turns[0].finished_at, None);
 	}
 
 	#[test]

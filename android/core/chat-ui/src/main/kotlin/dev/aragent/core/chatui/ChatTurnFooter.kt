@@ -1,16 +1,13 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -18,35 +15,37 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
-import dev.aragent.core.ui.MetaDivider
 import dev.aragent.core.ui.formatChatTime
-import dev.aragent.core.ui.formatCost
-import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
-import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
-import dev.aragent.core.ui.AragentAlpha
-import kotlinx.coroutines.delay
-/** Live-duration tick interval for running turns (Cards+Cleanup). */
-private const val LIVE_DURATION_TICK_MS = 1000L
+import dev.aragent.core.ui.tnum
+
+/** Milliseconds per second for the turn speed metric. */
+private const val TURN_FOOTER_MS_PER_SECOND = 1_000.0
+
+/** Segment key for the turn output speed; hidden first under width pressure. */
+private const val SPEED_SEGMENT_KEY = "speed"
+
+/** Fixed 12dp cache icon size. */
+private const val CACHE_ICON_DP = 12
 
 enum class ChatTurnOutcome {
     Completed,
@@ -80,38 +79,76 @@ data class ChatTurnSummary(
 internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
     summary.cacheRead?.takeIf { it > 0L }
 
-/**
- * Pure collapsed-footer segment keys: in/out once usage is known, and
- * `cache` when the backend reported a positive turn cache-read. Duration
- * is NOT a metric segment — it lives in the left time label next to the
- * turn start time (user QA: turn time must sit next to the time).
- */
-internal fun turnFooterCollapsedSegmentKeys(
-    summary: ChatTurnSummary,
-): List<String> {
-    // Package 6: no hasAssistant gate — footer shows on any completion.
-    return buildList {
-        if (messagePromptTokens(summary.tokensIn) != null) {
-            add("in")
-            add("out")
-        }
-        if (turnFooterCacheRead(summary) != null) {
-            add("cache")
-        }
+/** Turn output speed (tok/s), null when output tokens or request duration
+ *  are absent or non-positive. */
+internal fun turnFooterRate(tokensOut: Long?, durationMs: Long?): Double? {
+    val out = tokensOut
+    val duration = durationMs
+    if (out == null || duration == null) return null
+    return if (out <= 0L || duration <= 0L) {
+        null
+    } else {
+        out * TURN_FOOTER_MS_PER_SECOND / duration
     }
 }
 
-/** Pure expanded-detail segment keys. Package 6 (owner): cost/premium
- *  removed from the UI entirely — no detail segments remain. */
-internal fun turnFooterDetailSegmentKeys(@Suppress("UNUSED_PARAMETER") summary: ChatTurnSummary): List<String> =
-    emptyList()
+/**
+ * Pure collapsed-footer segment keys in visual order: in/out once prompt
+ * usage is known, `cache` when the backend reported a positive turn
+ * cache-read, and `speed` when output tokens and request duration exist.
+ * Clock time is rendered separately on the left.
+ */
+internal fun turnFooterCollapsedSegmentKeys(
+    summary: ChatTurnSummary,
+): List<String> = buildList {
+    if (messagePromptTokens(summary.tokensIn) != null) {
+        add("in")
+        add("out")
+    }
+    if (turnFooterCacheRead(summary) != null) {
+        add("cache")
+    }
+    if (turnFooterRate(summary.tokensOut, summary.requestDurationMs) != null) {
+        add(SPEED_SEGMENT_KEY)
+    }
+}
 
 /**
- * Compact turn-level footer: local start time and wall-clock duration on the
- * left; collapsed metrics show token usage (in/out/cache)
- * on one horizontally scrollable line, with the remaining aggregated
- * metrics behind the footer tap. Message cards carry no per-message
- * time/token footer.
+ * Drops `speed` first when the row is too narrow for every segment.
+ * Time, in/out, and cache are never dropped: the metrics line stays
+ * horizontally scrollable for whatever remains.
+ */
+internal fun selectTurnFooterSegmentKeys(
+    keys: List<String>,
+    widthsPx: Map<String, Int>,
+    availableWidthPx: Int,
+    gapPx: Int,
+): List<String> {
+    if (keys.isEmpty()) return emptyList()
+    val fullWidthPx = keys.sumOf { widthsPx[it] ?: 0 } +
+        gapPx * (keys.size - 1).coerceAtLeast(0)
+    return if (fullWidthPx <= availableWidthPx) {
+        keys
+    } else {
+        keys.filterNot { it == SPEED_SEGMENT_KEY }
+    }
+}
+
+/** One footer metric: optional leading vector icon, value text, and a
+ *  labeled accessibility description (icon segments default to their text). */
+private data class TurnMetricSegment(
+    val key: String,
+    val icon: ImageVector?,
+    val iconSize: Dp,
+    val text: String,
+    val description: String = text,
+)
+
+/**
+ * Compact turn-level footer rendered under every turn: local time
+ * (`HH:mm:ss`, finished time for completed turns, start time otherwise)
+ * and an outcome badge on the left; in/out, cache read, and speed on the
+ * right. No duration, no copy button, no per-message footer.
  */
 @Composable
 fun ChatTurnFooter(
@@ -120,8 +157,8 @@ fun ChatTurnFooter(
 ) {
     val startedAt = summary.startedAt
     val finishedAt = summary.finishedAt
-    // Completed turns show the finish time; running turns show the
-    // start time (mockup/rules: completed → end, running → start).
+    // Completed turns show the finish time; non-completed turns show the
+    // start time (mockup/rules: completed → end, otherwise → start).
     val time = remember(startedAt, finishedAt, summary.outcome) {
         val shownAt = if (summary.outcome == ChatTurnOutcome.Completed) {
             finishedAt ?: startedAt
@@ -130,270 +167,208 @@ fun ChatTurnFooter(
         }
         formatChatTime(shownAt)
     }
-    // Live duration for a still-running turn only: a 1s tick recomposes
-    // only this footer line, never the whole timeline. Settled
-    // historical turns (interrupted/cancelled/failed, or anything with a
-    // finish instant) never own a live clock.
-    val live = summary.outcome == ChatTurnOutcome.Completed &&
-        startedAt != null &&
-        finishedAt == null
-    var liveNowMs by remember(startedAt, finishedAt, summary.outcome) {
-        mutableStateOf(System.currentTimeMillis())
-    }
-    LaunchedEffect(startedAt, finishedAt, summary.outcome) {
-        if (live) {
-            while (true) {
-                delay(LIVE_DURATION_TICK_MS)
-                liveNowMs = System.currentTimeMillis()
-            }
+    val showOutcome = summary.outcome != ChatTurnOutcome.Completed
+    val outcomeLabel = if (showOutcome) {
+        when (summary.outcome) {
+            ChatTurnOutcome.Completed -> stringResource(R.string.completed)
+            ChatTurnOutcome.Cancelled -> stringResource(R.string.cancelled)
+            ChatTurnOutcome.Interrupted -> stringResource(R.string.interrupted)
+            ChatTurnOutcome.Failed -> stringResource(R.string.failed)
         }
-    }
-    val durationMs = if (startedAt != null && finishedAt != null) {
-        finishedAt - startedAt
-    } else if (startedAt != null && live) {
-        (liveNowMs - startedAt).coerceAtLeast(0L)
     } else {
         null
-    }
-    // Duration ALWAYS sits next to the turn start time (user QA),
-    // regardless of assistant presence; it is never part of the
-    // metrics row (whose segments never ellipsize — neither may it).
-    // The two text segments are joined by MetaDivider, not a dot.
-    val durationLabel = durationMs?.takeIf { it > 0L }?.let(::formatDuration)
-    val timeLabel = listOfNotNull(time, durationLabel).joinToString(" ")
-    // Package 6 (owner): footer shows on any turn completion (even
-    // single text/tool/thinking turns), not only with assistant text.
-    val showMetrics = true
-    val showOutcome = summary.outcome != ChatTurnOutcome.Completed
-    if (timeLabel.isEmpty() && !showMetrics && !showOutcome) return
-    val outcomeLabel = when (summary.outcome) {
-        ChatTurnOutcome.Completed -> stringResource(R.string.completed)
-        ChatTurnOutcome.Cancelled -> stringResource(R.string.cancelled)
-        ChatTurnOutcome.Interrupted -> stringResource(R.string.interrupted)
-        ChatTurnOutcome.Failed -> stringResource(R.string.failed)
     }
     val outcomeColor = if (summary.outcome == ChatTurnOutcome.Failed) {
         MaterialTheme.colorScheme.error
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val spacing = LocalAragentSpacingTokens.current
+    val density = LocalDensity.current
     val fontWeightAdjustment = systemFontWeightAdjustment()
-    var metricsExpanded by rememberSaveable(startedAt ?: 0L, finishedAt ?: 0L) { mutableStateOf(false) }
-    // Tapping only toggles the detail row; with no cost/premium detail
-    // segments to show the footer must not present as clickable.
-    val hasDetails = showMetrics && turnFooterDetailSegmentKeys(summary).isNotEmpty()
-    Column(
+    val measurer = rememberTextMeasurer()
+    val metricsScrollState = rememberScrollState()
+    val placeholder = stringResource(R.string.chat_metrics_placeholder)
+    val metricStyle = MaterialTheme.typography.labelSmall.tnum
+    val timeStyle = MaterialTheme.typography.labelSmall.tnum
+    val outcomeStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
+    )
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
+    val iconSm = LocalAragentDimensTokens.current.iconSm
+    val cacheIconSize = CACHE_ICON_DP.dp
+    val segmentsByKey = buildMap<String, TurnMetricSegment> {
+        messagePromptTokens(summary.tokensIn)?.let { prompt ->
+            put(
+                "in",
+                TurnMetricSegment(
+                    key = "in",
+                    icon = AragentIcons.Outlined.ArrowUpward,
+                    iconSize = iconSm,
+                    text = formatTokens(prompt),
+                    description = stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
+                ),
+            )
+            put(
+                "out",
+                TurnMetricSegment(
+                    key = "out",
+                    icon = AragentIcons.Outlined.ArrowDownward,
+                    iconSize = iconSm,
+                    text = formatTokens(summary.tokensOut ?: 0L),
+                    description = stringResource(
+                        R.string.chat_metrics_out,
+                        summary.tokensOut?.let(::formatTokens) ?: placeholder,
+                    ),
+                ),
+            )
+        }
+        turnFooterCacheRead(summary)?.let { cacheRead ->
+            val formatted = formatTokens(cacheRead)
+            put(
+                "cache",
+                TurnMetricSegment(
+                    key = "cache",
+                    icon = AragentIcons.Outlined.FloppyDisk,
+                    iconSize = cacheIconSize,
+                    text = formatted,
+                    description = stringResource(R.string.chat_metrics_cache_read, formatted),
+                ),
+            )
+        }
+        turnFooterRate(summary.tokensOut, summary.requestDurationMs)?.let { rate ->
+            val speed = stringResource(R.string.chat_metrics_rate, formatRate(rate))
+            put(
+                SPEED_SEGMENT_KEY,
+                TurnMetricSegment(
+                    key = SPEED_SEGMENT_KEY,
+                    icon = null,
+                    iconSize = 0.dp,
+                    text = speed,
+                    description = speed,
+                ),
+            )
+        }
+    }
+    val orderedKeys = turnFooterCollapsedSegmentKeys(summary).filter { it in segmentsByKey }
+    if (time == null && outcomeLabel == null && orderedKeys.isEmpty()) return
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (hasDetails) Modifier.clickable { metricsExpanded = !metricsExpanded } else Modifier)
             // Top=0 (user QA round 2: void above the footer is Lazy
             // spacedBy alone). Bottom=md kept (user decision on review
             // nits: the xs bottom variant shrank the tap target).
-            .padding(top = 0.dp, bottom = LocalAragentSpacingTokens.current.md),
-        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+            .padding(top = 0.dp, bottom = spacing.md),
     ) {
+        val gapPx = with(density) { spacing.sm.roundToPx() }
+        val leftInnerGapPx = with(density) { spacing.dense.roundToPx() }
+        val iconGapPx = with(density) { spacing.xxs.roundToPx() }
+        val outcomeWidthPx = outcomeLabel?.let {
+            measurer.measure(it, outcomeStyle, maxLines = 1, softWrap = false).size.width
+        } ?: 0
+        val timeWidthPx = time?.let {
+            measurer.measure(it, timeStyle, maxLines = 1, softWrap = false).size.width
+        } ?: 0
+        val leftWidthPx = outcomeWidthPx + timeWidthPx +
+            if (outcomeWidthPx > 0 && timeWidthPx > 0) leftInnerGapPx else 0
+        val segmentWidths = orderedKeys.associateWith { key ->
+            val segment = segmentsByKey.getValue(key)
+            val textWidthPx = measurer.measure(
+                segment.text,
+                metricStyle,
+                maxLines = 1,
+                softWrap = false,
+            ).size.width
+            val iconWidthPx = if (segment.icon != null) {
+                with(density) { segment.iconSize.roundToPx() } + iconGapPx
+            } else {
+                0
+            }
+            iconWidthPx + textWidthPx
+        }
+        val metricsAvailablePx = (
+            constraints.maxWidth - leftWidthPx - if (leftWidthPx > 0) gapPx else 0
+            ).coerceAtLeast(0)
+        val visibleKeys = selectTurnFooterSegmentKeys(
+            keys = orderedKeys,
+            widthsPx = segmentWidths,
+            availableWidthPx = metricsAvailablePx,
+            gapPx = gapPx,
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-                // CenterVertically: the duration pill is ~4dp taller
-                // than labelSmall text; Top left its baseline ~2dp low.
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (showOutcome) {
-                    Text(
-                        text = outcomeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                        color = outcomeColor,
-                        maxLines = 1,
-                    )
-                }
-                if (timeLabel.isNotEmpty()) {
-                    // No pill background (§8): plain `HH:mm | duration`
-                    // segments; semantics carry the full label.
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics(mergeDescendants = true) { contentDescription = timeLabel },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!time.isNullOrEmpty()) {
-                            Text(
-                                text = time,
-                                style = MaterialTheme.typography.labelSmall.tnum,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (!time.isNullOrEmpty() && durationLabel != null) {
-                            MetaDivider()
-                        }
-                        if (durationLabel != null) {
-                            Text(
-                                text = durationLabel,
-                                style = MaterialTheme.typography.labelSmall.tnum,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
+            if (outcomeLabel != null || time != null) {
+                // Left: outcome (non-completed only) and clock time at their
+                // intrinsic width — never ellipsized or compressed.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(spacing.dense),
+                ) {
+                    if (outcomeLabel != null) {
+                        Text(
+                            text = outcomeLabel,
+                            style = outcomeStyle,
+                            color = outcomeColor,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (time != null) {
+                        Text(
+                            text = time,
+                            style = timeStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
-            if (showMetrics) {
-                // Weighted share bounds the metrics column (time row
-                // keeps its own share — no starvation either way);
-                // segments inside render at intrinsic width, never
-                // ellipsize per segment, and stay on one scrollable line
-                // instead of clipping at the right edge under pressure.
-                TurnMetricsRow(summary = summary, showDetails = metricsExpanded, modifier = Modifier.weight(1.2f))
-            }
-        }
-    }
-}
-
-/** One footer metric: optional leading vector icon, value text, and a
- *  labeled accessibility description (icon segments default to their text). */
-private data class TurnMetricSegment(
-    val icon: ImageVector?,
-    val text: String,
-    val description: String = text,
-    val key: String = "",
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun TurnMetricsRow(
-    summary: ChatTurnSummary,
-    showDetails: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val placeholder = stringResource(R.string.chat_metrics_placeholder)
-    val segments = ArrayList<TurnMetricSegment>(8)
-    // OMP turn footer shape (usage-row.ts TurnUsageSummary): turn input
-    // is the model-reported input summed over the turn's requests
-    // (cache writes are folded into input upstream — no dedicated write
-    // segment, so displayed parts never double-count); cache reads stay
-    // OUT of the turn total (they re-read the context each request) and
-    // remain only on the per-message footer. In/out and cache use
-    // vector icons. In/out render only when prompt usage is
-    // known (tokensIn reported).
-    val promptTokens = messagePromptTokens(summary.tokensIn)
-    promptTokens?.let { prompt ->
-        segments += TurnMetricSegment(
-            AragentIcons.Outlined.ArrowUpward,
-            formatTokens(prompt),
-            stringResource(R.string.chat_metrics_in, formatTokens(prompt)),
-            key = "in",
-        )
-        segments += TurnMetricSegment(
-            AragentIcons.Outlined.ArrowDownward,
-            formatTokens(summary.tokensOut ?: 0L),
-            stringResource(R.string.chat_metrics_out, summary.tokensOut?.let { formatTokens(it) } ?: placeholder),
-            key = "out",
-        )
-    }
-    // Cache reads come straight from the backend turn summary (no local
-    // summing, no word "cache"/"кэш" in the label): a 12dp mono icon plus
-    // the formatted value right after ↓ (§8).
-    turnFooterCacheRead(summary)?.let { cacheRead ->
-        val formatted = formatTokens(cacheRead)
-        segments += TurnMetricSegment(
-            AragentIcons.Outlined.FloppyDisk,
-            formatted,
-            stringResource(R.string.chat_metrics_cache_read, formatted),
-            key = "cache",
-        )
-    }
-    // Duration lives in the left time label now (see ChatTurnFooter);
-    // no duration segment here. Cost/premium stay in expanded details.
-    // Package 6 (owner): cost/premium segments removed from UI.
-    // Segment Row, NOT one ellipsizing Text (user QA: metrics cut to
-    // `...`). Every collapsed segment renders at intrinsic width,
-    // softWrap=false, overflow=Visible on ONE line: under pressure the
-    // row scrolls horizontally instead of wrapping to a second line or
-    // clipping it at the edge. The metrics column carries a weighted
-    // share of the footer row, so the time label keeps its own share.
-    // The detail row keeps wrapping content (no fillMaxWidth): inside
-    // the weighted share it stays bounded, and wrap-content keeps the
-    // starvation-proof shape from the unweighted variant (review
-    // blocker history).
-    // Footer tint sits one step dimmer than block fills (hierarchy
-    // ladder: background < footer < ContainerLow < ...).
-    val spacing = LocalAragentSpacingTokens.current
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
-    val metricStyle = MaterialTheme.typography.labelSmall.tnum
-    val collapsedKeys = turnFooterCollapsedSegmentKeys(summary)
-    val detailKeys = turnFooterDetailSegmentKeys(summary)
-    val collapsedSegments = segments.filter { it.key in collapsedKeys }
-    val detailSegments = segments.filter { it.key in detailKeys }
-    val description = (collapsedSegments + detailSegments).joinToString(", ") { it.description }
-    val metricsScrollState = rememberScrollState()
-    Column(modifier = modifier, horizontalAlignment = Alignment.End) {
-        if (collapsedSegments.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = description
-                    },
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(metricsScrollState),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+            if (visibleKeys.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = visibleKeys.joinToString(", ") { key ->
+                                segmentsByKey.getValue(key).description
+                            }
+                        },
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    collapsedSegments.forEach { segment ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                        ) {
-                            if (segment.icon != null) {
-                                val iconSize = if (segment.key == "cache") {
-                                    12.dp
-                                } else {
-                                    LocalAragentDimensTokens.current.iconSm
+                    Row(
+                        modifier = Modifier.horizontalScroll(metricsScrollState),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                    ) {
+                        visibleKeys.forEach { key ->
+                            val segment = segmentsByKey.getValue(key)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            ) {
+                                if (segment.icon != null) {
+                                    Icon(
+                                        imageVector = segment.icon,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(segment.iconSize),
+                                    )
                                 }
-                                Icon(
-                                    imageVector = segment.icon,
-                                    contentDescription = null,
-                                    tint = tint,
-                                    modifier = Modifier.size(iconSize),
+                                Text(
+                                    text = segment.text,
+                                    style = metricStyle,
+                                    color = tint,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Visible,
                                 )
                             }
-                            Text(
-                                text = segment.text,
-                                style = metricStyle,
-                                color = tint,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Visible,
-                            )
                         }
                     }
-                }
-            }
-        }
-        if (showDetails && detailSegments.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-            ) {
-                detailSegments.forEach { segment ->
-                    Text(
-                        text = segment.text,
-                        style = metricStyle,
-                        color = tint,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Visible,
-                    )
                 }
             }
         }

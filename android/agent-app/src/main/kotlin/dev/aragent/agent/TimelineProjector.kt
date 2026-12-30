@@ -476,7 +476,6 @@ internal sealed interface TimelineRow {
     @Immutable
     data class Entry(
         val entry: ChatTimelineItem,
-        val isLastAssistantText: Boolean = false,
         /** Consecutive merged thinking parts for this entry (empty unless
          *  the entry carries thinking); one stripe segment per part. */
         val thinkingParts: List<String> = emptyList(),
@@ -997,19 +996,6 @@ internal fun buildTimelineRows(
         val mergedByStep = turn.steps.map { step ->
             step to mergeConsecutiveThinking(step.items)
         }
-        val lastAssistantTextKey = if (active) {
-            null
-        } else {
-            mergedByStep.asSequence()
-                .flatMap { (_, segments) -> segments.asSequence() }
-                .map { it.entry }
-                .lastOrNull { entry ->
-                    val candidate = entry as? ChatTimelineItem.Message ?: return@lastOrNull false
-                    candidate.message.isAssistantTurnMessage() &&
-                        candidate.message.text.isNotBlank() &&
-                        !candidate.message.streaming
-                }?.key
-        }
         val segmentTools = turn.steps.flatMap { step ->
             step.items.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
         }
@@ -1064,7 +1050,6 @@ internal fun buildTimelineRows(
                 if (i !in swallowed && !entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
                     rows += TimelineRow.Entry(
                         entry,
-                        isLastAssistantText = entry.key == lastAssistantTextKey,
                         thinkingParts = merged[i].thinkingParts,
                     )
                 }
