@@ -302,26 +302,26 @@ fun ChatTurnFooter(
             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
             if (outcomeLabel != null || time != null) {
-                // Left: outcome (non-completed only) and clock time at their
-                // intrinsic width — never ellipsized or compressed.
+                // Left: clock time first, then outcome (non-completed only),
+                // at intrinsic width — never ellipsized or compressed.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing.dense),
                 ) {
-                    if (outcomeLabel != null) {
-                        Text(
-                            text = outcomeLabel,
-                            style = outcomeStyle,
-                            color = outcomeColor,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
                     if (time != null) {
                         Text(
                             text = time,
                             style = timeStyle,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (outcomeLabel != null) {
+                        Text(
+                            text = outcomeLabel,
+                            style = outcomeStyle,
+                            color = outcomeColor,
                             maxLines = 1,
                             softWrap = false,
                         )
