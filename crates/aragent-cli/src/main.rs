@@ -737,6 +737,9 @@ async fn list_sessions(
 	let store = JsonlSessionStore::new(sessions_dir.to_path_buf())?;
 	let mut summaries = store.list().await?;
 	summaries.sort_by(|left, right| session_recency(right).cmp(&session_recency(left)));
+	// Persisted subagent children are drill-in targets, not mainline
+	// sessions; never list or continue into them from the CLI.
+	summaries.retain(|summary| !summary.id.starts_with("s-sub-"));
 	if json {
 		for summary in &summaries {
 			println!(
@@ -777,7 +780,7 @@ async fn latest_session_for_workspace(
 		.list()
 		.await?
 		.into_iter()
-		.filter(|summary| summary.workspace == workspace_text)
+		.filter(|summary| summary.workspace == workspace_text && !summary.id.starts_with("s-sub-"))
 		.max_by(|left, right| session_recency(left).cmp(&session_recency(right)));
 	latest
 		.map(|summary| summary.id)

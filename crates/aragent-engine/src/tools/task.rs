@@ -374,6 +374,9 @@ impl TaskTool {
 		let outcome = self.spawner.spawn(request).await?;
 		let usage = outcome.usage;
 		let child_session_id = outcome.child_session_id.clone();
+		let details = child_session_id
+			.as_ref()
+			.map(|id| json!({"child_session_id": id}));
 		let (content, truncated) = match outcome.status {
 			TurnStatus::Completed => truncate_text(&outcome.text, ctx.limits.max_output_bytes),
 			TurnStatus::Cancelled | TurnStatus::Failed => {
@@ -384,7 +387,9 @@ impl TaskTool {
 							.error
 							.unwrap_or_else(|| ApiError::internal("subagent turn failed")),
 					};
-					return Ok(ToolExecution::failed(error).with_usage(usage));
+					return Ok(ToolExecution::failed(error)
+						.with_usage(usage)
+						.with_details(details.clone()));
 				}
 				let reason = outcome
 					.error
@@ -398,9 +403,6 @@ impl TaskTool {
 				truncate_text(&envelope, ctx.limits.max_output_bytes)
 			},
 		};
-		let details = child_session_id
-			.as_ref()
-			.map(|id| json!({"child_session_id": id}));
 		Ok(ToolExecution::success(content, truncated)
 			.with_usage(usage)
 			.with_details(details))

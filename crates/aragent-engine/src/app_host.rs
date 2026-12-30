@@ -403,9 +403,10 @@ impl AppHost {
 		match method {
 			"session.list" => {
 				let mut sessions = self.store.list().await?;
-				sessions.retain(|summary| {
-					!is_subagent_session_id(&summary.id) && summary.parent_session_id.is_none()
-				});
+				// Children always carry the `s-sub-` prefix; forks also
+				// stamp `parent_session_id` on the header/summary and
+				// must stay visible, so the prefix is the discriminator.
+				sessions.retain(|summary| !is_subagent_session_id(&summary.id));
 				result_value(SessionListResult { sessions })
 			},
 			"session.create" => {
@@ -473,11 +474,32 @@ impl AppHost {
 						// their parent (best-effort once the parent
 						// itself is gone).
 						if let Ok(sessions) = self.store.list().await {
-							for child in sessions.iter().filter(|summary| {
-								summary.parent_session_id.as_deref() == Some(params.session_id.as_str())
-							}) {
-								let _ = self.close_active_if(&child.id).await;
-								let _ = self.store.delete(&child.id).await;
+							// Descendant closure over the snapshot,
+							// prefix-restricted so forks (which also
+							// carry parent_session_id) are user-owned
+							// copies and never cascaded.
+							let mut frontier: Vec<String> = vec![params.session_id.clone()];
+							let mut descendants: Vec<String> = Vec::new();
+							loop {
+								let mut next: Vec<String> = Vec::new();
+								for summary in &sessions {
+									if is_subagent_session_id(&summary.id)
+										&& !descendants.contains(&summary.id)
+										&& summary.parent_session_id.as_deref().is_some_and(|parent| {
+											frontier.iter().any(|frontier| frontier == parent)
+										}) {
+										next.push(summary.id.clone());
+									}
+								}
+								if next.is_empty() {
+									break;
+								}
+								descendants.extend(next.iter().cloned());
+								frontier = next;
+							}
+							for child_id in descendants {
+								let _ = self.close_active_if(&child_id).await;
+								let _ = self.store.delete(&child_id).await;
 							}
 						}
 						result_value(SessionDeleteResult { deleted: true })
@@ -1800,6 +1822,17 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		Ok(outcome) => Ok(outcome),
 		Err(error) => Ok(incomplete_outcome_from_state(&bridge_state, error)),
 	};
+	// If the parent was deleted while this child ran, the cascade
+	// could not take the still-locked child journal; sweep it now
+	// that the actor (and its flock) is gone.
+	if let Ok(sessions) = session_log.list().await {
+		if !sessions
+			.iter()
+			.any(|summary| summary.id == parent_session_id)
+		{
+			let _ = session_log.delete(&child_id).await;
+		}
+	}
 	ports.artifact_store.dispose_session(&child_id).await;
 	drop(permit);
 	converted
