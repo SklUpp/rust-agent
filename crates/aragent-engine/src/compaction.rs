@@ -7,7 +7,10 @@ use std::{
 };
 
 use crate::{
-	domain::{ErrorCode, EventKind, HistoryEntry, Message, MessageRole, ModelRequest},
+	domain::{
+		ApiError, ContextUsage, ErrorCode, EventKind, HistoryEntry, Message, MessageRole,
+		ModelRequest, Result, unique_id,
+	},
 	engine::SessionActor,
 	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
 	todo::format_todo_summary,
@@ -208,6 +211,67 @@ impl SessionActor {
 			.await;
 	}
 
+	/// Usable input cap for `model_id`: declared `input_limit` minus
+	/// the output reserve `min(20_000, max_output_tokens)`. Resolved
+	/// from the last reply's context first, then the gateway's
+	/// learned maps. `None` when no positive cap is known.
+	fn usable_input_cap(&self, model_id: &str, ctx: Option<&ContextUsage>) -> Option<u64> {
+		let input_limit = ctx
+			.and_then(|ctx| ctx.input_limit)
+			.filter(|limit| *limit > 0)
+			.or_else(|| {
+				self
+					.model
+					.known_model_input_limits()
+					.get(model_id)
+					.copied()
+					.filter(|limit| *limit > 0)
+			})?;
+		let max_output_tokens = ctx
+			.and_then(|ctx| ctx.max_output_tokens)
+			.or_else(|| {
+				self
+					.model
+					.known_model_max_output_tokens()
+					.get(model_id)
+					.copied()
+			})
+			.unwrap_or(0);
+		let usable = input_limit.saturating_sub(max_output_tokens.min(20_000));
+		(usable > 0).then_some(usable)
+	}
+
+	/// Manual `session.compact`: single-flight — a second call while a
+	/// compaction (automatic or manual) is in flight is rejected
+	/// instead of queueing a duplicate summarizer request. Returns
+	/// whether a compaction was journaled.
+	pub(crate) async fn manual_compact(&mut self, model: Option<&str>) -> Result<bool> {
+		if self.compaction_in_flight.load(Ordering::SeqCst) {
+			return Err(ApiError::new(ErrorCode::Unavailable, "compaction already in progress"));
+		}
+		let model_id = model
+			.map(str::trim)
+			.filter(|model| !model.is_empty())
+			.map(str::to_string)
+			.or_else(|| {
+				self
+					.config
+					.fast_model
+					.clone()
+					.filter(|model| !model.trim().is_empty())
+			})
+			.ok_or_else(|| {
+				ApiError::invalid_request(
+					"session.compact requires a model (none passed and no fast_model configured)",
+				)
+			})?;
+		let turn_id = unique_id("t");
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		Ok(self
+			.force_compact_history(&model_id, &turn_id, &cancel, 0)
+			.await)
+	}
+
 	/// One-shot reactive compaction for a `ContextOverflow` rejection:
 	/// runs the same summarize+journal path as [`Self::maybe_compact_history`]
 	/// but bypasses the usage-percent threshold (the provider rejected the
@@ -270,9 +334,15 @@ impl SessionActor {
 		// overflow compaction bypasses the threshold.
 		if !bypass_threshold {
 			let used_tokens = ctx.as_ref().map_or(0, |ctx| ctx.used_tokens);
-			if used_tokens.saturating_mul(100)
-				< u64::from(self.config.compaction_threshold_percent).saturating_mul(window)
-			{
+			// Cross-multiplied percent trigger; the input_limit
+			// usable cap (input limit minus the output reserve) can
+			// precede it when the provider splits input/output limits.
+			let percent_hit = used_tokens.saturating_mul(100)
+				>= u64::from(self.config.compaction_threshold_percent).saturating_mul(window);
+			let usable_hit = self
+				.usable_input_cap(model_id, ctx.as_ref())
+				.is_some_and(|cap| used_tokens >= cap);
+			if !percent_hit && !usable_hit {
 				return false;
 			}
 		}

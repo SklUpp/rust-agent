@@ -79,6 +79,10 @@ struct Args {
 	/// Existing session id to resume instead of starting a new session.
 	#[arg(long)]
 	resume:                   Option<String>,
+	/// Compact the opened/resumed session (single-flight) and exit
+	/// without prompting.
+	#[arg(long)]
+	compact:                  bool,
 	/// Prompt text; omitted or `-` reads the prompt from stdin.
 	prompt:                   Option<String>,
 }
@@ -226,6 +230,13 @@ async fn drive(
 		.ok_or("session.create/session.open response is missing session.header.session_id")?
 		.to_owned();
 	eprintln!("[session] {session_id}");
+	if args.compact {
+		let result = host
+			.execute("session.compact", json!({ "session_id": session_id, "model": args.model }))
+			.await?;
+		eprintln!("[compact] {result}");
+		return Ok(TurnStatus::Completed);
+	}
 	let cancel_host = Arc::clone(host);
 	let cancel_session = session_id.clone();
 	let cancel_task = tokio::spawn(async move {

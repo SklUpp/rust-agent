@@ -18,6 +18,7 @@ pub(crate) enum ActorCommand {
 	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
 	Status { reply: oneshot::Sender<SessionStatusView> },
 	Rewind { seq: u64, reply: oneshot::Sender<Result<String>> },
+	Compact { model: Option<String>, reply: oneshot::Sender<Result<bool>> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
 

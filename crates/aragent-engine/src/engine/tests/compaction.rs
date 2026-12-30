@@ -20,7 +20,13 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),
-		Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
+		Some(ContextUsage {
+			used_tokens:       900,
+			window:            Some(1000),
+			percent:           Some(90),
+			input_limit:       None,
+			max_output_tokens: None,
+		}),
 		Vec::new(),
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
@@ -81,8 +87,13 @@ async fn compaction_at_threshold_journals_once_and_keeps_tail() {
 	assert_eq!(actor.history[1].seq, 3);
 	// Second trigger over the same crossing is a no-op (anti-loop:
 	// only the framed summary precedes the next user boundary).
-	actor.last_context =
-		Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) });
+	actor.last_context = Some(ContextUsage {
+		used_tokens:       900,
+		window:            Some(1000),
+		percent:           Some(90),
+		input_limit:       None,
+		max_output_tokens: None,
+	});
 	actor
 		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
 		.await;
@@ -107,7 +118,13 @@ async fn compaction_empty_summary_journals_billed_usage_only() {
 		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),
-		Some(ContextUsage { used_tokens: 900, window: Some(1000), percent: Some(90) }),
+		Some(ContextUsage {
+			used_tokens:       900,
+			window:            Some(1000),
+			percent:           Some(90),
+			input_limit:       None,
+			max_output_tokens: None,
+		}),
 		Vec::new(),
 		Arc::new(ScriptedModel {
 			responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
@@ -298,7 +315,13 @@ fn reactive_overflow_actor(
 		Box::new(MemoryWriter { events: writer_events, seq: 10 }),
 		history_entries(history, &[1, 2, 3, 4, 5, 6]),
 		HashMap::new(),
-		Some(ContextUsage { used_tokens: 500, window: Some(8000), percent: Some(6) }),
+		Some(ContextUsage {
+			used_tokens:       500,
+			window:            Some(8000),
+			percent:           Some(6),
+			input_limit:       None,
+			max_output_tokens: None,
+		}),
 		Vec::new(),
 		model,
 		Arc::new(MemoryWorkspace::default()),
@@ -446,4 +469,124 @@ async fn reactive_context_overflow_does_not_retry_after_emitted_delta() {
 		)),
 		"turn fails with the overflow error: {journaled:?}"
 	);
+}
+
+fn compaction_test_actor(
+	writer_events: Arc<Mutex<Vec<JournalEvent>>>,
+	context: Option<ContextUsage>,
+) -> SessionActor {
+	let big = "x".repeat(4000);
+	let history = vec![
+		Message::user(big.clone()),
+		Message::assistant(big.clone(), Vec::new()),
+		Message::user("second ask".to_string()),
+		Message::assistant(big.clone(), Vec::new()),
+		Message::user("third ask".to_string()),
+		Message::assistant("third answer".to_string(), Vec::new()),
+	];
+	SessionActor::new(
+		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
+		Box::new(MemoryWriter { events: writer_events, seq: 10 }),
+		history_entries(history, &[1, 2, 3, 4, 5, 6]),
+		HashMap::new(),
+		context,
+		Vec::new(),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(std::collections::VecDeque::from([ModelResponse {
+				text:          "## Goals\nship the thing".to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
+				finish_reason: None,
+			}])),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		"test".to_string(),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::new(std::sync::RwLock::new(HashMap::new())),
+		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
+	)
+}
+
+#[tokio::test]
+async fn input_limit_usable_cap_triggers_before_percent_window() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	// 950/2000 = 47.5% — below the 85% window trigger (1700), but the
+	// usable cap is 1000 - min(20_000, 100) = 900 <= 950.
+	let context = ContextUsage {
+		used_tokens:       950,
+		window:            Some(2000),
+		percent:           Some(47),
+		input_limit:       Some(1000),
+		max_output_tokens: Some(100),
+	};
+	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	let (_cancel_tx, cancel_rx) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
+		.await;
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 1, "usable-cap hit must compact: {journaled:?}");
+	assert!(matches!(journaled[0].kind, EventKind::ContextCompacted { .. }));
+}
+
+#[tokio::test]
+async fn input_limit_absent_keeps_percent_trigger_only() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let context = ContextUsage {
+		used_tokens:       950,
+		window:            Some(2000),
+		percent:           Some(47),
+		input_limit:       None,
+		max_output_tokens: None,
+	};
+	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	let (_cancel_tx, cancel_rx) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel_rx, 0)
+		.await;
+	assert!(
+		writer_events.lock().expect("writer").is_empty(),
+		"47.5% of the window stays below the percent trigger"
+	);
+}
+
+#[tokio::test]
+async fn manual_compact_journals_and_rejects_parallel_call() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let context = ContextUsage {
+		used_tokens:       900,
+		window:            Some(1000),
+		percent:           Some(90),
+		input_limit:       None,
+		max_output_tokens: None,
+	};
+	let mut actor = compaction_test_actor(Arc::clone(&writer_events), Some(context));
+	actor.compaction_in_flight.store(true, Ordering::SeqCst);
+	let rejected = actor.manual_compact(Some("m1")).await;
+	assert!(
+		rejected.is_err_and(|error| error.message.contains("already in progress")),
+		"parallel manual compaction must be rejected: {rejected:?}"
+	);
+	actor.compaction_in_flight.store(false, Ordering::SeqCst);
+	assert_eq!(
+		actor
+			.manual_compact(Some("m1"))
+			.await
+			.expect("manual compact"),
+		true
+	);
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 1, "manual compaction journals once: {journaled:?}");
+	assert!(matches!(journaled[0].kind, EventKind::ContextCompacted { .. }));
 }

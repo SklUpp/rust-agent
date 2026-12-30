@@ -148,6 +148,24 @@ pub struct SessionRewindParams {
 	pub seq:        u64,
 }
 
+/// `session.compact`: manual single-flight compaction of the active
+/// session. `model` optionally overrides the summarizer model
+/// (falls back to `fast_model`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCompactParams {
+	pub session_id: String,
+	#[serde(default)]
+	pub model:      Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SessionCompactResult {
+	pub session_id: String,
+	/// Whether a compaction summary was journaled (history shrank).
+	pub compacted:  bool,
+}
+
 /// `session.status`: read-only liveness probe for the active
 /// session's actor (running turn id when busy). Never opens,
 /// closes, or otherwise disturbs the active session.
@@ -481,9 +499,11 @@ mod tests {
 			}),
 			model:      Some("m-1".to_string()),
 			context:    Some(ContextUsage {
-				used_tokens: 12,
-				window:      Some(1000),
-				percent:     Some(1),
+				used_tokens:       12,
+				window:            Some(1000),
+				percent:           Some(1),
+				input_limit:       None,
+				max_output_tokens: None,
 			}),
 			step_index: 2,
 		};

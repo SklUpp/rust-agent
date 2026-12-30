@@ -2081,6 +2081,19 @@ pub trait ModelGateway: Send + Sync {
 	fn known_model_windows(&self) -> HashMap<String, u64> {
 		HashMap::new()
 	}
+
+	/// Input-token caps learned from successful model-list fetches,
+	/// keyed by model id (compaction reserve math). Default: none
+	/// learned; providers without a split input limit stay unmapped.
+	fn known_model_input_limits(&self) -> HashMap<String, u64> {
+		HashMap::new()
+	}
+
+	/// Max output tokens learned alongside
+	/// [`Self::known_model_input_limits`] (compaction reserve math).
+	fn known_model_max_output_tokens(&self) -> HashMap<String, u64> {
+		HashMap::new()
+	}
 }
 
 #[derive(Debug, Clone)]

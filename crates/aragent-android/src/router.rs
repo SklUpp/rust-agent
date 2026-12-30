@@ -200,6 +200,10 @@ pub struct RouterModelGateway {
 	/// Entries expire after [`MODEL_CACHE_TTL`]; the next stream
 	/// re-fetches on a miss or expiry.
 	model_windows:       RwLock<HashMap<String, (u64, Instant)>>,
+	/// Input caps / max outputs learned alongside `model_windows`
+	/// (same TTL discipline) for engine compaction reserve math.
+	model_input_limits:  RwLock<HashMap<String, (u64, Instant)>>,
+	model_max_outputs:   RwLock<HashMap<String, (u64, Instant)>>,
 	/// Successful non-image attachment base64 decodes, reused across
 	/// request builds (history replay re-decodes every turn).
 	/// Entries expire after [`MODEL_CACHE_TTL`]; bounded by
@@ -241,6 +245,8 @@ impl RouterModelGateway {
 			client,
 			image_cache: RwLock::new(HashMap::new()),
 			model_windows: RwLock::new(HashMap::new()),
+			model_input_limits: RwLock::new(HashMap::new()),
+			model_max_outputs: RwLock::new(HashMap::new()),
 			decoded_attachments: RwLock::new(HashMap::new()),
 		})
 	}
@@ -430,6 +436,22 @@ impl RouterModelGateway {
 			for model in models {
 				if let Some(window) = model.context_window.filter(|w| *w > 0) {
 					insert_bounded(&mut windows, model.id.clone(), (window, now));
+				}
+			}
+		}
+		if let Ok(mut limits) = self.model_input_limits.write() {
+			prune_expired_windows(&mut limits, now);
+			for model in models {
+				if let Some(limit) = model.input_limit.filter(|w| *w > 0) {
+					insert_bounded(&mut limits, model.id.clone(), (limit, now));
+				}
+			}
+		}
+		if let Ok(mut outputs) = self.model_max_outputs.write() {
+			prune_expired_windows(&mut outputs, now);
+			for model in models {
+				if let Some(max_output) = model.max_output_tokens.filter(|w| *w > 0) {
+					insert_bounded(&mut outputs, model.id.clone(), (max_output, now));
 				}
 			}
 		}
@@ -681,6 +703,36 @@ impl ModelGateway for RouterModelGateway {
 					.iter()
 					.filter(|(_, (_, stamped))| now.duration_since(*stamped) < MODEL_CACHE_TTL)
 					.map(|(id, (window, _))| (id.clone(), *window))
+					.collect()
+			})
+			.unwrap_or_default()
+	}
+
+	fn known_model_input_limits(&self) -> HashMap<String, u64> {
+		let now = Instant::now();
+		self
+			.model_input_limits
+			.read()
+			.map(|cache| {
+				cache
+					.iter()
+					.filter(|(_, (_, stamped))| now.duration_since(*stamped) < MODEL_CACHE_TTL)
+					.map(|(id, (limit, _))| (id.clone(), *limit))
+					.collect()
+			})
+			.unwrap_or_default()
+	}
+
+	fn known_model_max_output_tokens(&self) -> HashMap<String, u64> {
+		let now = Instant::now();
+		self
+			.model_max_outputs
+			.read()
+			.map(|cache| {
+				cache
+					.iter()
+					.filter(|(_, (_, stamped))| now.duration_since(*stamped) < MODEL_CACHE_TTL)
+					.map(|(id, (max_output, _))| (id.clone(), *max_output))
 					.collect()
 			})
 			.unwrap_or_default()

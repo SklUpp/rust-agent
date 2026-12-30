@@ -32,11 +32,12 @@ use crate::{
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
 		PolicySetResult, QueueDropParams, QueueDropResult, QueueEntryResult, QueueListParams,
-		QueueListResult, SessionCreateParams, SessionDeleteParams, SessionDeleteResult,
-		SessionForkParams, SessionLimits, SessionListResult, SessionOpenParams, SessionRenameParams,
-		SessionRenameResult, SessionResult, SessionRewindParams, SessionRewindResult,
-		SessionStatusParams, SessionStatusResult, TurnCancelParams, TurnPromptParams,
-		TurnPromptResult, invalid_method, parse_params, result_value,
+		QueueListResult, SessionCompactParams, SessionCompactResult, SessionCreateParams,
+		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionLimits,
+		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
+		SessionResult, SessionRewindParams, SessionRewindResult, SessionStatusParams,
+		SessionStatusResult, TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method,
+		parse_params, result_value,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
@@ -527,6 +528,14 @@ impl AppHost {
 					text,
 				})
 			},
+			"session.compact" => {
+				let params: SessionCompactParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let compacted = self
+					.compact_session(&params.session_id, params.model.as_deref())
+					.await?;
+				result_value(SessionCompactResult { session_id: params.session_id, compacted })
+			},
 			"session.status" => {
 				let params: SessionStatusParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
@@ -788,6 +797,36 @@ impl AppHost {
 		}
 	}
 
+	/// `session.compact` routing: only the active session's actor can
+	/// compact (it owns the writer and history); callers open the
+	/// session first. Single-flight rejection comes from the actor.
+	pub async fn compact_session(&self, session_id: &str, model: Option<&str>) -> Result<bool> {
+		let tx = {
+			let guard = self.active.lock().await;
+			guard
+				.as_ref()
+				.filter(|active| active.session_id == session_id)
+				.map(|active| active.tx.clone())
+		};
+		let Some(tx) = tx else {
+			return Err(ApiError::invalid_request(
+				"session.compact requires the active session; open it first",
+			));
+		};
+		let (reply_tx, reply_rx) = oneshot::channel();
+		if tx
+			.send(ActorCommand::Compact { model: model.map(str::to_string), reply: reply_tx })
+			.await
+			.is_err()
+		{
+			return Err(ApiError::conflict("session actor is not running"));
+		}
+		match reply_rx.await {
+			Ok(result) => result,
+			Err(_) => Err(ApiError::internal("session actor dropped reply")),
+		}
+	}
+
 	/// Best-effort checkpoint restore for an inactive `session.rewind`:
 	/// mirror the actor rewind hook after the journal truncation committed.
 	/// The workspace comes from the stored session header; the resolver
@@ -1015,7 +1054,15 @@ impl AppHost {
 					.or_else(|| context.as_ref().and_then(|ctx| ctx.window));
 				let percent = window
 					.map(|w| u32::try_from(tokens_after.saturating_mul(100) / w.max(1)).unwrap_or(100));
-				context = Some(ContextUsage { used_tokens: tokens_after, window, percent });
+				let input_limit = context.as_ref().and_then(|ctx| ctx.input_limit);
+				let max_output_tokens = context.as_ref().and_then(|ctx| ctx.max_output_tokens);
+				context = Some(ContextUsage {
+					used_tokens: tokens_after,
+					window,
+					percent,
+					input_limit,
+					max_output_tokens,
+				});
 			}
 		}
 		let actor_context = context.clone();

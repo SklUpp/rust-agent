@@ -1410,6 +1410,10 @@ pub struct ModelInfo {
 	pub id:                String,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "context_length")]
 	pub context_window:    Option<u64>,
+	/// Provider-declared input-token cap when input and output limits
+	/// are split; compaction reserves output headroom against it.
+	#[serde(default, skip_serializing_if = "Option::is_none", alias = "input_token_limit")]
+	pub input_limit:       Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none", alias = "max_tokens")]
 	pub max_output_tokens: Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1588,11 +1592,19 @@ impl ModelUsage {
 /// cache-write records are normalized into input here).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextUsage {
-	pub used_tokens: u64,
+	pub used_tokens:       u64,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub window:      Option<u64>,
+	pub window:            Option<u64>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub percent:     Option<u32>,
+	pub percent:           Option<u32>,
+	/// Resolved input-token cap for the responding model, when the
+	/// provider declares one (compaction reserve math).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub input_limit:       Option<u64>,
+	/// Resolved max output tokens for the responding model, when
+	/// declared (compaction reserve math).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub max_output_tokens: Option<u64>,
 }
 
 impl ContextUsage {

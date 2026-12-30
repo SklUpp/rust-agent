@@ -490,6 +490,10 @@ impl SessionActor {
 					let result = self.apply_rewind(seq).await;
 					let _ = reply.send(result);
 				},
+				ActorCommand::Compact { model, reply } => {
+					let result = self.manual_compact(model.as_deref()).await;
+					let _ = reply.send(result);
+				},
 				ActorCommand::Prompt { mut input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
 						if record.text == input.text && record.attachments == input.attachments {
@@ -918,6 +922,15 @@ impl SessionActor {
 								.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(title);
 							let _ = reply.send(Ok(()));
 						},
+						Some(ActorCommand::Compact { reply, .. }) => {
+							// Single-flight: a turn is running, so a manual
+							// compaction cannot start now (auto-compaction
+							// may already hold the flight slot).
+							let _ = reply.send(Err(ApiError::new(
+								ErrorCode::Unavailable,
+								"session.compact rejected: turn in progress",
+							)));
+						},
 						Some(ActorCommand::Rewind { seq, reply }) => {
 							// Validate first: an invalid seq must not
 							// abort the running turn. A valid seq cancels
@@ -1143,7 +1156,12 @@ impl SessionActor {
 		let window = model
 			.filter(|id| !id.is_empty())
 			.and_then(|id| self.cached_window(id));
-		Some(ContextUsage::from_usage(usage, window))
+		let mut context = ContextUsage::from_usage(usage, window);
+		if let Some(id) = model.filter(|id| !id.is_empty()) {
+			context.input_limit = self.model.known_model_input_limits().get(id).copied();
+			context.max_output_tokens = self.model.known_model_max_output_tokens().get(id).copied();
+		}
+		Some(context)
 	}
 
 	pub(crate) async fn append_event(&mut self, kind: EventKind) -> Result<JournalEvent> {

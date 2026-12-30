@@ -89,7 +89,13 @@ data class SessionHeader(
 data class ContextUsage(
     @SerialName("used_tokens") val usedTokens: Long,
     val window: Long? = null,
-    val percent: Int? = null
+    val percent: Int? = null,
+    // Resolved input-token cap for the responding model, when the
+    // provider declares one (compaction reserve math).
+    @SerialName("input_limit") val inputLimit: Long? = null,
+    // Resolved max output tokens for the responding model, when
+    // declared (compaction reserve math).
+    @SerialName("max_output_tokens") val maxOutputTokens: Long? = null
 )
 
 @Serializable
@@ -170,6 +176,9 @@ data class SessionStats(
 data class ModelInfo(
     val id: String,
     @SerialName("context_window") val contextWindow: Long? = null,
+    // Provider-declared input-token cap when input and output limits
+    // are split; compaction reserves output headroom against it.
+    @SerialName("input_limit") val inputLimit: Long? = null,
     @SerialName("max_output_tokens") val maxOutputTokens: Long? = null,
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("owned_by") val ownedBy: String? = null,
@@ -561,6 +570,12 @@ data class SessionRewindParams(
 )
 
 @Serializable
+data class SessionCompactParams(
+    @SerialName("session_id") val sessionId: String,
+    val model: String? = null
+)
+
+@Serializable
 data class SessionStatusParams(
     @SerialName("session_id") val sessionId: String
 )
@@ -611,6 +626,13 @@ data class AskRespondParams(
 @Serializable
 data class PolicySetParams(
     val mode: String
+)
+
+@Serializable
+data class SessionCompactResult(
+    @SerialName("session_id") val sessionId: String,
+    // Whether a compaction summary was journaled (history shrank).
+    val compacted: Boolean
 )
 
 @Serializable
