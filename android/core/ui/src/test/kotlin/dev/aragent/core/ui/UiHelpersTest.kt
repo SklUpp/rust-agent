@@ -286,20 +286,20 @@ class UiHelpersTest {
     fun inlineMarkdownModThreeKeepsPairingWhenOlderOpenerWaitsBelow() {
         val unspecified = androidx.compose.ui.graphics.Color.Unspecified
         val italic = renderInlineMarkdown("*a *b**", unspecified, unspecified)
-        assertEquals("a *b", italic.text)
+        assertEquals("a b", italic.text)
         assertTrue(
             italic.spanStyles.any {
                 it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
-                    italic.text.substring(it.start, it.end) == "a *b"
+                    italic.text.substring(it.start, it.end) == "a b"
             },
         )
 
         val bold = renderInlineMarkdown("**a **b****", unspecified, unspecified)
-        assertEquals("a **b**", bold.text)
+        assertEquals("a b", bold.text)
         assertTrue(
             bold.spanStyles.any {
                 it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold &&
-                    bold.text.substring(it.start, it.end) == "a **b**"
+                    bold.text.substring(it.start, it.end) == "a b"
             },
         )
     }

@@ -760,12 +760,16 @@ private fun pairClosingDelimiter(
     while (remaining > 0 && stack.isNotEmpty()) {
         val openIndex = stack.last()
         val opener = tokens[openIndex] as InlineToken.Delimiter
-        // The mod-3 discard applies only when no older opener of the
-        // same marker waits below: with one, pairing proceeds and the
-        // remaining closer can still match the older opener (e.g.
-        // `*a *b**` keeps Italic over "a *b" instead of going literal).
-        val width = if (stack.size == 1 &&
-            modThreeDiscards(token.marker, opener.remaining, remaining)
+        // Mod-3 discard: drop this opener only when the closer is fully
+        // consumable by an older same-marker opener below (or none
+        // exists). Discarding unconditionally would strand the crossing
+        // case `**a *b** c*`; never discarding would lose `*a *b**` to
+        // literal markers once the inner pair consumes part of the run.
+        val width = if (
+            modThreeDiscards(token.marker, opener.remaining, remaining) &&
+                (stack.size == 1 || stack.dropLast(1).any { olderIndex ->
+                    (tokens[olderIndex] as InlineToken.Delimiter).remaining >= remaining
+                })
         ) {
             0
         } else {
