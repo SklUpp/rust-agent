@@ -1659,6 +1659,12 @@ pub struct ModelUsage {
 	/// throughput divides by model time, not tool/idle wall-clock.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration_ms:        Option<u64>,
+	/// Decode-span time in milliseconds: provider-native generation
+	/// timing (`timings.predicted_ms` / `eval_duration`) when reported,
+	/// otherwise the engine's stall-filtered inter-delta span. Turn and
+	/// session folds sum these for footer throughput.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub generation_ms:      Option<u64>,
 	/// Provider-reported total cost for this request, when the provider
 	/// itself reports one in its usage payload. The router model listing
 	/// carries no pricing, so this stays `None` unless reported — it is
@@ -2196,6 +2202,7 @@ mod tests {
 		assert!(value["usage"].get("cache_write_tokens").is_none());
 		assert!(value["usage"].get("ttft_ms").is_none());
 		assert!(value["usage"].get("duration_ms").is_none());
+		assert!(value["usage"].get("generation_ms").is_none());
 		assert!(value["usage"].get("cost").is_none());
 		assert!(value["usage"].get("premium_requests").is_none());
 		assert_eq!(value["model"], "m-1");

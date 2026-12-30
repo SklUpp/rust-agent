@@ -58,6 +58,36 @@ fn nested_usage_count(object: &Map<String, Value>, details_key: &str, field: &st
 		.and_then(|details| usage_count(details, field))
 }
 
+/// Native generation timing carried by a provider frame, in
+/// milliseconds: llama.cpp's `timings.predicted_ms`, else Ollama's
+/// `eval_duration` nanoseconds divided by 1_000_000. Non-numeric,
+/// negative or non-finite values stay `None` (absent/gateway-stripped
+/// frames never fabricate a timing).
+pub(super) fn timing_generation_ms(object: &Map<String, Value>) -> Option<u64> {
+	fn millis(value: &Value) -> Option<u64> {
+		match value {
+			Value::Number(number) => number.as_u64().or_else(|| {
+				let value = number.as_f64()?;
+				(value.is_finite() && value >= 0.0 && value < 18_446_744_073_709_551_616.0)
+					.then(|| value.round() as u64)
+			}),
+			_ => None,
+		}
+	}
+	if let Some(predicted) = object
+		.get("timings")
+		.and_then(Value::as_object)
+		.and_then(|timings| timings.get("predicted_ms"))
+		.and_then(millis)
+	{
+		return Some(predicted);
+	}
+	object
+		.get("eval_duration")
+		.and_then(millis)
+		.map(|nanos| nanos / 1_000_000)
+}
+
 pub(super) fn has_usage(usage: &ModelUsage) -> bool {
 	// `cache_write_tokens` is a legacy-journal-only carrier: parse folds
 	// write counts into `input_tokens` and never sets it, so it is not
@@ -67,6 +97,7 @@ pub(super) fn has_usage(usage: &ModelUsage) -> bool {
 		|| usage.output_tokens.is_some()
 		|| usage.cache_read_tokens.is_some()
 		|| usage.reasoning_tokens.is_some()
+		|| usage.generation_ms.is_some()
 		|| usage.cost.is_some()
 		|| usage.premium_requests.is_some()
 }
@@ -325,6 +356,7 @@ pub(super) fn parse_usage(value: Option<&Value>) -> Option<ModelUsage> {
 		}),
 		ttft_ms: None,
 		duration_ms: None,
+		generation_ms: timing_generation_ms(usage),
 		cost: usage_cost(usage),
 		premium_requests: usage_count_any(usage, &["premium_requests", "premiumRequests"]),
 	};

@@ -225,7 +225,7 @@ class ProtocolEventDecoderTest {
                     """"tool_calls":[{"id":"c1","name":"bash","arguments":{"cmd":"ls"}}],""" +
                     """"usage":{"input_tokens":10,"output_tokens":3,"cache_read_tokens":7,""" +
                     """"cache_write_tokens":4,"reasoning_tokens":2,"ttft_ms":5,"duration_ms":50,""" +
-                    """"cost":0.25,"premium_requests":2}}""",
+                    """"generation_ms":40,"cost":0.25,"premium_requests":2}}""",
             ),
         ) as AgentEvent.AssistantMessage
         val usage = decoded.usage
@@ -236,6 +236,7 @@ class ProtocolEventDecoderTest {
         assertEquals(2L, usage.reasoningTokens)
         assertEquals(5L, usage.ttftMs)
         assertEquals(50L, usage.durationMs)
+        assertEquals(40L, usage.generationMs)
         assertEquals(0.25, usage.cost!!, 0.0)
         assertEquals(2L, usage.premiumRequests)
         val call = decoded.toolCalls.single()
@@ -247,6 +248,7 @@ class ProtocolEventDecoderTest {
         // writes are folded into input upstream).
         val folded = usage.toAssistantUsage()
         assertEquals(20L, usageTotalTokens(folded))
+        assertEquals(40L, folded.generationMs)
         assertEquals(2L, folded.premiumRequests)
     }
 

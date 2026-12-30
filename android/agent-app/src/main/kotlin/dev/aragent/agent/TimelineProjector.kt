@@ -158,6 +158,7 @@ internal class TimelineProjector(
                             cacheReadTokens = u.cacheReadTokens,
                             ttftMs = u.ttftMs,
                             durationMs = u.durationMs,
+                            generationMs = u.generationMs,
                             cost = u.cost,
                             premiumRequests = u.premiumRequests,
                         )
@@ -173,6 +174,7 @@ internal class TimelineProjector(
                             cacheRead = usage?.cacheReadTokens,
                             ttftMs = usage?.ttftMs,
                             durationMs = usage?.durationMs,
+                            generationMs = usage?.generationMs,
                             model = item.model?.takeIf { it.isNotBlank() },
                             cost = usage?.cost,
                             premiumRequests = usage?.premiumRequests,
@@ -1199,6 +1201,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     var tokensOut: Long? = null
     var cacheRead: Long? = null
     var requestDurationMs: Long? = null
+    var generationMs: Long? = null
     var cost: Double? = null
     var premiumRequests: Long? = null
     fun record(ts: Long?) {
@@ -1231,6 +1234,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
                         message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
                         message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
+                        message.generationMs?.let { generationMs = (generationMs ?: 0L) + it }
                         message.cost?.let { cost = (cost ?: 0.0) + it }
                         message.premiumRequests?.let { premiumRequests = (premiumRequests ?: 0L) + it }
                     }
@@ -1259,6 +1263,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             tokensOut = engine.tokensOut,
             cacheRead = engine.cacheReadTokens,
             requestDurationMs = engine.durationMs,
+            generationMs = engine.generationMs,
             cost = engine.cost,
             premiumRequests = engine.premiumRequests,
             outcome = outcomeForStatus(engine.status)
@@ -1275,6 +1280,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             tokensOut = tokensOut,
             cacheRead = cacheRead,
             requestDurationMs = requestDurationMs,
+            generationMs = generationMs,
             cost = cost,
             premiumRequests = premiumRequests,
             outcome = localOutcome(hasFailed, hasInterrupted, hasCancelled),

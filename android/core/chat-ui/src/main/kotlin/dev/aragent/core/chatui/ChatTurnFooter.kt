@@ -38,6 +38,12 @@ import dev.aragent.core.ui.tnum
 /** Milliseconds per second for the turn speed metric. */
 private const val TURN_FOOTER_MS_PER_SECOND = 1_000.0
 
+/** Minimum output tokens before a turn speed is meaningful. */
+private const val TURN_FOOTER_MIN_RATE_TOKENS = 5L
+
+/** Minimum decode/request duration before a turn speed is meaningful. */
+private const val TURN_FOOTER_MIN_RATE_DURATION_MS = 100L
+
 /** Segment key for the turn output speed; hidden first under width pressure. */
 private const val SPEED_SEGMENT_KEY = "speed"
 
@@ -65,6 +71,9 @@ data class ChatTurnSummary(
     val cacheRead: Long? = null,
     /** Sum of per-request stream durations (ms) in this turn. */
     val requestDurationMs: Long? = null,
+    /** Provider-native or engine-measured decode span (ms), summed per
+     *  turn; preferred denominator for footer throughput when present. */
+    val generationMs: Long? = null,
     /** Provider-reported cost summed over requests that reported one. */
     val cost: Double? = null,
     val premiumRequests: Long? = null,
@@ -91,17 +100,22 @@ internal fun turnFooterTimeLabel(
 internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
     summary.cacheRead?.takeIf { it > 0L }
 
-/** Turn output speed (tok/s), null when output tokens or request duration
- *  are absent or non-positive. */
+/** Decode-span denominator preferred by the footer: provider-native or
+ *  engine-measured generation time, else the summed request duration. */
+internal fun turnFooterDurationMs(summary: ChatTurnSummary): Long? =
+    summary.generationMs ?: summary.requestDurationMs
+
+/** Turn output speed (tok/s): `tokensOut * 1000 / durationMs`, null when
+ *  either input is absent or below the meaningful-rate floors
+ *  (fewer than 5 output tokens or under 100ms). */
 internal fun turnFooterRate(tokensOut: Long?, durationMs: Long?): Double? {
     val out = tokensOut
     val duration = durationMs
     if (out == null || duration == null) return null
-    return if (out <= 0L || duration <= 0L) {
-        null
-    } else {
-        out * TURN_FOOTER_MS_PER_SECOND / duration
+    if (out < TURN_FOOTER_MIN_RATE_TOKENS || duration < TURN_FOOTER_MIN_RATE_DURATION_MS) {
+        return null
     }
+    return out * TURN_FOOTER_MS_PER_SECOND / duration
 }
 
 /**
@@ -120,7 +134,7 @@ internal fun turnFooterCollapsedSegmentKeys(
     if (turnFooterCacheRead(summary) != null) {
         add("cache")
     }
-    if (turnFooterRate(summary.tokensOut, summary.requestDurationMs) != null) {
+    if (turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary)) != null) {
         add(SPEED_SEGMENT_KEY)
     }
 }
@@ -225,7 +239,7 @@ fun ChatTurnFooter(
                 ),
             )
         }
-        turnFooterRate(summary.tokensOut, summary.requestDurationMs)?.let { rate ->
+        turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary))?.let { rate ->
             val speed = stringResource(R.string.chat_metrics_rate, formatRate(rate))
             put(
                 SPEED_SEGMENT_KEY,

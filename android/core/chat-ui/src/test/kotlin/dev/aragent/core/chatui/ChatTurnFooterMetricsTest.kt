@@ -11,6 +11,7 @@ class ChatTurnFooterMetricsTest {
         tokensIn: Long? = 100L,
         tokensOut: Long? = 50L,
         requestDurationMs: Long? = null,
+        generationMs: Long? = null,
         hasAssistant: Boolean = true,
     ) = ChatTurnSummary(
         hasAssistant = hasAssistant,
@@ -18,6 +19,7 @@ class ChatTurnFooterMetricsTest {
         tokensOut = tokensOut,
         cacheRead = cacheRead,
         requestDurationMs = requestDurationMs,
+        generationMs = generationMs,
     )
 
     // ---- plan 2.1 left side: time only, never an outcome badge ----
@@ -186,5 +188,72 @@ class ChatTurnFooterMetricsTest {
         val widths = mapOf("in" to 400, "out" to 400, "cache" to 400)
         assertEquals(keys, selectTurnFooterSegmentKeys(keys, widths, 10, 10))
         assertEquals(emptyList<String>(), selectTurnFooterSegmentKeys(emptyList(), emptyMap(), 0, 0))
+    }
+
+    // ---- generation_ms denominator and rate floors ----
+
+    @Test
+    fun ratePrefersGenerationMsOverRequestDuration() {
+        val preferred = summary(
+            tokensOut = 1_000L,
+            requestDurationMs = 10_000L,
+            generationMs = 2_000L,
+        )
+        assertEquals(2_000L, turnFooterDurationMs(preferred))
+        assertEquals(500.0, turnFooterRate(preferred.tokensOut, turnFooterDurationMs(preferred))!!, 0.0001)
+        assertEquals(
+            listOf("in", "out", "speed"),
+            turnFooterCollapsedSegmentKeys(preferred),
+        )
+
+        val fallback = preferred.copy(generationMs = null)
+        assertEquals(10_000L, turnFooterDurationMs(fallback))
+        assertEquals(100.0, turnFooterRate(fallback.tokensOut, turnFooterDurationMs(fallback))!!, 0.0001)
+        assertEquals(listOf("in", "out", "speed"), turnFooterCollapsedSegmentKeys(fallback))
+    }
+
+    @Test
+    fun rateHidesBelowFiveTokensOrUnderOneHundredMs() {
+        assertNull(turnFooterRate(4L, 5_000L))
+        assertNull(turnFooterRate(0L, 5_000L))
+        assertNull(turnFooterRate(-1L, 5_000L))
+        assertNull(turnFooterRate(50L, 99L))
+        assertNull(turnFooterRate(50L, 0L))
+        assertNull(turnFooterRate(50L, -10L))
+        assertEquals(50.0, turnFooterRate(5L, 100L)!!, 0.0001)
+        assertEquals(500.0, turnFooterRate(50L, 100L)!!, 0.0001)
+
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(
+                summary(tokensOut = 4L, requestDurationMs = 5_000L, generationMs = 2_000L),
+            ),
+        )
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(
+                summary(tokensOut = 50L, requestDurationMs = 5_000L, generationMs = 99L),
+            ),
+        )
+        // A present-but-zero generationMs is not silently replaced by the
+        // longer request duration: the floor hides the rate instead.
+        assertEquals(
+            listOf("in", "out"),
+            turnFooterCollapsedSegmentKeys(
+                summary(tokensOut = 50L, requestDurationMs = 5_000L, generationMs = 0L),
+            ),
+        )
+    }
+
+    @Test
+    fun inputArrowUsesCleanUncachedInputSeparateFromCacheRead() {
+        val clean = summary(tokensIn = 100L, cacheRead = 300L, tokensOut = 20L)
+        assertEquals(100L, messagePromptTokens(clean.tokensIn))
+        assertEquals(300L, turnFooterCacheRead(clean))
+        assertEquals(listOf("in", "out", "cache"), turnFooterCollapsedSegmentKeys(clean))
+        // The collapsed `in` segment reads tokensIn verbatim; cache read
+        // stays its own segment and never folds back into the prompt.
+        assertEquals(100L, messagePromptTokens(clean.tokensIn))
+        assertEquals(300L, turnFooterCacheRead(clean.copy(tokensIn = 100L, cacheRead = 300L)))
     }
 }

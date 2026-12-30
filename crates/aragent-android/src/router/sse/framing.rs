@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::{
 	ChunkStream, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_LINE_BYTES, StopReason, StreamChunk,
 	ToolCallDelta,
-	usage::{integral_count, parse_usage},
+	usage::{integral_count, parse_usage, timing_generation_ms},
 };
 use crate::router::is_context_overflow;
 
@@ -23,6 +23,7 @@ pub(super) fn empty_chunk(is_done: bool) -> StreamChunk {
 		refusal: None,
 		tool_call_deltas: Vec::new(),
 		usage: None,
+		native_generation_ms: None,
 		is_done,
 		stop_reason: None,
 		finish_reason: None,
@@ -410,6 +411,7 @@ fn parse_choice(choice: &Map<String, Value>, streaming: bool) -> Result<StreamCh
 		refusal: payload.refusal,
 		tool_call_deltas: payload.tool_call_deltas,
 		usage: None,
+		native_generation_ms: None,
 		is_done: false,
 		stop_reason,
 		finish_reason,
@@ -495,21 +497,39 @@ fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 				// Fall back to `choices[0].usage` when the top-level usage
 				// is absent (vLLM-style hosts; OMP
 				// `openai-completions.ts:1134-1140`).
-				chunk.usage =
-					parse_usage(object.get("usage")).or_else(|| parse_usage(choice.get("usage")));
+				apply_usage_and_timing(&mut chunk, object, choice.get("usage"));
 				chunk
 			},
 			Err(error) => return Some(Err(error)),
 		},
 		Ok(None) => {
 			let mut chunk = empty_chunk(false);
-			chunk.usage = parse_usage(object.get("usage"));
+			apply_usage_and_timing(&mut chunk, object, None);
 			chunk
 		},
 		Err(error) => return Some(Err(error)),
 	};
 	chunk.embedded_error = embedded;
 	Some(Ok(chunk))
+}
+
+/// Attach provider usage and native generation timing from the frame
+/// root or its usage object (root usage first, then the choice-level
+/// fallback). Missing/malformed timings stay `None`.
+fn apply_usage_and_timing(
+	chunk: &mut StreamChunk,
+	object: &Map<String, Value>,
+	choice_usage: Option<&Value>,
+) {
+	chunk.usage = parse_usage(object.get("usage")).or_else(|| parse_usage(choice_usage));
+	let root_usage = object.get("usage").and_then(Value::as_object);
+	chunk.native_generation_ms = timing_generation_ms(object)
+		.or_else(|| root_usage.and_then(timing_generation_ms))
+		.or_else(|| {
+			choice_usage
+				.and_then(Value::as_object)
+				.and_then(timing_generation_ms)
+		});
 }
 
 /// Parse one SSE line (`data: {...}` / `data: [DONE]`).
@@ -568,7 +588,7 @@ pub(crate) fn parse_completion_json(body: &[u8]) -> Result<StreamChunk> {
 	})?;
 	let mut chunk = parse_choice(choice, false)?;
 	chunk.is_done = true;
-	chunk.usage = parse_usage(object.get("usage")).or_else(|| parse_usage(choice.get("usage")));
+	apply_usage_and_timing(&mut chunk, object, choice.get("usage"));
 	chunk.embedded_error = embedded;
 	Ok(chunk)
 }
@@ -658,6 +678,7 @@ where
 			refusal: None,
 			tool_call_deltas: Vec::new(),
 			usage: None,
+			native_generation_ms: None,
 			is_done: true,
 			stop_reason,
 			finish_reason,

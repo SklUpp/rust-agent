@@ -22,21 +22,25 @@ pub(crate) const MAX_SSE_ACCUMULATED_BYTES: usize = 4 * 1024 * 1024;
 /// Delta chunk emitted by streaming completions.
 #[derive(Debug, Clone)]
 pub(crate) struct StreamChunk {
-	pub content:          Option<String>,
-	pub reasoning:        Option<String>,
-	pub refusal:          Option<String>,
-	pub tool_call_deltas: Vec<ToolCallDelta>,
-	pub usage:            Option<ModelUsage>,
-	pub is_done:          bool,
-	pub stop_reason:      Option<StopReason>,
-	pub finish_reason:    Option<String>,
-	pub error_message:    Option<String>,
+	pub content:              Option<String>,
+	pub reasoning:            Option<String>,
+	pub refusal:              Option<String>,
+	pub tool_call_deltas:     Vec<ToolCallDelta>,
+	pub usage:                Option<ModelUsage>,
+	/// Native generation timing in milliseconds parsed from the frame's
+	/// root or usage object (`timings.predicted_ms` or `eval_duration`
+	/// ns); merged separately so root-level timings survive split frames.
+	pub native_generation_ms: Option<u64>,
+	pub is_done:              bool,
+	pub stop_reason:          Option<StopReason>,
+	pub finish_reason:        Option<String>,
+	pub error_message:        Option<String>,
 	/// In-band provider error carried by a frame that also carried
 	/// choices/usage. The accumulator applies the frame's
 	/// content/usage/tool deltas first (OMP
 	/// `openai-completions.ts:1159+` processes the delta before the
 	/// error throw at `:1395+`) and only then raises this.
-	pub embedded_error:   Option<ApiError>,
+	pub embedded_error:       Option<ApiError>,
 }
 
 /// Incremental delta for a tool call.
@@ -1657,5 +1661,135 @@ mod tests {
 		let done = stream.next().await.expect("done chunk").expect("parsed");
 		assert!(done.is_done);
 		assert!(stream.next().await.is_none());
+	}
+
+	#[test]
+	fn parse_usage_extracts_native_generation_timings_or_none() {
+		let predicted = parse_usage(Some(&json!({
+			"prompt_tokens": 10,
+			"completion_tokens": 4,
+			"timings": {"predicted_ms": 123.6},
+			"eval_duration": 9_000_000_000u64,
+		})))
+		.expect("predicted timing usage");
+		assert_eq!(predicted.generation_ms, Some(124), "predicted_ms wins and rounds to ms");
+
+		let ollama = parse_usage(Some(&json!({
+			"prompt_tokens": 10,
+			"completion_tokens": 4,
+			"eval_duration": 2_500_000_000u64,
+		})))
+		.expect("ollama timing usage");
+		assert_eq!(ollama.generation_ms, Some(2_500), "eval_duration ns converts to ms");
+
+		for malformed in [
+			json!({"prompt_tokens": 1, "timings": {"predicted_ms": -5}}),
+			json!({"prompt_tokens": 1, "timings": {"predicted_ms": "oops"}}),
+			json!({"prompt_tokens": 1, "timings": []}),
+			json!({"prompt_tokens": 1, "eval_duration": -1}),
+			json!({"prompt_tokens": 1, "eval_duration": "slow"}),
+		] {
+			let parsed = parse_usage(Some(&malformed)).expect("usage still parses");
+			assert_eq!(parsed.generation_ms, None, "malformed timing stays None: {malformed}");
+		}
+		let absent = parse_usage(Some(&json!({"prompt_tokens": 1, "completion_tokens": 1})))
+			.expect("usage without timing");
+		assert_eq!(absent.generation_ms, None);
+	}
+
+	#[test]
+	fn accumulator_merges_root_timing_and_choice_usage_timing() {
+		let delta = delta_sink();
+		let mut root = StreamAccumulator::default();
+		root
+			.push(
+				parse(
+					r#"data: {"choices":[{"delta":{"content":"hi"}}],"timings":{"predicted_ms":432.4}}"#,
+				),
+				&delta,
+			)
+			.expect("timing frame");
+		root.push(parse("data: [DONE]"), &delta).expect("done");
+		let response = root.finish().expect("response");
+		assert_eq!(
+			response
+				.usage
+				.expect("timing-only usage created")
+				.generation_ms,
+			Some(432)
+		);
+
+		let mut split = StreamAccumulator::default();
+		split
+			.push(parse(r#"data: {"usage":{"prompt_tokens":7,"completion_tokens":3}}"#), &delta)
+			.expect("usage frame");
+		split
+			.push(
+				parse(
+					r#"data: {"choices":[{"delta":{"content":"ok"},"usage":{"eval_duration":1500000000}}],"timings":{"predicted_ms":250}}"#,
+				),
+				&delta,
+			)
+			.expect("final timing frame");
+		split.push(parse("data: [DONE]"), &delta).expect("done");
+		let usage = split
+			.finish()
+			.expect("split response")
+			.usage
+			.expect("usage");
+		assert_eq!(usage.input_tokens, Some(7));
+		assert_eq!(usage.output_tokens, Some(3));
+		assert_eq!(usage.generation_ms, Some(250), "root timing wins over usage timing");
+
+		let mut choice_only = StreamAccumulator::default();
+		choice_only
+			.push(
+				parse(
+					r#"data: {"choices":[{"delta":{"content":"x"},"usage":{"completion_tokens":2,"timings":{"predicted_ms":77}}}]}"#,
+				),
+				&delta,
+			)
+			.expect("choice usage timing");
+		choice_only
+			.push(parse("data: [DONE]"), &delta)
+			.expect("done");
+		let usage = choice_only
+			.finish()
+			.expect("response")
+			.usage
+			.expect("usage");
+		assert_eq!(usage.output_tokens, Some(2));
+		assert_eq!(usage.generation_ms, Some(77));
+	}
+
+	#[test]
+	fn parse_completion_json_and_sse_keep_absent_or_malformed_timings_none() {
+		let body = br#"{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"timings":{"predicted_ms":-1},"eval_duration":"bad"}"#;
+		let chunk = parse_completion_json(body).expect("chunk");
+		assert_eq!(chunk.native_generation_ms, None);
+		let response = {
+			let mut accumulator = StreamAccumulator::default();
+			accumulator.push(chunk, &delta_sink()).expect("push");
+			accumulator.finish().expect("response")
+		};
+		assert_eq!(response.usage, None, "no timing means no usage record invented");
+
+		let chunk = parse(
+			r#"data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"completion_tokens":2},"timings":{"predicted_ms":"bad"},"eval_duration":-3}"#,
+		);
+		assert_eq!(chunk.native_generation_ms, None);
+		assert_eq!(
+			chunk.usage.as_ref().and_then(|usage| usage.generation_ms),
+			None,
+			"malformed root timing never leaks into usage"
+		);
+
+		let body = br#"{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"timings":{"predicted_ms":321}}"#;
+		let chunk = parse_completion_json(body).expect("completion chunk");
+		assert_eq!(chunk.native_generation_ms, Some(321));
+		let mut accumulator = StreamAccumulator::default();
+		accumulator.push(chunk, &delta_sink()).expect("push");
+		let response = accumulator.finish().expect("response");
+		assert_eq!(response.usage.expect("timing usage").generation_ms, Some(321));
 	}
 }

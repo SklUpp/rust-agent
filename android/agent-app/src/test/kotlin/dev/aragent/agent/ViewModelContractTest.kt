@@ -722,6 +722,7 @@ class ViewModelContractTest {
             reasoningTokens = 66L,
             ttftMs = 55L,
             durationMs = 44L,
+            generationMs = 33L,
             cost = 0.75,
             premiumRequests = 3L,
         ),
@@ -771,6 +772,7 @@ class ViewModelContractTest {
                 reasoningTokens = 66L,
                 ttftMs = 55L,
                 durationMs = 44L,
+                generationMs = 33L,
                 cost = 0.75,
                 premiumRequests = 3L,
                 seqStart = 1L,
@@ -799,6 +801,7 @@ class ViewModelContractTest {
         assertEquals(888L, backendFooter.tokensOut)
         assertEquals(777L, backendFooter.cacheRead)
         assertEquals(44L, backendFooter.requestDurationMs)
+        assertEquals(33L, backendFooter.generationMs)
         assertEquals(0.75, backendFooter.cost!!, 0.0)
         assertEquals(3L, backendFooter.premiumRequests)
     }

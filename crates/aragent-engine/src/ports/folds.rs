@@ -15,6 +15,7 @@ pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 		&& usage.reasoning_tokens.is_none()
 		&& usage.ttft_ms.is_none()
 		&& usage.duration_ms.is_none()
+		&& usage.generation_ms.is_none()
 		&& usage.cost.is_none()
 		&& usage.premium_requests.is_none()
 	{
@@ -43,6 +44,7 @@ pub(crate) fn add_usage(into: &mut Option<ModelUsage>, usage: &ModelUsage) {
 	// by model time (OMP TS usage-row.ts:64-69), never by the whole
 	// multi-step turn wall-clock (which includes tool execution).
 	add(&mut slot.duration_ms, usage.duration_ms);
+	add(&mut slot.generation_ms, usage.generation_ms);
 	if let Some(cost) = usage.cost.filter(|cost| cost.is_finite()) {
 		slot.cost = Some(slot.cost.unwrap_or(0.0) + cost);
 	}
@@ -1429,5 +1431,19 @@ mod tests {
 		assert_eq!(stats.tokens_in, Some(15));
 		assert_eq!(stats.cache_read_tokens, Some(2));
 		assert_eq!(stats.total_tokens, Some(17));
+	}
+
+	#[test]
+	fn add_usage_sums_generation_ms_and_ignores_timing_only_zero_fold() {
+		let mut folded: Option<ModelUsage> = None;
+		add_usage(&mut folded, &ModelUsage { generation_ms: Some(120), ..ModelUsage::default() });
+		add_usage(&mut folded, &ModelUsage { generation_ms: Some(80), ..ModelUsage::default() });
+		let folded = folded.expect("timing-only usage folds");
+		assert_eq!(folded.generation_ms, Some(200));
+		assert!(!folded.has_token_counts(), "timing-only usage carries no prompt tokens");
+
+		let mut unchanged: Option<ModelUsage> = None;
+		add_usage(&mut unchanged, &ModelUsage::default());
+		assert!(unchanged.is_none(), "empty usage leaves the accumulator untouched");
 	}
 }

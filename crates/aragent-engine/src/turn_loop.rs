@@ -292,13 +292,14 @@ impl TurnState {
 }
 
 /// Successful stream result plus the per-attempt collector snapshot the
-/// post-response paths read (reasoning fallback, TTFT stamp).
+/// post-response paths read (reasoning fallback, timing stamps).
 pub(crate) struct ResponseReceipt {
 	response:           ModelResponse,
 	attempt_reasoning:  String,
 	attempt_text:       String,
 	saw_block:          bool,
 	first_delta_at:     Option<Instant>,
+	decode_ms:          Option<u64>,
 	attempt_started_at: Instant,
 }
 
@@ -352,9 +353,52 @@ struct DeltaCollector {
 	stream_attempt:    Arc<AtomicU32>,
 	attempt_emitted:   Arc<AtomicBool>,
 	first_delta_at:    Arc<Mutex<Option<Instant>>>,
+	decode:            Arc<Mutex<DecodeSpan>>,
 	saw_block:         Arc<AtomicBool>,
 	exact_guard:       Arc<Mutex<LoopGuard>>,
 	exact_signal:      Arc<Mutex<Option<LoopSignal>>>,
+}
+
+/// Per-gap cap on stall-filtered decode timing: network waits and provider
+/// stalls longer than this contribute at most the cap, never the wall time.
+const MAX_DECODE_GAP_MS: u64 = 2_500;
+
+/// Minimum accumulated decode span reported as a fallback measurement;
+/// shorter spans are below the footer-rate floor anyway.
+const MIN_DECODE_MS: u64 = 100;
+
+/// Accumulates content-delta gaps within one stream attempt. A single
+/// buffered burst has one instant (zero span) and returns `None` instead of
+/// fabricating throughput; distinct instants and the minimum sum filter
+/// sub-100ms noise.
+#[derive(Debug, Default)]
+struct DecodeSpan {
+	last:              Option<Instant>,
+	distinct_instants: u64,
+	sum_ms:            u64,
+}
+
+impl DecodeSpan {
+	fn observe(&mut self, now: Instant) {
+		match self.last {
+			None => {
+				self.last = Some(now);
+				self.distinct_instants = 1;
+			},
+			Some(last) if now != last => {
+				self.distinct_instants = self.distinct_instants.saturating_add(1);
+				let gap_ms =
+					u64::try_from(now.saturating_duration_since(last).as_millis()).unwrap_or(u64::MAX);
+				self.sum_ms = self.sum_ms.saturating_add(gap_ms.min(MAX_DECODE_GAP_MS));
+				self.last = Some(now);
+			},
+			Some(_) => {},
+		}
+	}
+
+	fn finish(&self) -> Option<u64> {
+		(self.distinct_instants >= 2 && self.sum_ms >= MIN_DECODE_MS).then_some(self.sum_ms)
+	}
 }
 
 /// Records freshly fired stream-rule matches for this attempt:
@@ -403,6 +447,7 @@ impl DeltaCollector {
 			stream_attempt: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
 			first_delta_at: Arc::new(Mutex::new(None)),
+			decode: Arc::new(Mutex::new(DecodeSpan::default())),
 			saw_block: Arc::new(AtomicBool::new(false)),
 			exact_guard: Arc::new(Mutex::new(LoopGuard::new(RepetitionLimits::default()))),
 			exact_signal: Arc::new(Mutex::new(None)),
@@ -479,6 +524,7 @@ impl DeltaCollector {
 		let stream_attempt = Arc::clone(&self.stream_attempt);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
 		let first_delta_at = Arc::clone(&self.first_delta_at);
+		let decode = Arc::clone(&self.decode);
 		let saw_block = Arc::clone(&self.saw_block);
 		let exact_guard = Arc::clone(&self.exact_guard);
 		let exact_signal = Arc::clone(&self.exact_signal);
@@ -499,12 +545,21 @@ impl DeltaCollector {
 				},
 			};
 			if has_content {
+				// Measure decode gaps before any TTSR/exact-cycle gate
+				// or `sink.emit`: bridge overflow drops downstream
+				// events and must never corrupt the timing.
+				let now = Instant::now();
 				let mut slot = first_delta_at
 					.lock()
 					.unwrap_or_else(std::sync::PoisonError::into_inner);
 				if slot.is_none() {
-					*slot = Some(Instant::now());
+					*slot = Some(now);
 				}
+				drop(slot);
+				decode
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.observe(now);
 			}
 			// L3 check on the accumulated buffer (digest + sole entry)
 			// before anything is emitted for this delta: the check
@@ -646,6 +701,10 @@ impl DeltaCollector {
 			.first_delta_at
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+		*self
+			.decode
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = DecodeSpan::default();
 		self.attempt_emitted.store(false, Ordering::Relaxed);
 		self.saw_block.store(false, Ordering::Relaxed);
 		self
@@ -710,6 +769,14 @@ impl DeltaCollector {
 			.first_delta_at
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
+	}
+
+	fn decode_ms(&self) -> Option<u64> {
+		self
+			.decode
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.finish()
 	}
 
 	fn emitted(&self) -> bool {
@@ -1070,6 +1137,7 @@ impl SessionActor {
 						attempt_text: collector.text_snapshot(),
 						saw_block: collector.saw_block(),
 						first_delta_at: collector.first_delta(),
+						decode_ms: collector.decode_ms(),
 						attempt_started_at,
 					});
 				},
@@ -1299,6 +1367,7 @@ impl SessionActor {
 			attempt_text,
 			saw_block,
 			first_delta_at,
+			decode_ms,
 			attempt_started_at,
 		} = receipt;
 		if is_cancelled(cancel) {
@@ -1331,6 +1400,11 @@ impl SessionActor {
 		if usage.duration_ms.is_none() {
 			usage.duration_ms =
 				Some(u64::try_from(attempt_started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+		}
+		// Native provider generation timing wins; the stall-filtered
+		// decode-span fallback only fills an absent value.
+		if usage.generation_ms.is_none() {
+			usage.generation_ms = decode_ms;
 		}
 
 		let mut assistant_data = AssistantMessageData {
@@ -2097,6 +2171,84 @@ mod tests {
 		let _ = collector.begin_attempt();
 		on_delta(ModelDelta::Reasoning("thinking".to_string()));
 		assert!(collector.first_delta().is_some());
+		assert!(collector.decode_ms().is_none(), "a single delta has no decode span");
+	}
+
+	#[test]
+	fn decode_span_burst_and_single_instant_stay_none() {
+		let base = Instant::now();
+		let mut single = DecodeSpan::default();
+		single.observe(base);
+		assert_eq!(single.finish(), None, "one content delta cannot measure a span");
+
+		let mut burst = DecodeSpan::default();
+		burst.observe(base);
+		burst.observe(base);
+		burst.observe(base);
+		assert_eq!(burst.finish(), None, "same-instant burst adds no span");
+
+		// Two distinct instants under the 100ms floor stay hidden.
+		let mut short = DecodeSpan::default();
+		short.observe(base);
+		short.observe(base + Duration::from_millis(99));
+		assert_eq!(short.finish(), None);
+		short.observe(base + Duration::from_millis(100));
+		assert_eq!(short.finish(), Some(100));
+	}
+
+	#[test]
+	fn decode_span_caps_long_stalls_at_2500ms_not_250ms() {
+		let base = Instant::now();
+		let mut span = DecodeSpan::default();
+		span.observe(base);
+		span.observe(base + Duration::from_millis(10_000));
+		assert_eq!(span.finish(), Some(2_500), "stall gap caps at 2500ms");
+		span.observe(base + Duration::from_millis(20_000));
+		assert_eq!(span.finish(), Some(5_000), "each capped gap still sums");
+	}
+
+	#[test]
+	fn reasoning_deltas_count_as_decode_instants_and_reset_per_attempt() {
+		let collector = DeltaCollector::new(
+			Arc::new(NullSink),
+			Arc::new(HookPipeline::new()),
+			Arc::from("s"),
+			Arc::from("t"),
+			Arc::new(ToolRegistry::new(vec![])),
+		);
+		let on_delta = collector.callback();
+		on_delta(ModelDelta::Reasoning(String::new()));
+		on_delta(ModelDelta::Text(String::new()));
+		on_delta(ModelDelta::ToolArguments {
+			slot:            0,
+			id:              None,
+			name:            None,
+			arguments_delta: String::new(),
+		});
+		{
+			let span = collector
+				.decode
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			assert!(span.last.is_none(), "empty content deltas never anchor the span");
+		}
+		on_delta(ModelDelta::Reasoning("think".to_string()));
+		{
+			let span = collector
+				.decode
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			assert_eq!(span.distinct_instants, 1, "reasoning delta anchors decode timing");
+		}
+		std::thread::sleep(Duration::from_millis(110));
+		on_delta(ModelDelta::Reasoning("more".to_string()));
+		let measured = collector
+			.decode_ms()
+			.expect("two reasoning deltas yield decode_ms");
+		assert!((100..=MAX_DECODE_GAP_MS).contains(&measured), "measured={measured}");
+
+		let _ = collector.begin_attempt();
+		assert!(collector.decode_ms().is_none(), "next attempt resets decode state");
 	}
 
 	#[test]

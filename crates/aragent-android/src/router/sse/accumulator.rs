@@ -156,6 +156,9 @@ fn merge_usage(slot: &mut Option<ModelUsage>, incoming: ModelUsage) {
 			if incoming.duration_ms.is_some() {
 				slot.duration_ms = incoming.duration_ms;
 			}
+			if incoming.generation_ms.is_some() {
+				slot.generation_ms = incoming.generation_ms;
+			}
 			if incoming.cost.is_some() {
 				slot.cost = incoming.cost;
 			}
@@ -175,16 +178,17 @@ fn merge_usage(slot: &mut Option<ModelUsage>, incoming: ModelUsage) {
 /// is a protocol error with finish-reason diagnostics.
 #[derive(Debug, Default)]
 pub(crate) struct StreamAccumulator {
-	text:          String,
-	reasoning:     String,
-	usage:         Option<ModelUsage>,
-	tool_calls:    Vec<ToolCallAccumulator>,
-	last_slot:     Option<usize>,
-	had_reasoning: bool,
-	had_refusal:   bool,
-	finish_reason: Option<String>,
-	done_seen:     bool,
-	accumulated:   usize,
+	text:                 String,
+	reasoning:            String,
+	usage:                Option<ModelUsage>,
+	native_generation_ms: Option<u64>,
+	tool_calls:           Vec<ToolCallAccumulator>,
+	last_slot:            Option<usize>,
+	had_reasoning:        bool,
+	had_refusal:          bool,
+	finish_reason:        Option<String>,
+	done_seen:            bool,
+	accumulated:          usize,
 }
 
 impl StreamAccumulator {
@@ -398,6 +402,7 @@ impl StreamAccumulator {
 			refusal,
 			tool_call_deltas,
 			usage,
+			native_generation_ms,
 			is_done,
 			stop_reason,
 			finish_reason,
@@ -445,6 +450,9 @@ impl StreamAccumulator {
 			&& has_usage(&usage)
 		{
 			merge_usage(&mut self.usage, usage);
+		}
+		if native_generation_ms.is_some() {
+			self.native_generation_ms = native_generation_ms;
 		}
 		if let Some(reasoning) = reasoning
 			&& !reasoning.is_empty()
@@ -514,6 +522,10 @@ impl StreamAccumulator {
 
 	/// Validate accumulated calls and produce the final response.
 	pub(crate) fn finish(self) -> Result<ModelResponse> {
+		let mut usage = self.usage;
+		if let Some(generation_ms) = self.native_generation_ms {
+			usage.get_or_insert_with(ModelUsage::default).generation_ms = Some(generation_ms);
+		}
 		let mut calls = Vec::with_capacity(self.tool_calls.len());
 		let mut seen = HashSet::new();
 		let truncated = self.finish_reason.as_deref().is_some_and(|reason| {
@@ -587,7 +599,7 @@ impl StreamAccumulator {
 					text: self.text,
 					tool_calls,
 					reasoning: self.reasoning,
-					usage: self.usage,
+					usage,
 					finish_reason: self.finish_reason.clone(),
 				});
 			}
@@ -629,7 +641,7 @@ impl StreamAccumulator {
 			text: self.text,
 			tool_calls,
 			reasoning: self.reasoning,
-			usage: self.usage,
+			usage,
 			finish_reason: self.finish_reason.clone(),
 		})
 	}

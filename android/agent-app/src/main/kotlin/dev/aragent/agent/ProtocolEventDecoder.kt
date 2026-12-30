@@ -217,6 +217,7 @@ internal data class AssistantUsage(
     val reasoningTokens: Long? = null,
     val ttftMs: Long? = null,
     val durationMs: Long? = null,
+    val generationMs: Long? = null,
     val cost: Double? = null,
     val premiumRequests: Long? = null,
 )
@@ -253,6 +254,7 @@ internal fun ModelUsage.toAssistantUsage(): AssistantUsage = AssistantUsage(
     reasoningTokens = reasoningTokens,
     ttftMs = ttftMs,
     durationMs = durationMs,
+    generationMs = generationMs,
     cost = cost,
     premiumRequests = premiumRequests,
 )

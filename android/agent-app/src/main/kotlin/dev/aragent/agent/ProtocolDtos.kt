@@ -153,6 +153,11 @@ data class ModelUsage(
     // attempt, in milliseconds. Turn/session folds sum these so footer
     // throughput divides by model time, not tool/idle wall-clock.
     @SerialName("duration_ms") val durationMs: Long? = null,
+    // Decode-span time in milliseconds: provider-native generation
+    // timing (`timings.predicted_ms` / `eval_duration`) when reported,
+    // otherwise the engine's stall-filtered inter-delta span. Turn and
+    // session folds sum these for footer throughput.
+    @SerialName("generation_ms") val generationMs: Long? = null,
     // Provider-reported total cost for this request, when the provider
     // itself reports one in its usage payload. The router model listing
     // carries no pricing, so this stays `None` unless reported — it is
