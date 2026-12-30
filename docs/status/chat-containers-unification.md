@@ -115,6 +115,15 @@ UI следует прототипу как ориентиру, но не
 
 ### 1.1 Плоская модель тул-блока (supersedes связанные контейнеры)
 
+> **Superseded ATT-24 (2026-12-30):** плоская модель ниже заменена
+> единым `ToolContainer` — один бордер `outlineVariant` r8 вокруг
+> header+input+output, шапка без иконки тула с мета-пилюлями, динамическая
+> `↗` только в шапке, горизонтальный скролл output при `wrap=false`,
+> `FullViewSheet` вместо `FullTextDialog`. Актуальная норма —
+> `PLAN.md` Supplement 6 (волны 1.2–1.3) и
+> `docs/specs/chat-ui-design-system.md` §§6,9,12; §§1.1–1.2 ниже —
+> история решений до ATT-24.
+
 - **Факт (`e15c346c`, уточнено Wave 1):** тул-блок — плоская модель
   `UnifiedBlockCard(bordered = false)`: без внешней скруглённой карточки/рамки;
   развёрнутое тело — прямой вложенный левый рельс 2dp (~11dp inset) на
@@ -576,6 +585,15 @@ Future-работа по out-of-workspace absolute-path — отдельный �
 Открытые (не выбраны): comma/whitespace/suffix для read; edit naming и
 default-режим; bash `env`/concurrency. (D6 naming `apply_patch` и
 ast_edit stop-on-stale D7 решены; см. D-UI-11 и `edit-modes-design.md`.)
+- **D-UI-ATT24:** приземлено волнами 1.1–1.3 — мета-пилюли (1.1),
+  единый `ToolContainer` (1.2) + `FullViewSheet` (1.3); цели будущих волн Supplement 6 —
+  верхний action bar (2.3), 2-рядный композер и TopBar ctx (3.1–3.2),
+  монохромная подсветка (4.1), `drawBehind` r4 inline-code пилюли
+  и спецконтейнеры Markdown (4.2). Supplement 5 волна 2.2 предписывала
+  вариант A (`drawBehind`), в коде реализован вариант B (SpanStyle);
+  волна 4.2 ATT-24 возвращает `drawBehind` как цель. Supersedes
+  плоские/двухсекционные контейнерные решения §§1.1–1.2 там, где
+  конфликтуют.
 
 ## 6. Приёмка
 

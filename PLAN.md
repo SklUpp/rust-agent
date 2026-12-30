@@ -762,6 +762,15 @@ docs/diff-check); тяжёлое — CI. Никаких заглушек/TODO/д
 Правок `aragent-engine` нет, кроме точечного фикса ниже и проверки
 статуса `Прервано`, если баг на стороне движка.
 
+**Supersession:** решения ATT-24 заменяют конфликтующие UI-нормы
+`docs/specs/chat-ui-design-system.md` (§§6, 8, 9, 12),
+`docs/status/chat-containers-unification.md` (§§1.1–1.2) и UI-пункты
+Supplement 5 (3.2 two-compartment Bash, 3.3 per-message actions/footer,
+4.1 композер) — docs-sync волны 5 по плану охватывает только
+`pr-d-interface-rules.md`, `PLAN.md` и `plan-execution-state.md`;
+прочие нормативные доки приведены к ATT-24 отдельным поручением
+владельца (2026-12-30), вне объёма волны 5.
+
 **Поправка локации `Some(128)` (верифицировано по коду):** сырого
 `Debug`-формата exit в `crates/aragent-android/src/shell.rs` нет;
 источник — `crates/aragent-engine/src/tools/bash.rs:238`

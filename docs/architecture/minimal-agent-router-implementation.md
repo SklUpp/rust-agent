@@ -499,7 +499,10 @@ fork/rewind`, `turn.prompt/cancel`, `approval.respond`, `ask.respond`, `queue.li
   без заголовка роли, кнопок copy/overflow и per-message footer; карточки одинаково
   full-width на одной стороне и различаются фоном/весом. Для legacy-вызовов с
   `menuActions == null` сохраняются прежние заголовок, `SelectionContainer` и
-  `LegacyMessageFooter` с временем/токенами сообщения. Long-press по сообщению открывает
+  `LegacyMessageFooter` с временем/токенами сообщения. (ATT-24, 2026-12-30:
+по плану `SelectionContainer` из ленты удаляется волной 2.3 —
+выделение только модальным листом; per-message footer удаляется
+волной 2.1 — один `ChatTurnFooter` на ход.) Long-press по сообщению открывает
   anchored `DropdownMenu` с **Copy**, **Quote** (optional `onQuote`), **Fork from message** и
   **Roll back to here**; Copy/Quote работают локально, Fork/Roll back — реализованные
   backend-команды (`session.fork`/`session.rewind`; rewind с подтверждением усекает журнал).
@@ -579,6 +582,8 @@ Hermes Android (chat-presentation/Talaria), opencode web (`sst/opencode` `packag
    long-press меню вызывает `AgentChatViewModel.quoteMessage()` и вставляет `> …` цитату
    (cap 2000 символов) в draft composer; range selection в compact-сообщениях не возвращается,
    т.к. `SelectionContainer` перехватывает long-press.
+   (ATT-24 волна 2.3 снимает это ограничение по плану: SelectionContainer
+   из ленты убирается, long-press ведёт верхний контекстный-bar.)
 
 Backend-гейтированные паттерны (не имитируются фиктивно): todo/steps checklist и scoped
 approval требуют событий/полей backend; changed-files summary и per-turn model metadata
@@ -1552,7 +1557,8 @@ python3 .github/scripts/check-docs.py
   без diff), `edit` при упавшем re-read синтезирует post в памяти
   вместо тихого пропуска, бейдж `[diff]` по факту наличия diff-строк,
   в свёрнутой карточке видны первые строки diff (single 3, grouped 2);
-  дедуп по двухсекционной OMP-схеме — аргумент объявления в шапке
+  дедуп по двухсекционной OMP-схеме (ATT-24 волна 1.2 supersedes схему:
+  единый ToolContainer, дедуп шапки сохранён) — аргумент объявления в шапке
   (`Name · target`) один раз, expanded = результат + вторичные
   `k: v` только для необъявленных аргументов (per-kind наборы;
   grouped прячет branch-label при раскрытии; think без `------`;
