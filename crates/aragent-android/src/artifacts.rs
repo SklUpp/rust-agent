@@ -133,16 +133,22 @@ impl FsArtifactStore {
 			self.recount_bytes();
 			return;
 		};
-		let live: HashSet<String> = sessions
-			.flatten()
-			.filter_map(|entry| {
-				entry
-					.file_name()
-					.to_str()
-					.and_then(|name| name.strip_suffix(".jsonl"))
-					.map(str::to_string)
-			})
-			.collect();
+		let mut live: HashSet<String> = HashSet::new();
+		for entry in sessions {
+			let Ok(entry) = entry else {
+				// Partial read: the live set would be incomplete, so
+				// refuse the sweep entirely (fail-safe like blob GC).
+				self.recount_bytes();
+				return;
+			};
+			if let Some(sid) = entry
+				.file_name()
+				.to_str()
+				.and_then(|name| name.strip_suffix(".jsonl"))
+			{
+				live.insert(sid.to_string());
+			}
+		}
 		for entry in entries.flatten() {
 			let Ok(kind) = entry.file_type() else {
 				continue;

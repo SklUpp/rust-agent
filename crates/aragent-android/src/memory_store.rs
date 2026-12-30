@@ -348,6 +348,13 @@ impl MemoryStore {
 			// pages in bounded steps instead of a full-file VACUUM.
 			connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
 			initialize(&mut connection)?;
+			// Existing databases keep their creation-time vacuum mode;
+			// the pragma above is a no-op for them, so rebuild once
+			// when the mode is not yet incremental.
+			let auto_vacuum: i64 = connection.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
+			if auto_vacuum != 2 {
+				connection.execute_batch("VACUUM")?;
+			}
 			// Reclaim expired inferred rows in bounded batches on open.
 			cleanup_expired_connection(&mut connection, TTL_CLEANUP_BATCH)?;
 			Ok(Self { path: path.clone(), connection: Mutex::new(connection) })
