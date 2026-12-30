@@ -913,6 +913,21 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn hashline_new_file_omission_does_not_warn() {
+		let (ctx, workspace, _tx) = test_ctx(&[]);
+		let ctx = hashline_ctx(&ctx, false);
+		let input = format!("[src/new.rs#{}]\nPUT 1.=1:\n+// ... existing code ...\n", tag_of(""));
+		let result = EditTool
+			.execute(&ctx, json!({"input": input}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(!content.contains("omission placeholder"), "{content}");
+		assert_eq!(file_text(&workspace, "src/new.rs"), "// ... existing code ...\n");
+	}
+
+	#[tokio::test]
 	async fn batch_second_entry_sees_prior_post_state() {
 		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "a\n")]);
 		let result = EditTool

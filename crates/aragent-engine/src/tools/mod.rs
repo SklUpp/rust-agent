@@ -147,7 +147,10 @@ mod tests {
 
 	use serde_json::{Value, json};
 
-	use super::{default_registry, prepare_call};
+	use super::{
+		MAX_SPAWN_DEPTH, SubagentOutcome, SubagentRequest, SubagentSemaphore, SubagentSpawner,
+		TaskTool, default_registry, prepare_call,
+	};
 	use crate::{
 		args::{approval_prompt_text, summarize_tool},
 		domain::{ApiError, Result},

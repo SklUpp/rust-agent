@@ -336,6 +336,14 @@ mod tests {
 			slice_read_text(&text, offset, limit)
 		}
 
+		async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
+			let text = self.read_text(path, None, None).await?;
+			if text.len() > WHOLE_FILE_READ_LIMIT {
+				return Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT });
+			}
+			Ok(BoundedFile::Whole(text))
+		}
+
 		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
 			self
 				.files

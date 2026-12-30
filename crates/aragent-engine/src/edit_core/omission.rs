@@ -45,28 +45,27 @@ fn is_omission_line(line: &str) -> bool {
 	} else {
 		&["//", "/*", "#", "--"]
 	};
-	let bytes = trimmed.as_bytes();
-	let mut in_single = false;
+	// char_indices keeps every slice index on a char boundary even
+	// with multi-byte text outside quotes. Single quotes are not
+	// tracked: lifetimes (`&'a str`) would otherwise stick the
+	// scanner inside a phantom string and hide real trailing
+	// comments (warn-only approximation; a `'// ...'` literal can
+	// false-positive).
 	let mut in_double = false;
 	let mut escaped = false;
 	let mut marker_at: Option<usize> = None;
-	let mut index = 0;
-	while index < bytes.len() {
-		let byte = bytes[index];
+	for (index, ch) in trimmed.char_indices() {
 		if escaped {
 			escaped = false;
-			index += 1;
 			continue;
 		}
-		if byte == b'\\' && (in_single || in_double) {
+		if ch == '\\' && in_double {
 			escaped = true;
-			index += 1;
 			continue;
 		}
-		match byte {
-			b'"' if !in_single => in_double = !in_double,
-			b'\'' if !in_double => in_single = !in_single,
-			_ if !in_single && !in_double => {
+		match ch {
+			'"' => in_double = !in_double,
+			_ if !in_double => {
 				if markers
 					.iter()
 					.any(|marker| trimmed[index..].starts_with(marker))
@@ -77,7 +76,6 @@ fn is_omission_line(line: &str) -> bool {
 			},
 			_ => {},
 		}
-		index += 1;
 	}
 	let Some(marker_at) = marker_at else {
 		return false;
@@ -153,6 +151,13 @@ fn a() {
 		assert_eq!(findings.len(), 1, "{findings:?}");
 		// `;` after code is a statement terminator, not a comment opener.
 		assert!(find("a.rs", "let x = 1; ... rest of file ...\n").is_empty());
+		// Multi-byte chars outside quotes must not panic the scan.
+		assert!(find("src/a.rs", "fn café() {}\n").is_empty());
+		let findings = find("src/a.rs", "fn café() {} // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
+		// Lifetimes must not hide a real trailing comment.
+		let findings = find("src/a.rs", "fn f(x: &'a str) {} // ... rest of file ...\n");
+		assert_eq!(findings.len(), 1, "{findings:?}");
 	}
 
 	#[test]
