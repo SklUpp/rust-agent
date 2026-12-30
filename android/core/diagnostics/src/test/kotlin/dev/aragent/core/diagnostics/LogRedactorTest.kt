@@ -196,4 +196,22 @@ class LogRedactorTest {
         assertTrue(benign.contains("42"))
         assertTrue(benign.contains("note"))
     }
+
+    @Test
+    fun plainIdentifiersAreNotMangledByTokenShapes() {
+        val identifiers = listOf(
+            "workspace_manager",
+            "task_presentation",
+            "ask_coordinator",
+            "markdown_table_row",
+            "network_timeout_ms",
+            "key_abcdefghijklmnop",
+            "token_abcdefghijklmnop",
+            "secret_abcdefghijklmnop",
+        )
+        for (identifier in identifiers) {
+            assertEquals(identifier, LogRedactor.redact(identifier))
+            assertEquals("use $identifier here", LogRedactor.redact("use $identifier here"))
+        }
+    }
 }

@@ -254,6 +254,9 @@ fn redact_webhooks(text: &str) -> String {
 }
 
 fn slack_webhook_at(text: &str, i: usize) -> Option<usize> {
+	if !is_word_boundary_before(text, i) {
+		return None;
+	}
 	let prefix = "hooks.slack.com/services/";
 	let rest = text.get(i..)?.strip_prefix(prefix)?;
 	let run = run_len(rest.as_bytes(), 0, &|b| {
@@ -263,6 +266,9 @@ fn slack_webhook_at(text: &str, i: usize) -> Option<usize> {
 }
 
 fn discord_webhook_at(text: &str, i: usize) -> Option<usize> {
+	if !is_word_boundary_before(text, i) {
+		return None;
+	}
 	for prefix in ["discord.com/api/webhooks/", "discordapp.com/api/webhooks/"] {
 		let Some(rest) = text.get(i..).and_then(|tail| tail.strip_prefix(prefix)) else {
 			continue;
@@ -283,13 +289,7 @@ fn discord_webhook_at(text: &str, i: usize) -> Option<usize> {
 
 fn redact_token_shapes(text: &str) -> String {
 	let mut out = redact_with(text, |s, i| {
-		prefixed_run(
-			s,
-			i,
-			&["sk", "pk", "rk", "tok", "key", "secret", "token", "password"],
-			12,
-			is_ident,
-		)
+		prefixed_run(s, i, &["sk-", "sk_", "pk-", "pk_", "rk-", "rk_", "tok-", "tok_"], 11, is_ident)
 	});
 	out = redact_with(&out, jwt_at);
 	out = redact_with(&out, |s, i| {
@@ -547,6 +547,9 @@ fn prefixed_run(
 	min: usize,
 	class: impl Fn(u8) -> bool,
 ) -> Option<usize> {
+	if !is_word_boundary_before(text, i) {
+		return None;
+	}
 	let bytes = text.as_bytes();
 	for prefix in prefixes {
 		if !text[i..].starts_with(prefix) {
@@ -562,6 +565,9 @@ fn prefixed_run(
 }
 
 fn jwt_at(text: &str, i: usize) -> Option<usize> {
+	if !is_word_boundary_before(text, i) {
+		return None;
+	}
 	let bytes = text.as_bytes();
 	let first = run_len(bytes, i, &is_ident);
 	if first < 8 || !text[i..].starts_with("eyJ") || bytes.get(i + first) != Some(&b'.') {
@@ -746,5 +752,46 @@ mod tests {
 				"container leaked: {redacted}"
 			);
 		}
+	}
+
+	#[test]
+	fn plain_identifiers_are_not_redacted() {
+		for identifier in [
+			"workspace_manager",
+			"task_presentation",
+			"ask_coordinator",
+			"markdown_table_row",
+			"network_timeout_ms",
+		] {
+			assert_eq!(redact_secrets(identifier), identifier);
+			let sentence = format!("use {identifier} here");
+			assert_eq!(redact_secrets(&sentence), sentence);
+		}
+		for bare in ["key_abcdefghijklmnop", "token_abcdefghijklmnop", "secret_abcdefghijklmnop"] {
+			assert_eq!(redact_secrets(bare), bare);
+		}
+	}
+
+	#[test]
+	fn token_shapes_require_word_boundary_and_separator() {
+		for prefix in ["sk-", "sk_", "pk-", "pk_", "rk-", "rk_", "tok-", "tok_"] {
+			let token = format!("{prefix}1234567890abcdef");
+			let input = format!("{token} tail");
+			let out = redact_secrets(&input);
+			assert!(out.starts_with("<redacted>"), "not redacted: {input} -> {out}");
+			assert!(!out.contains("1234567890abcdef"), "leaked: {out}");
+		}
+		for untouched in ["xsk-1234567890abcdef", "xtok_1234567890abcdef"] {
+			assert_eq!(redact_secrets(untouched), untouched);
+		}
+		let jwt = "xeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.SflKxwRJSMeKKF2QT4fwpMeJf3fXy";
+		assert_eq!(redact_secrets(jwt), jwt);
+		let slack = format!(
+			"xhooks.slack.com/services/{}/{}/{}",
+			"T00000000", "B00000000", "XXXXXXXXXXXXXXXXXXXXXXXX"
+		);
+		assert_eq!(redact_secrets(&slack), slack);
+		let discord = "xdiscord.com/api/webhooks/123456789012345678/abcDEF1234567890abcDEF1234";
+		assert_eq!(redact_secrets(discord), discord);
 	}
 }
