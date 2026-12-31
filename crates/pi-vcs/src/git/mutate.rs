@@ -30,7 +30,7 @@ pub(super) const INDEX_SHARED_PERMISSIONS: gix_fs::SharedPermissions =
 	gix_fs::SharedPermissions::Umask;
 
 /// Private ref namespace holding rewind checkpoint trees.
-const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
+pub(crate) const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
 
 /// How long an exited hook's pipes get to reach EOF before the group is reaped
 /// and the commit reports a timeout. A descendant that escaped the process
@@ -1323,6 +1323,27 @@ fn write_index_tree(
 	write_tree_node(repo, root)
 }
 
+/// Build and write a tree from flat `(path, mode, oid)` entries.
+pub(crate) fn write_tree_from_files(
+	repo: &gix::Repository,
+	files: &[(String, gix::index::entry::Mode, gix::hash::ObjectId)],
+) -> Result<gix::hash::ObjectId> {
+	let mut root = TreeNode::default();
+	for (path, mode, oid) in files {
+		let parts: Vec<&str> = path.split('/').collect();
+		let mut node = &mut root;
+		for part in &parts[..parts.len().saturating_sub(1)] {
+			node = node.dirs.entry(BString::from(part.as_bytes())).or_default();
+		}
+		if let Some(name) = parts.last() {
+			node
+				.files
+				.push((BString::from(name.as_bytes()), *mode, *oid));
+		}
+	}
+	write_tree_node(repo, root)
+}
+
 fn write_tree_node(repo: &gix::Repository, node: TreeNode) -> Result<gix::hash::ObjectId> {
 	let mut entries = Vec::with_capacity(node.files.len() + node.dirs.len());
 	for (name, mode, oid) in node.files {
@@ -1344,13 +1365,13 @@ fn write_tree_node(repo: &gix::Repository, node: TreeNode) -> Result<gix::hash::
 		.map_err(|e| Error::backend("git write-tree", e))
 }
 
-fn checkpoint_ref(session: &str, turn_seq: u64) -> Result<String> {
+pub(crate) fn checkpoint_ref(session: &str, turn_seq: u64) -> Result<String> {
 	validate_checkpoint_session(session)?;
 	Ok(format!("{CHECKPOINT_REF_PREFIX}{session}/{turn_seq}"))
 }
 
 /// Validate a session label as a single safe git ref path component.
-fn validate_checkpoint_session(session: &str) -> Result<()> {
+pub(crate) fn validate_checkpoint_session(session: &str) -> Result<()> {
 	let unsafe_char = |ch: char| {
 		ch.is_control()
 			|| ch.is_whitespace()
@@ -1371,7 +1392,7 @@ fn validate_checkpoint_session(session: &str) -> Result<()> {
 	Ok(())
 }
 
-fn validate_checkpoint_token(token: &str) -> Result<()> {
+pub(crate) fn validate_checkpoint_token(token: &str) -> Result<()> {
 	let invalid =
 		|| Error::backend("git checkpoint", format!("invalid checkpoint token: {token:?}"));
 	let Some(rest) = token.strip_prefix(CHECKPOINT_REF_PREFIX) else {
@@ -1652,7 +1673,7 @@ fn update_current_head(repo: &gix::Repository, path: &Path, id: gix::hash::Objec
 	Ok(())
 }
 
-fn restore_index_paths(
+pub(crate) fn restore_index_paths(
 	root: &Path,
 	repo: &gix::Repository,
 	index: &gix::index::File,
@@ -1711,7 +1732,7 @@ fn restore_index_paths(
 /// Reject checkout paths whose parent components traverse a symlink: restore
 /// may replace the final entry, but must never write through a link outside the
 /// checkout root.
-fn reject_checkout_symlink_ancestors(root: &Path, path: &str) -> Result<()> {
+pub(crate) fn reject_checkout_symlink_ancestors(root: &Path, path: &str) -> Result<()> {
 	let mut current = root.to_owned();
 	let mut components = Path::new(path).components().peekable();
 	while let Some(component) = components.next() {
@@ -2134,7 +2155,11 @@ fn registered_admin(git_entry: &Path) -> Result<Option<PathBuf>> {
 /// (`create_new`), write + `sync_all`, then rename the lock into place.
 /// The lock is removed on any failure so a crashed/errored write never wedges
 /// the ref; a pre-existing lock owned by another writer is left untouched.
-fn write_loose_ref(git_dir: &Path, name: &str, target: &gix::refs::Target) -> Result<()> {
+pub(crate) fn write_loose_ref(
+	git_dir: &Path,
+	name: &str,
+	target: &gix::refs::Target,
+) -> Result<()> {
 	let path = git_dir.join(name);
 	if let Some(parent) = path.parent() {
 		fs::create_dir_all(parent)?;
