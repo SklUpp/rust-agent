@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -213,15 +214,19 @@ private fun FullViewActiveBody(
 ) {
     if (markdown) {
         val spacing = LocalAragentSpacingTokens.current
-        Box(
-            modifier = modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = spacing.sm),
-        ) {
-            MarkdownText(
-                text = activeTab?.content.orEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+        // SelectionContainer parity with the code body: text in the
+        // sheet stays selectable/copyable in both render modes.
+        SelectionContainer {
+            Box(
+                modifier = modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = spacing.sm),
+            ) {
+                MarkdownText(
+                    text = activeTab?.content.orEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     } else {
         FullViewCodeBody(
@@ -287,6 +292,9 @@ private fun FullViewTabItem(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = dimens.touchTarget)
+            .semantics {
+                selected = selected
+            }
             .clickable(role = Role.Tab, onClick = onSelect)
             .drawBehind {
                 if (selected) {
