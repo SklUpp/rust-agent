@@ -21,6 +21,7 @@ use crate::{
 #[serde(rename_all = "lowercase")]
 pub enum ConfigProvenance {
 	Default,
+	Preset,
 	Global,
 	Project,
 	Env,
@@ -32,6 +33,7 @@ impl ConfigProvenance {
 	pub fn label(self) -> &'static str {
 		match self {
 			Self::Default => "default",
+			Self::Preset => "preset",
 			Self::Global => "global",
 			Self::Project => "project",
 			Self::Env => "env",

@@ -91,7 +91,10 @@ pub fn merge_layers(
 		let keys: Vec<String> = patch_keys(&patch);
 		config.apply_patch(&patch);
 		layers.push(LoadedLayer {
-			provenance: ConfigProvenance::Global,
+			// The preset layer is its own rung (default < preset <
+			// global): labeling it Global misstated which layer a
+			// preset-pinned key came from in config.get provenance.
+			provenance: ConfigProvenance::Preset,
 			keys,
 			warnings: Vec::new(),
 			failure: None,
