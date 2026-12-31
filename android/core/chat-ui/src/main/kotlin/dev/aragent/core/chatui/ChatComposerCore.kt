@@ -220,6 +220,15 @@ fun ChatComposerCore(
             syncComposerFieldValue(rawFieldValue, draft)
         }
     }
+    // Realign the raw holder with the synced value: without this a
+    // second consecutive external change (send-clear then quote)
+    // syncs from stale pre-sync text/selection and misplaces the
+    // cursor mid-text (ReviewAtt33Ux P2).
+    LaunchedEffect(fieldValue) {
+        if (rawFieldValue.text != fieldValue.text) {
+            rawFieldValue = fieldValue
+        }
+    }
     // IME-hide edge only: park selection at end + clear focus.
     val imeInsets = WindowInsets.ime
     val density = LocalDensity.current

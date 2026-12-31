@@ -240,47 +240,6 @@ private fun Modifier.promptCardCollapseSwipe(
     )
 }
 
-/** Compact one-line strip shown after an Ask/Approval card is collapsed. */
-@Composable
-private fun CollapsedPromptStrip(
-    icon: ImageVector,
-    iconTint: Color,
-    title: String,
-    onExpand: () -> Unit,
-) {
-    val fontWeightAdjustment = systemFontWeightAdjustment()
-    PromptCardShell(onClick = onExpand) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = AragentIcons.Outlined.ExpandMore,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
-        }
-    }
-}
-
 /** One-line folded approval (queued behind the head, or unfocused face). */
 @Composable
 internal fun FoldedApprovalRow(
@@ -791,10 +750,6 @@ internal fun AskCard(
     val questionTabState = rememberScrollState()
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
     val requiredTitle = stringResource(R.string.ask_required)
-    val compactTitle = ask.questions.firstOrNull()
-        ?.let { it.header.ifBlank { it.question } }
-        .orEmpty()
-        .ifBlank { requiredTitle }
     val fontWeightAdjustment = systemFontWeightAdjustment()
     val bodyVisible = askCardBodyVisible(modal, expanded)
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
