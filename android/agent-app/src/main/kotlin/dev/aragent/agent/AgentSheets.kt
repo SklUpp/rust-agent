@@ -930,6 +930,15 @@ internal fun AskCard(
                 // question text carries the anchor when present.
                 val anchorModifier = Modifier.onGloballyPositioned { coordinates ->
                     val y = coordinates.positionInParent().y.toInt()
+                    // Only publish a new offsets list when this anchor
+                    // actually moved; reassigning an equal list on every
+                    // layout pass churns recomposition for nothing.
+                    if (
+                        questionOffsets.size == ask.questions.size &&
+                        questionOffsets.getOrNull(index) == y
+                    ) {
+                        return@onGloballyPositioned
+                    }
                     questionOffsets = questionOffsets.mapIndexed { i, existing ->
                         if (i == index) y else existing
                     }.let { if (it.size == ask.questions.size) it else List(ask.questions.size) { q ->

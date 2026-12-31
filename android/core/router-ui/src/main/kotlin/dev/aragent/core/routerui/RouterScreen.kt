@@ -1,5 +1,6 @@
 package dev.aragent.core.routerui
 
+import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.ui.AragentIcons
 
 import android.annotation.SuppressLint
@@ -8,7 +9,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Message
-import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -1147,22 +1147,28 @@ private fun blockedSubresourceResponse(): WebResourceResponse =
         ByteArrayInputStream(ByteArray(0)),
     )
 
+/** WebView diagnostics sink: forwards to [DiagLog] (disk flight
+ *  recorder) instead of raw logcat so router-web records survive
+ *  export/clear-logs like every other module. Messages stay
+ *  sanitized/redacted before they reach DiagLog. */
 private object RouterScreenLog {
     const val TAG_WEB = "AragentWeb"
+
+    private const val MODULE = "router-web"
 
     fun redactUrl(url: String): String = RouterLogSanitizer.redactUrl(url)
 
     fun redactMessage(message: String): String = RouterLogSanitizer.redactMessage(message)
 
     fun i(tag: String, message: String) {
-        Log.i(tag, RouterLogSanitizer.redactMessage(message))
+        DiagLog.i(MODULE, tag, RouterLogSanitizer.redactMessage(message))
     }
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
-        Log.w(tag, RouterLogSanitizer.formatMessage(message, throwable))
+        DiagLog.w(MODULE, tag, RouterLogSanitizer.formatMessage(message, throwable))
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
-        Log.e(tag, RouterLogSanitizer.formatMessage(message, throwable))
+        DiagLog.e(MODULE, tag, RouterLogSanitizer.formatMessage(message, throwable))
     }
 }

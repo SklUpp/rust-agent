@@ -335,7 +335,13 @@ internal fun summarizeTurnDigestWithPresentations(
         // [TurnDigestResult]); blank ids never key the map.
         var settledTool = !tool.running
         if (benignSkip || denied) settledTool = false
-        val presentation = if (spec.needsPresentationForDigest(tool.running)) {
+        // Oversized payloads (>64KiB) skip the synchronous digest build:
+        // the header stays a lightweight preview and the tool card
+        // itself builds its presentation async on Dispatchers.Default
+        // (see ToolExecutionCard's async gate).
+        val presentationTooLarge =
+            toolPresentationPayloadChars(tool) > TOOL_PRESENTATION_ASYNC_MIN_CHARS
+        val presentation = if (!presentationTooLarge && spec.needsPresentationForDigest(tool.running)) {
             buildToolPresentation(
                 tool,
                 grepSkippedLabel = grepSkippedLabel,

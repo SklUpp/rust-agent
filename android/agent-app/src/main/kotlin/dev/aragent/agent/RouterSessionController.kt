@@ -125,7 +125,30 @@ internal class RouterSessionController(
     fun saveOpenCodeKey(value: String) {
         val generation = routerGeneration
         scope.launch {
-            runtime.setOpenCodeKey(value)
+            try {
+                runtime.setOpenCodeKey(value)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Never report a false "saved": surface the failure and
+                // skip the present-flag update / router restart.
+                DiagLog.w(
+                    "credentials",
+                    "opencode_key_save_failed",
+                    "OpenCode key save failed",
+                    mapOf("err" to error.javaClass.simpleName),
+                    error,
+                )
+                if (generation != routerGeneration) return@launch
+                state.update {
+                    it.copy(
+                        router = it.router.copy(
+                            error = error.message ?: "failed to save OpenCode key",
+                        ),
+                    )
+                }
+                return@launch
+            }
             val present = runtime.openCodeKeyPresent()
             cachedOpenCodeKeyPresent = present
             if (generation != routerGeneration) return@launch
@@ -143,11 +166,38 @@ internal class RouterSessionController(
     fun clearOpenCodeKey() {
         val generation = routerGeneration
         scope.launch {
-            runtime.setOpenCodeKey("")
+            try {
+                runtime.setOpenCodeKey("")
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                DiagLog.w(
+                    "credentials",
+                    "opencode_key_clear_failed",
+                    "OpenCode key clear failed",
+                    mapOf("err" to error.javaClass.simpleName),
+                    error,
+                )
+                if (generation != routerGeneration) return@launch
+                state.update {
+                    it.copy(
+                        router = it.router.copy(
+                            error = error.message ?: "failed to clear OpenCode key",
+                        ),
+                    )
+                }
+                return@launch
+            }
             val present = runtime.openCodeKeyPresent()
             cachedOpenCodeKeyPresent = present
             if (generation != routerGeneration) return@launch
             state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
+            // Mirror saveOpenCodeKey: restart :router so the cleared
+            // key takes effect now instead of waiting for a manual
+            // restart (Go side rebuilds its env from the cleared store).
+            if (state.value.destination == AppDestination.Providers && state.value.router.running) {
+                startRouter()
+            }
         }
     }
 

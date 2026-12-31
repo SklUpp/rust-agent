@@ -46,12 +46,21 @@ internal class RouterCredentials(
     /** User-entered OpenCode Go plugin key; empty when unset (never auto-generated). */
     suspend fun openCodeKey(): String = mutex.withLock { readStoredLocked(KEY_OPENCODE_GO) }
 
+    /**
+     * Persists (or clears) the OpenCode key. Failures (Keystore seal or
+     * DataStore persist) are logged without key material and rethrown
+     * so the caller can surface the error instead of reporting a
+     * false "saved"; the in-memory cache is only updated after the
+     * store write succeeds.
+     */
     suspend fun setOpenCodeKey(value: String) {
         mutex.withLock {
             val trimmed = value.trim()
             if (trimmed.isEmpty()) {
                 try {
                     store.edit { it.remove(KEY_OPENCODE_GO) }
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (error: IOException) {
                     DiagLog.w(
                         "credentials",
@@ -60,11 +69,37 @@ internal class RouterCredentials(
                         mapOf("err" to error.javaClass.simpleName),
                         error,
                     )
+                    throw error
                 }
                 memory.remove(KEY_OPENCODE_GO.name)
             } else {
-                runCatching { encrypt(trimmed) }.onSuccess { encrypted ->
-                    persistLocked(KEY_OPENCODE_GO, encrypted)
+                val encrypted = try {
+                    encrypt(trimmed)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    DiagLog.e(
+                        "credentials",
+                        "opencode_key_encrypt_failed",
+                        "OpenCode key seal failed",
+                        mapOf("err" to error.javaClass.simpleName),
+                        error,
+                    )
+                    throw error
+                }
+                try {
+                    store.edit { it[KEY_OPENCODE_GO] = encrypted }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: IOException) {
+                    DiagLog.w(
+                        "credentials",
+                        "credential_persist_failed",
+                        "credential persist failed for ${KEY_OPENCODE_GO.name}",
+                        mapOf("err" to error.javaClass.simpleName),
+                        error,
+                    )
+                    throw error
                 }
                 memory[KEY_OPENCODE_GO.name] = trimmed
             }

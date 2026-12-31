@@ -320,7 +320,31 @@ private fun TableBlock(
     var showFullView by remember(table) { mutableStateOf(false) }
     val expandLabel = stringResource(R.string.table_expand_details)
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    // The expand button sits in flow above the table (end-aligned)
+    // instead of overlaying the top-right corner, so it can never
+    // cover the right header cell.
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            IconButton(
+                onClick = { showFullView = true },
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        androidx.compose.foundation.shape.CircleShape,
+                    ),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = expandLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = RoundedCornerShape(6.dp),
@@ -357,25 +381,6 @@ private fun TableBlock(
                     }
                 }
             }
-        }
-        // Contour expand icon sits outside the table's shape clip so
-        // its 48dp overlay zone is never clipped by the cell bounds.
-        IconButton(
-            onClick = { showFullView = true },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(48.dp)
-                .background(
-                    MaterialTheme.colorScheme.surfaceContainerHigh,
-                    androidx.compose.foundation.shape.CircleShape,
-                ),
-        ) {
-            Icon(
-                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                contentDescription = expandLabel,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
         }
     }
     if (showFullView) {

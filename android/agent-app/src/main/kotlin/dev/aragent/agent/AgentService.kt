@@ -11,6 +11,8 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import dev.aragent.core.diagnostics.DiagLog
+import java.io.File
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
@@ -19,6 +21,24 @@ import kotlinx.serialization.json.jsonPrimitive
 /** Notification Stop action sent by the foreground-notification
  *  PendingIntent to this service. */
 internal const val AGENT_SERVICE_ACTION_STOP = "dev.aragent.agent.action.STOP_AGENT"
+
+/** Staged attachments untouched for 7 days are treated as orphaned
+ *  (crash leftovers) and pruned at `:server` startup. */
+internal const val STAGED_ATTACHMENTS_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+
+/** Deletes files in [dir] whose mtime is older than
+ *  `nowMs - maxAgeMs`; returns the deleted count. Missing dir is a
+ *  no-op. Pure over the filesystem for unit tests. */
+internal fun pruneStaleStagedFiles(dir: File, nowMs: Long, maxAgeMs: Long): Int {
+    val cutoff = nowMs - maxAgeMs
+    var deleted = 0
+    dir.listFiles().orEmpty().forEach { file ->
+        if (file.isFile && file.lastModified() < cutoff && file.delete()) {
+            deleted++
+        }
+    }
+    return deleted
+}
 
 /** Pure `onStartCommand` routing: the notification Stop action
  *  shuts the runtime down; a null intent (system restart we cannot
@@ -100,6 +120,13 @@ class AgentService : Service() {
                 .onFailure { logFailure("set_foreground_failed", "setForeground failed", it) }
         }
 
+        override fun setVerboseUntil(untilEpochMs: Long) {
+            DiagLog.setVerboseUntil(untilEpochMs)
+            runCatching {
+                AgentNative.setVerbose(untilEpochMs > System.currentTimeMillis())
+            }.onFailure { logFailure("set_verbose_failed", "native setVerbose failed", it) }
+        }
+
         override fun shutdown() {
             synchronized(runtimeLock) {
                 runtimeInitialized = false
@@ -113,6 +140,26 @@ class AgentService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        pruneStaleStagedAttachmentsAsync()
+    }
+
+    /** Startup GC of orphaned staged attachments (staged by the UI
+     *  process but never sent/removed, e.g. after a crash): deletes
+     *  files in `agent/staging` older than [STAGED_ATTACHMENTS_MAX_AGE_MS]
+     *  on a daemon thread. Live drafts are far younger than the bound. */
+    private fun pruneStaleStagedAttachmentsAsync() {
+        val dir = File(filesDir, "agent/staging")
+        Thread(
+            {
+                runCatching {
+                    pruneStaleStagedFiles(dir, System.currentTimeMillis(), STAGED_ATTACHMENTS_MAX_AGE_MS)
+                }
+            },
+            "staging-gc",
+        ).apply {
+            isDaemon = true
+            start()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -181,6 +228,10 @@ class AgentService : Service() {
         // the UI process observes the disconnect, unbinds, and
         // surfaces Stopped/Disconnected instead of a live connection
         // to nothing.
+        // Drain the flight recorder to disk first: killProcess would
+        // otherwise discard every unflushed diagnostic line.
+        runCatching { runBlocking { DiagLog.flush() } }
+            .onFailure { logFailure("flush_on_stop_failed", "DiagLog.flush on stop failed", it) }
         android.os.Process.killProcess(android.os.Process.myPid())
     }
 
