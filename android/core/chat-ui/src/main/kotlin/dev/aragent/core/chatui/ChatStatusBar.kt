@@ -305,14 +305,28 @@ private fun ThinkingLevelSegment(
     val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
     val labelColor = MaterialTheme.colorScheme.onSurface
     if (onThinkingLevelChange == null) {
-        Text(
-            text = thinkingLevelLabel(level),
-            style = labelStyle,
-            color = labelColor,
-            maxLines = 1,
-            softWrap = false,
+        // Non-clickable, but keep the disclosure chevron: the
+        // thinking readout affordance must not vanish when no
+        // callback is wired.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
             modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm),
-        )
+        ) {
+            Text(
+                text = thinkingLevelLabel(level),
+                style = labelStyle,
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = labelColor,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+            )
+        }
         return
     }
     var showThinkingMenu by remember { mutableStateOf(false) }

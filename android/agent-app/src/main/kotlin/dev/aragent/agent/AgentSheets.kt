@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.tnum
+import dev.aragent.core.ui.formatContextPercent
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1994,11 +1995,10 @@ internal fun SessionInfoSheet(
                 if (contextPercent != null || contextUsedTokens > 0L || contextBreakdown != null) {
                     SheetSection(title = stringResource(R.string.session_info_context_section)) {
                         contextPercent?.let { percent ->
-                            val value = if (percent == 0 && contextUsedTokens > 0L) {
-                                stringResource(R.string.chat_status_context_under_one)
-                            } else {
-                                stringResource(R.string.chat_status_context, percent.coerceAtLeast(0))
-                            }
+                            val value = stringResource(
+                                R.string.chat_status_context,
+                                formatContextPercent(percent, contextUsedTokens),
+                            )
                             InfoRow(
                                 label = stringResource(R.string.session_info_context_usage),
                                 value = value,

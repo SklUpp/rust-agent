@@ -626,11 +626,12 @@ class ToolMetaPillsTest {
     }
 
     @Test
-    fun errorPillHardCapsLongTokenWithEllipsis() {
+    fun errorPillSegmentKeepsFullTextForFade() {
+        // The segment carries the full word; ToolMetaPill truncates
+        // the display to ERROR_PILL_MAX_CHARS and right-fades.
         val pill = errorPillSegment("supercalifragilistic")
-        assertEquals("supercalifr…", pill?.text)
-        assertEquals(ERROR_PILL_MAX_CHARS, pill?.text?.length)
-        assertEquals("abcd…", errorPillSegment("abcdefghij", maxChars = 5)?.text)
+        assertEquals("supercalifragilistic", pill?.text)
+        assertEquals("abcdefghij", errorPillSegment("abcdefghij", maxChars = 5)?.text)
     }
 
     // ---- dispatcher ----

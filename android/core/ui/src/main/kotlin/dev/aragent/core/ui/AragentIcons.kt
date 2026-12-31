@@ -488,6 +488,36 @@ object AragentIcons {
             }
         }
 
+        /** Stroke-only bolt contour: the footer speed readout uses
+         *  this so the lightning reads as an outline glyph, not a
+         *  filled block, at 12dp. */
+        val BoltOutline: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.BoltOutline") {
+                moveTo(13.0f, 2.0f)
+                lineTo(4.0f, 14.0f)
+                horizontalLineToRelative(6.0f)
+                lineToRelative(-1.0f, 8.0f)
+                lineTo(20.0f, 10.0f)
+                horizontalLineToRelative(-6.0f)
+                lineToRelative(-1.0f, -8.0f)
+                close()
+            }
+        }
+
+        /** Three-line menu glyph; stroke weight matches the
+         *  sidebar ServerStack glyph (1.5f) so ≡ and server rows
+         *  read as one outline family. */
+        val Menu: ImageVector by lazy {
+            aragentStrokeIcon("Outlined.Menu", strokeWidth = 1.5f) {
+                moveTo(4.0f, 6.0f)
+                horizontalLineToRelative(16.0f)
+                moveTo(4.0f, 12.0f)
+                horizontalLineToRelative(16.0f)
+                moveTo(4.0f, 18.0f)
+                horizontalLineToRelative(16.0f)
+            }
+        }
+
         val CallSplit: ImageVector by lazy {
             aragentIcon("Outlined.CallSplit") {
                 moveTo(14.0f, 4.0f)

@@ -219,7 +219,7 @@
     <string name="sessions_actions_label">Действия с сессией</string>
 
     <string name="diagnostics_title">Диагностика</string>
-    <string name="chat_status_context">ctx %1$d%%</string>
+    <string name="chat_status_context">ctx %1$s</string>
     <string name="chat_status_context_under_one">ctx &lt;1%</string>
     <string name="theme_dark">AMOLED</string>
     <string name="theme_light">Светлая</string>

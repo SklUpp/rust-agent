@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +79,9 @@ internal const val META_PILL_MAX_CHARS = 12
 
 /** Error pill cap (~88-96dp) so known error words render whole. */
 internal const val ERROR_PILL_MAX_CHARS = 12
+
+/** Error pill hard width cap; longer words fade at the right edge. */
+internal val ERROR_PILL_MAX_WIDTH: Dp = 96.dp
 
 /** Fraction of the error-pill text width where the right fade starts. */
 private const val ERROR_PILL_FADE_START_FRACTION = 0.72f
@@ -294,7 +298,9 @@ internal fun memoryMetaPills(
             ),
         )
     }
-    if (!pairedState && !failed) return@buildList
+    // Unpaired (single-pill) contexts never gain a second state
+    // pill — a failed unpaired recall keeps only its count pill.
+    if (!pairedState) return@buildList
     when {
         failed -> add(
             MetaPillSegment(
@@ -401,14 +407,16 @@ internal fun errorPillSegment(
 ): MetaPillSegment? {
     val trimmed = message.trim()
     val code = exitCode?.takeIf { it != 0 }
+    // Carry the full word: ToolMetaPill truncates the display to
+    // [maxChars] and right-fades anything longer, so the fade gate
+    // (full length > cap) can actually fire.
     val text = if (code != null) {
-        metaPillTruncate(code.toString(), maxChars)
+        code.toString()
     } else {
-        val raw = exitCodeTextOf(trimmed)
+        exitCodeTextOf(trimmed)
             ?: trimmed.split(WHITESPACE_RUN_REGEX).firstOrNull { it.isNotEmpty() }
                 ?.trimEnd(':', ';', ',', '.')
             ?: return null
-        metaPillTruncate(raw, maxChars)
     }
     return MetaPillSegment(text = text, tone = MetaPillTone.Error)
 }
@@ -650,6 +658,13 @@ internal fun ToolMetaPill(
         modifier = modifier
             .clip(shape)
             .background(container, shape)
+            .then(
+                if (spec.tone == MetaPillTone.Error) {
+                    Modifier.widthIn(max = ERROR_PILL_MAX_WIDTH)
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = spacing.dense, vertical = spacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.xs),

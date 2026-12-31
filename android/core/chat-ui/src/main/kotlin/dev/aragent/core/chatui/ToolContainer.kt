@@ -845,9 +845,7 @@ private fun ToolHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(
-                min = if (expanded) dimens.touchTarget else TOOL_COLLAPSED_HEADER_HEIGHT,
-            )
+            .heightIn(min = TOOL_COLLAPSED_HEADER_HEIGHT)
             .combinedClickable(
                 onClick = toggleWithHaptic,
                 onLongClick = onLongClick,
@@ -944,7 +942,7 @@ private fun ToolHeader(
         IconButton(
             onClick = toggleWithHaptic,
             modifier = Modifier
-                .size(if (expanded) dimens.touchTarget else TOOL_COLLAPSED_HEADER_HEIGHT)
+                .size(TOOL_COLLAPSED_HEADER_HEIGHT)
                 .semantics { contentDescription = expandDescription },
         ) {
             ChevronGlyph(expanded = expanded)

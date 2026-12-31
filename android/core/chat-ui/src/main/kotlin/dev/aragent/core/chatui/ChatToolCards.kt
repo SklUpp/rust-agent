@@ -2355,6 +2355,11 @@ fun ToolExecutionCard(
                 showReadFull = true
             }
             presentation.grepGroups.size > 1 -> showGrepFull = true
+            // Pair tools (bash/shell/eval) open the pair sheet
+            // input-first from the header; output-first stays
+            // reachable via the truncated-output expand.
+            canonicalToolName == "bash" || canonicalToolName == "shell" ||
+                canonicalToolName == "eval" -> showInputFull = true
             else -> showOutputFull = true
         }
     }

@@ -77,6 +77,9 @@ private val CONTEXT_USED_POPUP_TOP_OFFSET = 64.dp
 private const val CONTEXT_USED_CELL_LABEL_MIN_WIDTH = 56f
 private const val CONTEXT_USED_CELL_LABEL_MIN_HEIGHT = 26f
 private const val CONTEXT_USED_CELL_TOKENS_MIN_HEIGHT = 42f
+/** Minimum cell size for a percent-only label (no category text). */
+private const val CONTEXT_USED_CELL_PERCENT_MIN_WIDTH = 30f
+private const val CONTEXT_USED_CELL_PERCENT_MIN_HEIGHT = 18f
 private const val CONTEXT_USED_PERCENT_SCALE = 100.0
 private const val CONTEXT_USED_PERCENT_MAX = 100
 
@@ -388,6 +391,9 @@ private fun ContextTreemapCells(
             }
             val showLabel = cell.width >= CONTEXT_USED_CELL_LABEL_MIN_WIDTH &&
                 cell.height >= CONTEXT_USED_CELL_LABEL_MIN_HEIGHT
+            val showPercent = !showLabel &&
+                cell.width >= CONTEXT_USED_CELL_PERCENT_MIN_WIDTH &&
+                cell.height >= CONTEXT_USED_CELL_PERCENT_MIN_HEIGHT
             Box(
                 modifier = Modifier
                     .offset(x = cell.left.dp, y = cell.top.dp)
@@ -416,6 +422,23 @@ private fun ContextTreemapCells(
                             )
                         }
                     }
+                } else if (showPercent) {
+                    // Tiny cells carry only their share percent,
+                    // centered; counts would overflow the frame.
+                    val totalTokens = slices.sumOf { it.tokens }
+                    val percent = if (totalTokens > 0L) {
+                        (cell.tokens * CONTEXT_USED_PERCENT_MAX / totalTokens).toInt()
+                    } else {
+                        0
+                    }
+                    Text(
+                        text = formatContextPercent(percent, cell.tokens),
+                        style = MaterialTheme.typography.labelSmall.tnum,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        softWrap = false,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
                 }
             }
         }

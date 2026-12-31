@@ -215,7 +215,7 @@ private fun monogramIcon(
     glyphColor: Color = Color.White,
 ): ImageVector = fileSheetIcon(name, bodyArgb, glyphColor) { addPixelText(text, cell) }
 
-/** Draws [rows] of filled cells (any char except `.`) centered on ([centerX], [centerY]). */
+/** Draws [rows] of filled cells (`#`/`1` cells; `.`/`0` empty) centered on ([centerX], [centerY]). */
 private fun PathBuilder.addPixelPattern(
     rows: List<String>,
     cell: Float,
@@ -227,7 +227,7 @@ private fun PathBuilder.addPixelPattern(
     val originY = centerY - rows.size * cell * HALF
     rows.forEachIndexed { rowIndex, row ->
         row.forEachIndexed { colIndex, ch ->
-            if (ch != '.') {
+            if (ch == '#' || ch == '1') {
                 moveTo(originX + colIndex * cell, originY + rowIndex * cell)
                 horizontalLineToRelative(cell)
                 verticalLineToRelative(cell)

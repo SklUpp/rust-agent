@@ -254,7 +254,7 @@ fun ChatTurnFooter(
                 SPEED_SEGMENT_KEY,
                 TurnMetricSegment(
                     key = SPEED_SEGMENT_KEY,
-                    icon = AragentIcons.Outlined.Bolt,
+                    icon = AragentIcons.Outlined.BoltOutline,
                     iconSize = SPEED_ICON_DP.dp,
                     text = rateText,
                     description = stringResource(R.string.chat_metrics_rate, rateText),

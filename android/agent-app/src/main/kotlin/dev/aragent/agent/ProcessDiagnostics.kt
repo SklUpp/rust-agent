@@ -29,6 +29,9 @@ import kotlinx.serialization.json.put
 private const val WATCHDOG_THREAD = "diag-watchdog"
 private const val PING_INTERVAL_MS = 2_000L
 private const val MAIN_STALL_THRESHOLD_MS = 2_500L
+/** Gap between watchdog checks beyond which the process itself
+ *  was frozen (watchdog starved too) — rebase, never dump. */
+private const val MAIN_STALL_FREEZE_GAP_MS = 6_000L
 private const val EXIT_REASON_LIMIT = 10
 private const val MAX_CRASH_FILES = 20
 private const val SWIPE_UP_CLEAN_MARKER = "SwipeUpClean"
@@ -314,6 +317,7 @@ object ProcessDiagnostics {
 internal class MainStallTracker {
     private var foreground = false
     private var lastPongMs = 0L
+    private var lastCheckMs = 0L
     private var reported = false
 
     @Synchronized
@@ -339,6 +343,17 @@ internal class MainStallTracker {
      *  re-bases the pong clock so elapsedRealtime jumps are not counted. */
     @Synchronized
     fun stalledMs(nowMs: Long): Long? {
+        // Foreground freeze residual: a check gap far beyond the
+        // pong cadence means the whole process (watchdog included)
+        // was frozen; rebase the pong clock on thaw instead of
+        // reporting frozen wall time as a main-thread stall.
+        if (foreground && lastCheckMs != 0L &&
+            nowMs - lastCheckMs > MAIN_STALL_FREEZE_GAP_MS
+        ) {
+            lastPongMs = nowMs
+            reported = false
+        }
+        lastCheckMs = nowMs
         if (!foreground) {
             lastPongMs = nowMs
             reported = false

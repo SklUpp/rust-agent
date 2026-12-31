@@ -1586,7 +1586,7 @@ private fun ChatContent(
         ) {
             IconButton(onClick = { keyboardController?.hide(); onOpenSidebar() }) {
                 Icon(
-                    imageVector = Icons.Outlined.Menu,
+                    imageVector = AragentIcons.Outlined.Menu,
                     contentDescription = stringResource(R.string.open_menu),
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
@@ -1620,13 +1620,12 @@ private fun ChatContent(
                 } else {
                     ctxDescription
                 }
-                // Non-zero usage rounding down to an integer 0 reads
-                // as "ctx <1%", never a misleading 0%.
-                val ctxText = if (ctxPercent == 0 && state.contextUsedTokens > 0L) {
-                    stringResource(R.string.chat_status_context_under_one)
-                } else {
-                    stringResource(R.string.chat_status_context, ctxPercent.coerceAtLeast(0))
-                }
+                // Shared percent label: non-zero usage rounding to
+                // an integer 0 reads as "ctx <1%", never a raw 0%.
+                val ctxText = stringResource(
+                    R.string.chat_status_context,
+                    formatContextPercent(ctxPercent, state.contextUsedTokens),
+                )
                 Row(
                     modifier = Modifier
                         .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
