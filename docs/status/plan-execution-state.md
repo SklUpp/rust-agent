@@ -115,8 +115,10 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   и bucket-тесты `formatRelativeAge` (этот коммит).
   Волна 5: 5.1 `4550751c`; 5.2 `bc50949d`; 5.3 `7c47a6ad`;
   5.5 outline `e9cfed9e`, salvage `cc9c5e0e`.
-  Директива владельца: все кнопки — только иконками
-  (`contentDescription` — текстом), без текстовых подписей на кнопках.
+  Директива владельца: кнопки — иконками (`contentDescription` —
+  текстом), без текстовых подписей; документированное исключение
+  Q1 (текстовые кнопки `ApprovalCard`/`AskSheet`) — см. раздел
+  «Решения владельца Q1–Q3» ниже.
   Закрыт P3 `InMemorySessionLog::fork`: тест-дубль в коде называется
   `MemorySessionLog` (`crates/aragent-engine/src/engine/tests/harness.rs:166`),
   его `fork` фильтрует `event.seq <= at_seq` без валидации

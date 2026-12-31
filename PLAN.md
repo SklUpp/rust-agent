@@ -1669,7 +1669,7 @@ APK). CI на этапе дизайна: прогон `52823820844` на `af13b9
 |---|---|---|
 | `AssistantMessageFooter` = 0 | ✅ выполнено | `rg -o` по `agent-app/src/main` = 0 |
 | `UserMessageActionsRow` = 0 | ✅ выполнено | `rg -o` = 0 (верхний action bar по долгому тапу — Волна 2.3 ATT-29) |
-| `SelectionContainer` вокруг `LazyColumn` | ✅ выполнено | единственный файл — `AgentSheets.kt`; оба вызова — в `CopyableInfoRow` (info-шит), не вокруг ленты |
+| `SelectionContainer` вокруг `LazyColumn` | ✅ выполнено | вызовы только вокруг отдельных текстовых блоков (info-шиты, FullView, модалка выделения, args-превью тула, error-блок), не вокруг ленты — актуальный список файлов перепроверен в ATT-31 |
 | `Some(` в сообщениях ошибок `shell.rs` (exit 128) | ✅ выполнено по сути | сырой `Some(128)` в выводе отсутствует (`rg 'exit 128\|Some\(128\)'` = 0); оставшиеся `Some(` — конструкторы опций, не формат вывода |
 | Плавающие дубли `↗` в телах тулов | ✅ выполнено (ATT-26 icons) | `OpenInNew`/`CallSplit` в `ChatToolCards.kt`/`RichContent.kt` — только в шапках; drill-иконка `CallSplit` ≠ FullView `OpenInNew` |
 | 0 хардкода `#000`/`#FFF` в новых файлах | ✅ выполнено | `FileTypeIcons.kt`: `Color(0x…)`/`0xFF…` = 0 (компонентный конструктор `argbColor`) |
