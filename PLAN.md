@@ -341,3 +341,16 @@ honest `NextSession` (startup-seeded bundles, "applies after app restart").
 Literal one-token prompt `config` now parses as the config subcommand
 (`-- config` remains the escape). Full CI and Device Smoke are the remaining
 gates before Phase 3.
+
+---
+
+## ATT-34 — стабилизационный проход перед Фазой 3, вторая запись (2026-12-31)
+
+Тот же текст двойной перепроверки аудита, записан отдельно по указанию владельца.
+Дельты к ATT-33: баннеры — `IntrinsicSize.Max` → `matchParentSize()` (как в
+`PromptCardShell`); AskCard swipe-down в модальном шите ведёт в `FoldedAskRow`
+(не `CollapsedPromptStrip`); не перезаписывать `questionOffsets`, если y не
+изменился; `subagents.max_concurrent` поименован в списке live-or-NextSession;
+остальное (scope, Блок 0, P0/P1/P2, инварианты, Verification Gate) — как в ATT-33.
+Исполнение ATT-34 = верификация пунктов ATT-33 по коду на текущем HEAD и
+дозакрытие остатков (см. статус ATT-33 выше и отчёт сверки план↔код).
