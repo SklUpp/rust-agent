@@ -426,16 +426,50 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 	out
 }
 
+/// Rebuild one patched section block line by line: lines whose
+/// key is in the patch table are re-rendered from the patch,
+/// every other line (sibling keys, comments, `[[array]]`
+/// entries belonging to the section) keeps its verbatim text.
+/// Patch keys absent from the block are appended at the end.
+fn merge_section_block(block: &str, name: &str, table: &toml::Table) -> String {
+	let mut out = format!("[{name}]\n");
+	let mut emitted: Vec<&str> = Vec::new();
+	for line in block.lines().skip(1) {
+		let key = line.split('=').next().unwrap_or("").trim();
+		match table.get(key) {
+			Some(value) => {
+				out.push_str(&format!("{key} = {value}\n"));
+				emitted.push(key);
+			},
+			None => {
+				out.push_str(line);
+				out.push('\n');
+			},
+		}
+	}
+	for (key, value) in table {
+		if !emitted.contains(&key.as_str()) {
+			out.push_str(&format!("{key} = {value}\n"));
+		}
+	}
+	out
+}
+
 /// Merge a patch into existing file text section by section:
-/// sections the patch touches are re-rendered from the patch
-/// table; every other section (and the pre-section preamble)
-/// keeps its verbatim text, comments included. Sections the
-/// patch introduces are appended. Unknown sections survive.
+/// patched sections are rebuilt line by line (sibling keys and
+/// comments survive, only patched key lines change); every
+/// other section (and the pre-section preamble) keeps its
+/// verbatim text. Sections the patch introduces are appended.
+/// Unknown sections survive.
 fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 	// Split into (preamble, [(header_name, verbatim_block)]).
+	// A header may carry a trailing comment; `[[array]]` headers
+	// stay body lines; `[...]`-shaped lines inside a multiline
+	// basic/literal string (triple quotes) are body, not headers.
 	let mut preamble = String::new();
 	let mut blocks: Vec<(String, String)> = Vec::new();
 	let mut current: Option<(String, String)> = None;
+	let mut in_multiline: Option<&'static str> = None;
 	for line in existing.lines() {
 		let trimmed = line.trim();
 		let is_header =
@@ -466,7 +500,7 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 				if !out.is_empty() && !out.ends_with('\n') {
 					out.push('\n');
 				}
-				out.push_str(&render_section(name, table));
+				out.push_str(&merge_section_block(block, name, table));
 			},
 			_ => out.push_str(block),
 		}
@@ -592,6 +626,11 @@ pub fn patch_global_file(
 	} else {
 		merge_patch_into_text(&existing, &table)
 	};
+	// Never write a document our own parser rejects: a hand-edit
+	// shape the textual merge misread (duplicate headers, stray
+	// keys) must fail the patch, not brick the config file.
+	aragent_engine::parse_config_text(&text)
+		.map_err(|error| format!("merged config does not parse: {error}"))?;
 	write_atomic(&paths.global, &text)?;
 	let mut report = diff_configs(&before, &after);
 	mark_edited(&mut report, &patch_keys(patch));
