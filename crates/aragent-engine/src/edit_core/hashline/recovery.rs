@@ -112,13 +112,22 @@ fn validate_duplicate_context(
 	let mut checked = false;
 	if let Some(before) = neighbors.before {
 		checked = true;
-		if line_map.get(&before).copied() != Some(mapped - (line - before)) {
+		// checked_sub mirrors validate_unique_context: a stale tag
+		// whose before-anchor sits further above than `mapped` must
+		// reject, not panic in debug or wrap in release.
+		let Some(expected) = mapped.checked_sub(line - before) else {
+			return false;
+		};
+		if line_map.get(&before).copied() != Some(expected) {
 			return false;
 		}
 	}
 	if let Some(after) = neighbors.after {
 		checked = true;
-		if line_map.get(&after).copied() != Some(mapped + (after - line)) {
+		let Some(expected) = mapped.checked_add(after - line) else {
+			return false;
+		};
+		if line_map.get(&after).copied() != Some(expected) {
 			return false;
 		}
 	}
@@ -363,4 +372,24 @@ pub fn try_recover(
 		first_changed: applied.first_changed_line,
 		warnings,
 	}))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn duplicate_context_underflow_rejects_without_panicking() {
+		// Stale tag: anchor line 10 remapped to 5 while its before-neighbour
+		// (line 2) sits 8 above it, so expected = 5 - 8 underflows.
+		// checked_sub must yield None -> false, not panic or wrap.
+		let neighbors = AnchorNeighbors { before: Some(2), after: None };
+		let line_map = HashMap::from([(2, 1), (10, 5)]);
+		assert!(!validate_duplicate_context(10, 5, neighbors, &line_map));
+
+		// Positive control: an in-range before-neighbour still validates.
+		let neighbors = AnchorNeighbors { before: Some(9), after: None };
+		let line_map = HashMap::from([(9, 19), (10, 20)]);
+		assert!(validate_duplicate_context(10, 20, neighbors, &line_map));
+	}
 }

@@ -1421,6 +1421,15 @@ impl Bridge {
 		let config_root: PathBuf = user_context_dir
 			.clone()
 			.unwrap_or_else(|| PathBuf::from(&sessions_dir));
+		// Android `Context.cacheDir` is the app-private `cache` sibling
+		// of `filesDir` (JNI derives filesDir from the sessions-dir
+		// path); hook payloads stage there, never in the agent-writable
+		// workspace and never in a world-shared temp dir.
+		let cache_dir = files_dir
+			.parent()
+			.filter(|dir| !dir.as_os_str().is_empty())
+			.map(|dir| dir.join("cache"))
+			.unwrap_or_else(|| files_dir.join("cache"));
 		let config_paths = crate::config_store::ConfigPaths::new(&config_root);
 		let effective = crate::config_store::load_effective(
 			&config_paths,
@@ -1465,7 +1474,8 @@ impl Bridge {
 			.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from))
 			.with_shadow_dir(files_dir.clone())
 			.with_shadow_limits(shadow_limits.clone())
-			.with_max_turns_per_session(max_turns_per_session),
+			.with_max_turns_per_session(max_turns_per_session)
+			.with_cache_dir(cache_dir),
 		);
 		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
 		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
@@ -1479,8 +1489,16 @@ impl Bridge {
 		);
 		// URL fetch has no gateway/credential dependency: it builds its TLS
 		// client per hop inside the adapter with SSRF validation.
-		let web_fetch: Arc<dyn WebFetchPort> =
-			Arc::new(GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local));
+		let web_fetch: Arc<dyn WebFetchPort> = Arc::new({
+			let mut fetcher =
+				GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local);
+			// The local Go router port must stay unreachable from
+			// web_fetch even with web.fetch_allow_local = true.
+			if let Some(port) = crate::web_fetch::router_port_from_url(&router_url) {
+				fetcher = fetcher.with_blocked_loopback_port(port);
+			}
+			fetcher
+		});
 		// Memory DB lives in the host-owned agent/config dir (never a guest
 		// mount or tool argument); the skills snapshot scans the two
 		// contracted roots (workspace ancestors + config dir).
@@ -1643,14 +1661,18 @@ impl Bridge {
 					.get("text")
 					.and_then(serde_json::Value::as_str)
 					.ok_or_else(|| ApiError::invalid_request("config.set_raw requires {text}"))?;
-				let (effective, failure) =
-					crate::config_store::set_raw_global(&self.config_paths, text)
-						.map_err(ApiError::invalid_request)?;
+				crate::config_store::set_raw_global(&self.config_paths, text)
+					.map_err(ApiError::invalid_request)?;
+				// Re-read with the host's real workspace context (same
+				// as construction/config.get): a global-only load here
+				// would drop the project layer and its AddOnly unions
+				// from the reloaded config.
+				let effective = effective_now()?;
 				self.host.reload_config(effective.config.clone());
 				Ok(serde_json::json!({
 					"config": crate::config_store::effective_to_json(&effective.config),
 					"warnings": effective.warnings,
-					"permissions_failure": failure.map(|f| f.message),
+					"permissions_failure": serde_json::Value::Null,
 				}))
 			},
 			_ => Err(ApiError::invalid_request(format!("unknown config method {method}"))),

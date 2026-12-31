@@ -608,6 +608,27 @@ pub trait Workspace: Send + Sync {
 			"workspace remove_file is not available in this host",
 		))
 	}
+	/// Stage a short-lived private host file OUTSIDE the workspace (hook
+	/// payloads): create `name` inside the host's private cache directory
+	/// exclusively (`O_CREAT | O_EXCL`, mode 0600), write `content`, and
+	/// return the absolute path. The workspace is agent-writable, so
+	/// payloads must never land there. Hosts without a private cache
+	/// return `Unavailable`; callers fail closed (never fall back to an
+	/// in-workspace payload).
+	async fn stage_private_file(&self, name: &str, content: &str) -> Result<String> {
+		let _ = (name, content);
+		Err(ApiError::new(
+			ErrorCode::Unavailable,
+			"private file staging is not available in this host",
+		))
+	}
+	/// Remove a file staged by
+	/// [`stage_private_file`](Workspace::stage_private_file) (absolute path;
+	/// idempotent, never deletes outside the staging directory). Default:
+	/// no-op.
+	async fn remove_private_file(&self, _abs_path: &str) -> Result<()> {
+		Ok(())
+	}
 	/// `read_text` raced against `cancel`: an already-set signal (or
 	/// one landing mid-read) returns `Cancelled` promptly instead of
 	/// waiting for the host read to finish. Hosts may override with a
@@ -1527,6 +1548,23 @@ pub trait Shell: Send + Sync {
 		on_progress: Option<ShellProgressCallback>,
 	) -> Result<ShellOutput> {
 		let _ = (cwd, on_progress);
+		self.exec(command, timeout, cancel).await
+	}
+	/// One-shot isolated exec (project hooks): runs `command` in a fresh,
+	/// non-persistent shell rooted at `cwd` (the workspace root) with the
+	/// host's base shell environment plus `env` entries for the whole
+	/// command (so `cmd1 && cmd2` both see them). Isolates hook execution
+	/// from the model's persistent shell session (`cd`, exported
+	/// variables, functions) in both directions. The default keeps every
+	/// existing test double compiling by delegating to [`exec`](Shell::exec).
+	async fn exec_isolated(
+		&self,
+		command: &str,
+		_cwd: Option<&str>,
+		_env: &[(String, String)],
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+	) -> Result<ShellOutput> {
 		self.exec(command, timeout, cancel).await
 	}
 	/// Host-resolved absolute `python3` for `eval` cells, pinned at host

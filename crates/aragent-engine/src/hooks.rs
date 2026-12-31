@@ -1001,24 +1001,50 @@ pub fn parse_hook_file(bytes: &[u8]) -> Result<HookFileConfig, String> {
 /// few extra files): split on whitespace and shell separators
 /// (`;|&()<>`), trim quotes and `$`/`{}` wrappers, strip leading
 /// `./`, `$PWD/` and `${PWD}/`, then take any token containing
-/// `.aragent/hooks/` from that substring on. Bare script filenames
-/// (`check.sh`) are also collected when the command references the
-/// hooks directory at all (`cd .aragent/hooks && sh check.sh`).
-/// `..` segments are rejected. Scripts that in turn source other
-/// files are a documented residual: only direct references hash.
+/// `.aragent/hooks/` from that substring on. Workspace-relative
+/// script tokens OUTSIDE the hooks dir (`scripts/check.sh`,
+/// `tools/lint.py`) are collected too: otherwise a trusted hooks.json
+/// invoking them would keep its trust after the agent rewrites the
+/// script. Bare script filenames (`check.sh`) are also collected
+/// when the command references the hooks directory at all
+/// (`cd .aragent/hooks && sh check.sh`). `..` segments and absolute
+/// paths are rejected (host paths outside the workspace are not
+/// agent-writable). Scripts that in turn source other files are a
+/// documented residual: only direct references hash.
 #[must_use]
 pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 	const PREFIX: &str = ".aragent/hooks/";
+	const SCRIPT_EXTS: [&str; 8] = ["sh", "bash", "zsh", "py", "js", "rb", "pl", "php"];
+	let is_script = |token: &str| -> bool {
+		token
+			.rsplit_once('.')
+			.is_some_and(|(stem, ext)| !stem.is_empty() && SCRIPT_EXTS.contains(&ext))
+	};
 	let mut paths: Vec<String> = Vec::new();
 	let mut push = |candidate: &str| {
 		let candidate = candidate.trim_start_matches("./");
-		if candidate.len() > PREFIX.len()
-			&& candidate.starts_with(PREFIX)
-			&& !candidate.split('/').any(|segment| segment == "..")
-			&& !paths.iter().any(|seen| seen == candidate)
+		if candidate.is_empty()
+			|| candidate.starts_with('/')
+			|| candidate.starts_with('~')
+			|| candidate.contains("://")
 		{
-			paths.push(candidate.to_string());
+			return;
 		}
+		// Normalize `./` and `//` segments instead of rejecting them:
+		// `scripts/./check.sh` and `.aragent/hooks//check.sh` must
+		// still hash-cover the script they name.
+		let normalized: Vec<&str> = candidate
+			.split('/')
+			.filter(|segment| !segment.is_empty() && *segment != ".")
+			.collect();
+		if normalized.is_empty() || normalized.iter().any(|segment| *segment == "..") {
+			return;
+		}
+		let candidate = normalized.join("/");
+		if paths.iter().any(|seen| seen == &candidate) {
+			return;
+		}
+		paths.push(candidate);
 	};
 	for entry in &config.hooks {
 		let Some(HookAction::Shell { command, .. }) = &entry.action else {
@@ -1029,19 +1055,24 @@ pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 			ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
 		}) {
 			let token = raw
-				.trim_matches(|ch| matches!(ch, '\'' | '"' | '`' | '$' | '{' | '}'))
+				.trim_matches(|ch| matches!(ch, '\'' | '"' | '`'))
 				.trim_start_matches("./")
 				.trim_start_matches("$PWD/")
-				.trim_start_matches("${PWD}/");
+				.trim_start_matches("${PWD}/")
+				.trim_matches(|ch| matches!(ch, '$' | '{' | '}'));
+			if token.is_empty() {
+				continue;
+			}
 			if let Some(pos) = token.find(PREFIX) {
 				push(&token[pos..]);
-			} else if mentions_hooks_dir
-				&& token.rsplit_once('.').is_some_and(|(stem, ext)| {
-					!stem.is_empty()
-						&& matches!(ext, "sh" | "bash" | "zsh" | "py" | "js" | "rb" | "pl" | "php")
-				}) && !token.contains('/')
-				&& !token.contains("..")
-			{
+				continue;
+			}
+			if !is_script(token) {
+				continue;
+			}
+			if token.contains('/') {
+				push(token);
+			} else if mentions_hooks_dir {
 				push(&format!("{PREFIX}{token}"));
 			}
 		}
@@ -1071,6 +1102,44 @@ pub fn hook_trust_hash(hooks_json: &[u8], scripts: &[(String, Vec<u8>)]) -> Stri
 		.iter()
 		.map(|byte| format!("{byte:02x}"))
 		.collect()
+}
+
+/// RAII cleanup for a staged hook payload file: normal path calls
+/// [`Self::cleanup`] right after the shell finishes; a panic or early
+/// return between staging and cleanup still reaches [`Drop`], which
+/// spawns the best-effort async removal.
+struct StagedPayloadGuard {
+	workspace: Arc<dyn Workspace>,
+	path:      String,
+	cleaned:   bool,
+}
+
+impl StagedPayloadGuard {
+	fn new(workspace: Arc<dyn Workspace>, path: String) -> Self {
+		Self { workspace, path, cleaned: false }
+	}
+
+	async fn cleanup(&mut self) {
+		if !self.cleaned {
+			self.cleaned = true;
+			let _ = self.workspace.remove_private_file(&self.path).await;
+		}
+	}
+}
+
+impl Drop for StagedPayloadGuard {
+	fn drop(&mut self) {
+		if self.cleaned {
+			return;
+		}
+		let workspace = Arc::clone(&self.workspace);
+		let path = std::mem::take(&mut self.path);
+		if let Ok(handle) = tokio::runtime::Handle::try_current() {
+			handle.spawn(async move {
+				let _ = workspace.remove_private_file(&path).await;
+			});
+		}
+	}
 }
 
 #[derive(Default)]
@@ -1113,8 +1182,10 @@ enum ShellHookOutcome {
 }
 
 /// Compiled project hooks runtime: declarative rules plus host-gated
-/// shell execution through the [`Shell`] port (temp 0600 payload file,
-/// never argv) with bounded timeout and cancellation.
+/// shell execution through the [`Shell`] port (private host-cache
+/// 0600 payload file outside the workspace, delivered via process env
+/// — never argv — over a one-shot isolated exec) with bounded timeout
+/// and cancellation.
 pub struct ProjectHooks {
 	config:           HookFileConfig,
 	shell:            Arc<dyn Shell>,
@@ -1254,25 +1325,46 @@ impl ProjectHooks {
 		cancel: &CancelSignal,
 	) -> ShellHookOutcome {
 		let payload_text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
-		let temp_path = format!(".aragent/hooks/.hook-payload-{}.json", crate::unique_id("h"));
-		if let Err(error) = self
+		// The payload never lands inside the agent-writable workspace:
+		// the host stages it exclusively (0600) in its private cache
+		// dir. A staging failure respects on_error (block closes the
+		// gate; everything else warns).
+		let payload_name = format!("hook-payload-{}.json", crate::unique_id("h"));
+		let staged = match self
 			.workspace
-			.write_text_with_mode(&temp_path, &payload_text, Some(0o600))
+			.stage_private_file(&payload_name, &payload_text)
 			.await
 		{
-			return ShellHookOutcome::Warn(format!("hook payload staging failed: {error}"));
-		}
-		let shell_command = format!("ARAGENT_HOOK_PAYLOAD_FILE={temp_path} {command}");
+			Ok(path) => path,
+			Err(error) => {
+				let message = format!("hook payload staging failed: {}", error.message);
+				return if matches!(on_error, Some("block")) {
+					ShellHookOutcome::Block(message)
+				} else {
+					ShellHookOutcome::Warn(message)
+				};
+			},
+		};
+		let mut guard = StagedPayloadGuard::new(Arc::clone(&self.workspace), staged.clone());
 		let timeout = Duration::from_millis(
 			timeout_ms
 				.unwrap_or(self.shell_timeout_ms)
 				.clamp(100, 30_000),
 		);
+		let cwd = self
+			.workspace
+			.root()
+			.map(|root| root.to_string_lossy().into_owned());
+		// Process environment (not a command prefix): `cmd1 && cmd2`
+		// sees ARAGENT_HOOK_PAYLOAD_FILE for the whole command, and
+		// the one-shot isolated exec never touches the model's
+		// persistent shell session.
+		let env = [("ARAGENT_HOOK_PAYLOAD_FILE".to_string(), staged)];
 		let result = self
 			.shell
-			.exec(&shell_command, Some(timeout), cancel.clone())
+			.exec_isolated(command, cwd.as_deref(), &env, Some(timeout), cancel.clone())
 			.await;
-		let _ = self.workspace.remove_file(&temp_path).await;
+		guard.cleanup().await;
 		let output = match result {
 			Ok(output) => output,
 			Err(error) => {
@@ -2410,9 +2502,12 @@ mod tests {
 
 	#[derive(Default)]
 	struct FakeWorkspace {
-		files:       Mutex<HashMap<String, String>>,
-		written:     Mutex<Vec<(String, Option<u32>)>>,
-		write_modes: Mutex<HashMap<String, Option<u32>>>,
+		files:         Mutex<HashMap<String, String>>,
+		written:       Mutex<Vec<(String, Option<u32>)>>,
+		write_modes:   Mutex<HashMap<String, Option<u32>>>,
+		privates:      Mutex<HashMap<String, String>>,
+		private_modes: Mutex<Vec<(String, Option<u32>)>>,
+		stage_fails:   bool,
 	}
 
 	#[async_trait::async_trait]
@@ -2470,13 +2565,53 @@ mod tests {
 			self.write_modes.lock().unwrap().remove(rel);
 			Ok(())
 		}
+
+		async fn stage_private_file(
+			&self,
+			name: &str,
+			content: &str,
+		) -> crate::domain::Result<String> {
+			if self.stage_fails {
+				return Err(ApiError::invalid_request("staging dir not writable"));
+			}
+			let path = format!("/host-cache/{name}");
+			let mut privates = self.privates.lock().unwrap();
+			if privates.contains_key(&path) {
+				return Err(ApiError::invalid_request("private staging file already exists"));
+			}
+			privates.insert(path.clone(), content.to_string());
+			self
+				.private_modes
+				.lock()
+				.unwrap()
+				.push((path.clone(), Some(0o600)));
+			Ok(path)
+		}
+
+		async fn remove_private_file(&self, abs_path: &str) -> crate::domain::Result<()> {
+			self.privates.lock().unwrap().remove(abs_path);
+			Ok(())
+		}
 	}
 
 	struct FakeShell {
 		commands:  Mutex<Vec<String>>,
+		isolated:  Mutex<Vec<(String, Option<String>, Vec<(String, String)>)>>,
 		exit_code: i32,
 		stdout:    String,
 		stderr:    String,
+	}
+
+	impl FakeShell {
+		fn with_exit(exit_code: i32, stdout: impl AsRef<str>, stderr: impl AsRef<str>) -> Self {
+			Self {
+				commands: Mutex::new(Vec::new()),
+				isolated: Mutex::new(Vec::new()),
+				exit_code,
+				stdout: stdout.as_ref().to_string(),
+				stderr: stderr.as_ref().to_string(),
+			}
+		}
 	}
 
 	#[async_trait::async_trait]
@@ -2488,6 +2623,30 @@ mod tests {
 			_cancel: CancelSignal,
 		) -> crate::domain::Result<ShellOutput> {
 			self.commands.lock().unwrap().push(command.to_string());
+			Ok(ShellOutput {
+				stdout:    self.stdout.clone(),
+				stderr:    self.stderr.clone(),
+				exit_code: Some(self.exit_code),
+				truncated: false,
+				timed_out: false,
+				cancelled: false,
+			})
+		}
+
+		async fn exec_isolated(
+			&self,
+			command: &str,
+			cwd: Option<&str>,
+			env: &[(String, String)],
+			_timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> crate::domain::Result<ShellOutput> {
+			self.commands.lock().unwrap().push(command.to_string());
+			self.isolated.lock().unwrap().push((
+				command.to_string(),
+				cwd.map(str::to_string),
+				env.to_vec(),
+			));
 			Ok(ShellOutput {
 				stdout:    self.stdout.clone(),
 				stderr:    self.stderr.clone(),
@@ -2551,12 +2710,7 @@ mod tests {
 	#[tokio::test]
 	async fn project_hooks_declarative_deny_blocks_pre_tool() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
 		let hooks = project_from_json(deny_write_hooks(), false, shell, workspace);
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
 		let decision = hooks
@@ -2572,12 +2726,7 @@ mod tests {
 	#[tokio::test]
 	async fn project_hooks_inject_appends_to_tail_never_first_message() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
 		let config = json!({
 			"version": 1,
 			"hooks": [
@@ -2636,12 +2785,7 @@ mod tests {
 	#[tokio::test]
 	async fn project_hooks_pre_compact_inject_appends_to_tail() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
 		let hooks = project_from_json(
 			json!({
 				"version": 1,
@@ -2681,12 +2825,8 @@ mod tests {
 	#[tokio::test]
 	async fn shell_hook_exit_two_blocks_exit_one_warns() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let block_shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 2,
-			stdout:    String::new(),
-			stderr:    "blocked by script".to_string(),
-		});
+		let block_shell =
+			Arc::new(FakeShell::with_exit(2, String::new(), "blocked by script".to_string()));
 		let blocking = project_from_json(
 			json!({
 				"version": 1,
@@ -2708,12 +2848,8 @@ mod tests {
 		assert_eq!(decision, HookDecision::Block { reason: "blocked by script".to_string() });
 
 		let workspace = Arc::new(FakeWorkspace::default());
-		let warn_shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 1,
-			stdout:    String::new(),
-			stderr:    "script warning".to_string(),
-		});
+		let warn_shell =
+			Arc::new(FakeShell::with_exit(1, String::new(), "script warning".to_string()));
 		let warning = project_from_json(
 			json!({
 				"version": 1,
@@ -2745,14 +2881,9 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn shell_hook_payload_never_in_argv_temp_0600_cleaned() {
+	async fn shell_hook_payload_never_in_argv_private_0600_cleaned() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, "", ""));
 		let hooks = project_from_json(
 			json!({
 				"version": 1,
@@ -2779,26 +2910,109 @@ mod tests {
 			.await;
 		let commands = shell.commands.lock().unwrap();
 		assert_eq!(commands.len(), 1);
-		assert!(commands[0].contains(".aragent/hooks/check.sh"));
+		assert_eq!(commands[0], "sh .aragent/hooks/check.sh");
 		assert!(!commands[0].contains("secret-token-file"));
 		assert!(!commands[0].contains("sk-secret-value"));
-		assert!(commands[0].contains("ARAGENT_HOOK_PAYLOAD_FILE="));
-		let written = workspace.written.lock().unwrap();
-		assert_eq!(written.len(), 1);
-		assert_eq!(written[0].1, Some(0o600));
-		assert!(written[0].0.starts_with(".aragent/hooks/.hook-payload-"));
-		assert!(workspace.files.lock().unwrap().is_empty(), "temp payload cleaned up");
+		assert!(
+			!commands[0].contains("ARAGENT_HOOK_PAYLOAD_FILE="),
+			"env goes through process env, never a command prefix: {}",
+			commands[0]
+		);
+		drop(commands);
+		let isolated = shell.isolated.lock().unwrap();
+		assert_eq!(isolated.len(), 1, "hook runs through one-shot isolated exec");
+		let (_, _, env) = &isolated[0];
+		let payload_path = env
+			.iter()
+			.find(|(key, _)| key == "ARAGENT_HOOK_PAYLOAD_FILE")
+			.map(|(_, value)| value.clone())
+			.expect("payload env variable");
+		assert!(
+			payload_path.starts_with("/host-cache/hook-payload-"),
+			"payload staged outside workspace: {payload_path}"
+		);
+		drop(isolated);
+		assert!(workspace.files.lock().unwrap().is_empty(), "nothing staged inside workspace");
+		let modes = workspace.private_modes.lock().unwrap();
+		assert_eq!(modes.len(), 1);
+		assert_eq!(modes[0].1, Some(0o600));
+		assert!(workspace.privates.lock().unwrap().is_empty(), "private payload cleaned up");
+	}
+
+	#[tokio::test]
+	async fn hook_command_runs_isolated_with_env_for_whole_command() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, "", ""));
+		let hooks = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "write"},
+					"action": {"type": "shell", "command": "cd .aragent/hooks && sh check.sh && echo done"}
+				}]
+			}),
+			false,
+			Arc::clone(&shell),
+			Arc::clone(&workspace),
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let decision = hooks
+			.pre_tool("s1", "t1", "c1", "write", &json!({"path": "a.txt"}), &cancel)
+			.await;
+		assert_eq!(decision, HookDecision::Continue);
+		let isolated = shell.isolated.lock().unwrap();
+		assert_eq!(isolated.len(), 1);
+		// Command text untouched: `cmd1 && cmd2` sees the env variable
+		// because it arrives via the process environment, not a prefix.
+		assert_eq!(isolated[0].0, "cd .aragent/hooks && sh check.sh && echo done");
+		assert!(
+			isolated[0]
+				.2
+				.iter()
+				.any(|(key, value)| key == "ARAGENT_HOOK_PAYLOAD_FILE"
+					&& value.starts_with("/host-cache/hook-payload-"))
+		);
+	}
+
+	#[tokio::test]
+	async fn hook_payload_staging_failure_respects_on_error_block() {
+		let workspace = Arc::new(FakeWorkspace { stage_fails: true, ..FakeWorkspace::default() });
+		let shell = Arc::new(FakeShell::with_exit(0, "", ""));
+		let hooks = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "write"},
+					"action": {
+						"type": "shell",
+						"command": "sh .aragent/hooks/check.sh",
+						"on_error": "block"
+					}
+				}]
+			}),
+			false,
+			Arc::clone(&shell),
+			workspace,
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let decision = hooks
+			.pre_tool("s1", "t1", "c1", "write", &json!({"path": "a.txt"}), &cancel)
+			.await;
+		match decision {
+			HookDecision::Block { reason } => {
+				assert!(reason.contains("hook payload staging failed"), "reason: {reason}");
+			},
+			other => panic!("on_error=block must block on staging failure, got {other:?}"),
+		}
+		assert!(shell.commands.lock().unwrap().is_empty(), "shell never runs without a payload");
 	}
 
 	#[tokio::test]
 	async fn soft_mode_hint_is_single_shot_and_rearmed_by_reset() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
 		let project = project_from_json(deny_write_hooks(), true, shell, workspace);
 		let pipeline = HookPipeline::new().compose_with_project(project);
 		let (_tx, cancel) = tokio::sync::watch::channel(false);
@@ -2851,12 +3065,7 @@ mod tests {
 	#[tokio::test]
 	async fn set_enabled_false_disables_hooks_and_project_shell() {
 		let workspace = Arc::new(FakeWorkspace::default());
-		let shell = Arc::new(FakeShell {
-			commands:  Mutex::new(Vec::new()),
-			exit_code: 0,
-			stdout:    String::new(),
-			stderr:    String::new(),
-		});
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
 		let project = project_from_json(
 			json!({
 				"version": 1,
@@ -2924,6 +3133,36 @@ mod tests {
 		assert_eq!(*log.lock().unwrap(), vec![
 			"compact:s1:t1".to_string(),
 			"end:cancelled".to_string(),
+		]);
+	}
+
+	#[test]
+	fn local_script_paths_normalizes_forms_and_covers_external_scripts() {
+		let bytes = br#"{
+			"version": 1,
+			"hooks": [
+				{
+					"event": "PreToolUse",
+					"action": {
+						"type": "shell",
+						"command": "sh $PWD/scripts/check.sh && sh ./scripts/./lint.sh"
+					}
+				},
+				{
+					"event": "PostToolUse",
+					"action": {
+						"type": "shell",
+						"command": "sh .aragent/hooks//guard.sh ; sh ../escape.sh"
+					}
+				}
+			]
+		}"#;
+		let config = parse_hook_file(bytes).expect("valid hooks");
+		let paths = local_script_paths(&config);
+		assert_eq!(paths, vec![
+			".aragent/hooks/guard.sh".to_string(),
+			"scripts/check.sh".to_string(),
+			"scripts/lint.sh".to_string(),
 		]);
 	}
 

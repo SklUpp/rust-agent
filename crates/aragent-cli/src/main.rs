@@ -365,7 +365,8 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 			MAX_CACHED_WORKSPACES,
 		)?
 		.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from))
-		.with_checkpoints_config(config_root, &app_config),
+		.with_checkpoints_config(config_root.clone(), &app_config)
+		.with_cache_dir(config_root.join("cache")),
 	);
 	let initial = manager.initial_bundle()?;
 	let workspace_port: Arc<dyn Workspace> = initial.workspace.clone();

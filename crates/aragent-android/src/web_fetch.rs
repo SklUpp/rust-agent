@@ -43,13 +43,14 @@ const ACCEPT_HEADER: &str =
 
 /// Host `WebFetchPort` over the shared TLS/client configuration.
 pub struct GatewayWebFetch {
-	allow_local: bool,
+	allow_local:           bool,
+	blocked_loopback_port: Option<u16>,
 }
 
 impl GatewayWebFetch {
 	#[must_use]
 	pub const fn new() -> Self {
-		Self { allow_local: false }
+		Self { allow_local: false, blocked_loopback_port: None }
 	}
 
 	/// `web.fetch_allow_local`: when true, loopback/private targets
@@ -63,6 +64,62 @@ impl GatewayWebFetch {
 	#[must_use]
 	pub const fn allow_local(&self) -> bool {
 		self.allow_local
+	}
+
+	/// Loopback port `web_fetch` must never reach even when
+	/// `allow_local` is set (the local model-router port, supplied by
+	/// the caller — never hardcoded here): a loopback URL whose
+	/// effective port equals `port` is rejected with the SSRF-blocked
+	/// error regardless of `allow_local`. Default `None` disables
+	/// the gate.
+	#[must_use]
+	pub const fn with_blocked_loopback_port(mut self, port: u16) -> Self {
+		self.blocked_loopback_port = Some(port);
+		self
+	}
+
+	#[must_use]
+	pub const fn blocked_loopback_port(&self) -> Option<u16> {
+		self.blocked_loopback_port
+	}
+}
+
+/// Explicit port of an http(s) URL (the router endpoint port), for
+/// wiring into [`GatewayWebFetch::with_blocked_loopback_port`].
+/// Returns `None` for non-http(s) or unparseable URLs and for URLs
+/// without an explicit port (no 80/443 default fallback: router
+/// ports are always explicit in the configured endpoint).
+pub fn router_port_from_url(url: &str) -> Option<u16> {
+	let parsed = Url::parse(url.trim()).ok()?;
+	if !matches!(parsed.scheme(), "http" | "https") {
+		return None;
+	}
+	parsed.port()
+}
+
+/// Whether `ip` is a loopback address: `127.0.0.0/8`, `::1`, or the
+/// IPv4-mapped spelling `::ffff:127.0.0.0/8`. Unspecified addresses
+/// (`0.0.0.0`, `::`) count too: connecting to them reaches localhost
+/// on Linux/Android, so the blocked-port gate must treat them alike.
+fn ip_is_loopback(ip: IpAddr) -> bool {
+	match ip {
+		IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+		IpAddr::V6(v6) => {
+			if v6.is_loopback() || v6.is_unspecified() {
+				return true;
+			}
+			let segments = v6.segments();
+			if segments[..6] == [0, 0, 0, 0, 0, 0xffff] {
+				let v4 = Ipv4Addr::new(
+					(segments[6] >> 8) as u8,
+					(segments[6] & 0xff) as u8,
+					(segments[7] >> 8) as u8,
+					(segments[7] & 0xff) as u8,
+				);
+				return v4.is_loopback() || v4.is_unspecified();
+			}
+			false
+		},
 	}
 }
 
@@ -300,7 +357,16 @@ fn is_html_content_type(primary: &str) -> bool {
 /// Resolve and validate one URL hop. Domain hosts return the DNS name and
 /// validated socket address to pin into the hop client; IP-literal hosts
 /// need no pin (they are already validated and carry no DNS step).
-async fn resolve_hop(url: &Url, allow_local: bool) -> Result<Option<(String, SocketAddr)>> {
+///
+/// `blocked_loopback_port` is checked first on every hop (initial URL
+/// and each redirect, since `fetch` re-resolves per hop): a loopback
+/// target on that port is rejected with the SSRF-blocked error even
+/// when `allow_local` permits loopback/private targets.
+async fn resolve_hop(
+	url: &Url,
+	allow_local: bool,
+	blocked_loopback_port: Option<u16>,
+) -> Result<Option<(String, SocketAddr)>> {
 	let port = url
 		.port_or_known_default()
 		.ok_or_else(|| ApiError::invalid_request("web_fetch URL has no usable port"))?;
@@ -309,6 +375,9 @@ async fn resolve_hop(url: &Url, allow_local: bool) -> Result<Option<(String, Soc
 		.ok_or_else(|| ApiError::invalid_request("web_fetch URL must include a host"))?;
 	let bare = host.trim_start_matches('[').trim_end_matches(']');
 	if let Ok(ip) = IpAddr::from_str(bare) {
+		if blocked_loopback_port == Some(port) && ip_is_loopback(ip) {
+			return Err(blocked_host_error(host));
+		}
 		if !allow_local && ip_is_blocked(ip) {
 			return Err(blocked_host_error(host));
 		}
@@ -322,6 +391,9 @@ async fn resolve_hop(url: &Url, allow_local: bool) -> Result<Option<(String, Soc
 	})?;
 	let addrs: Vec<IpAddr> = lookup.map(|addr| addr.ip()).collect();
 	let ip = validate_resolved_ips(bare, addrs, allow_local)?;
+	if blocked_loopback_port == Some(port) && ip_is_loopback(ip) {
+		return Err(blocked_host_error(host));
+	}
 	Ok(Some((bare.to_string(), SocketAddr::new(ip, port))))
 }
 
@@ -394,7 +466,7 @@ impl WebFetchPort for GatewayWebFetch {
 			let pin = tokio::select! {
 				biased;
 				_ = wait_cancelled(&mut hop_cancel) => return Err(ApiError::cancelled()),
-				result = resolve_hop(&url, self.allow_local) => result?,
+				result = resolve_hop(&url, self.allow_local, self.blocked_loopback_port) => result?,
 			};
 			let client = build_hop_client(pin.as_ref())?;
 			let response = fetch_once(&client, &url, cancel.clone()).await?;
@@ -584,6 +656,53 @@ mod tests {
 		for code in [200u16, 300, 304, 305, 306, 400, 500] {
 			assert!(!is_redirect_status(code), "{code}");
 		}
+	}
+
+	#[tokio::test]
+	async fn blocked_loopback_port_rejects_router_even_when_allow_local() {
+		let fetch = GatewayWebFetch::new()
+			.with_allow_local(true)
+			.with_blocked_loopback_port(8199);
+		assert_eq!(fetch.blocked_loopback_port(), Some(8199));
+		for raw in [
+			"http://127.0.0.1:8199/v1/embeddings",
+			"http://[::1]:8199/x",
+			"http://localhost:8199/x",
+			"http://0.0.0.0:8199/x",
+			"http://[::ffff:127.0.0.1]:8199/x",
+		] {
+			let url = parse_fetch_url(raw).expect("parse url");
+			let error = resolve_hop(&url, fetch.allow_local(), fetch.blocked_loopback_port())
+				.await
+				.expect_err("router loopback port must be blocked");
+			assert_eq!(error.code, ErrorCode::InvalidRequest, "{raw}: {}", error.message);
+			assert!(error.message.contains("blocked non-public address"), "{raw}: {}", error.message);
+		}
+		// Other loopback ports stay reachable when allow_local is set.
+		let url = parse_fetch_url("http://127.0.0.1:11434/x").expect("parse url");
+		assert!(
+			resolve_hop(&url, fetch.allow_local(), fetch.blocked_loopback_port())
+				.await
+				.expect("non-router loopback port must be allowed")
+				.is_none()
+		);
+		// Without a blocked port, the same router URL is allowed under
+		// allow_local (proves the gate above is what rejects it).
+		let plain = GatewayWebFetch::new().with_allow_local(true);
+		assert_eq!(plain.blocked_loopback_port(), None);
+		let url = parse_fetch_url("http://127.0.0.1:8199/v1/embeddings").expect("parse url");
+		assert!(
+			resolve_hop(&url, plain.allow_local(), plain.blocked_loopback_port())
+				.await
+				.expect("no blocked port configured")
+				.is_none()
+		);
+		// Router endpoint port extraction for bridge wiring.
+		assert_eq!(router_port_from_url("http://127.0.0.1:8199/v1"), Some(8199));
+		assert_eq!(router_port_from_url("https://[::1]:8299/x"), Some(8299));
+		assert_eq!(router_port_from_url("http://example.com/"), None);
+		assert_eq!(router_port_from_url("ftp://127.0.0.1:8199/"), None);
+		assert_eq!(router_port_from_url("not a url"), None);
 	}
 
 	#[test]

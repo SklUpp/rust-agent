@@ -159,6 +159,10 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("compaction.keep_recent_tokens", compaction_keep_recent_tokens);
 	present!("compaction.max_output_tokens", compaction_max_output_tokens);
 	present!("compaction.fast_model", compaction_fast_model);
+	present!("compaction.shake_enabled", compaction_shake_enabled);
+	present!("compaction.shake_min_tool_tokens", compaction_shake_min_tool_tokens);
+	present!("compaction.progress_guard_percent", compaction_progress_guard_percent);
+	present!("compaction.http413_headroom_percent", compaction_http413_headroom_percent);
 	present!("edit.mode", edit_mode);
 	present!("edit.model_overrides", edit_model_overrides);
 	present!("edit.enforce_seen_lines", edit_enforce_seen_lines);
@@ -346,6 +350,18 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	if let Some(model) = &patch.compaction_fast_model {
 		section(&mut root, "compaction")
 			.insert("fast_model".into(), toml::Value::String(model.clone().unwrap_or_default()));
+	}
+	if let Some(v) = patch.compaction_shake_enabled {
+		section(&mut root, "compaction").insert("shake_enabled".into(), toml::Value::Boolean(v));
+	}
+	if let Some(n) = patch.compaction_shake_min_tool_tokens {
+		section(&mut root, "compaction").insert("shake_min_tool_tokens".into(), int(n));
+	}
+	if let Some(n) = patch.compaction_progress_guard_percent {
+		section(&mut root, "compaction").insert("progress_guard_percent".into(), int_u32(n));
+	}
+	if let Some(n) = patch.compaction_http413_headroom_percent {
+		section(&mut root, "compaction").insert("http413_headroom_percent".into(), int_u32(n));
 	}
 	if let Some(mode) = patch.edit_mode {
 		section(&mut root, "edit")
@@ -554,8 +570,10 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 		"context",
 		"checkpoints",
 		"memory",
+		"embeddings",
 		"web",
 		"discovery",
+		"hooks",
 	] {
 		let Some(toml::Value::Table(table)) = root.get(name) else {
 			continue;
@@ -845,17 +863,17 @@ pub fn patch_global_file(
 }
 
 /// Raw editor text save (`config.set_raw`): parse first (syntax
-/// errors reject without touching the file), then write verbatim
-/// and return the fresh effective config.
-pub fn set_raw_global(
-	paths: &ConfigPaths,
-	text: &str,
-) -> Result<(EffectiveConfig, Option<PermissionsParseFailure>), String> {
+/// errors reject without touching the file), then reject a
+/// fail-closed permissions parse BEFORE any write (a hand-edit
+/// shape the typed parser salvages must not brick the config
+/// on disk), then write verbatim. Callers re-read the effective
+/// config with their own workspace/trust context afterwards.
+pub fn set_raw_global(paths: &ConfigPaths, text: &str) -> Result<(), String> {
 	let parsed = parse_config_text(text).map_err(|e| e.to_string())?;
-	write_atomic(&paths.global, text)?;
-	let failure = parsed.permissions_failure.clone();
-	let effective = load_effective(paths, None, true, None)?;
-	Ok((effective, failure))
+	if let Some(failure) = &parsed.permissions_failure {
+		return Err(format!("config rejected (fail-closed): {}", failure.message));
+	}
+	write_atomic(&paths.global, text)
 }
 
 /// Effective config → JSON map for `config.get` (flat dotted keys).
@@ -903,6 +921,19 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("compaction.keep_recent_tokens", serde_json::json!(config.compaction_keep_recent_tokens));
 	put!("compaction.max_output_tokens", serde_json::json!(config.compaction_max_output_tokens));
 	put!("compaction.fast_model", serde_json::json!(config.compaction_fast_model));
+	put!("compaction.shake_enabled", serde_json::json!(config.compaction_shake_enabled));
+	put!(
+		"compaction.shake_min_tool_tokens",
+		serde_json::json!(config.compaction_shake_min_tool_tokens)
+	);
+	put!(
+		"compaction.progress_guard_percent",
+		serde_json::json!(config.compaction_progress_guard_percent)
+	);
+	put!(
+		"compaction.http413_headroom_percent",
+		serde_json::json!(config.compaction_http413_headroom_percent)
+	);
 	put!("edit.mode", serde_json::json!(edit_mode_name(config.edit_mode)));
 	let edit_overrides: BTreeMap<String, String> = config
 		.edit_model_overrides
@@ -949,7 +980,20 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+	use std::sync::atomic::{AtomicU32, Ordering};
+
 	use super::*;
+
+	fn temp_root() -> PathBuf {
+		static COUNTER: AtomicU32 = AtomicU32::new(0);
+		let dir = std::env::temp_dir().join(format!(
+			"aragent-config-store-{}-{}",
+			std::process::id(),
+			COUNTER.fetch_add(1, Ordering::Relaxed)
+		));
+		std::fs::create_dir_all(&dir).expect("temp dir");
+		dir
+	}
 
 	#[test]
 	fn merge_layers_project_addonly_and_forbid() {
@@ -963,6 +1007,77 @@ mod tests {
 		assert_eq!(config.tools_disabled, vec!["eval".to_string(), "bash".to_string()]);
 		assert!(config.tools_git_bin.is_none());
 		assert_eq!(config.permissions_mode, aragent_engine::PermissionMode::Yolo);
+	}
+
+	#[test]
+	fn every_config_meta_key_patches_and_reads_back() {
+		use aragent_engine::config_meta::CONFIG_META;
+		// Uncomment every template key line (`# leaf = hint`) to
+		// build a patch with every CONFIG_META key set to its hint.
+		let leaf_sections: std::collections::BTreeSet<(String, String)> = CONFIG_META
+			.iter()
+			.filter_map(|meta| {
+				let (section, leaf) = meta.key.rsplit_once('.')?;
+				Some((section.to_string(), leaf.to_string()))
+			})
+			.collect();
+		let template = aragent_engine::render_commented_template();
+		let mut text = String::new();
+		let mut section = String::new();
+		for line in template.lines() {
+			if line.starts_with('[') && line.ends_with(']') {
+				section = line[1..line.len() - 1].to_string();
+				text.push_str(line);
+				text.push('\n');
+				continue;
+			}
+			let Some(rest) = line
+				.strip_prefix("# ")
+				.and_then(|rest| rest.split_once(" = "))
+			else {
+				continue;
+			};
+			if leaf_sections.contains(&(section.clone(), rest.0.trim().to_string())) {
+				text.push_str(&format!("{} = {}\n", rest.0.trim(), rest.1));
+			}
+		}
+		let parsed = parse_config_text(&text).expect("template keys parse");
+		assert!(parsed.warnings.is_empty(), "warnings: {:?}", parsed.warnings);
+		assert!(parsed.permissions_failure.is_none(), "{:?}", parsed.permissions_failure);
+		let keys: std::collections::BTreeSet<String> =
+			patch_keys(&parsed.patch).into_iter().collect();
+		let expected: std::collections::BTreeSet<String> = CONFIG_META
+			.iter()
+			.map(|meta| meta.key.to_string())
+			.collect();
+		assert_eq!(keys, expected, "patch_keys covers every CONFIG_META key");
+		let json = effective_to_json(&aragent_engine::AppConfig::default());
+		let object = json.as_object().expect("json object");
+		for meta in CONFIG_META {
+			assert!(object.contains_key(meta.key), "effective_to_json missing {}", meta.key);
+		}
+		// patch_to_toml round-trips every key back through the parser.
+		let rendered = patch_to_toml(&parsed.patch);
+		for section in ["embeddings", "hooks"] {
+			assert!(rendered.contains(&format!("[{section}]")), "section {section} emitted");
+		}
+		let reparsed = parse_config_text(&rendered).expect("rendered patch parses");
+		assert!(reparsed.warnings.is_empty(), "warnings: {:?}", reparsed.warnings);
+		assert_eq!(reparsed.patch, parsed.patch, "patch round-trip mismatch");
+	}
+
+	#[test]
+	fn set_raw_rejects_broken_permissions_before_writing() {
+		let dir = temp_root();
+		let paths = ConfigPaths::new(&dir);
+		let good = "[compaction]\nshake_enabled = false\n";
+		set_raw_global(&paths, good).expect("good config accepted");
+		let bad = "[permissions]\nbogus_key = 1\n[compaction]\nshake_enabled = true\n";
+		let error = set_raw_global(&paths, bad).expect_err("broken permissions rejected");
+		assert!(error.contains("fail-closed"), "error: {error}");
+		let on_disk = std::fs::read_to_string(&paths.global).expect("config exists");
+		assert_eq!(on_disk, good, "rejected text never reaches disk");
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

@@ -709,12 +709,27 @@ where
 	/// Append one `data:` payload to the reusable event buffer,
 	/// joining successive payloads with `\n` in place (the former
 	/// per-line `String` push plus per-event `join` allocations).
-	fn push_event_data(event_data: &mut String, event_started: &mut bool, value: &str) {
+	/// An event whose joined payload grows past
+	/// `MAX_SSE_ACCUMULATED_BYTES` is a protocol error instead of
+	/// buffering without bound until dispatch.
+	fn push_event_data(
+		event_data: &mut String,
+		event_started: &mut bool,
+		value: &str,
+	) -> Result<()> {
+		let added = value.len().saturating_add(usize::from(*event_started));
+		if event_data.len().saturating_add(added) > MAX_SSE_ACCUMULATED_BYTES {
+			return Err(ApiError::new(
+				ErrorCode::Protocol,
+				format!("router SSE event exceeded {MAX_SSE_ACCUMULATED_BYTES} bytes"),
+			));
+		}
 		if *event_started {
 			event_data.push('\n');
 		}
 		event_data.push_str(value);
 		*event_started = true;
+		Ok(())
 	}
 
 	/// Parse the framed `data:` lines of one event (OMP
@@ -908,7 +923,12 @@ where
 							// suffixes, so re-slicing cannot fail.
 							let value =
 								std::str::from_utf8(&st.buf[range]).expect("data range validated above");
-							push_event_data(&mut st.event_data, &mut st.event_started, value);
+							if let Err(err) =
+								push_event_data(&mut st.event_data, &mut st.event_started, value)
+							{
+								st.done = true;
+								return Some((Err(err), st));
+							}
 						},
 						LineAction::Ignore | LineAction::InvalidUtf8 => {},
 					}
@@ -1003,7 +1023,12 @@ where
 								TailAction::Data(range) => {
 									let value = std::str::from_utf8(&st.buf[range])
 										.expect("data range validated above");
-									push_event_data(&mut st.event_data, &mut st.event_started, value);
+									if let Err(err) =
+										push_event_data(&mut st.event_data, &mut st.event_started, value)
+									{
+										st.done = true;
+										return Some((Err(err), st));
+									}
 								},
 								TailAction::InvalidUtf8 => {
 									return Some((
@@ -1073,6 +1098,28 @@ mod parser_tests {
 			.expect("frame")
 			.expect_err("error")
 			.message
+	}
+
+	#[tokio::test]
+	async fn sse_stream_rejects_event_exceeding_accumulated_bytes() {
+		// Continuous `data:` lines with no blank line are joined into
+		// one event; growth past `MAX_SSE_ACCUMULATED_BYTES` must be a
+		// protocol error instead of unbounded buffering until dispatch.
+		let line = format!("data: {}\n", "a".repeat(1024));
+		let body = line
+			.repeat(MAX_SSE_ACCUMULATED_BYTES / 1024 + 2)
+			.into_bytes();
+		let mut stream = sse_stream(futures::stream::iter(vec![Ok::<_, ApiError>(body)]));
+		let err = futures::StreamExt::next(&mut stream)
+			.await
+			.expect("first item")
+			.expect_err("oversized event must fail");
+		assert_eq!(err.code, ErrorCode::Protocol);
+		assert!(err.message.contains("SSE event exceeded"), "unexpected: {}", err.message);
+		assert!(
+			futures::StreamExt::next(&mut stream).await.is_none(),
+			"stream must stop after the error"
+		);
 	}
 
 	#[test]

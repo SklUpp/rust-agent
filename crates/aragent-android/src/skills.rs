@@ -13,6 +13,7 @@
 //! registration point for the future router.
 
 use std::{
+	collections::HashSet,
 	fs,
 	io::Read,
 	path::{Component, Path, PathBuf},
@@ -172,6 +173,8 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) -> Option<PathBuf> {
 	// Iterative walk; relative paths are re-resolved through ContainedRoot so
 	// a symlink swapped under the root fails closed instead of escaping.
 	let mut pending: Vec<String> = vec![String::new()];
+	let mut visited: HashSet<PathBuf> = HashSet::new();
+	visited.insert(canonical_root.clone());
 	while let Some(relative_dir) = pending.pop() {
 		let dir = if relative_dir.is_empty() {
 			canonical_root.clone()
@@ -199,14 +202,20 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) -> Option<PathBuf> {
 				Path::new(&relative_dir).join(file_name)
 			};
 			let relative_text = relative.to_string_lossy();
+			// symlink_metadata BEFORE resolving: canonicalize follows
+			// links, so metadata on the resolved path never reports
+			// is_symlink(). Drop links before any dereference — a link
+			// cycle (`loop -> .`) would otherwise branch the walk.
+			let Ok(link_meta) = fs::symlink_metadata(&child) else {
+				continue;
+			};
+			if link_meta.file_type().is_symlink() {
+				continue;
+			}
 			let Ok(canonical) = contained.resolve_existing(relative_text.as_ref(), AbsPath::Reject)
 			else {
 				continue;
 			};
-			// symlink_metadata: symlinked
-			// directories are never followed — an in-root link cycle
-			// (`a -> .`, `b -> .`) otherwise branches the walk
-			// exponentially at startup. Real subdirectories only.
 			let Ok(metadata) = fs::symlink_metadata(&canonical) else {
 				continue;
 			};
@@ -215,7 +224,11 @@ fn scan_root(root: &Path, out: &mut Vec<Skill>) -> Option<PathBuf> {
 				continue;
 			}
 			if file_type.is_dir() {
-				pending.push(relative_text.into_owned());
+				// Canonical-dir set: belt to the symlink brace against
+				// cycles/hardlinked trees.
+				if visited.insert(canonical.clone()) {
+					pending.push(relative_text.into_owned());
+				}
 				continue;
 			}
 			if !file_type.is_file() || file_name != "SKILL.md" {
@@ -386,6 +399,33 @@ mod tests {
 
 		let missing = scan_skills(&dir.join("does-not-exist"), Some(&dir.join("no-config")));
 		assert!(missing.is_empty());
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn symlink_loop_does_not_recurse_and_real_skill_is_found() {
+		let dir = temp_dir();
+		let workspace = dir.join("workspace");
+		let skills_root = workspace.join(".omp").join("skills");
+		fs::create_dir_all(&skills_root).expect("skills root");
+		write_skill(
+			&skills_root,
+			"real",
+			"---\nname: loopsafe\ndescription: Real sibling\n---\nReal body.\n",
+		);
+		// `.omp/skills/loop -> .`: following it would re-enter the root
+		// forever (or duplicate the real skill) without the
+		// symlink_metadata drop and canonical visited set in scan_root.
+		std::os::unix::fs::symlink(".", skills_root.join("loop")).expect("loop symlink");
+
+		let snapshot = scan_skills(&workspace, None);
+		let names: Vec<&str> = snapshot
+			.entries()
+			.iter()
+			.map(|skill| skill.name.as_str())
+			.collect();
+		assert_eq!(names, ["loopsafe"], "loop symlink must terminate once: {names:?}");
+
 		let _ = fs::remove_dir_all(&dir);
 	}
 

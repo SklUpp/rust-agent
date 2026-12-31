@@ -97,6 +97,11 @@ struct BinaryBlock {
 	encoded: Vec<String>,
 }
 
+/// Hard ceiling on one decoded binary patch block (64 MiB): checked
+/// before `vec![0; size]` so a hostile header cannot force the
+/// allocation.
+const MAX_BINARY_PATCH_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug)]
 enum BinaryKind {
 	Literal,
@@ -1046,6 +1051,13 @@ fn decode_binary_block(
 		compressed.extend_from_slice(&decoded[..decoded_len]);
 	}
 	let inflate_size = block.size;
+	// Cap BEFORE the allocation: a hostile header (`literal
+	// 999999999999`) must be rejected without reserving its size.
+	if inflate_size > MAX_BINARY_PATCH_BYTES {
+		return Err(ApplyFailure::Invalid(format!(
+			"binary patch size {inflate_size} exceeds {MAX_BINARY_PATCH_BYTES} bytes"
+		)));
+	}
 	let mut inflated = vec![0; inflate_size];
 	let mut decoder = gix::zlib::Inflate::default();
 	let (status, consumed, written) = decoder
@@ -1785,6 +1797,23 @@ mod tests {
 	use tempfile::TempDir;
 
 	use super::*;
+
+	#[test]
+	fn binary_patch_header_over_cap_is_rejected_before_allocating() {
+		// "A00000" is a valid one-byte base85 line, so decoding reaches
+		// the size cap; a truncated payload would fail earlier and
+		// never exercise the pre-allocation check.
+		let block = BinaryBlock {
+			kind:    BinaryKind::Literal,
+			size:    999_999_999_999,
+			encoded: vec!["A00000".to_string()],
+		};
+		let error = decode_binary_block(&block, &[]).expect_err("oversize header must reject");
+		assert!(
+			matches!(error, ApplyFailure::Invalid(message) if message.contains("binary patch size")),
+			"got {error:?}"
+		);
+	}
 
 	fn git(cwd: &Path, args: &[&str]) -> String {
 		let output = Command::new("git")

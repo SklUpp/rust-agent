@@ -9,8 +9,8 @@ use std::{
 };
 
 use aragent_engine::{
-	AppConfig, ErrorCode, HookFileConfig, HookWarning, ProjectHooksLoad, ProjectHooksLoader,
-	Workspace, hook_trust_hash, local_script_paths, parse_hook_file,
+	AppConfig, BoundedFile, ErrorCode, HookFileConfig, HookWarning, ProjectHooksLoad,
+	ProjectHooksLoader, Workspace, hook_trust_hash, local_script_paths, parse_hook_file,
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -46,14 +46,16 @@ impl LocalProjectHooksLoader {
 		self.local_state.join(LOCAL_STATE_FILE)
 	}
 
-	fn read_trust(&self) -> TrustState {
+	/// Caller MUST hold [`Self::trust_lock`].
+	fn read_trust_unlocked(&self) -> TrustState {
 		std::fs::read_to_string(self.trust_path())
 			.ok()
 			.and_then(|text| serde_json::from_str(&text).ok())
 			.unwrap_or_default()
 	}
 
-	fn write_trust(&self, state: &TrustState) -> Result<(), String> {
+	/// Caller MUST hold [`Self::trust_lock`].
+	fn write_trust_unlocked(&self, state: &TrustState) -> Result<(), String> {
 		std::fs::create_dir_all(&self.local_state).map_err(|error| error.to_string())?;
 		let text = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
 		crate::config_store::write_atomic(&self.trust_path(), &text)
@@ -65,11 +67,11 @@ impl LocalProjectHooksLoader {
 			.trust_lock
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		let mut state = self.read_trust();
+		let mut state = self.read_trust_unlocked();
 		state
 			.workspaces
 			.insert(workspace_key.to_string(), hash.to_string());
-		self.write_trust(&state)
+		self.write_trust_unlocked(&state)
 	}
 
 	/// Drop a trust record (SHA-256 mismatch resets trust).
@@ -78,9 +80,9 @@ impl LocalProjectHooksLoader {
 			.trust_lock
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		let mut state = self.read_trust();
+		let mut state = self.read_trust_unlocked();
 		if state.workspaces.remove(workspace_key).is_some() {
-			self.write_trust(&state)?;
+			self.write_trust_unlocked(&state)?;
 		}
 		Ok(())
 	}
@@ -101,34 +103,35 @@ struct Snapshot {
 }
 
 /// Trust-hash snapshot over hooks.json + enumerated local scripts.
-/// Oversize files arrive window-truncated with a
-/// `[truncated: N MiB read cap reached]` marker from the host
-/// workspace; such reads surface as `broken_script` (never hashed
-/// over partial bytes, which edits past the cap would evade).
-/// Host windowed reads append this marker on oversize files.
-fn is_truncated_read(text: &str) -> bool {
-	text.contains("[truncated:") && text.contains("MiB read cap reached]")
-}
-
+/// Whole-file reads ([`Workspace::read_whole`]): an oversize file
+/// reports `TooLarge` and surfaces as broken hooks/`broken_script`
+/// (never hashed over a windowed prefix, which edits past the cap
+/// would evade).
 async fn snapshot(workspace: &dyn Workspace) -> Result<Option<Snapshot>, String> {
-	let text = match workspace.read_text(HOOKS_JSON_PATH, None, None).await {
-		Ok(text) => text,
+	let bytes = match workspace.read_whole(HOOKS_JSON_PATH).await {
+		Ok(BoundedFile::Whole(text)) => text.into_bytes(),
+		Ok(BoundedFile::TooLarge { limit }) => {
+			return Err(format!(
+				"project hooks {HOOKS_JSON_PATH} exceeds the {limit} byte read cap (cannot trust-hash \
+				 it)"
+			));
+		},
 		Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
 		Err(error) => return Err(error.message),
 	};
-	let bytes = text.into_bytes();
 	let parsed = parse_hook_file(&bytes);
 	let mut scripts: Vec<(String, Vec<u8>)> = Vec::new();
 	let mut broken_script = None;
 	if let Ok(config) = &parsed {
 		for path in local_script_paths(config) {
-			match workspace.read_text(&path, None, None).await {
-				Ok(text) if is_truncated_read(&text) => {
-					broken_script =
-						Some(format!("hook script {path} exceeds the read cap (cannot trust-hash it)"));
+			match workspace.read_whole(&path).await {
+				Ok(BoundedFile::Whole(text)) => scripts.push((path, text.into_bytes())),
+				Ok(BoundedFile::TooLarge { limit }) => {
+					broken_script = Some(format!(
+						"hook script {path} exceeds the {limit} byte read cap (cannot trust-hash it)"
+					));
 					break;
 				},
-				Ok(text) => scripts.push((path, text.into_bytes())),
 				Err(error) => {
 					broken_script = Some(format!("hook script {path} is unreadable: {}", error.message));
 					break;
@@ -193,13 +196,22 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 		};
 		// Trusted whole-file bytes? `trust = "all"` trusts and records the
 		// current hash; `ask` requires an exact full-file SHA-256 match.
-		let trusted = if config.hooks_trust == "all" {
-			if self.read_trust().workspaces.get(&key) != Some(&hash) {
-				let _ = self.record_trust(&key, &hash);
+		// Trust state is read (and written) strictly under trust_lock.
+		let trusted = {
+			let _guard = self
+				.trust_lock
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let mut state = self.read_trust_unlocked();
+			if config.hooks_trust == "all" {
+				if state.workspaces.get(&key) != Some(&hash) {
+					state.workspaces.insert(key.clone(), hash.clone());
+					let _ = self.write_trust_unlocked(&state);
+				}
+				true
+			} else {
+				state.workspaces.get(&key) == Some(&hash)
 			}
-			true
-		} else {
-			self.read_trust().workspaces.get(&key) == Some(&hash)
 		};
 		if !trusted {
 			// Mismatch resets any stale trust so a modified file cannot
@@ -339,6 +351,32 @@ mod tests {
 		std::fs::write(root.join(".aragent/hooks/check.sh"), "exit 2\n").expect("script edit");
 		let loaded = loader.load_project_hooks(&workspace, &ask).await;
 		assert!(loaded.project.is_none(), "script byte change resets trust");
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn external_workspace_script_edit_invalidates_trust_hash() {
+		let base = temp_root();
+		let root = base.join("proj");
+		write_project_hooks(
+			&root,
+			r#"{"version":1,"hooks":[{"event":"PreToolUse","matcher":{"tool":"write"},"action":{"type":"shell","command":"sh scripts/check.sh"}}]}"#,
+		);
+		std::fs::create_dir_all(root.join("scripts")).expect("scripts dir");
+		std::fs::write(root.join("scripts/check.sh"), "exit 0\n").expect("external script");
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root.clone()).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let trust_all = AppConfig { hooks_trust: "all".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &trust_all).await;
+		assert!(loaded.project.is_some(), "trust=all records external script bytes");
+		let ask = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_some());
+		// Agent rewrites the external script: trust must reset.
+		std::fs::write(root.join("scripts/check.sh"), "exit 2\n").expect("external edit");
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_none(), "external script byte change resets trust");
 		let _ = std::fs::remove_dir_all(&base);
 	}
 }
