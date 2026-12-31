@@ -12,6 +12,7 @@ use std::{
 };
 
 use aragent_android::{
+	embeddings::embedding_port_from_config,
 	memory_store::SqliteMemoryPort,
 	policy::BashAwarePolicy,
 	router::{RouterConfig, RouterModelGateway},
@@ -343,7 +344,10 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	}
 	let search_store = Arc::new(JsonlSessionStore::new(sessions_dir.clone())?);
 	let store: Arc<dyn SessionLog> = search_store.clone();
-	let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(config_root.clone()));
+	let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::with_embeddings(
+		config_root.clone(),
+		embedding_port_from_config(&app_config),
+	));
 	let skills = Arc::new(std::sync::RwLock::new(scan_skills_for(
 		&workspace,
 		config_root.as_path(),
