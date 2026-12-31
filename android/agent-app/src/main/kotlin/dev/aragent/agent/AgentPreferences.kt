@@ -40,7 +40,9 @@ private val Context.agentRouterKeysDataStore: DataStore<Preferences> by preferen
 )
 
 internal class AgentPreferences(
-    private val lastSessionStore: DataStore<Preferences>,
+    // internal (not private) so the migration extensions below in
+    // this file can reach the store; no other module sees it.
+    internal val lastSessionStore: DataStore<Preferences>,
     /** Encrypted router credential blobs only; see [RouterCredentials]. */
     val routerKeysStore: DataStore<Preferences>,
 ) {
@@ -181,44 +183,6 @@ internal class AgentPreferences(
             "yolo"
         }
 
-    /** Raw stored permission-mode value (null when never persisted
-     *  by the legacy prefs flow). Used by the one-time migration
-     *  into `config.toml`; after it succeeds the key is cleared
-     *  and `config.toml` is the source of truth. */
-    suspend fun permissionModeStored(): String? =
-        try {
-            lastSessionStore.data.first()[KEY_PERMISSION_MODE]
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: IOException) {
-            DiagLog.w(
-                "preferences",
-                "permission_mode_read_failed",
-                "permission mode read failed",
-                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
-                error,
-            )
-            null
-        }
-
-    /** Clears the legacy permission-mode key after a successful
-     *  migration into `config.toml`. */
-    suspend fun clearPermissionMode() {
-        try {
-            lastSessionStore.edit { preferences -> preferences.remove(KEY_PERMISSION_MODE) }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: IOException) {
-            DiagLog.w(
-                "preferences",
-                "permission_mode_persist_failed",
-                "permission mode clear failed",
-                mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
-                error,
-            )
-        }
-    }
-
     suspend fun setPermissionMode(mode: String) {
         try {
             lastSessionStore.edit { preferences ->
@@ -293,5 +257,47 @@ internal class AgentPreferences(
         /** Permission-mode wire names shared with the engine. */
         internal val PERMISSION_MODES: Set<String> =
             setOf("yolo", "accept", "prompt", "readonly")
+    }
+}
+
+/** Raw stored permission-mode value (null when never persisted
+ *  by the legacy prefs flow). Used by the one-time migration
+ *  into `config.toml`; after it succeeds the key is cleared
+ *  and `config.toml` is the source of truth. Extensions (not
+ *  members) so the prefs class keeps its established API size;
+ *  the migration is a host concern, not prefs behavior. */
+internal suspend fun AgentPreferences.permissionModeStored(): String? =
+    try {
+        lastSessionStore.data.first()[AgentPreferences.KEY_PERMISSION_MODE]
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: IOException) {
+        DiagLog.w(
+            "preferences",
+            "permission_mode_read_failed",
+            "permission mode read failed",
+            mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+            error,
+        )
+        null
+    }
+
+/** Clears the legacy permission-mode key after a successful
+ *  migration into `config.toml`. */
+internal suspend fun AgentPreferences.clearPermissionMode() {
+    try {
+        lastSessionStore.edit { preferences ->
+            preferences.remove(AgentPreferences.KEY_PERMISSION_MODE)
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: IOException) {
+        DiagLog.w(
+            "preferences",
+            "permission_mode_persist_failed",
+            "permission mode clear failed",
+            mapOf("err" to error.javaClass.simpleName, "msg" to error.message.orEmpty()),
+            error,
+        )
     }
 }
