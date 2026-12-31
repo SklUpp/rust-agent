@@ -1517,6 +1517,10 @@ class AgentChatViewModel(
         // Cold-start re-apply: a failed push keeps the persisted
         // mode for the next connect instead of silently diverging.
         runtime.setPermissionMode(mode)
+        // One-time migration of the legacy prefs mode into
+        // config.toml (source of truth since AppConfig); no-op
+        // when already migrated or rejected.
+        runtime.migrateLegacyPermissionMode()
     }
 
     /** Thinking level to send now: the selection when it belongs to

@@ -614,6 +614,51 @@ internal class AndroidAgentRuntime(
         return true
     }
 
+    /** Host config RPC helper: sends [method] with [params] and
+     *  returns the `result` object on an `ok` envelope, else null
+     *  (rejected/failed is logged, never thrown — config is a
+     *  best-effort surface over the authoritative file store). */
+    private suspend fun configRpc(method: String, params: JsonObject): JsonObject? {
+        val response =
+            request(
+                buildJsonObject {
+                    put("v", 1)
+                    put("id", method)
+                    put("method", method)
+                    put("params", params)
+                }.toString(),
+            )
+        val envelope = runCatching { Json.parseToJsonElement(response).jsonObject }.getOrNull()
+        val ok = envelope?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+        val result = envelope?.get("result")?.jsonObject
+        if (!ok || result == null) {
+            NativeLog.w("config RPC $method failed: $response")
+            return null
+        }
+        return result
+    }
+
+    override suspend fun configEffective(): JsonObject? =
+        configRpc("config.get", buildJsonObject {})
+
+    override suspend fun configPatch(toml: String): JsonObject? =
+        configRpc("config.patch", buildJsonObject { put("toml", toml) })
+
+    override suspend fun configSetRaw(text: String): JsonObject? =
+        configRpc("config.set_raw", buildJsonObject { put("text", text) })
+
+    override suspend fun migrateLegacyPermissionMode() {
+        val stored = preferences.permissionModeStored() ?: return
+        if (stored !in AgentPreferences.PERMISSION_MODES) return
+        // Bridge parses before writing; a rejected patch (e.g.
+        // unknown mode spelling) leaves the prefs key in place,
+        // and the legacy value keeps applying via `policy.set`.
+        val patched = configPatch("[permissions]\nmode = \"$stored\"\n")
+        if (patched != null) {
+            preferences.clearPermissionMode()
+        }
+    }
+
     override suspend fun customThinkingLevel(): String? = preferences.customThinkingLevel()
 
     override suspend fun setCustomThinkingLevel(level: String?) {

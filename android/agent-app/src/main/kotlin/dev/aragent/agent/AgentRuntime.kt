@@ -106,6 +106,28 @@ interface AgentRuntime {
      */
     suspend fun setPermissionMode(mode: String): Boolean = true
 
+    /** Host `config.get` result (`config`/`provenance`/`warnings`/
+     *  `meta`), or null when unavailable/failed. */
+    suspend fun configEffective(): JsonObject? = null
+
+    /** Host `config.patch` with a sparse TOML document; the
+     *  result (reload `report`/`warnings`/`config`) or null on
+     *  rejection/failure. */
+    suspend fun configPatch(toml: String): JsonObject? = null
+
+    /** Host `config.set_raw` with full editor text (parsed
+     *  before any file write); the result or null on failure. */
+    suspend fun configSetRaw(text: String): JsonObject? = null
+
+    /**
+     * One-time migration: a legacy DataStore `permission_mode`
+     * (stored before `config.toml` existed) is written via
+     * `config.patch` and the prefs key cleared on success.
+     * No-op when nothing is stored or the patch is rejected
+     * (the legacy value keeps applying via `policy.set`).
+     */
+    suspend fun migrateLegacyPermissionMode() = Unit
+
     /** Persisted custom (free-form) thinking level, or null. */
     suspend fun customThinkingLevel(): String? = null
 
