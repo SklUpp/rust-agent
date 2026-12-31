@@ -34,6 +34,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.nio.charset.CharsetDecoder
+import java.nio.charset.CoderResult
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -785,21 +786,106 @@ internal fun pickedMimeFor(kind: PickedKind): String = when (kind) {
 
 /** True only for valid UTF-8 with no NUL bytes (binary sentinel).
  *  A truncated trailing multi-byte sequence is tolerated when
- *  [allowTruncatedTail] (head-of-stream classification). */
+ *  [allowTruncatedTail] (head-of-stream classification): the final
+ *  decode must end in UNDERFLOW with at most
+ *  [MAX_TRUNCATED_UTF8_TAIL] undecoded bytes left. Malformed or
+ *  unmappable input is rejected even when few bytes remain — the
+ *  decoder may report that as a [CoderResult] instead of throwing,
+ *  so the result is always checked (never the remaining count
+ *  alone). */
+@Suppress("ReturnCount")
 internal fun isTextLikeBytes(bytes: ByteArray, allowTruncatedTail: Boolean = false): Boolean {
     if (bytes.any { it == 0.toByte() }) return false
     val decoder = StandardCharsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT)
         .onUnmappableCharacter(CodingErrorAction.REPORT)
+    val input = ByteBuffer.wrap(bytes)
+    // UTF-8 yields at most one char per byte, so this never fills;
+    // the overflow loop keeps the decode correct regardless.
+    val out = CharBuffer.allocate(bytes.size + 1)
     return try {
-        val input = ByteBuffer.wrap(bytes)
-        val out = CharBuffer.allocate(bytes.size + 1)
-        decoder.decode(input, out, false)
+        var result = CoderResult.UNDERFLOW
+        do {
+            out.clear()
+            result = decoder.decode(input, out, false)
+            if (result.isMalformed() || result.isUnmappable()) return false
+        } while (result.isOverflow())
+        if (!result.isUnderflow()) return false
         if (allowTruncatedTail) {
             input.remaining() <= MAX_TRUNCATED_UTF8_TAIL
         } else {
             !input.hasRemaining()
         }
+    } catch (_: CharacterCodingException) {
+        false
+    }
+}
+
+/** Streaming UTF-8 validity check for staged text files: valid
+ *  UTF-8 with no NUL bytes, decoded incrementally so peak memory
+ *  stays O(chunkSizeBytes). Only an incomplete trailing multi-byte
+ *  sequence (UNDERFLOW with `endOfInput=false`, at most
+ *  [MAX_TRUNCATED_UTF8_TAIL] bytes) is carried into the next chunk;
+ *  malformed/unmappable input fails at once, and the tail is
+ *  re-decoded with `endOfInput=true` at EOF, so a sequence split
+ *  across a chunk boundary passes while a truncated one fails.
+ *  Split out from `validateStagedTextFile` so it is unit-testable
+ *  without a staged file. */
+@Suppress("ReturnCount", "NestedBlockDepth")
+internal fun isValidUtf8TextStream(
+    input: InputStream,
+    chunkSizeBytes: Int = STAGED_VALIDATE_CHUNK_BYTES,
+): Boolean {
+    require(chunkSizeBytes > 0) { "chunkSizeBytes must be positive" }
+    val decoder: CharsetDecoder = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    val chunk = ByteArray(chunkSizeBytes)
+    // Sized for pending (at most 3 bytes) + one chunk, reused every
+    // round: the carry-over never grows, so this stays O(n), not
+    // O(n^2) reallocations of an ever-lengthening pending buffer.
+    val joined = ByteBuffer.allocate(chunkSizeBytes + MAX_TRUNCATED_UTF8_TAIL)
+    // Room for every char `chunkSizeBytes + 3` UTF-8 bytes can
+    // yield, so the overflow drain below always makes progress.
+    val out = CharBuffer.allocate(chunkSizeBytes + MAX_TRUNCATED_UTF8_TAIL)
+    var pending = ByteArray(0)
+    return try {
+        while (true) {
+            val read = input.read(chunk)
+            if (read < 0) break
+            if (read == 0) continue
+            for (i in 0 until read) {
+                if (chunk[i] == 0.toByte()) return false
+            }
+            joined.clear()
+            joined.put(pending)
+            joined.put(chunk, 0, read)
+            joined.flip()
+            var result = CoderResult.UNDERFLOW
+            do {
+                out.clear()
+                result = decoder.decode(joined, out, false)
+                if (result.isMalformed() || result.isUnmappable()) return false
+            } while (result.isOverflow())
+            if (!result.isUnderflow()) return false
+            val remaining = joined.remaining()
+            if (remaining > MAX_TRUNCATED_UTF8_TAIL) return false
+            pending = ByteArray(remaining).also { joined.get(it) }
+        }
+        val tail = ByteBuffer.wrap(pending)
+        var result = CoderResult.UNDERFLOW
+        do {
+            out.clear()
+            result = decoder.decode(tail, out, true)
+            if (result.isMalformed() || result.isUnmappable()) return false
+        } while (result.isOverflow())
+        if (!result.isUnderflow() || tail.hasRemaining()) return false
+        do {
+            out.clear()
+            result = decoder.flush(out)
+            if (result.isMalformed() || result.isUnmappable()) return false
+        } while (result.isOverflow())
+        result.isUnderflow()
     } catch (_: CharacterCodingException) {
         false
     }
@@ -1281,55 +1367,16 @@ class AgentChatViewModel(
         }
     }
 
-    @Suppress("ReturnCount", "NestedBlockDepth")
+    @Suppress("ReturnCount")
     private fun validateStagedTextFile(name: String): Boolean {
         val dir = runtime.stagingDir() ?: return false
         val file = File(dir, name)
         if (!file.isFile) return false
-        val decoder: CharsetDecoder = StandardCharsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val buffer = CharBuffer.allocate(STAGED_VALIDATE_CHUNK_BYTES)
-        var valid = true
-        try {
-            file.inputStream().use { input ->
-                var pending = ByteArray(0)
-                var done = false
-                while (!done && valid) {
-                    val chunk = ByteArray(STAGED_VALIDATE_CHUNK_BYTES)
-                    val read = input.read(chunk)
-                    if (read < 0) {
-                        done = true
-                    } else if (chunk.copyOf(read).any { it == 0.toByte() }) {
-                        valid = false
-                    } else {
-                        val joined = pending + chunk.copyOf(read)
-                        buffer.clear()
-                        val bb = ByteBuffer.wrap(joined)
-                        valid = try {
-                            decoder.decode(bb, buffer, false)
-                            true
-                        } catch (_: CharacterCodingException) {
-                            false
-                        }
-                        if (valid) pending = joined.copyOfRange(bb.position(), joined.size)
-                    }
-                }
-                if (valid) {
-                    buffer.clear()
-                    valid = try {
-                        decoder.decode(ByteBuffer.wrap(pending), buffer, true)
-                        decoder.flush(buffer)
-                        true
-                    } catch (_: CharacterCodingException) {
-                        false
-                    }
-                }
-            }
+        return try {
+            file.inputStream().use { isValidUtf8TextStream(it) }
         } catch (_: java.io.IOException) {
-            return false
+            false
         }
-        return valid
     }
 
     @Suppress("LongParameterList")
