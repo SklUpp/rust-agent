@@ -1186,9 +1186,12 @@ private fun ChatContent(
     val displayedRows = visibleRows
     // Pending-config badges anchor under their originating turn
     // footer in chat order (stored anchor, else the first footer).
-    val badgeAnchorTurnId = state.configPending.anchorTurnId
-        ?: displayedRows.firstOrNull { it is TimelineRow.TurnFooter }
-            ?.let { (it as TimelineRow.TurnFooter).summary.turnId }
+    // Blank ids (legacy local summaries) never anchor: resolved
+    // anchor is always null or a real turn id.
+    val badgeAnchorTurnId = state.configPending.anchorTurnId?.takeIf { it.isNotBlank() }
+        ?: displayedRows.firstOrNull {
+            it is TimelineRow.TurnFooter && it.summary.turnId.isNotBlank()
+        }?.let { (it as TimelineRow.TurnFooter).summary.turnId }
     // Group lookup for the single continuous digest stripe:
     // per-run tools (active color + last segment) by turnKey.
     val digestHeadByKey = remember(turnRows) {
