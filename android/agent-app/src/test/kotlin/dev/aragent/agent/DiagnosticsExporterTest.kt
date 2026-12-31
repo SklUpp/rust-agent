@@ -56,6 +56,52 @@ class DiagnosticsExporterTest {
     }
 
     @Test
+    fun clearLogStorageDeletesRouterLogsUnderFilesDir() {
+        // Parity with DiagnosticsZipWriter: router logs live at
+        // File(filesDir, "router/logs"), NOT under logs/.
+        val filesDir = Files.createTempDirectory("diag-clear-router").toFile()
+        try {
+            val routerLogs = File(filesDir, "router/logs").apply { mkdirs() }
+            File(routerLogs, "main.log.1").writeText("router one")
+            File(routerLogs, "main.log.2").writeText("router two")
+            File(File(routerLogs, "nested").apply { mkdirs() }, "deep.log").writeText("deep")
+
+            DiagnosticsExporter.clearLogStorage(filesDir)
+
+            assertFalse(File(routerLogs, "main.log.1").exists())
+            assertFalse(File(routerLogs, "main.log.2").exists())
+            assertFalse(File(routerLogs, "nested/deep.log").exists())
+            assertTrue(routerLogs.isDirectory)
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clearLogStorageClearsLogsSubdirsAndLeavesDecoyRouterPath() {
+        val filesDir = Files.createTempDirectory("diag-clear-logs").toFile()
+        try {
+            listOf("current", "archive", "exports", "crashes").forEach { sub ->
+                val dir = File(filesDir, "logs/$sub").apply { mkdirs() }
+                File(dir, "entry.log").writeText("x")
+            }
+            // Decoy at the old wrong path (logs/router/logs): clearLogs
+            // must NOT delete it — it is not the real router log dir.
+            val decoy = File(filesDir, "logs/router/logs").apply { mkdirs() }
+            File(decoy, "decoy.log").writeText("decoy")
+
+            DiagnosticsExporter.clearLogStorage(filesDir)
+
+            listOf("current", "archive", "exports", "crashes").forEach { sub ->
+                assertFalse(File(filesDir, "logs/$sub/entry.log").exists())
+            }
+            assertTrue(File(decoy, "decoy.log").exists())
+        } finally {
+            filesDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun mergeTimelineSkipsMissingFilesAndEmptyInputs() {
         val dir = Files.createTempDirectory("diag-merge-missing").toFile()
         try {

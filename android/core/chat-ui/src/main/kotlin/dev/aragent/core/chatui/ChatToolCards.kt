@@ -1350,7 +1350,7 @@ fun ToolExecutionCard(
     var multiDiffPath by rememberSaveable(tool.id + "-multidiffpath") { mutableStateOf<String?>(null) }
     var showGrepFull by rememberSaveable(tool.id + "-grep") { mutableStateOf(false) }
     var diffDialogPath by rememberSaveable(tool.id + "-diffpath") { mutableStateOf<String?>(null) }
-    var writeFullContent by rememberSaveable(tool.id + "-writefull") { mutableStateOf<String?>(null) }
+    var showWriteFull by rememberSaveable(tool.id + "-showwritefull") { mutableStateOf(false) }
     var diffGapExpanded by remember(tool.id) { mutableStateOf<Map<Int, Int>>(emptyMap()) }
     // Failed styling keys on the presentation below (error flag or
     // details-derived failure); benign-skip logic stays in
@@ -2183,7 +2183,7 @@ fun ToolExecutionCard(
                                     EXPANDED_LINE_CAP,
                                     writeLines.size,
                                 ),
-                                onOpen = { writeFullContent = content },
+                                onOpen = { showWriteFull = true },
                             )
                         }
                     }
@@ -2363,7 +2363,7 @@ fun ToolExecutionCard(
             useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
             isEditFamily -> diffDialogPath = singleEditPath
             isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
-            isSingleWrite && writeContent != null -> writeFullContent = writeContent
+            isSingleWrite && writeContent != null -> showWriteFull = true
             isRead -> {
                 readFullTab = 0
                 showReadFull = true
@@ -2571,7 +2571,8 @@ fun ToolExecutionCard(
                 showOutputFull = false
             }
         }
-        writeFullContent?.let { content ->
+        if (showWriteFull && writeContent != null) {
+            val content = writeContent
             val path = singleWritePath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
             FullViewSheet(
                 toolTitle = displayName,
@@ -2582,7 +2583,7 @@ fun ToolExecutionCard(
                         content = content,
                     ),
                 ),
-            ) { writeFullContent = null }
+            ) { showWriteFull = false }
         }
         writeFullPath?.let { path ->
             val files = presentation.writeFiles

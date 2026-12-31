@@ -82,15 +82,7 @@ object DiagnosticsExporter {
         try {
             DiagLog.flush()
             DiagLog.clearFlightRecorder()
-            val logsDir = File(context.applicationContext.filesDir, "logs")
-            // crashes/ and router/logs/ also cleared; Rust
-            // writer reopens a missing current path on next write.
-            listOf("current", "archive", "exports", "crashes", "router/logs").forEach { sub ->
-                val dir = File(logsDir, sub)
-                dir.listFiles()?.forEach { child ->
-                    if (child.isDirectory) child.deleteRecursively() else child.delete()
-                }
-            }
+            clearLogStorage(context.applicationContext.filesDir)
             DiagLog.i("exporter", "logs_cleared", "log storage cleared")
             true
         } catch (cancelled: CancellationException) {
@@ -104,6 +96,29 @@ object DiagnosticsExporter {
                 error,
             )
             false
+        }
+    }
+
+    /**
+     * Deletes the contents of every log directory under [filesDir]:
+     * `logs/{current,archive,exports,crashes}` plus `router/logs`
+     * (matching the path [writeExportZip] reads router logs from).
+     * The Rust writer reopens a missing current path on next write.
+     * Pure file helper so JVM tests can exercise it without a Context.
+     */
+    internal fun clearLogStorage(filesDir: File) {
+        val logsDir = File(filesDir, "logs")
+        val dirs = listOf(
+            File(logsDir, "current"),
+            File(logsDir, "archive"),
+            File(logsDir, "exports"),
+            File(logsDir, "crashes"),
+            File(filesDir, "router/logs"),
+        )
+        dirs.forEach { dir ->
+            dir.listFiles()?.forEach { child ->
+                if (child.isDirectory) child.deleteRecursively() else child.delete()
+            }
         }
     }
 
