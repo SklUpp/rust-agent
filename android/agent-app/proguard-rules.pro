@@ -31,9 +31,6 @@
 -keepclassmembers,allowobfuscation class * {
     @kotlinx.serialization.Transient <fields>;
 }
--keepclassmembers class * {
-    @kotlinx.serialization.internal.NamedThreadLocal <fields>;
-}
 -if class * extends kotlinx.serialization.Serializer {
     static kotlinx.serialization.KSerializer serializer(...);
 }

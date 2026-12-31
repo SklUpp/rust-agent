@@ -1,7 +1,7 @@
 package dev.aragent.core.ui
 
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathSegment
+import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorNode
 import androidx.compose.ui.graphics.vector.VectorPath
@@ -17,23 +17,81 @@ class AragentIconsTest {
         return field.get(group) as List<VectorNode>
     }
 
+    /** Collects every absolute point a path touches, tracking the current
+     *  point across `Relative*` nodes so `curveToRelative` control points
+     *  and endpoints are checked in viewport coordinates. */
     private fun collectPoints(node: VectorNode, out: MutableList<Pair<Float, Float>>) {
         when (node) {
-            is VectorPath -> node.pathData.forEach { segment ->
-                when (segment) {
-                    is PathSegment.MoveTo -> out += segment.x to segment.y
-                    is PathSegment.LineTo -> out += segment.x to segment.y
-                    is PathSegment.CurveTo -> {
-                        out += segment.x1 to segment.y1
-                        out += segment.x2 to segment.y2
-                        out += segment.x3 to segment.y3
+            is VectorPath -> {
+                var curX = 0f
+                var curY = 0f
+                node.pathData.forEach { segment ->
+                    when (segment) {
+                        is PathNode.MoveTo -> {
+                            curX = segment.x
+                            curY = segment.y
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeMoveTo -> {
+                            curX += segment.dx
+                            curY += segment.dy
+                            out += curX to curY
+                        }
+                        is PathNode.LineTo -> {
+                            curX = segment.x
+                            curY = segment.y
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeLineTo -> {
+                            curX += segment.dx
+                            curY += segment.dy
+                            out += curX to curY
+                        }
+                        is PathNode.HorizontalTo -> {
+                            curX = segment.x
+                            out += curX to curY
+                        }
+                        is PathNode.VerticalTo -> {
+                            curY = segment.y
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeHorizontalTo -> {
+                            curX += segment.dx
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeVerticalTo -> {
+                            curY += segment.dy
+                            out += curX to curY
+                        }
+                        is PathNode.CurveTo -> {
+                            out += segment.x1 to segment.y1
+                            out += segment.x2 to segment.y2
+                            curX = segment.x3
+                            curY = segment.y3
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeCurveTo -> {
+                            out += (curX + segment.dx1) to (curY + segment.dy1)
+                            out += (curX + segment.dx2) to (curY + segment.dy2)
+                            curX += segment.dx3
+                            curY += segment.dy3
+                            out += curX to curY
+                        }
+                        is PathNode.QuadTo -> {
+                            out += segment.x1 to segment.y1
+                            curX = segment.x2
+                            curY = segment.y2
+                            out += curX to curY
+                        }
+                        is PathNode.RelativeQuadTo -> {
+                            out += (curX + segment.dx1) to (curY + segment.dy1)
+                            curX += segment.dx2
+                            curY += segment.dy2
+                            out += curX to curY
+                        }
+                        is PathNode.Close -> Unit
+                        else -> Unit
                     }
-                    is PathSegment.QuadraticBezierTo -> {
-                        out += segment.x1 to segment.y1
-                        out += segment.x2 to segment.y2
-                    }
-                    is PathSegment.Close -> Unit
-                    else -> Unit
                 }
             }
             is VectorGroup -> groupChildren(node).forEach { collectPoints(it, out) }
@@ -56,6 +114,13 @@ class AragentIconsTest {
         assertTrue("points outside 24x24 viewport: $outOfViewport", outOfViewport.isEmpty())
         val maxY = points.maxOf { it.second }
         assertTrue("maxY $maxY past ring bottom edge 21", maxY <= 21.01f)
+        // The meridian's control points must actually be collected (the
+        // relative curve branches above): the return curve's first
+        // control point sits at (7.5, 16.5).
+        assertTrue(
+            "meridian control points missing: $points",
+            points.any { (x, y) -> kotlin.math.abs(x - 7.5f) < 0.01f && kotlin.math.abs(y - 16.5f) < 0.01f },
+        )
     }
 
     @Test
