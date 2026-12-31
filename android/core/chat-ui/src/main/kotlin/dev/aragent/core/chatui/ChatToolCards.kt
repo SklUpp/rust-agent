@@ -171,9 +171,9 @@ internal fun toolElapsedLabel(tool: ToolRun): String? =
  *  thread (A13 remainder): ordinary cards keep the synchronous digest
  *  path; very large args/details/output payloads parse on Default
  *  behind the previous (or minimal fallback) presentation. */
-private const val TOOL_PRESENTATION_ASYNC_MIN_CHARS = 64 * 1024
+internal const val TOOL_PRESENTATION_ASYNC_MIN_CHARS = 64 * 1024
 
-private fun toolPresentationPayloadChars(tool: ToolRun): Int =
+internal fun toolPresentationPayloadChars(tool: ToolRun): Int =
     tool.args.length + tool.detailsJson.length + tool.output.length + tool.partialOutput.length +
         tool.argsPreview.length + tool.editContextBefore.length + tool.editContextAfter.length
 
@@ -3009,18 +3009,14 @@ private fun GrepGroupsView(
                 }
             }
         }
-        trailer.forEach { line ->
-            // ast_grep `meta:` trailer lines render muted italic; other
-            // trailer lines keep the gutter tone (grep unchanged).
-            val isMetaLine = isGrepMetaLine(line)
+        // Inline preview drops ast_grep `meta:` trailer lines (they stay
+        // in the full-text dialog only); the full trailer is preserved
+        // in the multi-file FullViewSheet body.
+        previewGrepTrailer(trailer).forEach { line ->
             Text(
                 text = line,
-                style = if (isMetaLine) {
-                    AragentMono.label.copy(fontStyle = FontStyle.Italic)
-                } else {
-                    AragentMono.label
-                },
-                color = if (isMetaLine) syntax.meta else syntax.gutter,
+                style = AragentMono.label,
+                color = syntax.gutter,
                 softWrap = true,
                 modifier = Modifier.fillMaxWidth(),
             )

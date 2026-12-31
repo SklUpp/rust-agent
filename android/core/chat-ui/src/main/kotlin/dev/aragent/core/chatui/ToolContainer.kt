@@ -1586,9 +1586,13 @@ internal fun ContextPopupHeader(
             modifier = Modifier.weight(1f),
         )
         if (providerTotal != null && providerTotal.tokens > 0L) {
+            // Unknown percent stays unknown: never substitute 0 (which
+            // would render a misleading `<1%`).
+            val percentText = providerTotal.percent?.let {
+                " · " + formatContextPercent(it, providerTotal.tokens)
+            }.orEmpty()
             Text(
-                text = "${formatCompactCount(providerTotal.tokens)} · " +
-                    formatContextPercent(providerTotal.percent ?: 0, providerTotal.tokens),
+                text = formatCompactCount(providerTotal.tokens) + percentText,
                 style = MaterialTheme.typography.bodySmall.tnum,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 softWrap = false,

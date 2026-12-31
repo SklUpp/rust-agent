@@ -57,6 +57,12 @@ object ProcessDiagnostics {
     private val stallTracker = MainStallTracker()
 
     @Volatile
+    private var watchdogHandler: Handler? = null
+
+    @Volatile
+    private var watchdogRunnable: Runnable? = null
+
+    @Volatile
     private var appContext: Context? = null
 
     fun start(context: Context) {
@@ -250,11 +256,15 @@ object ProcessDiagnostics {
                 override fun onActivityStarted(activity: Activity) {
                     startedCount++
                     stallTracker.onForeground(SystemClock.elapsedRealtime())
+                    resumeWatchdog()
                 }
 
                 override fun onActivityStopped(activity: Activity) {
                     if (startedCount > 0) startedCount--
-                    if (startedCount == 0) stallTracker.onBackground()
+                    if (startedCount == 0) {
+                        stallTracker.onBackground()
+                        pauseWatchdog()
+                    }
                 }
 
                 override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
@@ -273,7 +283,7 @@ object ProcessDiagnostics {
     private fun startWatchdog(filesDir: File) {
         val mainHandler = Handler(Looper.getMainLooper())
         val watchdogThread = HandlerThread(WATCHDOG_THREAD).apply { start() }
-        val watchdogHandler = Handler(watchdogThread.looper)
+        val handler = Handler(watchdogThread.looper)
         val runnable = object : Runnable {
             override fun run() {
                 val now = SystemClock.elapsedRealtime()
@@ -286,10 +296,30 @@ object ProcessDiagnostics {
                         pingPending.set(false)
                     }
                 }
-                watchdogHandler.postDelayed(this, PING_INTERVAL_MS)
+                handler.postDelayed(this, PING_INTERVAL_MS)
             }
         }
-        watchdogHandler.postDelayed(runnable, PING_INTERVAL_MS)
+        watchdogHandler = handler
+        watchdogRunnable = runnable
+        handler.postDelayed(runnable, PING_INTERVAL_MS)
+    }
+
+    /** Stops the 2s watchdog ticker while the app is backgrounded (the
+     *  stall tracker ignores background pings anyway, so the wakeups
+     *  were pure cost). Re-posted by [resumeWatchdog] on foreground. */
+    private fun pauseWatchdog() {
+        val handler = watchdogHandler ?: return
+        val runnable = watchdogRunnable ?: return
+        handler.removeCallbacks(runnable)
+    }
+
+    /** Resumes the watchdog ticker on foreground (idempotent: clears
+     *  any pending tick before re-posting). No-op before [startWatchdog]. */
+    private fun resumeWatchdog() {
+        val handler = watchdogHandler ?: return
+        val runnable = watchdogRunnable ?: return
+        handler.removeCallbacks(runnable)
+        handler.postDelayed(runnable, PING_INTERVAL_MS)
     }
 
     private fun dumpMainThreadStack(filesDir: File, stalledForMs: Long) {

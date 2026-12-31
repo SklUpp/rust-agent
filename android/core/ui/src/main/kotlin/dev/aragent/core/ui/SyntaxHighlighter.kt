@@ -481,10 +481,14 @@ private fun isStringStart(
 }
 
 private fun isRustLifetime(code: String, start: Int, end: Int): Boolean {
-    if (start + 2 >= end) return false
+    if (start + 1 >= end) return false
     val next = code[start + 1]
+    if (!next.isLetter() && next != '_') return false
+    // `'a` at the very end of the segment/line: no closing quote can
+    // follow, so it is a lifetime, not a char-literal start.
+    if (start + 2 >= end) return true
     val after = code[start + 2]
-    return (next.isLetter() || next == '_') && after != '\''
+    return after != '\''
 }
 
 private fun emitDelimited(

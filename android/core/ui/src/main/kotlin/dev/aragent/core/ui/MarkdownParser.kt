@@ -24,9 +24,30 @@ private val markdownHeading = Regex("""^(#{1,6})\s+(.+)$""")
 
 private val markdownBullet = Regex("""^([-*+•]|\d+\.)\s+(.+)$""")
 
+/** Leading run of [ch] in [trimmed] (already start-trimmed): the fence
+ *  marker length for CommonMark fences (``` / ```` / ~~~ / ~~~~ …). */
+private fun fenceRunLength(trimmed: String, ch: Char): Int {
+    var count = 0
+    while (count < trimmed.length && trimmed[count] == ch) count++
+    return count
+}
+
+/** Fence opener at the start of [trimmed]: `` ` `` or `~` repeated at
+ *  least 3 times. Returns `(char, runLength)` or null. */
+private fun fenceOpener(trimmed: String): Pair<Char, Int>? {
+    val first = trimmed.firstOrNull() ?: return null
+    if (first != '`' && first != '~') return null
+    val run = fenceRunLength(trimmed, first)
+    // Backtick fence info strings may not contain backticks (the run
+    // already consumed the maximal prefix, so any further backtick in
+    // the info disqualifies it as an opener).
+    if (first == '`' && trimmed.substring(run).contains('`')) return null
+    return if (run >= 3) first to run else null
+}
+
 private fun startsOtherMarkdownBlock(line: String): Boolean {
     val trimmed = line.trimStart()
-    return trimmed.startsWith("```") ||
+    return fenceOpener(trimmed) != null ||
         markdownHeadingMarker.containsMatchIn(trimmed) ||
         markdownHorizontalRule.matches(trimmed.trimEnd()) ||
         trimmed.startsWith(">") ||
@@ -39,6 +60,8 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     val blocks = mutableListOf<MarkdownBlock>()
     val paragraphBuf = mutableListOf<String>()
     var inFence = false
+    var fenceChar = '`'
+    var fenceLength = 3
     var fenceLang = ""
     val fenceBuf = mutableListOf<String>()
     var idx = 0
@@ -53,11 +76,14 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     while (idx < lines.size) {
         val rawLine = lines[idx]
         val trimmed = rawLine.trimStart()
-        if (trimmed.startsWith("```")) {
+        val fence = fenceOpener(trimmed)
+        if (fence != null && (!inFence || (fence.first == fenceChar && fence.second >= fenceLength))) {
             if (!inFence) {
                 flushParagraph()
                 inFence = true
-                fenceLang = trimmed.removePrefix("```").trim()
+                fenceChar = fence.first
+                fenceLength = fence.second
+                fenceLang = trimmed.substring(fence.second).trim()
                 fenceBuf.clear()
             } else {
                 blocks += MarkdownBlock.CodeFence(
@@ -65,6 +91,8 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                     code = fenceBuf.joinToString("\n"),
                 )
                 inFence = false
+                fenceChar = '`'
+                fenceLength = 3
                 fenceLang = ""
                 fenceBuf.clear()
             }
