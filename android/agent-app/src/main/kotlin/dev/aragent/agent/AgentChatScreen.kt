@@ -36,6 +36,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,7 +116,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Date
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aragent.core.chatui.AssistantMessageCard
@@ -127,6 +128,8 @@ import dev.aragent.core.chatui.chatThinkingMenuLevels
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.ContextTurnUsage
 import dev.aragent.core.chatui.ContextUsedBreakdown
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.aragent.core.chatui.ContextUsedPopup
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ComposerPanel
@@ -153,6 +156,8 @@ import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.formatCompactCount
+import dev.aragent.core.ui.formatContextPercent
+import dev.aragent.core.ui.popupBackdropScrim
 import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.stripeAwareShape
@@ -176,8 +181,6 @@ import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.systemFontWeightAdjustment
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 
 /** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
 private const val JUMP_TO_LATEST_ANIMATION_MS = 120
@@ -1528,17 +1531,42 @@ private fun ChatContent(
                         }
                     }
                     if (compactConfirmVisible) {
-                        val popoverAnchor = LocalAragentDimensTokens.current.touchTarget +
-                            LocalAragentSpacingTokens.current.xs
-                        val compactPopoverOffset = with(density) { popoverAnchor.roundToPx() }
-                        Popup(
-                            alignment = Alignment.TopEnd,
-                            offset = IntOffset(x = 0, y = compactPopoverOffset),
+                        // Wave 2: Dialog + clickable backdrop scrim,
+                        // card anchored top-end under the TopBar.
+                        val compactScrim = popupBackdropScrim(
+                            background = MaterialTheme.colorScheme.background,
+                            scrim = MaterialTheme.colorScheme.scrim,
+                        )
+                        val compactTopInset =
+                            WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                        Dialog(
                             onDismissRequest = { compactConfirmVisible = false },
-                            properties = PopupProperties(focusable = true),
+                            properties = DialogProperties(
+                                usePlatformDefaultWidth = false,
+                                decorFitsSystemWindows = false,
+                            ),
                         ) {
-                            Surface(
-                                modifier = Modifier.widthIn(max = COMPACT_CONFIRM_MAX_WIDTH),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(compactScrim)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { compactConfirmVisible = false },
+                            ) {
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(
+                                            top = compactTopInset + 56.dp,
+                                            end = LocalAragentSpacingTokens.current.md,
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { }
+                                        .widthIn(max = COMPACT_CONFIRM_MAX_WIDTH),
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 shadowElevation = COMPACT_CONFIRM_SHADOW_ELEVATION,
@@ -1563,7 +1591,10 @@ private fun ChatContent(
                                         Text(
                                             text = stringResource(
                                                 R.string.context_compact_confirm_current,
-                                                currentPercent.coerceAtLeast(0),
+                                                formatContextPercent(
+                                                    currentPercent,
+                                                    state.contextUsedTokens.coerceAtLeast(0L),
+                                                ),
                                                 formatCompactCount(
                                                     state.contextUsedTokens.coerceAtLeast(0L),
                                                 ),
@@ -1605,6 +1636,7 @@ private fun ChatContent(
                                             )
                                         }
                                     }
+                                    }
                                 }
                             }
                         }
@@ -1618,6 +1650,8 @@ private fun ChatContent(
                 onDismissRequest = { contextUsedExpanded = false },
                 breakdown = contextUsedBreakdown,
                 turnUsages = contextUsedTurnUsages,
+                providerTotalTokens = state.contextUsedTokens.takeIf { it > 0L },
+                providerPercent = state.contextPercent,
             )
         }
         } else {

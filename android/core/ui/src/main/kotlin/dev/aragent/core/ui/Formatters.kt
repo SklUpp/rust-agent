@@ -1,6 +1,7 @@
 package dev.aragent.core.ui
 
 import android.content.res.Resources
+import androidx.compose.ui.graphics.Color
 import java.util.Locale
 
 /** Compact token counts shared by chat stats and session summaries. */
@@ -72,6 +73,25 @@ fun formatDuration(millis: Long): String {
 /** Elapsed milliseconds; delegates to [formatDuration] so tool headers and
  *  turn footers share one scale (was `12s`/`4m 05s`/`1h 20m`). */
 fun formatElapsed(millis: Long): String = formatDuration(millis)
+
+/** Single context-percent label (wave 2): a non-zero usage that rounds
+ *  to integer 0 renders `<1%` (matching the TopBar ctx chip) instead of
+ *  a misleading raw `0%`; a true zero stays `0%`. */
+fun formatContextPercent(contextPercent: Int, contextUsedTokens: Long): String =
+    if (contextPercent == 0 && contextUsedTokens > 0L) {
+        "<1%"
+    } else {
+        "${contextPercent.coerceAtLeast(0)}%"
+    }
+
+/** Backdrop scrim for anchored context popups (wave 2): near-black at
+ *  72% over the AMOLED canvas, the theme scrim at 45% in light. */
+fun popupBackdropScrim(background: Color, scrim: Color): Color =
+    if (background == Color.Black) {
+        Color.Black.copy(alpha = 0.72f)
+    } else {
+        scrim.copy(alpha = 0.45f)
+    }
 
 /** Percentage in `0..100`, clamped and rounded for meter labels. */
 fun formatPercent(fraction: Double): String {

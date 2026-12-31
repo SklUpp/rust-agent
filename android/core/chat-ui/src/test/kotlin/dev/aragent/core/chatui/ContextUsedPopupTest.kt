@@ -106,6 +106,59 @@ class ContextUsedPopupTest {
     }
 
     @Test
+    fun chartTabsRescalePerSeriesAndCapWindowAtThirtyTurns() {
+        // Wave 2: switching the series rescales to that series' own peak.
+        val usages = (1..40).map { index ->
+            ContextTurnUsage(
+                turnId = "t$index",
+                startedAt = index.toLong(),
+                inputTokens = index.toLong(),
+                outputTokens = 0L,
+                cacheReadTokens = (41 - index).toLong(),
+            )
+        }
+        val bars = contextAddedBars(usages)
+        val window = contextChartWindow(bars)
+        assertEquals(30, window.size)
+        assertEquals("t11", window.first().turnId)
+        assertEquals("t40", window.last().turnId)
+
+        val addedPeak = window.indices.maxByOrNull { window[it].addedTokens } ?: -1
+        assertEquals(addedPeak, contextBarPeak(window, ContextChartSeries.Added))
+        val addedFractions = contextChartFractions(window, ContextChartSeries.Added)
+        assertEquals(1f, addedFractions[addedPeak], 0.0001f)
+        assertTrue(addedFractions.all { it in 0f..1f })
+
+        val cachePeak = window.indices.maxByOrNull { window[it].cacheTokens } ?: -1
+        assertEquals(cachePeak, contextBarPeak(window, ContextChartSeries.Cache))
+        val cacheFractions = contextChartFractions(window, ContextChartSeries.Cache)
+        assertEquals(1f, cacheFractions[cachePeak], 0.0001f)
+        // Totals keep growing across the window, so the last bar peaks.
+        assertEquals(
+            window.size - 1,
+            contextBarPeak(window, ContextChartSeries.Total),
+        )
+        assertEquals(0f, contextChartFractions(emptyList(), ContextChartSeries.Added).firstOrNull() ?: 0f)
+        assertEquals(-1, contextBarPeak(emptyList(), ContextChartSeries.Added))
+    }
+
+    @Test
+    fun groupSubtotalsSumOnlyTheirOwnSlices() {
+        val slices = contextUsedSlices(
+            ContextUsedBreakdown(
+                system = 40L,
+                tools = 10L,
+                conversation = 20L,
+                toolResults = 5L,
+                summary = 0L,
+            ),
+        )
+        assertEquals(50L, contextGroupSubtotal(slices, ContextUsedGroup.SetupRules))
+        assertEquals(25L, contextGroupSubtotal(slices, ContextUsedGroup.Session))
+        assertEquals(0L, contextGroupSubtotal(emptyList(), ContextUsedGroup.Session))
+    }
+
+    @Test
     fun addedBarsEmptyWithoutPositiveTokenCounts() {
         assertTrue(contextAddedBars(emptyList()).isEmpty())
         val onlyCache = listOf(

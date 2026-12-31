@@ -10,7 +10,7 @@
     <string name="context_used_series_added">Добавлено</string>
     <string name="context_used_series_total">Всего</string>
     <string name="context_used_series_cache">Кэш</string>
-    <string name="context_used_row_percent">%1$d%%</string>
+    <string name="context_used_chart_peak">пик +%1$s</string>
     <string name="context_used_section_session">Сессия</string>
     <string name="context_used_section_setup_rules">Настройка и правила</string>
     <string name="context_used_category_system">Система</string>

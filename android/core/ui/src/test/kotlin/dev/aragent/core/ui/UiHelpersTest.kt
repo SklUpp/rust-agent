@@ -8,6 +8,33 @@ import org.junit.Test
 class UiHelpersTest {
 
     @Test
+    fun formatContextPercentNeverShowsRawZeroForPositiveUsage() {
+        // Wave 2: one shared label; positive usage rounding to 0 -> <1%.
+        assertEquals("<1%", formatContextPercent(contextPercent = 0, contextUsedTokens = 1L))
+        assertEquals("<1%", formatContextPercent(contextPercent = 0, contextUsedTokens = 9_000L))
+        assertEquals("0%", formatContextPercent(contextPercent = 0, contextUsedTokens = 0L))
+        assertEquals("42%", formatContextPercent(contextPercent = 42, contextUsedTokens = 12_345L))
+        assertEquals("42%", formatContextPercent(contextPercent = 42, contextUsedTokens = 0L))
+        assertEquals("0%", formatContextPercent(contextPercent = -3, contextUsedTokens = 0L))
+        assertEquals("7%", formatContextPercent(contextPercent = 7, contextUsedTokens = 5L))
+    }
+
+    @Test
+    fun popupBackdropScrimDarkensAmoledCanvasHarderThanLight() {
+        val amoled = popupBackdropScrim(
+            background = androidx.compose.ui.graphics.Color.Black,
+            scrim = androidx.compose.ui.graphics.Color(0xFF201A17),
+        )
+        assertEquals(androidx.compose.ui.graphics.Color.Black, amoled.copy(alpha = 1f))
+        assertEquals(0.72f, amoled.alpha, 0.0001f)
+        val light = popupBackdropScrim(
+            background = androidx.compose.ui.graphics.Color(0xFFFFF8F0),
+            scrim = androidx.compose.ui.graphics.Color(0xFF201A17),
+        )
+        assertEquals(0.45f, light.alpha, 0.0001f)
+    }
+
+    @Test
     fun parseMarkdownBlocksExtractsFencesHeadingsAndBullets() {
         val input = """
             # Title
