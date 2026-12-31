@@ -660,7 +660,7 @@ internal class AndroidAgentRuntime(
         val ok = envelope?.get("ok")?.jsonPrimitive?.booleanOrNull == true
         val result = envelope?.get("result")?.jsonObject
         if (!ok || result == null) {
-            NativeLog.w("config RPC $method failed: $response")
+            NativeLog.w("RPC $method failed: $response")
             return null
         }
         return result
@@ -718,8 +718,7 @@ internal class AndroidAgentRuntime(
             preferences.setCustomThinkingLevel(null)
             return
         }
-        val escaped = level.replace("\\", "\\\\").replace("\"", "\\\"")
-        val patched = configPatch("[execution]\nthinking_level = \"$escaped\"\n")
+        val patched = configPatch("[execution]\nthinking_level = \"${escapeTomlBasicString(level)}\"\n")
         if (patched != null) {
             preferences.setCustomThinkingLevel(null)
         }
@@ -735,15 +734,46 @@ internal class AndroidAgentRuntime(
                 ?.get("execution.thinking_level")?.jsonPrimitive?.contentOrNull
                 ?.trim()?.takeIf { it.isNotEmpty() }
 
+    /** Escapes a value for a TOML basic (double-quoted) string. */
+    private fun escapeTomlBasicString(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"")
+
     override suspend fun setCustomThinkingLevel(level: String?) {
-        preferences.setCustomThinkingLevel(level)
-        // Mirror explicit clears into config.toml so the
-        // read-back above cannot resurrect a cleared level.
-        // (Non-null levels keep the legacy prefs flow; the
-        // cold-start migration moves them into config.)
-        if (level.isNullOrBlank()) {
+        // config.toml is the single source of truth (same pattern as
+        // permission mode): a non-null level is patched into config
+        // and the legacy prefs key cleared on success, so prefs can
+        // never fight the configured value. Only a rejected/failed
+        // patch falls back to the legacy prefs mirror (the cold-start
+        // migration then retries the move into config).
+        val normalized = level?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == null) {
+            // Mirror explicit clears into config.toml so the
+            // read-back above cannot resurrect a cleared level.
+            preferences.setCustomThinkingLevel(null)
             configPatch("[execution]\nthinking_level = \"\"\n")
+            return
         }
+        val patched =
+            configPatch("[execution]\nthinking_level = \"${escapeTomlBasicString(normalized)}\"\n")
+        if (patched != null) {
+            preferences.setCustomThinkingLevel(null)
+        } else {
+            preferences.setCustomThinkingLevel(normalized)
+        }
+    }
+
+    override suspend fun setHooksEnabled(enabled: Boolean): Boolean {
+        // Host `hooks.set_enabled` requires the target session id
+        // (engine `HooksSetEnabledParams`); the last opened session
+        // is the one the UI is showing. No known session → nothing
+        // live to toggle.
+        val sessionId =
+            preferences.lastOpenedSessionId()?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val params = buildJsonObject {
+            put("session_id", sessionId)
+            put("enabled", enabled)
+        }
+        return configRpc("hooks.set_enabled", params) != null
     }
 
     override suspend fun setLastOpenedSessionId(id: String?) {

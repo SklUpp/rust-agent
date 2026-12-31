@@ -753,12 +753,41 @@ internal class AskCoordinator(
 
     /** Foreground gate recovery: backgrounding clears the local
      *  gates, so on return probe `session.status` and restore any
-     *  gate the engine still holds (or resync when the turn ended
-     *  meanwhile). Unknown probe result leaves state untouched. */
+     *  gate the engine still holds. The snapshot resync is skipped
+     *  ONLY when client and server are both idle with no local gates
+     *  (nothing could have been missed in between): a turn that was
+     *  running when backgrounded (local [AgentChatUiState.running]
+     *  still set) but finished in the background MUST resync.
+     *  Unknown probe result leaves state untouched. */
     suspend fun recoverGatesOnForeground(resync: suspend () -> Unit) {
         val sessionId = state.value.sessionId ?: return
         val status = probeSessionStatus(sessionId, sendRequest) ?: return
-        reconcileFromStatus(sessionId, status, resync)
+        if (sessionId != state.value.sessionId) return
+        val snapshot = state.value
+        val hasLocalGates =
+            snapshot.ask != null ||
+                snapshot.pendingAsks.isNotEmpty() ||
+                snapshot.approval != null ||
+                snapshot.pendingApprovals.isNotEmpty()
+        when (
+            pendingGateProbeDecision(
+                result = status,
+                localRunning = snapshot.running,
+                hasLocalGates = hasLocalGates,
+            )
+        ) {
+            PendingGateProbeDecision.IGNORE,
+            PendingGateProbeDecision.KEEP_LIVE_TURN,
+            -> return
+            PendingGateProbeDecision.RESYNC -> resync()
+            PendingGateProbeDecision.RESTORE_GATES -> restoreMissingGates(
+                state = state,
+                sessionId = sessionId,
+                status = status,
+                toolArgs = toolArgs,
+                warn = ::warn,
+            )
+        }
     }
 
     /** Reconcile pending gates from an already-probed `session.status`
@@ -981,9 +1010,34 @@ internal enum class PendingGateProbeDecision {
 }
 
 internal fun pendingGateProbeDecision(result: SessionStatusResult?): PendingGateProbeDecision =
+    // Conservative single-arg form (respond/overflow probes): the
+    // local turn/gate state is unknown here, so an idle server
+    // always resyncs instead of risking a missed turn finish.
+    pendingGateProbeDecision(result = result, localRunning = true, hasLocalGates = true)
+
+/**
+ * Local-aware probe decision: an idle server ([SessionStatusResult.running]
+ * false, no pending gates) resyncs only when the client still believes
+ * a turn is running or holds local gates — i.e. the turn may have
+ * finished while unlistened. Both sides idle and gateless means the
+ * states are in sync (no live turn could have emitted missed events),
+ * so the snapshot resync is skipped. `SessionStatusResult` carries no
+ * journal seq to compare against, so idle+idle+gateless is the sync
+ * proxy here.
+ */
+internal fun pendingGateProbeDecision(
+    result: SessionStatusResult?,
+    localRunning: Boolean,
+    hasLocalGates: Boolean,
+): PendingGateProbeDecision =
     when {
         result?.active != true || result.matched != true -> PendingGateProbeDecision.IGNORE
-        !result.running -> PendingGateProbeDecision.RESYNC
+        !result.running ->
+            if (!localRunning && !hasLocalGates) {
+                PendingGateProbeDecision.IGNORE
+            } else {
+                PendingGateProbeDecision.RESYNC
+            }
         result.pendingGates.isNotEmpty() -> PendingGateProbeDecision.RESTORE_GATES
         else -> PendingGateProbeDecision.KEEP_LIVE_TURN
     }

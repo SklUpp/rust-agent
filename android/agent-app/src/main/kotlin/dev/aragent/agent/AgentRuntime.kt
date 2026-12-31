@@ -138,4 +138,11 @@ interface AgentRuntime {
 
     /** Persists the custom thinking level (clears when blank/null). */
     suspend fun setCustomThinkingLevel(level: String?) = Unit
+
+    /**
+     * Live-toggles project hooks for the currently opened session via
+     * the host `hooks.set_enabled` RPC; false when no session is
+     * known or the host does not acknowledge the toggle.
+     */
+    suspend fun setHooksEnabled(enabled: Boolean): Boolean = true
 }
