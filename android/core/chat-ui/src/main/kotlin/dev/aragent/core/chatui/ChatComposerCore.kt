@@ -13,7 +13,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,7 +134,9 @@ internal fun composerAction(
 }
 
 /** Steer mode is visually distinct only while a turn runs and the draft
- *  is non-empty (soft accent border on the input). */
+ *  is non-empty — via the send-button container and the `»` placeholder
+ *  prefix, never a border around the input row: the framed panel owns
+ *  the only border (PLAN Supplement 7 §3.1, pr-d-interface-rules). */
 internal fun composerSteerActive(streaming: Boolean, draft: String): Boolean =
     streaming && draft.isNotBlank()
 
@@ -221,7 +222,6 @@ fun ChatComposerCore(
             fieldValue = syncComposerFieldValue(fieldValue, draft)
         }
     }
-    val steerActive = composerSteerActive(streaming, fieldValue.text)
     // Phantom-cursor reset: when the IME hides, park the selection at the
     // end of the text so reopening the keyboard never restores a stale
     // cursor offset into the old draft.
@@ -399,19 +399,6 @@ fun ChatComposerCore(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                                    .then(
-                                        if (steerActive) {
-                                            Modifier
-                                                .border(
-                                                    width = 1.dp,
-                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                                    shape = MaterialTheme.shapes.small,
-                                                )
-                                                .padding(horizontal = LocalAragentSpacingTokens.current.xs)
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
                                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
                                 verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
                             ) {
