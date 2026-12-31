@@ -220,6 +220,35 @@ async fn compaction_uses_fast_model_and_caps_output() {
 }
 
 #[tokio::test]
+async fn compaction_output_cap_uses_configured_value() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let calls = Arc::new(Mutex::new(Vec::new()));
+	let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
+		calls:    Arc::clone(&calls),
+		outcomes: Mutex::new(
+			vec![Ok(ModelResponse {
+				text:          "configured summary".to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
+				finish_reason: None,
+			})]
+			.into(),
+		),
+	});
+	let mut config = EngineConfig::default();
+	config.app_config.compaction_max_output_tokens = 8192;
+	let mut actor = compaction_test_actor(model, config, Arc::clone(&writer_events));
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	let calls = calls.lock().unwrap();
+	assert_eq!(calls.len(), 1);
+	assert_eq!(calls[0].1, Some(8192), "configured summarizer output cap");
+}
+
+#[tokio::test]
 async fn compaction_context_overflow_halves_and_retries() {
 	let writer_events = Arc::new(Mutex::new(Vec::new()));
 	let calls = Arc::new(Mutex::new(Vec::new()));

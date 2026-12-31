@@ -50,8 +50,6 @@ const FALLBACK_CONTEXT_WINDOW_TOKENS: u64 = 128_000;
 /// without it every step boundary retries the same failing call
 /// against the same over-threshold history.
 const COMPACTION_ERROR_COOLDOWN: Duration = Duration::from_secs(60);
-/// Explicit output cap for the summarization call.
-const COMPACTION_MAX_OUTPUT_TOKENS: u64 = 4096;
 /// `ContextOverflow` retries: halve the conversation input (fresh
 /// tail kept) and retry at most this many times after the first call.
 const COMPACTION_OVERFLOW_RETRIES: u32 = 2;
@@ -611,9 +609,8 @@ impl SessionActor {
 		todo_summary: Option<String>,
 		conversation: String,
 	) -> bool {
-		let summarizer_model = self
-			.config
-			.live_app_config()
+		let live = self.config.live_app_config();
+		let summarizer_model = live
 			.compaction_fast_model
 			.filter(|model| !model.is_empty())
 			.or_else(|| {
@@ -624,6 +621,7 @@ impl SessionActor {
 					.filter(|model| !model.is_empty())
 			})
 			.unwrap_or_else(|| model_id.to_string());
+		let compaction_output_tokens = self.latched.compaction_max_output_tokens.max(1);
 		let mut conversation = conversation;
 		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;
 		let (summary, compaction_usage) = loop {
@@ -643,7 +641,7 @@ impl SessionActor {
 				tools:               Arc::default(),
 				roster_fingerprint:  0,
 				thinking_level:      None,
-				max_output_tokens:   Some(COMPACTION_MAX_OUTPUT_TOKENS),
+				max_output_tokens:   Some(compaction_output_tokens),
 			};
 			match self.model.complete_oneshot(request, cancel.clone()).await {
 				Ok(response) => break (response.text.trim().to_string(), response.usage),

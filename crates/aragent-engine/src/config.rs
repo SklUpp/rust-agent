@@ -450,8 +450,10 @@ pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 }
 
 /// Preset patches layered under the global file. Presets are
-/// named starting points, not modes: explicit user fields always
-/// win because the global patch applies after the preset.
+/// engine-original named starting points (not ported from a donor;
+/// `THIRD-PARTY-NOTICES.txt` carries no preset attribution), not
+/// modes: explicit user fields always win because the global patch
+/// applies after the preset.
 #[must_use]
 pub fn preset_patch(name: &str) -> Option<AppConfigPatch> {
 	let mut patch = AppConfigPatch::default();
@@ -900,7 +902,9 @@ fn apply_field(
 			patch.context_memory_index_bytes = Some(clamp(n, 512, 65_536));
 		},
 		"context.append_system_prompt" => {
+			// `""` is the documented unset sentinel (template).
 			patch.context_append_system_prompt = Some(match value {
+				toml::Value::String(s) if s.trim().is_empty() => None,
 				toml::Value::String(s) => Some(s.clone()),
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
@@ -1172,24 +1176,30 @@ mod tests {
 		// an empty thinking level would otherwise reach the
 		// provider as reasoning_effort="".
 		let text = "[tools]\ngit_bin = \"\"\n[execution]\nthinking_level = \"\" # \
-		            unset\n[compaction]\nfast_model = \"\"\n";
+		            unset\n[compaction]\nfast_model = \"\"\n[context]\nappend_system_prompt = \"\"\n";
 		let parsed = parse_config_text(text).expect("parse");
 		assert_eq!(parsed.patch.tools_git_bin, Some(None));
 		assert_eq!(parsed.patch.execution_thinking_level, Some(None));
 		assert_eq!(parsed.patch.compaction_fast_model, Some(None));
+		assert_eq!(parsed.patch.context_append_system_prompt, Some(None));
 		let mut config = AppConfig {
 			tools_git_bin: Some("/usr/bin/git".to_string()),
 			execution_thinking_level: Some("high".to_string()),
 			compaction_fast_model: Some("fast-1".to_string()),
+			context_append_system_prompt: Some("extra".to_string()),
 			..AppConfig::default()
 		};
 		config.apply_patch(&parsed.patch);
 		assert!(config.tools_git_bin.is_none());
 		assert!(config.execution_thinking_level.is_none());
 		assert!(config.compaction_fast_model.is_none());
+		assert!(config.context_append_system_prompt.is_none());
 		// Non-empty values still parse through.
 		let parsed = parse_config_text("[execution]\nthinking_level = \"low\"\n").expect("parse");
 		assert_eq!(parsed.patch.execution_thinking_level, Some(Some("low".to_string())));
+		let parsed =
+			parse_config_text("[context]\nappend_system_prompt = \"Be terse\"\n").expect("parse");
+		assert_eq!(parsed.patch.context_append_system_prompt, Some(Some("Be terse".to_string())));
 	}
 
 	#[test]

@@ -846,10 +846,12 @@ impl AppHost {
 					serde_json::from_value(Value::String(params.mode.clone())).map_err(|_| {
 						ApiError::invalid_request(format!("unknown permission mode: {}", params.mode))
 					})?;
-				self
-					.policy
-					.set_permission_mode(mode)
-					.map_err(|error| ApiError::conflict(format!("policy.set rejected: {error}")))?;
+				// Re-seed from the live effective config so the mode
+				// switch keeps user `tool_overrides`, deny_commands, and
+				// protected_paths instead of wiping the override map.
+				let mut effective = self.app_config();
+				effective.permissions_mode = mode;
+				self.policy.apply_permissions(&effective);
 				self.policy.clear_allow_always();
 				result_value(PolicySetResult {
 					mode: serde_json::to_string(&mode)

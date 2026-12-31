@@ -846,6 +846,10 @@ impl PolicyConfig {
 #[derive(Debug)]
 pub struct ToolPolicy {
 	config:          RwLock<PolicyConfig>,
+	/// Explicit user overrides (constructor config, `set_override`,
+	/// or `AppConfig.permissions_tool_overrides`) kept across
+	/// `apply_mode`; mode-preset matrix entries are not included.
+	user_overrides:  RwLock<HashMap<String, PolicyAction>>,
 	/// Current preset mode, mirroring `config` origin: YOLO drops
 	/// the hardcoded protected-write Ask floor (only explicit
 	/// `deny_commands` / `tool_overrides` deny), other modes keep it.
@@ -862,6 +866,13 @@ impl Clone for ToolPolicy {
 	fn clone(&self) -> Self {
 		Self {
 			config:          RwLock::new(self.config()),
+			user_overrides:  RwLock::new(
+				self
+					.user_overrides
+					.read()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.clone(),
+			),
 			mode:            RwLock::new(self.mode()),
 			deny_commands:   RwLock::new(self.deny_commands()),
 			protected_paths: RwLock::new(self.protected_paths()),
@@ -882,14 +893,16 @@ impl ToolPolicy {
 	/// config reload (replacing `apply_mode` alone).
 	#[must_use]
 	pub fn from_app_config(app: &crate::config::AppConfig) -> Self {
-		let policy = Self::with_mode(app.permissions_mode.config(), app.permissions_mode);
+		let policy = Self::with_mode(PolicyConfig::default(), app.permissions_mode);
 		policy.apply_permissions(app);
 		policy
 	}
 
 	fn with_mode(config: PolicyConfig, mode: PermissionMode) -> Self {
+		let user_overrides = config.overrides.clone();
 		Self {
 			config:          RwLock::new(config),
+			user_overrides:  RwLock::new(user_overrides),
 			mode:            RwLock::new(mode),
 			deny_commands:   RwLock::new(crate::config::default_deny_commands()),
 			protected_paths: RwLock::new(crate::config::default_protected_paths()),
@@ -939,10 +952,6 @@ impl ToolPolicy {
 	pub fn apply_permissions(&self, app: &crate::config::AppConfig) {
 		self.clear_allow_always();
 		*self
-			.config
-			.write()
-			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_mode.config();
-		*self
 			.mode
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_mode;
@@ -954,11 +963,15 @@ impl ToolPolicy {
 			.protected_paths
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_protected_paths.clone();
-		let mut config = self.config();
+		*self
+			.user_overrides
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_tool_overrides.clone();
+		let mut config = app.permissions_mode.config();
 		for (tool, action) in &app.permissions_tool_overrides {
 			config.overrides.insert(tool.clone(), *action);
 		}
-		self.replace_config(config);
+		self.install_config(config);
 	}
 
 	/// Owned snapshot of the current config; mutating the returned
@@ -974,37 +987,59 @@ impl ToolPolicy {
 
 	/// Pin one tool's action, overriding `default` until removed.
 	pub fn set_override(&self, tool: impl Into<String>, action: PolicyAction) {
+		let tool = tool.into();
 		self
 			.config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.overrides
-			.insert(tool.into(), action);
+			.insert(tool.clone(), action);
+		self
+			.user_overrides
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.insert(tool, action);
 	}
 
 	/// Drop one tool's override, returning it to the `default`
 	/// action (or the unknown-tool deny when no default applies).
 	pub fn remove_override(&self, tool: &str) -> Option<PolicyAction> {
-		self
+		let removed = self
 			.config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.overrides
-			.remove(tool)
+			.remove(tool);
+		self
+			.user_overrides
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(tool);
+		removed
 	}
 
-	/// Replace the whole matrix atomically.
+	/// Replace the whole matrix atomically (including the tracked
+	/// user override set).
 	pub fn replace_config(&self, config: PolicyConfig) {
+		*self
+			.user_overrides
+			.write()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = config.overrides.clone();
+		self.install_config(config);
+	}
+
+	fn install_config(&self, config: PolicyConfig) {
 		*self
 			.config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = config;
 	}
 
-	/// Install a [`PermissionMode`] preset as the live matrix and
-	/// drop remembered `AllowAlways` patterns. `deny_commands` and
-	/// `protected_paths` keep their configured values (a mode
-	/// switch alone never weakens the lists).
+	/// Install a [`PermissionMode`] preset as the live matrix,
+	/// keeping existing `tool_overrides` and dropping remembered
+	/// `AllowAlways` patterns. `deny_commands` and `protected_paths`
+	/// keep their configured values (a mode switch alone never
+	/// weakens the lists).
 	pub fn apply_mode(&self, mode: PermissionMode) {
 		// Clear first: a call evaluated between install and clear would
 		// otherwise execute under the new mode using old remembered
@@ -1014,7 +1049,14 @@ impl ToolPolicy {
 			.mode
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
-		self.replace_config(mode.config());
+		let overrides = self
+			.user_overrides
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		let mut config = mode.config();
+		config.overrides.extend(overrides);
+		self.install_config(config);
 	}
 }
 
@@ -1022,6 +1064,27 @@ impl Policy for ToolPolicy {
 	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
 		self.apply_mode(mode);
 		Ok(())
+	}
+
+	fn denial_hint(&self, tool: &str, args: &Value) -> Option<&'static str> {
+		let command = match tool {
+			"bash" => args.get("command").and_then(Value::as_str),
+			"eval" => args.get("code").and_then(Value::as_str),
+			_ => None,
+		};
+		if command.is_some_and(|text| self.command_denied(text)) {
+			return Some("command matches permissions.deny_commands");
+		}
+		let config = self.config();
+		match config.overrides.get(tool).copied() {
+			Some(PolicyAction::Deny) => Some("tool is denied by permissions.tool_overrides"),
+			Some(_) => None,
+			None if config.default == PolicyAction::Deny => Some(match self.mode() {
+				PermissionMode::ReadOnly => "read-only mode denies mutating tools",
+				_ => "policy matrix default denies this tool",
+			}),
+			None => None,
+		}
 	}
 
 	fn record_allow_always(&self, patterns: &[String]) {
@@ -1172,6 +1235,65 @@ mod tests {
 			"read:xd://*".to_string(),
 			"bash".to_string()
 		]);
+	}
+
+	#[test]
+	fn denial_hint_names_the_deny_source() {
+		use crate::ports::Policy as _;
+
+		let yolo = ToolPolicy::new(PolicyConfig::default());
+		assert_eq!(
+			yolo.denial_hint("bash", &serde_json::json!({"command": "rm -rf /"})),
+			Some("command matches permissions.deny_commands")
+		);
+		assert_eq!(yolo.denial_hint("read", &serde_json::json!({"path": "a"})), None);
+
+		let mut deny_read = PolicyConfig::default();
+		deny_read
+			.overrides
+			.insert("read".to_string(), PolicyAction::Deny);
+		let overridden = ToolPolicy::new(deny_read);
+		assert_eq!(
+			overridden.denial_hint("read", &serde_json::json!({"path": "a"})),
+			Some("tool is denied by permissions.tool_overrides")
+		);
+
+		let read_only = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::ReadOnly,
+			..crate::config::AppConfig::default()
+		});
+		assert_eq!(
+			read_only.denial_hint("write", &serde_json::json!({"path": "a"})),
+			Some("read-only mode denies mutating tools")
+		);
+	}
+
+	#[test]
+	fn apply_mode_preserves_tool_overrides() {
+		use crate::ports::Policy as _;
+
+		let mut config = PolicyConfig::default();
+		config
+			.overrides
+			.insert("read".to_string(), PolicyAction::Deny);
+		let policy = ToolPolicy::new(config);
+		policy
+			.set_permission_mode(PermissionMode::ReadOnly)
+			.expect("mode");
+		assert_eq!(policy.evaluate("read", &serde_json::json!({"path": "a"})), PolicyAction::Deny);
+		assert_eq!(policy.mode(), PermissionMode::ReadOnly);
+
+		let accept = ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		});
+		assert_eq!(accept.evaluate("write", &serde_json::json!({"path": "a"})), PolicyAction::Ask);
+		accept.apply_mode(PermissionMode::Yolo);
+		assert_eq!(
+			accept.evaluate("write", &serde_json::json!({"path": "a"})),
+			PolicyAction::Allow,
+			"mode switch resets preset matrix entries"
+		);
 	}
 
 	#[test]

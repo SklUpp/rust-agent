@@ -120,7 +120,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"tools.git_bin",
 		"tools",
-		Live,
+		NextSession,
 		Forbid,
 		"Explicit git binary path for the host git port.",
 		"Leave unset to use the bundled git; projects must not redirect it.",
