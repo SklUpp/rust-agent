@@ -97,12 +97,18 @@ fn build_bundle(
 	root: &Path,
 	artifacts: Arc<FsArtifactStore>,
 	user_context_dir: Option<PathBuf>,
+	cache_dir: Option<PathBuf>,
 	max_output_bytes: usize,
 	git_bin: Option<&Path>,
 	shadow: &ShadowSettings,
 ) -> Result<WorkspaceBundle> {
-	let workspace: Arc<dyn Workspace> =
-		Arc::new(AppPrivateWorkspace::with_user_context_dir(root.to_path_buf(), user_context_dir)?);
+	let app_workspace =
+		AppPrivateWorkspace::with_user_context_dir(root.to_path_buf(), user_context_dir)?;
+	let app_workspace = match cache_dir {
+		Some(dir) => app_workspace.with_cache_dir(dir),
+		None => app_workspace,
+	};
+	let workspace: Arc<dyn Workspace> = Arc::new(app_workspace);
 	let workspace_id = workspace
 		.root()
 		.map(|path| path.to_string_lossy().into_owned())
@@ -170,6 +176,9 @@ pub struct WorkspaceManager {
 	roots:                 Vec<PathBuf>,
 	artifacts:             Arc<FsArtifactStore>,
 	user_context_dir:      Option<PathBuf>,
+	/// Host private cache dir for hook payload staging in every
+	/// bundle workspace; `None` keeps staging unavailable.
+	cache_dir:             Option<PathBuf>,
 	max_output_bytes:      usize,
 	/// Explicit git binary from the startup effective config; `None`
 	/// keeps env/default `git` resolution.
@@ -221,12 +230,21 @@ impl WorkspaceManager {
 			roots: canonical_roots,
 			artifacts: Arc::new(FsArtifactStore::new(sessions_dir)),
 			user_context_dir,
+			cache_dir: None,
 			max_output_bytes,
 			git_bin: None,
 			shadow: ShadowSettings::default(),
 			max_cached_workspaces,
 			cache: Mutex::new(CacheState::default()),
 		})
+	}
+
+	/// Seed the host private cache dir for hook payload staging in
+	/// every bundle workspace built by this manager.
+	#[must_use]
+	pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> Self {
+		self.cache_dir = Some(cache_dir);
+		self
 	}
 
 	/// Seed the explicit git binary for every bundle git port built by
@@ -344,6 +362,7 @@ impl WorkspaceManager {
 			root,
 			Arc::clone(&self.artifacts),
 			self.user_context_dir.clone(),
+			self.cache_dir.clone(),
 			self.max_output_bytes,
 			self.git_bin.as_deref(),
 			&self.shadow,

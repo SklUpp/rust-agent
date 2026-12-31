@@ -1,7 +1,7 @@
 use std::{
 	collections::HashSet,
 	fs,
-	io::{BufReader, Read},
+	io::{BufReader, Read, Write},
 	path::{Path, PathBuf},
 	sync::{Arc, atomic::AtomicBool},
 };
@@ -27,6 +27,10 @@ const FILE_MODE: u32 = 0o600;
 /// `PiShellAdapter` cannot drift apart.
 pub(crate) const TEMP_DIR_NAME: &str = ".aragent-tmp";
 
+/// Host private cache subdir for staged hook payloads (outside the
+/// agent-writable workspace; see `Workspace::stage_private_file`).
+const HOOK_PAYLOAD_DIR_NAME: &str = "hook-payloads";
+
 /// External context-file bounds: walk at most 16 ancestor dirs above the
 /// workspace root (stopping at the filesystem root) and collect at most 24
 /// out-of-workspace files; the engine's prompt caps still apply on top.
@@ -51,6 +55,9 @@ pub struct AppPrivateWorkspace {
 	/// shell adapter's precreation so `TMPDIR` and the `eval` temp
 	/// cell share one dir).
 	tmp_dir_path:     PathBuf,
+	/// Host private cache dir for hook payload staging
+	/// (`<cache_dir>/hook-payloads`); `None` makes staging unavailable.
+	cache_dir:        Option<PathBuf>,
 }
 
 impl AppPrivateWorkspace {
@@ -65,7 +72,14 @@ impl AppPrivateWorkspace {
 		let tmp_dir_path = contained.root().join(TEMP_DIR_NAME);
 		fs::create_dir_all(&tmp_dir_path).map_err(io_error)?;
 		set_dir_mode(&tmp_dir_path);
-		Ok(Self { contained, user_context_dir, tmp_dir_path })
+		Ok(Self { contained, user_context_dir, tmp_dir_path, cache_dir: None })
+	}
+
+	/// Enable hook payload staging under the host private cache dir.
+	#[must_use]
+	pub fn with_cache_dir(mut self, cache_dir: PathBuf) -> Self {
+		self.cache_dir = Some(cache_dir);
+		self
 	}
 
 	/// Read one external candidate: canonical-path dedupe, regular-file and
@@ -165,6 +179,7 @@ impl AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let target = tokio::task::spawn_blocking(move || workspace.resolve_new_file(&path))
@@ -196,6 +211,7 @@ impl AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let old = old.to_owned();
@@ -258,6 +274,65 @@ impl AppPrivateWorkspace {
 			return Err(ApiError::invalid_request("path escapes the workspace"));
 		}
 		match fs::remove_file(canonical_parent.join(&file_name)) {
+			Ok(()) => Ok(()),
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+			Err(error) => Err(io_error(error)),
+		}
+	}
+
+	/// `<cache_dir>/hook-payloads` (created on demand), or
+	/// `Unavailable` when the host configured no private cache dir.
+	fn hook_payload_dir(&self) -> Result<PathBuf> {
+		let cache_dir = self.cache_dir.as_ref().ok_or_else(|| {
+			ApiError::new(ErrorCode::Unavailable, "private file staging is not available in this host")
+		})?;
+		Ok(cache_dir.join(HOOK_PAYLOAD_DIR_NAME))
+	}
+
+	/// Exclusive-create (`O_CREAT | O_EXCL`, mode 0600) a staged private
+	/// file and return its absolute path. `name` must be a plain single
+	/// path component: it never reaches the workspace, so no traversal
+	/// or separator may smuggle the write elsewhere.
+	fn stage_private_file_sync(&self, name: &str, content: &str) -> Result<String> {
+		if name.is_empty()
+			|| name == "."
+			|| name == ".."
+			|| name.contains('/')
+			|| name.contains('\\')
+			|| name.contains('\0')
+		{
+			return Err(ApiError::invalid_request("invalid private file name"));
+		}
+		let dir = self.hook_payload_dir()?;
+		fs::create_dir_all(&dir).map_err(io_error)?;
+		let target = dir.join(name);
+		let mut options = fs::OpenOptions::new();
+		options.write(true).create_new(true);
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::OpenOptionsExt;
+			options.mode(FILE_MODE);
+		}
+		let mut file = options.open(&target).map_err(io_error)?;
+		if let Err(error) = file.write_all(content.as_bytes()) {
+			let _ = fs::remove_file(&target);
+			return Err(io_error(error));
+		}
+		Ok(target.to_string_lossy().into_owned())
+	}
+
+	/// Remove a staged private file: only a direct child of the staging
+	/// dir may be deleted (no traversal out of it), and a missing file
+	/// is success (cleanup must be idempotent under cancel/timeout races).
+	fn remove_private_file_sync(&self, abs_path: &str) -> Result<()> {
+		let dir = self.hook_payload_dir()?;
+		let target = Path::new(abs_path);
+		if target.parent() != Some(dir.as_path()) {
+			return Err(ApiError::invalid_request(
+				"private file path is outside the staging directory",
+			));
+		}
+		match fs::remove_file(target) {
 			Ok(()) => Ok(()),
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
 			Err(error) => Err(io_error(error)),
@@ -558,9 +633,37 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let rel = rel.to_owned();
 		tokio::task::spawn_blocking(move || workspace.remove_file_sync(&rel))
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn stage_private_file(&self, name: &str, content: &str) -> Result<String> {
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
+		};
+		let name = name.to_owned();
+		let content = content.to_owned();
+		tokio::task::spawn_blocking(move || workspace.stage_private_file_sync(&name, &content))
+			.await
+			.map_err(blocking_error)?
+	}
+
+	async fn remove_private_file(&self, abs_path: &str) -> Result<()> {
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
+		};
+		let abs_path = abs_path.to_owned();
+		tokio::task::spawn_blocking(move || workspace.remove_private_file_sync(&abs_path))
 			.await
 			.map_err(blocking_error)?
 	}
@@ -575,6 +678,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_text_sync(&path, offset, limit, None))
@@ -596,6 +700,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let mut wait_cancel = cancel.clone();
@@ -614,6 +719,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let ranges = ranges.to_vec();
@@ -635,6 +741,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let ranges = ranges.to_vec();
@@ -654,6 +761,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.read_whole_sync(&path, None))
@@ -669,6 +777,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let mut wait_cancel = cancel.clone();
@@ -689,6 +798,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		let signal = cancel.clone();
@@ -725,6 +835,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		let path = path.to_owned();
 		tokio::task::spawn_blocking(move || workspace.file_mode_sync(&path))
@@ -769,6 +880,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		tokio::task::spawn_blocking(move || workspace.external_context_files_sync(None))
 			.await
@@ -783,6 +895,7 @@ impl Workspace for AppPrivateWorkspace {
 			contained:        self.contained.clone(),
 			user_context_dir: self.user_context_dir.clone(),
 			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
 		};
 		// Cooperative: the sync walk checks the signal between files
 		// and returns the partial set promptly on cancel.
@@ -1203,6 +1316,79 @@ mod tests {
 		assert!(lexical("/etc/passwd").is_err());
 		assert!(lexical("a/./b").is_ok());
 		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn stage_private_file_creates_0600_exclusive_and_remove_stays_in_staging_dir() {
+		let base = temp_root();
+		let root = base.join("proj");
+		fs::create_dir_all(&root).expect("root");
+		let cache_dir = base.join("cache");
+		let workspace = AppPrivateWorkspace::new(root)
+			.expect("workspace")
+			.with_cache_dir(cache_dir.clone());
+		// No cache dir configured: staging fails closed as unavailable.
+		let uncached = AppPrivateWorkspace::new(base.join("proj-uncached")).expect("workspace");
+		assert!(
+			uncached
+				.stage_private_file("hook.json", "{}")
+				.await
+				.is_err()
+		);
+
+		let staged = workspace
+			.stage_private_file("hook-payload-1.json", "{\"a\":1}")
+			.await
+			.expect("stage payload");
+		let staged_path = PathBuf::from(&staged);
+		assert!(staged_path.is_absolute(), "staged path absolute: {staged}");
+		assert_eq!(staged_path.parent(), Some(cache_dir.join(HOOK_PAYLOAD_DIR_NAME).as_path()));
+		assert_eq!(fs::read_to_string(&staged_path).expect("read staged"), "{\"a\":1}");
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mode = fs::metadata(&staged_path)
+				.expect("meta")
+				.permissions()
+				.mode() & 0o777;
+			assert_eq!(mode, 0o600);
+		}
+		// Exclusive create: the same name cannot be staged twice, and a
+		// traversing name is rejected before touching disk.
+		assert!(
+			workspace
+				.stage_private_file("hook-payload-1.json", "x")
+				.await
+				.is_err()
+		);
+		assert!(
+			workspace
+				.stage_private_file("../escape.json", "x")
+				.await
+				.is_err()
+		);
+
+		// Removal refuses paths outside the staging dir (file remains),
+		// deletes the staged file, and tolerates a missing file.
+		let outside = base.join("outside.json");
+		fs::write(&outside, "keep").expect("outside");
+		assert!(
+			workspace
+				.remove_private_file(&outside.to_string_lossy())
+				.await
+				.is_err()
+		);
+		assert!(outside.exists(), "outside file untouched");
+		workspace
+			.remove_private_file(&staged)
+			.await
+			.expect("remove staged");
+		assert!(!staged_path.exists(), "staged file deleted");
+		workspace
+			.remove_private_file(&staged)
+			.await
+			.expect("missing removal is Ok");
+		let _ = fs::remove_dir_all(&base);
 	}
 
 	#[tokio::test]

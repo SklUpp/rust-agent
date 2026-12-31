@@ -46,6 +46,28 @@ pub struct PiShellAdapter {
 	python3_path:     Option<PathBuf>,
 }
 
+/// Base session environment for one workspace root: `HOME`/`TMPDIR`
+/// inside the workspace, plus the bundled-Python
+/// `PYTHONHOME`/`PYTHONPATH`/`LD_LIBRARY_PATH` when the host
+/// provisioned them (pi-shell's ambient allowlist filters those out;
+/// PATH with the app-private bin dir is already allowlisted).
+/// Shared by the persistent session and one-shot isolated runs so
+/// both see the same base environment.
+fn session_env_for(root: &Path) -> HashMap<String, String> {
+	let tmp_dir = root.join(crate::workspace::TEMP_DIR_NAME);
+	let mut session_env = HashMap::new();
+	session_env.insert("HOME".to_string(), root.to_string_lossy().into_owned());
+	session_env.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
+	for key in ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH"] {
+		if let Ok(value) = std::env::var(key) {
+			if !value.is_empty() {
+				session_env.insert(key.to_string(), value);
+			}
+		}
+	}
+	session_env
+}
+
 impl PiShellAdapter {
 	pub fn new(workspace: PathBuf, timeout_ms: u64, max_output_bytes: usize) -> Result<Self> {
 		std::fs::create_dir_all(&workspace).map_err(io_error)?;
@@ -54,20 +76,7 @@ impl PiShellAdapter {
 		let tmp_dir = workspace_root.join(crate::workspace::TEMP_DIR_NAME);
 		std::fs::create_dir_all(&tmp_dir).map_err(io_error)?;
 
-		let mut session_env = HashMap::new();
-		session_env.insert("HOME".to_string(), workspace_root.to_string_lossy().into_owned());
-		session_env.insert("TMPDIR".to_string(), tmp_dir.to_string_lossy().into_owned());
-		// Bundled-Python env provisioned by the host (`Os.setenv` in the agent
-		// app) is filtered out by pi-shell's ambient allowlist; forward it
-		// explicitly so spawned `python3` finds its stdlib and libraries.
-		// PATH (with the app-private bin dir) is already allowlisted.
-		for key in ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH"] {
-			if let Ok(value) = std::env::var(key) {
-				if !value.is_empty() {
-					session_env.insert(key.to_string(), value);
-				}
-			}
-		}
+		let session_env = session_env_for(&workspace_root);
 
 		let shell = pi_shell::Shell::new(Some(ShellOptions {
 			session_env:   Some(session_env),
@@ -103,6 +112,119 @@ impl PiShellAdapter {
 	#[must_use]
 	pub fn resolved_python(&self) -> Option<&Path> {
 		self.python3_path.as_deref()
+	}
+
+	/// Shared run+drain+timeout+cancel machinery for one command on
+	/// `shell`: bounded output collector (drained chunks also reach
+	/// `on_progress`), watch-cancel forwarded to pi-shell's abort
+	/// token, and the cancelled/timeout output shapes. `track_initialized`
+	/// gates the persistent session's cwd-pinning state: only the
+	/// shared model shell may update it; one-shot isolated runs leave
+	/// the persistent session's pin untouched.
+	async fn run_with(
+		&self,
+		shell: &pi_shell::Shell,
+		command: String,
+		cwd: Option<String>,
+		env: Option<HashMap<String, String>>,
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+		on_progress: Option<ShellProgressCallback>,
+		track_initialized: bool,
+	) -> Result<ShellOutput> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+
+		// Bounded sink: the collector drains every chunk (backpressuring the
+		// child instead of buffering unboundedly) and keeps only the capped
+		// tail in memory.
+		let (tx, rx) = flume::bounded::<String>(64);
+		let cap = self.max_output_bytes;
+		let drain = tokio::spawn(async move {
+			let mut sink = BoundedText::new(cap);
+			while let Ok(chunk) = rx.recv_async().await {
+				sink.push(&chunk);
+				if let Some(on_progress) = &on_progress {
+					on_progress(chunk);
+				}
+			}
+			sink
+		});
+
+		let timeout_ms = match timeout {
+			None => self.timeout_ms,
+			Some(duration) if duration.is_zero() => u32::MAX,
+			Some(duration) => u32::try_from(duration.as_millis())
+				.unwrap_or(u32::MAX)
+				.max(MIN_TIMEOUT_MS as u32),
+		};
+		let mut cancel_token = CancelToken::new(Some(timeout_ms));
+		let abort_token = cancel_token.emplace_abort_token();
+		let mut cancel_watch = cancel;
+		let watcher = tokio::spawn(async move {
+			wait_cancelled(&mut cancel_watch).await;
+			abort_token.abort(AbortReason::Signal);
+		});
+
+		let options = ShellRunOptions { command, cwd, env, timeout_ms: Some(timeout_ms) };
+		let outcome = shell.run(options, Some(tx), cancel_token).await;
+		watcher.abort();
+
+		let bounded = match drain.await {
+			Ok(bounded) => bounded,
+			Err(error) => {
+				if track_initialized {
+					self.initialized.store(false, Ordering::SeqCst);
+				}
+				return Err(ApiError::internal(format!("shell output collector failed: {error}")));
+			},
+		};
+		let result = match outcome {
+			Ok(result) => result,
+			Err(error) => {
+				if track_initialized {
+					self.initialized.store(false, Ordering::SeqCst);
+				}
+				let message = error.to_string();
+				return Err(if message.contains("Shell execution task failed") {
+					ApiError::internal(format!("shell execution failed: {message}"))
+				} else {
+					ApiError::new(ErrorCode::CommandFailed, format!("shell command failed: {message}"))
+				});
+			},
+		};
+		let truncated = bounded.dropped > 0;
+		let stdout = bounded.finish();
+		if result.cancelled {
+			// Preserve the drained partial output: the caller turns
+			// it into a cancelled failure carrying the output plus
+			// the cancel notice, instead of dropping it here.
+			if track_initialized {
+				self.initialized.store(false, Ordering::SeqCst);
+			}
+			return Ok(ShellOutput {
+				stdout,
+				stderr: String::new(),
+				exit_code: None,
+				truncated,
+				timed_out: false,
+				cancelled: true,
+			});
+		}
+		if track_initialized {
+			self
+				.initialized
+				.store(!result.timed_out && !result.session_reset, Ordering::SeqCst);
+		}
+		Ok(ShellOutput {
+			stdout,
+			stderr: String::new(),
+			exit_code: result.exit_code,
+			truncated,
+			timed_out: result.timed_out,
+			cancelled: false,
+		})
 	}
 }
 
@@ -285,92 +407,53 @@ impl Shell for PiShellAdapter {
 		let pin_cwd = (!self.initialized.load(Ordering::SeqCst))
 			.then(|| self.contained.root().to_string_lossy().into_owned());
 
-		// Bounded sink: the collector drains every chunk (backpressuring the
-		// child instead of buffering unboundedly) and keeps only the capped
-		// tail in memory.
-		let (tx, rx) = flume::bounded::<String>(64);
-		let cap = self.max_output_bytes;
-		let drain = tokio::spawn(async move {
-			let mut sink = BoundedText::new(cap);
-			while let Ok(chunk) = rx.recv_async().await {
-				sink.push(&chunk);
-				if let Some(on_progress) = &on_progress {
-					on_progress(chunk);
-				}
-			}
-			sink
-		});
-
-		let timeout_ms = match timeout {
-			None => self.timeout_ms,
-			Some(duration) if duration.is_zero() => u32::MAX,
-			Some(duration) => u32::try_from(duration.as_millis())
-				.unwrap_or(u32::MAX)
-				.max(MIN_TIMEOUT_MS as u32),
-		};
-		let mut cancel_token = CancelToken::new(Some(timeout_ms));
-		let abort_token = cancel_token.emplace_abort_token();
-		let mut cancel_watch = cancel;
-		let watcher = tokio::spawn(async move {
-			wait_cancelled(&mut cancel_watch).await;
-			abort_token.abort(AbortReason::Signal);
-		});
-
-		let options = ShellRunOptions {
-			command:    command.to_string(),
-			cwd:        pin_cwd,
-			env:        None,
-			timeout_ms: Some(timeout_ms),
-		};
-		let outcome = self.shell.run(options, Some(tx), cancel_token).await;
-		watcher.abort();
-
-		let bounded = match drain.await {
-			Ok(bounded) => bounded,
-			Err(error) => {
-				self.initialized.store(false, Ordering::SeqCst);
-				return Err(ApiError::internal(format!("shell output collector failed: {error}")));
-			},
-		};
-		let result = match outcome {
-			Ok(result) => result,
-			Err(error) => {
-				self.initialized.store(false, Ordering::SeqCst);
-				let message = error.to_string();
-				return Err(if message.contains("Shell execution task failed") {
-					ApiError::internal(format!("shell execution failed: {message}"))
-				} else {
-					ApiError::new(ErrorCode::CommandFailed, format!("shell command failed: {message}"))
-				});
-			},
-		};
-		let truncated = bounded.dropped > 0;
-		let stdout = bounded.finish();
-		if result.cancelled {
-			// Preserve the drained partial output: the caller turns
-			// it into a cancelled failure carrying the output plus
-			// the cancel notice, instead of dropping it here.
-			self.initialized.store(false, Ordering::SeqCst);
-			return Ok(ShellOutput {
-				stdout,
-				stderr: String::new(),
-				exit_code: None,
-				truncated,
-				timed_out: false,
-				cancelled: true,
-			});
-		}
 		self
-			.initialized
-			.store(!result.timed_out && !result.session_reset, Ordering::SeqCst);
-		Ok(ShellOutput {
-			stdout,
-			stderr: String::new(),
-			exit_code: result.exit_code,
-			truncated,
-			timed_out: result.timed_out,
-			cancelled: false,
-		})
+			.run_with(
+				&self.shell,
+				command.to_string(),
+				pin_cwd,
+				None,
+				timeout,
+				cancel,
+				on_progress,
+				true,
+			)
+			.await
+	}
+
+	/// One-shot isolated exec for project hooks: a fresh `pi_shell`
+	/// session per call (no `cd`/exports/functions shared with the
+	/// model's persistent shell, in either direction), rooted at the
+	/// validated `cwd` (the workspace root when absent) with the
+	/// shared base session environment plus `env` for the whole
+	/// command. Buffered (no progress callback on this port).
+	async fn exec_isolated(
+		&self,
+		command: &str,
+		cwd: Option<&str>,
+		env: &[(String, String)],
+		timeout: Option<std::time::Duration>,
+		cancel: CancelSignal,
+	) -> Result<ShellOutput> {
+		let root = self.contained.root();
+		let cwd = match cwd {
+			Some(cwd) => self
+				.contained
+				.resolve_cwd(cwd)
+				.map_err(ContainError::into_api_error)?
+				.to_string_lossy()
+				.into_owned(),
+			None => root.to_string_lossy().into_owned(),
+		};
+		let env: HashMap<String, String> = env.iter().cloned().collect();
+		let shell = pi_shell::Shell::new(Some(ShellOptions {
+			session_env:   Some(session_env_for(root)),
+			snapshot_path: None,
+			minimizer:     None,
+		}));
+		self
+			.run_with(&shell, command.to_string(), Some(cwd), Some(env), timeout, cancel, None, false)
+			.await
 	}
 }
 
