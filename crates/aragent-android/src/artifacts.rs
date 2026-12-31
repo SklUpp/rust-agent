@@ -17,19 +17,22 @@
 //!   cancellation check between chunks and rejects unbounded raw reads past
 //!   [`MAX_INLINE_ARTIFACT_BYTES`] with a ranged-read hint.
 //!
-//! Writes reuse the app's atomic-write discipline (`atomic_write_sync`:
-//! exclusive temp, `sync_all`, mode `0o600`, rename, parent-dir sync). A new
-//! store reseeds its next-id counter from the session's existing `<digits>.log`
-//! files, so restarting a session never reuses an id.
+//! Writes follow the app's atomic-write discipline (exclusive temp,
+//! `sync_all`, mode `0o600`, rename, parent-dir sync). A new store reseeds
+//! its next-id counter from the session's existing `<digits>.log` files and
+//! the persisted `.next_id` counter file, so restarting a session — even
+//! after LRU eviction removed every log — never reuses an id. The
+//! `.next_id` file is exempt from eviction and counting and is removed only
+//! by `dispose_session`.
 
 use std::{
 	collections::{HashMap, HashSet},
 	fs,
-	io::Read,
+	io::{Read, Write},
 	path::{Path, PathBuf},
 	sync::{
 		Arc, Mutex,
-		atomic::{AtomicU64, Ordering},
+		atomic::{AtomicBool, AtomicU64, Ordering},
 	},
 	time::SystemTime,
 };
@@ -51,6 +54,10 @@ const LOG_SUFFIX: &str = ".log";
 /// Marker beside a pinned artifact (`<id>.pin`): pinned artifacts are
 /// exempt from LRU eviction even in inactive sessions.
 const PIN_SUFFIX: &str = ".pin";
+/// Persisted next-id counter (`.next_id`): survives LRU eviction of every
+/// `.log` file so a restarted store never reuses an id; removed only with
+/// the session directory in `dispose_session`.
+const NEXT_ID_NAME: &str = ".next_id";
 
 impl Drop for ActivePut<'_> {
 	fn drop(&mut self) {
@@ -376,8 +383,10 @@ impl FsArtifactStore {
 		freed
 	}
 
-	/// After eviction, remove a session directory that no longer holds any
-	/// `.log` artifact and clear its next-id counter.
+	/// After eviction, remove a session directory that holds neither any
+	/// `.log` artifact nor the persisted `.next_id` counter, and clear its
+	/// in-memory next-id counter. `.next_id` is protected from eviction:
+	/// only `dispose_session` removes it (with the whole directory).
 	fn drop_empty_session_dir(&self, session_id: &str) {
 		if validate_session_id(session_id).is_err() {
 			return;
@@ -404,7 +413,9 @@ impl FsArtifactStore {
 					&& entry.file_name().to_string_lossy().ends_with(LOG_SUFFIX)
 			})
 		});
-		if !has_log && fs::remove_dir_all(&dir).is_ok() {
+		let has_next_id = fs::symlink_metadata(dir.join(NEXT_ID_NAME))
+			.is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+		if !has_log && !has_next_id && fs::remove_dir_all(&dir).is_ok() {
 			self
 				.inner
 				.next_ids
@@ -526,6 +537,25 @@ impl FsArtifactStore {
 				let name = format!("{candidate}{LOG_SUFFIX}");
 				if !contained.root().join(&name).exists() {
 					*entry = candidate.saturating_add(1);
+					// Persist the monotonic counter while holding the
+					// allocation lock, so concurrent puts cannot persist a
+					// regressed value out of order. `.next_id` survives LRU
+					// eviction of every `.log`, so ids are never reused
+					// across a restart while the session lives.
+					let never_cancelled = AtomicBool::new(false);
+					let persisted = atomic_write_sync(
+						&contained.root().join(NEXT_ID_NAME),
+						entry.to_string().as_bytes(),
+						&AtomicWriteOptions {
+							mode:        Some(FILE_MODE),
+							sync_dir:    DirSync::Required,
+							cancelled:   &never_cancelled,
+							commit_gate: None,
+						},
+					);
+					if persisted.is_err() {
+						return Err(ApiError::internal("artifact write failed"));
+					}
 					break candidate;
 				}
 				candidate = candidate.saturating_add(1);
@@ -535,44 +565,11 @@ impl FsArtifactStore {
 			}
 		};
 		let target = contained.root().join(format!("{id}{LOG_SUFFIX}"));
-		// Reviewer F4: observe LIVE cancellation during the write. The
-		// cancel watch channel has no blocking wait, so a short-lived
-		// watcher thread polls `borrow()` and flips the shared flag the
-		// atomic writer checks per chunk; joined before returning.
-		let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(is_cancelled(cancel)));
-		let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-		let watcher = {
-			let flip = std::sync::Arc::clone(&cancelled);
-			let stop = std::sync::Arc::clone(&stop);
-			let mut watch_rx = cancel.clone();
-			std::thread::spawn(move || {
-				while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-					if *watch_rx.borrow() {
-						flip.store(true, std::sync::atomic::Ordering::Relaxed);
-						break;
-					}
-					std::thread::sleep(std::time::Duration::from_millis(5));
-				}
-			})
-		};
-		let write_result = atomic_write_sync(&target, bytes, &AtomicWriteOptions {
-			mode:        Some(FILE_MODE),
-			sync_dir:    DirSync::Required,
-			cancelled:   &cancelled,
-			commit_gate: None,
-		});
-		stop.store(true, std::sync::atomic::Ordering::Relaxed);
-		let _ = watcher.join();
-		// Live cancellation during the write reports Cancelled, not
-		// Internal: the watcher flag is the same signal
-		// the atomic writer aborted on.
-		write_result.map_err(|_| {
-			if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-				ApiError::cancelled()
-			} else {
-				ApiError::internal("artifact write failed")
-			}
-		})?;
+		// Live cancellation is checked on this blocking thread per 64 KiB
+		// chunk inside `write_artifact_file` (no watcher thread): the watch
+		// signal is snapshotted into the `AtomicBool` flag the chunk loop
+		// loads before each chunk.
+		write_artifact_file(contained.root(), id, bytes, cancel)?;
 		if meta.pin {
 			let pin_path = contained.root().join(format!("{id}{PIN_SUFFIX}"));
 			let never_cancelled = std::sync::atomic::AtomicBool::new(false);
@@ -705,6 +702,17 @@ impl FsArtifactStore {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.remove(session_id);
 	}
+
+	/// Remove the pin marker for one artifact. Strictly numeric ids only
+	/// (via [`validate_artifact_id`]): `parse::<u64>` would accept `"+1"`,
+	/// aliasing a different artifact's pin file.
+	fn unpin_sync(&self, session_id: &str, artifact_id: &str) -> Result<()> {
+		validate_session_id(session_id)?;
+		validate_artifact_id(artifact_id)?;
+		let contained = self.contained_session(session_id)?;
+		let _ = fs::remove_file(contained.root().join(format!("{artifact_id}{PIN_SUFFIX}")));
+		Ok(())
+	}
 }
 
 fn validate_artifact_id(id: &str) -> Result<()> {
@@ -735,7 +743,97 @@ fn scan_next_id(root: &Path) -> u64 {
 			}
 		}
 	}
-	max.map_or(0, |value| value.saturating_add(1))
+	let from_logs = max.map_or(0, |value| value.saturating_add(1));
+	from_logs.max(persisted_next_id(root))
+}
+
+/// Read the persisted `.next_id` counter from a session root. Strictly
+/// ASCII digits (no sign, no inner whitespace); anything else — missing,
+/// symlinked, non-UTF-8, overflowing — counts as absent (`0`).
+fn persisted_next_id(root: &Path) -> u64 {
+	let path = root.join(NEXT_ID_NAME);
+	let Ok(meta) = fs::symlink_metadata(&path) else {
+		return 0;
+	};
+	if !meta.is_file() || meta.file_type().is_symlink() {
+		return 0;
+	}
+	let Ok(content) = fs::read_to_string(&path) else {
+		return 0;
+	};
+	let trimmed = content.trim();
+	if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
+		return 0;
+	}
+	trimmed.parse().unwrap_or(0)
+}
+
+/// Write one artifact body to `<id>.log` under `root` following the
+/// atomic-write discipline (exclusive `<id>.tmp` temp, mode `0o600`,
+/// `sync_all`, rename, parent-dir sync), checking cancellation per
+/// 64 KiB chunk on the caller's blocking thread — no watcher thread.
+/// The watch signal is snapshotted into `cancel_flag`, which the chunk
+/// loop loads (relaxed) before each chunk.
+fn write_artifact_file(root: &Path, id: u64, bytes: &[u8], cancel: &CancelSignal) -> Result<()> {
+	let temp_path = root.join(format!("{id}.tmp"));
+	let target = root.join(format!("{id}{LOG_SUFFIX}"));
+	let write_failed = || ApiError::internal("artifact write failed");
+	#[cfg(unix)]
+	use std::os::unix::fs::OpenOptionsExt;
+	let mut options = fs::OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	options.mode(FILE_MODE);
+	// Exclusive create; a leftover temp from a crashed put of this same
+	// (never-reused) id is stale by construction, so clear it and retry once.
+	let mut temp_file = None;
+	for _ in 0..2 {
+		match options.open(&temp_path) {
+			Ok(file) => {
+				temp_file = Some(file);
+				break;
+			},
+			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+				let _ = fs::remove_file(&temp_path);
+			},
+			Err(_) => return Err(write_failed()),
+		}
+	}
+	let mut temp_file = temp_file.ok_or_else(write_failed)?;
+	let cancel_flag = AtomicBool::new(is_cancelled(cancel));
+	let mut outcome: Result<()> = Ok(());
+	for chunk in bytes.chunks(64 * 1024) {
+		cancel_flag.store(is_cancelled(cancel), Ordering::Relaxed);
+		if cancel_flag.load(Ordering::Relaxed) {
+			outcome = Err(ApiError::cancelled());
+			break;
+		}
+		if temp_file.write_all(chunk).is_err() {
+			outcome = Err(write_failed());
+			break;
+		}
+	}
+	if outcome.is_ok() {
+		cancel_flag.store(is_cancelled(cancel), Ordering::Relaxed);
+		if cancel_flag.load(Ordering::Relaxed) {
+			outcome = Err(ApiError::cancelled());
+		}
+	}
+	if outcome.is_ok() {
+		outcome = temp_file.sync_all().map_err(|_| write_failed());
+	}
+	drop(temp_file);
+	if outcome.is_err() {
+		let _ = fs::remove_file(&temp_path);
+		return outcome;
+	}
+	if fs::rename(&temp_path, &target).is_err() {
+		let _ = fs::remove_file(&temp_path);
+		return Err(write_failed());
+	}
+	// Required parent-dir sync, matching `DirSync::Required` callers.
+	let dir = fs::File::open(root).map_err(|_| write_failed())?;
+	dir.sync_all().map_err(|_| write_failed())
 }
 
 fn list_artifact_ids(root: &Path) -> Result<Vec<String>> {
@@ -973,19 +1071,15 @@ impl ArtifactStore for FsArtifactStore {
 	}
 
 	async fn unpin(&self, session_id: &str, artifact_id: &str) {
-		// Numeric ids only: anything else never came from a mask
-		// spill and must not reach the filesystem path join.
-		if artifact_id.parse::<u64>().is_err() {
-			return;
-		}
+		// The trait is fire-and-forget (returns `()`), so a validation
+		// failure surfaces only as a no-op here; `unpin_sync` carries the
+		// `Err`. Strictly numeric ids only: anything else never came from
+		// a mask spill and must not reach the filesystem path join.
 		let store = self.clone();
 		let session_id = session_id.to_string();
 		let artifact_id = artifact_id.to_string();
 		let _ = tokio::task::spawn_blocking(move || {
-			if let Ok(contained) = store.contained_session(&session_id) {
-				let pin_path = contained.root().join(format!("{artifact_id}{PIN_SUFFIX}"));
-				let _ = fs::remove_file(&pin_path);
-			}
+			let _ = store.unpin_sync(&session_id, &artifact_id);
 		})
 		.await;
 	}
@@ -1383,6 +1477,111 @@ mod tests {
 		std::os::unix::fs::symlink(&outside, sessions.join("artifacts/s-link")).expect("symlink");
 		rt.block_on(store.dispose_session("s-link"));
 		assert!(outside.join("keep.log").exists(), "symlinked dir must not be followed");
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn next_id_survives_lru_eviction_and_restart() {
+		let base = temp_base("next-id");
+		let sessions = base.join("sessions");
+		fs::create_dir_all(&sessions).expect("sessions dir");
+		for sid in ["s-old", "s-new"] {
+			fs::write(sessions.join(format!("{sid}.jsonl")), b"").expect("journal");
+		}
+		let mut store = FsArtifactStore::new(sessions.clone());
+		Arc::get_mut(&mut store.inner)
+			.expect("unique inner")
+			.budget_bytes = 10;
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+		let first = rt
+			.block_on(store.put("s-old", b"aaaa", &ArtifactMeta::text(), cancel.clone()))
+			.expect("first put");
+		let second = rt
+			.block_on(store.put("s-old", b"bbbb", &ArtifactMeta::text(), cancel.clone()))
+			.expect("second put");
+		assert_eq!(first.id, "0");
+		assert_eq!(second.id, "1");
+		let next_id_path = sessions.join("artifacts/s-old/.next_id");
+		assert_eq!(fs::read_to_string(&next_id_path).expect("persisted counter"), "2");
+		assert_eq!(store.stored_bytes(), 8, ".next_id excluded from budget counting");
+		assert_eq!(
+			rt.block_on(store.list("s-old")).expect("list"),
+			vec!["0".to_string(), "1".to_string()],
+			".next_id excluded from list"
+		);
+
+		// Age both logs, then overflow the budget from s-new so LRU eviction
+		// removes every s-old log (6 bytes needed > one 4-byte file).
+		let aged = SystemTime::now() - std::time::Duration::from_secs(7200);
+		for id in [&first.id, &second.id] {
+			fs::OpenOptions::new()
+				.write(true)
+				.open(sessions.join(format!("artifacts/s-old/{id}.log")))
+				.expect("open aged")
+				.set_modified(aged)
+				.expect("set mtime");
+		}
+		rt.block_on(store.put("s-new", b"nnnnnnnn", &ArtifactMeta::text(), cancel.clone()))
+			.expect("evicting put");
+		assert!(!sessions.join("artifacts/s-old/0.log").exists(), "oldest evicted");
+		assert!(!sessions.join("artifacts/s-old/1.log").exists(), "newest evicted");
+		// Eviction must not take the persisted counter (or the session dir).
+		assert!(sessions.join("artifacts/s-old").is_dir(), "session dir retained for .next_id");
+		assert_eq!(fs::read_to_string(&next_id_path).expect("counter survives eviction"), "2");
+
+		// Restart (:server): reseed from `.next_id`, never reuse 0/1, so old
+		// artifact:// links can never silently change content.
+		let restarted = FsArtifactStore::new(sessions.clone());
+		assert!(sessions.join("artifacts/s-old").exists(), "live session kept by sweep");
+		let third = rt
+			.block_on(restarted.put("s-old", b"cc", &ArtifactMeta::text(), cancel.clone()))
+			.expect("put after restart");
+		assert_eq!(third.id, "2", "id monotonic across eviction + restart");
+		assert_eq!(
+			rt.block_on(restarted.list("s-old"))
+				.expect("list after restart"),
+			vec!["2".to_string()]
+		);
+
+		// Only dispose_session removes the counter (with the directory).
+		rt.block_on(restarted.dispose_session("s-old"));
+		assert!(!sessions.join("artifacts/s-old").exists(), "dispose removes counter");
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn unpin_rejects_non_digit_ids() {
+		let base = temp_base("unpin");
+		let sessions = base.join("sessions");
+		let store = FsArtifactStore::new(sessions.clone());
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+		let pinned_meta = ArtifactMeta { content_type: "text/plain".to_string(), pin: true };
+		rt.block_on(store.put("s1", b"aaaa", &pinned_meta, cancel.clone()))
+			.expect("first pinned");
+		rt.block_on(store.put("s1", b"bbbb", &pinned_meta, cancel.clone()))
+			.expect("second pinned");
+		let pin1 = sessions.join("artifacts/s1/1.pin");
+		assert!(pin1.exists(), "second artifact pinned");
+
+		// `parse::<u64>` accepts "+1" and would remove 1.pin; the strict
+		// digit validator must reject it (and the trait call must no-op).
+		let error = store
+			.unpin_sync("s1", "+1")
+			.expect_err("plus-prefixed id rejected");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.message, "artifact:// ID must be numeric, got: +1");
+		rt.block_on(store.unpin("s1", "+1"));
+		assert!(pin1.exists(), "trait unpin('+1') must not alias artifact 1");
+		for bad in ["", " 1", "1 ", "1a", "../1"] {
+			assert!(store.unpin_sync("s1", bad).is_err(), "{bad:?} rejected");
+		}
+		assert!(pin1.exists());
+
+		store.unpin_sync("s1", "1").expect("valid unpin");
+		assert!(!pin1.exists(), "valid unpin removes the pin");
+		assert!(sessions.join("artifacts/s1/0.pin").exists(), "other pin untouched");
 		let _ = fs::remove_dir_all(&base);
 	}
 }

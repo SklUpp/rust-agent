@@ -558,7 +558,11 @@ fn decode_html_entities(text: &str) -> String {
 		out.push_str(&rest[..pos]);
 		let after = &rest[pos + 1..];
 		let Some(semi) = after.find(';') else {
+			// No terminating `;` anywhere ahead: the `&` is literal text.
+			// Emit it once and advance past it, so the tail is not
+			// duplicated by the final `push_str(rest)` below.
 			out.push('&');
+			rest = after;
 			break;
 		};
 		let entity = &after[..semi];
@@ -1028,5 +1032,24 @@ mod tests {
 		server.await.expect("server task");
 		assert!(text.contains("[1] Rust & borrow checker"), "{text}");
 		assert!(!text.contains("SECRETKEY"), "key leaked: {text}");
+	}
+
+	#[test]
+	fn decode_html_entities_leaves_bare_ampersands_unchanged() {
+		assert_eq!(decode_html_entities("foo & bar"), "foo & bar");
+		assert_eq!(
+			decode_html_entities("https://example.com/?a=1&b=2"),
+			"https://example.com/?a=1&b=2"
+		);
+		assert_eq!(decode_html_entities("a &"), "a &");
+		assert_eq!(decode_html_entities("AT&T"), "AT&T");
+		// Existing decoding intact.
+		assert_eq!(decode_html_entities("Fish &amp; Chips"), "Fish & Chips");
+		assert_eq!(
+			decode_html_entities("&lt;tag&gt; &quot;q&quot; &#8212; &#x2014;"),
+			"<tag> \"q\" — —"
+		);
+		assert_eq!(decode_html_entities("unknown &bogus; entity"), "unknown &bogus; entity");
+		assert_eq!(decode_html_entities("a & b &amp; c"), "a & b & c");
 	}
 }
