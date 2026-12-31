@@ -328,3 +328,16 @@ fail-closed TOML, fork-bomb/dd, многострочный массив config_s
 delete_checkpoints с .lock, CLI config/приоритет флагов. Android:
 gradlew assistDebug+unit tests всех модулей, detekt без новых baseline,
 тесты иконок/гейтов/зомби-ask/ANR-паузы/Rewind-блока.
+
+**ATT-33 implementation status (2026-12-31):** all blocks implemented and per-slice
+reviewed (parallel isolated slices + independent reviewer per slice + group phase
+review + plan-vs-code reconciliation). Superseded audit items, recorded with
+evidence rather than executed literally: `preset_patch` is retained
+(engine-original, documented in `config.rs`; provenance fixed via the new
+`ConfigProvenance::Preset` label) instead of deleted — the CLI `--preset` flag
+was removed, so scripts fail loudly; `showInputFull`/`diffGapExpanded`/
+`collapsedOutputOverflow` are live code, not dead — kept; `tools.git_bin` is
+honest `NextSession` (startup-seeded bundles, "applies after app restart").
+Literal one-token prompt `config` now parses as the config subcommand
+(`-- config` remains the escape). Full CI and Device Smoke are the remaining
+gates before Phase 3.
