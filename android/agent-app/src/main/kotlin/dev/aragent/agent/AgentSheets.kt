@@ -749,7 +749,6 @@ internal fun AskCard(
     val questionListState = rememberScrollState()
     val questionTabState = rememberScrollState()
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
-    val requiredTitle = stringResource(R.string.ask_required)
     val fontWeightAdjustment = systemFontWeightAdjustment()
     val bodyVisible = askCardBodyVisible(modal, expanded)
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
