@@ -13,6 +13,7 @@ pub mod config_store;
 pub mod eval_kernel;
 pub mod file_search;
 pub(crate) mod git;
+pub mod hooks;
 pub(crate) mod log;
 pub mod memory_store;
 pub mod paths;

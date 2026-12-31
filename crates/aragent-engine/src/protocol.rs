@@ -361,16 +361,30 @@ pub struct SessionRewindPreviewResult {
 /// (answered idle actor), `Some(Some(id))` while running.
 #[derive(Debug, Serialize)]
 pub struct SessionStatusResult {
-	pub running:       bool,
+	pub running:                   bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
-	pub turn_id:       Option<Option<String>>,
-	pub active:        bool,
-	pub matched:       bool,
+	pub turn_id:                   Option<Option<String>>,
+	pub active:                    bool,
+	pub matched:                   bool,
 	/// Outstanding approval/ask gates for this session, sorted by
 	/// `request_id`. Omitted when empty so existing status shapes
 	/// stay byte-identical.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub pending_gates: Vec<PendingGateView>,
+	pub pending_gates:             Vec<PendingGateView>,
+	/// Visible project-hook warnings (untrusted/broken file, shell warns).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub hook_warnings:             Vec<crate::hooks::HookWarning>,
+	/// `Some(true)` when the project hooks changed after this session
+	/// snapshotted them (NextSession pending badge; omitted otherwise).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub hook_pending_next_session: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksSetEnabledParams {
+	pub session_id: String,
+	pub enabled:    bool,
 }
 
 #[derive(Debug, Serialize)]

@@ -15,6 +15,7 @@ use crate::{
 		MaskedToolRef, Message, MessageRole, ModelRequest, Result, masked_tool_stub, unique_id,
 	},
 	engine::SessionActor,
+	hooks::PreCompactEvent,
 	ports::{
 		ArtifactMeta, COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens,
 		estimate_text_tokens,
@@ -639,6 +640,22 @@ impl SessionActor {
 			.compaction_keep_recent_tokens
 			.max(1)
 			.min((window / 4).max(1));
+		// Single-flight RAII guard: held from before the pre-compact
+		// notification and cut computation through the awaited
+		// summarize+journal call; its `Drop` resets the flag on every
+		// return path (no manual reset to forget).
+		let Some(_guard) = CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight)) else {
+			return false;
+		};
+		self
+			.hooks
+			.on_pre_compact(&PreCompactEvent { session_id: &self.session_id, turn_id });
+		{
+			let hooks = Arc::clone(&self.hooks);
+			hooks
+				.project_pre_compact(&self.session_id, turn_id, cancel)
+				.await;
+		}
 		// `acc` from the finder is exactly Σ estimate(history[cut..]):
 		// reused as the kept-tail tokens instead of re-estimating.
 		// User boundaries win; assistant boundaries are the fallback
@@ -844,12 +861,6 @@ impl SessionActor {
 			cut_index = cut_idx,
 			threshold_percent = self.latched.compaction_threshold_percent,
 		);
-		// Single-flight RAII guard: held across the awaited
-		// summarize+journal call; its `Drop` resets the flag on every
-		// return path (no manual reset to forget).
-		let Some(_guard) = CompactionGuard::acquire(Arc::clone(&self.compaction_in_flight)) else {
-			return false;
-		};
 		let todo_summary = {
 			let phases = self
 				.todo_phases

@@ -146,6 +146,15 @@ impl SessionActor {
 				blocked_reason = Some(reason);
 			}
 		}
+		if blocked_reason.is_none() && self.hooks.has_project_hooks() {
+			let hooks = Arc::clone(&self.hooks);
+			if let HookDecision::Block { reason } = hooks
+				.project_pre_tool(&self.session_id, turn_id, &call.id, &call.name, &arguments, cancel)
+				.await
+			{
+				blocked_reason = Some(reason);
+			}
+		}
 		// `ToolStarted` after the mutator pass but before
 		// validation/policy, carrying the final arguments, so denied
 		// or invalid calls pair start+result for live consumers too
@@ -687,6 +696,22 @@ impl ToolInvoker for ActorToolInvoker {
 					subjects,
 				});
 				if let HookDecision::Block { reason } = decision {
+					return Err(ApiError::new(ErrorCode::Denied, reason));
+				}
+			}
+			{
+				let hooks = Arc::clone(&self.hooks);
+				if let HookDecision::Block { reason } = hooks
+					.project_pre_tool(
+						&ctx.session_id,
+						&self.turn_id,
+						&nested_call_id,
+						name,
+						&args,
+						&ctx.cancel,
+					)
+					.await
+				{
 					return Err(ApiError::new(ErrorCode::Denied, reason));
 				}
 			}

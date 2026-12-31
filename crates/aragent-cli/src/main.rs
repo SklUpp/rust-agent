@@ -350,6 +350,8 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 		args.untrusted,
 		app_config.discovery_skills,
 	)));
+	let hooks_loader: Arc<dyn aragent_engine::ProjectHooksLoader> =
+		Arc::new(aragent_android::hooks::LocalProjectHooksLoader::new(&config_root));
 	let manager = Arc::new(WorkspaceManager::new(
 		workspace.clone(),
 		sessions_dir,
@@ -403,6 +405,7 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 		host.set_memory(memory);
 	}
 	host.set_skills(skills);
+	host.set_hooks_loader(Some(hooks_loader));
 	host.set_workspace_resolver(Some(manager));
 	let resume_id = if args.continue_session {
 		Some(latest_session_for_workspace(&search_store, &workspace).await?)
@@ -443,6 +446,22 @@ async fn drive(
 		.ok_or("session.create/session.open response is missing session.header.session_id")?
 		.to_owned();
 	eprintln!("[session] {session_id}");
+	// Visible project-hooks warning (untrusted/broken hooks.json or
+	// shell hook warnings), surfaced on stderr like config warnings.
+	if let Ok(status) = host
+		.execute("session.status", json!({ "session_id": session_id }))
+		.await
+		&& let Some(warnings) = status.get("hook_warnings").and_then(Value::as_array)
+	{
+		for warning in warnings {
+			let code = warning
+				.get("code")
+				.and_then(Value::as_str)
+				.unwrap_or("hooks");
+			let message = warning.get("message").and_then(Value::as_str).unwrap_or("");
+			eprintln!("warning: {code}: {message}");
+		}
+	}
 	if args.compact {
 		let result = host
 			.execute(

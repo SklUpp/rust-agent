@@ -492,7 +492,7 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 
 /// Match one normalized path against one protected glob pattern
 /// (`**` crosses segments, `*` stays within a segment).
-fn glob_matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn glob_matches(pattern: &str, path: &str) -> bool {
 	fn segment_matches(pattern: &str, text: &str) -> bool {
 		// Wildcard match with last-star backtracking: `*` spans any
 		// run (including empty), `?` exactly one byte. The earlier

@@ -588,6 +588,10 @@ impl SessionActor {
 					let result = self.manual_compact(model.as_deref()).await;
 					let _ = reply.send(result);
 				},
+				ActorCommand::SetHooksEnabled { enabled, reply } => {
+					self.hooks.set_enabled(enabled);
+					let _ = reply.send(self.hooks.is_enabled());
+				},
 				ActorCommand::Prompt { mut input, reply } => {
 					let existing = self.prompt_records.get(&input.prompt_id).map(|record| {
 						if record.text == input.text && record.attachments == input.attachments {
@@ -1055,6 +1059,10 @@ impl SessionActor {
 								ErrorCode::Unavailable,
 								"session.compact rejected: turn in progress",
 							)));
+						},
+						Some(ActorCommand::SetHooksEnabled { enabled, reply }) => {
+							self.hooks.set_enabled(enabled);
+							let _ = reply.send(self.hooks.is_enabled());
 						},
 						Some(ActorCommand::Rewind { seq, mode, reply }) => {
 							// Validate first: an invalid seq must not
@@ -1606,8 +1614,15 @@ impl SessionActor {
 			turn_id,
 			status,
 			error: error.as_ref(),
-			reason: reason.as_deref(),
+			stop_reason: reason.as_deref(),
 		});
+		{
+			let hooks = Arc::clone(&self.hooks);
+			let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+			hooks
+				.project_stop(&self.session_id, turn_id, reason.as_deref(), &cancel)
+				.await;
+		}
 		let stop_reason = reason.as_deref().unwrap_or(match status {
 			TurnStatus::Completed => "completed",
 			TurnStatus::Cancelled => "cancelled",
@@ -2039,6 +2054,9 @@ impl SessionActor {
 				turn_id,
 				request: &mut request,
 			});
+			self
+				.hooks
+				.project_prepare_request(&self.session_id, &mut request);
 			// A hook may replace the roster; keep the fingerprint
 			// honest for the router cache (rare path only).
 			if self
@@ -2210,6 +2228,7 @@ impl SessionActor {
 		turn_id: &str,
 		call: &ToolCall,
 		execution: &ToolExecution,
+		cancel: &CancelSignal,
 	) -> Result<()> {
 		let mut execution = execution.clone();
 		self.hooks.after_tool_call(&mut AfterToolCall {
@@ -2228,6 +2247,20 @@ impl SessionActor {
 			arguments: &call.arguments,
 			execution: &execution,
 		});
+		{
+			let hooks = Arc::clone(&self.hooks);
+			hooks
+				.project_post_tool(
+					&self.session_id,
+					turn_id,
+					&call.id,
+					&call.name,
+					&call.arguments,
+					&mut execution,
+					cancel,
+				)
+				.await;
+		}
 		tracing::info!(
 			ev = "tool.result",
 			sid = %self.session_id,

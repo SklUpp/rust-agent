@@ -1,0 +1,315 @@
+//! Host-side project hooks loader: reads `.aragent/hooks/hooks.json`
+//! through the `Workspace` port, verifies full-file SHA-256 trust from a
+//! separate local-state file (never `config.toml`), and returns visible
+//! warnings for untrusted/broken hooks.
+
+use std::{
+	collections::BTreeMap,
+	path::{Path, PathBuf},
+};
+
+use aragent_engine::{
+	AppConfig, ErrorCode, HookFileConfig, HookWarning, ProjectHooksLoad, ProjectHooksLoader,
+	Workspace, hook_trust_hash, local_script_paths, parse_hook_file,
+};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+pub const HOOKS_JSON_PATH: &str = ".aragent/hooks/hooks.json";
+const LOCAL_STATE_FILE: &str = "hooks_trust.json";
+
+/// Trust records keyed by workspace root, stored next to (but never in)
+/// `config.toml` under `<config_root>/local_state/hooks_trust.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TrustState {
+	#[serde(default)]
+	workspaces: BTreeMap<String, String>,
+}
+
+/// Host adapter for project hooks loading and SHA-256 trust checks.
+pub struct LocalProjectHooksLoader {
+	local_state: PathBuf,
+}
+
+impl LocalProjectHooksLoader {
+	/// `config_root` is the host's user config directory; trust lives in
+	/// `<config_root>/local_state/hooks_trust.json`.
+	#[must_use]
+	pub fn new(config_root: &Path) -> Self {
+		Self { local_state: config_root.join("local_state") }
+	}
+
+	fn trust_path(&self) -> PathBuf {
+		self.local_state.join(LOCAL_STATE_FILE)
+	}
+
+	fn read_trust(&self) -> TrustState {
+		std::fs::read_to_string(self.trust_path())
+			.ok()
+			.and_then(|text| serde_json::from_str(&text).ok())
+			.unwrap_or_default()
+	}
+
+	fn write_trust(&self, state: &TrustState) -> Result<(), String> {
+		std::fs::create_dir_all(&self.local_state).map_err(|error| error.to_string())?;
+		let text = serde_json::to_string_pretty(state).map_err(|error| error.to_string())?;
+		crate::config_store::write_atomic(&self.trust_path(), &text)
+	}
+
+	/// Persist a full-file SHA-256 trust hash for `workspace_key`.
+	pub fn record_trust(&self, workspace_key: &str, hash: &str) -> Result<(), String> {
+		let mut state = self.read_trust();
+		state
+			.workspaces
+			.insert(workspace_key.to_string(), hash.to_string());
+		self.write_trust(&state)
+	}
+
+	/// Drop a trust record (SHA-256 mismatch resets trust).
+	pub fn clear_trust(&self, workspace_key: &str) -> Result<(), String> {
+		let mut state = self.read_trust();
+		if state.workspaces.remove(workspace_key).is_some() {
+			self.write_trust(&state)?;
+		}
+		Ok(())
+	}
+}
+
+fn workspace_key(workspace: &dyn Workspace) -> String {
+	workspace
+		.root()
+		.map(|root| root.to_string_lossy().into_owned())
+		.or_else(|| workspace.guest_mount().map(str::to_string))
+		.unwrap_or_else(|| "default".to_string())
+}
+
+struct Snapshot {
+	parsed:        Result<HookFileConfig, String>,
+	hash:          String,
+	broken_script: Option<String>,
+}
+
+async fn snapshot(workspace: &dyn Workspace) -> Result<Option<Snapshot>, String> {
+	let text = match workspace.read_text(HOOKS_JSON_PATH, None, None).await {
+		Ok(text) => text,
+		Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+		Err(error) => return Err(error.message),
+	};
+	let bytes = text.into_bytes();
+	let parsed = parse_hook_file(&bytes);
+	let mut scripts: Vec<(String, Vec<u8>)> = Vec::new();
+	let mut broken_script = None;
+	if let Ok(config) = &parsed {
+		for path in local_script_paths(config) {
+			match workspace.read_text(&path, None, None).await {
+				Ok(text) => scripts.push((path, text.into_bytes())),
+				Err(error) => {
+					broken_script = Some(format!("hook script {path} is unreadable: {}", error.message));
+					break;
+				},
+			}
+		}
+	}
+	let hash = hook_trust_hash(&bytes, &scripts);
+	Ok(Some(Snapshot { parsed, hash, broken_script }))
+}
+
+#[async_trait]
+impl ProjectHooksLoader for LocalProjectHooksLoader {
+	async fn load_project_hooks(
+		&self,
+		workspace: &std::sync::Arc<dyn Workspace>,
+		config: &AppConfig,
+	) -> ProjectHooksLoad {
+		let snapshot = match snapshot(workspace.as_ref()).await {
+			Ok(Some(snapshot)) => snapshot,
+			Ok(None) => {
+				return ProjectHooksLoad {
+					project:       None,
+					warnings:      Vec::new(),
+					snapshot_hash: None,
+				};
+			},
+			Err(message) => {
+				return ProjectHooksLoad {
+					project:       None,
+					warnings:      vec![HookWarning::new(
+						"hooks_broken",
+						format!("project hooks {HOOKS_JSON_PATH} could not be read: {message}"),
+					)],
+					snapshot_hash: None,
+				};
+			},
+		};
+		let key = workspace_key(workspace.as_ref());
+		let hash = snapshot.hash.clone();
+		if let Some(message) = snapshot.broken_script {
+			let _ = self.clear_trust(&key);
+			return ProjectHooksLoad {
+				project:       None,
+				warnings:      vec![HookWarning::new("hooks_broken", message)],
+				snapshot_hash: Some(hash),
+			};
+		}
+		let parsed = match snapshot.parsed {
+			Ok(parsed) => parsed,
+			Err(message) => {
+				let _ = self.clear_trust(&key);
+				return ProjectHooksLoad {
+					project:       None,
+					warnings:      vec![HookWarning::new(
+						"hooks_broken",
+						format!("project hooks {HOOKS_JSON_PATH} are broken: {message}"),
+					)],
+					snapshot_hash: Some(hash),
+				};
+			},
+		};
+		// Trusted whole-file bytes? `trust = "all"` trusts and records the
+		// current hash; `ask` requires an exact full-file SHA-256 match.
+		let trusted = if config.hooks_trust == "all" {
+			if self.read_trust().workspaces.get(&key) != Some(&hash) {
+				let _ = self.record_trust(&key, &hash);
+			}
+			true
+		} else {
+			self.read_trust().workspaces.get(&key) == Some(&hash)
+		};
+		if !trusted {
+			// Mismatch resets any stale trust so a modified file cannot
+			// inherit an old approval.
+			let _ = self.clear_trust(&key);
+			return ProjectHooksLoad {
+				project:       None,
+				warnings:      vec![HookWarning::new(
+					"hooks_untrusted",
+					format!(
+						"project hooks {HOOKS_JSON_PATH} are untrusted (SHA-256 {hash}); set [hooks] \
+						 trust = \"all\" in global config to trust"
+					),
+				)],
+				snapshot_hash: Some(hash),
+			};
+		}
+		ProjectHooksLoad {
+			project:       Some(parsed),
+			warnings:      Vec::new(),
+			snapshot_hash: Some(hash),
+		}
+	}
+
+	async fn project_hooks_changed(
+		&self,
+		workspace: &std::sync::Arc<dyn Workspace>,
+		snapshot_hash: &str,
+	) -> bool {
+		match snapshot(workspace.as_ref()).await {
+			Ok(Some(current)) => current.hash != snapshot_hash,
+			Ok(None) => true,
+			Err(_) => true,
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use aragent_engine::{PermissionMode, ProjectHooksLoader};
+
+	use super::*;
+	use crate::workspace::AppPrivateWorkspace;
+
+	fn temp_root() -> PathBuf {
+		std::env::temp_dir().join(format!("aragent-hooks-{}", aragent_engine::unique_id("t")))
+	}
+
+	fn write_project_hooks(root: &Path, hooks_json: &str) {
+		let hooks_dir = root.join(".aragent/hooks");
+		std::fs::create_dir_all(&hooks_dir).expect("hooks dir");
+		std::fs::write(hooks_dir.join("hooks.json"), hooks_json).expect("hooks.json");
+	}
+
+	#[tokio::test]
+	async fn untrusted_hooks_block_whole_file_and_warn_in_yolo() {
+		let base = temp_root();
+		let root = base.join("proj");
+		write_project_hooks(
+			&root,
+			r#"{"version":1,"hooks":[{"event":"PreToolUse","matcher":{"tool":"*"},"action":{"type":"inject","text":"hook-injected"}}]}"#,
+		);
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let config = AppConfig { permissions_mode: PermissionMode::Yolo, ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &config).await;
+		assert!(loaded.project.is_none(), "untrusted hooks.json is blocked wholesale");
+		assert!(loaded.snapshot_hash.is_some());
+		let warning = loaded
+			.warnings
+			.iter()
+			.find(|warning| warning.code == "hooks_untrusted")
+			.expect("visible untrusted warning");
+		assert!(warning.message.contains("untrusted"));
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn sha256_mismatch_resets_trust() {
+		let base = temp_root();
+		let root = base.join("proj");
+		let hooks = r#"{"version":1,"hooks":[{"event":"PreToolUse","matcher":{"tool":"write"},"action":{"type":"deny","reason":"no"}}]}"#;
+		write_project_hooks(&root, hooks);
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root.clone()).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let trust_all = AppConfig { hooks_trust: "all".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &trust_all).await;
+		assert!(loaded.project.is_some(), "trust=all records and trusts current bytes");
+		let ask = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_some(), "recorded hash trusts exact bytes");
+
+		// Modify hooks.json: full-file SHA-256 no longer matches.
+		std::fs::write(root.join(".aragent/hooks/hooks.json"), format!("{hooks} "))
+			.expect("modify hooks.json");
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_none(), "mismatch blocks hooks");
+		assert!(
+			loaded
+				.warnings
+				.iter()
+				.any(|warning| warning.code == "hooks_untrusted")
+		);
+		// Trust record was cleared; restoring the old bytes still stays
+		// untrusted until re-approved.
+		std::fs::write(root.join(".aragent/hooks/hooks.json"), hooks).expect("restore hooks");
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_none(), "mismatch reset trust");
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn script_byte_change_invalidates_trust_hash() {
+		let base = temp_root();
+		let root = base.join("proj");
+		write_project_hooks(
+			&root,
+			r#"{"version":1,"hooks":[{"event":"PreToolUse","matcher":{"tool":"write"},"action":{"type":"shell","command":"sh .aragent/hooks/check.sh"}}]}"#,
+		);
+		std::fs::write(root.join(".aragent/hooks/check.sh"), "exit 0\n").expect("script");
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root.clone()).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let trust_all = AppConfig { hooks_trust: "all".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &trust_all).await;
+		assert!(loaded.project.is_some());
+		let ask = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_some());
+		std::fs::write(root.join(".aragent/hooks/check.sh"), "exit 2\n").expect("script edit");
+		let loaded = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(loaded.project.is_none(), "script byte change resets trust");
+		let _ = std::fs::remove_dir_all(&base);
+	}
+}

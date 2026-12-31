@@ -25,15 +25,26 @@
 //! JNI, HTTP, SQLite, `fastproot`, or `pi-agent` dependencies.
 
 use std::{
-	collections::{HashMap, VecDeque},
-	sync::{Arc, Mutex, PoisonError},
+	collections::{HashMap, HashSet, VecDeque},
+	sync::{
+		Arc, Mutex, PoisonError,
+		atomic::{AtomicBool, Ordering},
+	},
+	time::Duration,
 };
 
-use serde_json::Value;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map as JsonMap, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
-	domain::{ApiError, ModelRequest, TurnStatus},
-	ports::ToolExecution,
+	config::AppConfig,
+	domain::{
+		ApiError, ApprovalDecision, ApprovalPrompt, ApprovalTier, Message, ModelRequest, TurnStatus,
+	},
+	ports::{ApprovalPort, CancelSignal, Shell, ShellOutput, ToolExecution, Workspace},
+	secrets::redact_json_value,
 };
 
 /// Outcome of a [`GateHook`] check on one tool call.
@@ -52,6 +63,16 @@ pub trait ObserverHook: Send + Sync {
 	fn on_turn_start(&self, _event: &TurnStartEvent<'_>) {}
 	fn on_turn_end(&self, _event: &TurnEndEvent<'_>) {}
 	fn on_tool_result(&self, _event: &ToolResultEvent<'_>) {}
+	/// Notified right before a compaction computes its cut, while the
+	/// single-flight [`crate::compaction::CompactionGuard`] is held.
+	fn on_pre_compact(&self, _event: &PreCompactEvent<'_>) {}
+}
+
+/// Cleanup hook invoked when a session's transient state is re-armed
+/// (compaction, rewind, or explicit reset). Project-hook runtime state
+/// clears through the same fan-out as the L3 stream-rule state.
+pub trait SessionResetter: Send + Sync {
+	fn reset_session(&self, _session_id: &str) {}
 }
 
 /// L1 mutator: revises the request/arguments/execution in place.
@@ -86,11 +107,20 @@ pub struct TurnStartEvent<'a> {
 /// the engine has one (cancellation, max steps, ...).
 #[derive(Debug)]
 pub struct TurnEndEvent<'a> {
+	pub session_id:  &'a str,
+	pub turn_id:     &'a str,
+	pub status:      TurnStatus,
+	pub error:       Option<&'a ApiError>,
+	/// Human-readable stop cause when the engine has one (cancellation,
+	/// max steps, ...), or `None` when the status alone names it.
+	pub stop_reason: Option<&'a str>,
+}
+
+/// Payload for [`ObserverHook::on_pre_compact`].
+#[derive(Debug)]
+pub struct PreCompactEvent<'a> {
 	pub session_id: &'a str,
 	pub turn_id:    &'a str,
-	pub status:     TurnStatus,
-	pub error:      Option<&'a ApiError>,
-	pub reason:     Option<&'a str>,
 }
 
 /// Payload for [`ObserverHook::on_tool_result`]: the settled
@@ -190,13 +220,30 @@ pub struct StreamRuleMatch {
 /// per-session state is a `Mutex`, so a pipeline can be shared across
 /// sessions/turns. The L3 limits are per pipeline instance and
 /// in-memory only (see the module docs).
-#[derive(Default)]
 pub struct HookPipeline {
 	observers:          Vec<Arc<dyn ObserverHook>>,
 	mutators:           Vec<Arc<dyn MutatorHook>>,
 	gates:              Vec<Arc<dyn GateHook>>,
 	stream_rules:       Vec<StreamRule>,
 	fired_stream_rules: Mutex<FiredStreamRules>,
+	resetters:          Vec<Arc<dyn SessionResetter>>,
+	enabled:            AtomicBool,
+	project:            Option<Arc<ProjectHooks>>,
+}
+
+impl Default for HookPipeline {
+	fn default() -> Self {
+		Self {
+			observers:          Vec::new(),
+			mutators:           Vec::new(),
+			gates:              Vec::new(),
+			stream_rules:       Vec::new(),
+			fired_stream_rules: Mutex::new(FiredStreamRules::default()),
+			resetters:          Vec::new(),
+			enabled:            AtomicBool::new(true),
+			project:            None,
+		}
+	}
 }
 
 /// Hard cap on sessions retained in the L3 per-session state: the
@@ -275,6 +322,62 @@ impl HookPipeline {
 		self.gates.push(gate);
 	}
 
+	/// Register a session-rearm callback invoked by [`Self::reset_session`].
+	pub fn add_session_resetter(&mut self, resetter: Arc<dyn SessionResetter>) {
+		self.resetters.push(resetter);
+	}
+
+	/// Emergency kill-switch: when `false` every hook layer (observers,
+	/// mutators, gates, stream rules, project hooks) is skipped while
+	/// counters/reset state keep updating so re-enable is consistent.
+	pub fn set_enabled(&self, enabled: bool) {
+		self.enabled.store(enabled, Ordering::SeqCst);
+	}
+
+	#[must_use]
+	pub fn is_enabled(&self) -> bool {
+		self.enabled.load(Ordering::SeqCst)
+	}
+
+	#[must_use]
+	pub fn has_project_hooks(&self) -> bool {
+		self.project.is_some()
+	}
+
+	/// Compose an agent pipeline with a project-hook runtime. Agent
+	/// hooks stay first; project stream rules register after them so
+	/// `add_stream_rule`'s replace-by-name lets an agent rule shadow a
+	/// project rule of the same name.
+	#[must_use]
+	pub fn compose_with_project(&self, project: Arc<ProjectHooks>) -> Self {
+		let mut merged = Self {
+			observers:          self.observers.clone(),
+			mutators:           self.mutators.clone(),
+			gates:              self.gates.clone(),
+			stream_rules:       self.stream_rules.clone(),
+			fired_stream_rules: Mutex::new(FiredStreamRules::default()),
+			resetters:          self.resetters.clone(),
+			enabled:            AtomicBool::new(self.is_enabled()),
+			project:            None,
+		};
+		for rule in project.stream_rules() {
+			// Agent rules registered first keep precedence: a project
+			// rule with the same name is skipped rather than replacing
+			// the agent rule.
+			if merged
+				.stream_rules
+				.iter()
+				.any(|existing| existing.name == rule.name)
+			{
+				continue;
+			}
+			merged.add_stream_rule(rule);
+		}
+		merged.add_session_resetter(Arc::clone(&project) as Arc<dyn SessionResetter>);
+		merged.project = Some(project);
+		merged
+	}
+
 	/// Registers a stream rule by name: re-registering the same name
 	/// replaces the previous rule in place (order and `last_fired`
 	/// continuity preserved), so two rules never share one name.
@@ -296,6 +399,7 @@ impl HookPipeline {
 			&& self.mutators.is_empty()
 			&& self.gates.is_empty()
 			&& self.stream_rules.is_empty()
+			&& self.project.is_none()
 	}
 
 	/// Any mutators or gates registered (observers and stream
@@ -307,6 +411,9 @@ impl HookPipeline {
 	}
 
 	pub fn on_turn_start(&self, event: &TurnStartEvent<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
 		for observer in &self.observers {
 			observer.on_turn_start(event);
 		}
@@ -324,18 +431,38 @@ impl HookPipeline {
 				.unwrap_or_else(PoisonError::into_inner)
 				.record_turn_end(event.session_id);
 		}
+		if !self.is_enabled() {
+			return;
+		}
 		for observer in &self.observers {
 			observer.on_turn_end(event);
 		}
 	}
 
 	pub fn on_tool_result(&self, event: &ToolResultEvent<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
 		for observer in &self.observers {
 			observer.on_tool_result(event);
 		}
 	}
 
+	/// L0 pre-compaction notification (called under the compaction guard,
+	/// before the cut is computed).
+	pub fn on_pre_compact(&self, event: &PreCompactEvent<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
+		for observer in &self.observers {
+			observer.on_pre_compact(event);
+		}
+	}
+
 	pub fn before_model_call(&self, call: &mut BeforeModelCall<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
 		for mutator in &self.mutators {
 			mutator.before_model_call(call);
 		}
@@ -346,6 +473,9 @@ impl HookPipeline {
 	/// Split from gates so parallel `Shared` batches can interleave
 	/// `prepare_*_call`/`Policy` between mutation and gating.
 	pub fn run_before_mutators(&self, call: &mut BeforeToolCall<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
 		for mutator in &self.mutators {
 			mutator.before_tool_call(call);
 		}
@@ -362,6 +492,9 @@ impl HookPipeline {
 		tool: &str,
 		arguments: &Value,
 	) -> HookDecision {
+		if !self.is_enabled() {
+			return HookDecision::Continue;
+		}
 		let event = ToolGateEvent {
 			session_id,
 			turn_id,
@@ -397,8 +530,95 @@ impl HookPipeline {
 	}
 
 	pub fn after_tool_call(&self, call: &mut AfterToolCall<'_>) {
+		if !self.is_enabled() {
+			return;
+		}
 		for mutator in &self.mutators {
 			mutator.after_tool_call(call);
+		}
+	}
+
+	/// Async project-hook PreToolUse evaluation. Runs after the agent
+	/// sync layers (agent before project); returns `Block` for deny/
+	/// deny_glob/ask-denied/shell-exit-2 unless `soft_mode` downgraded
+	/// it to a tail hint.
+	pub async fn project_pre_tool(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		cancel: &CancelSignal,
+	) -> HookDecision {
+		if !self.is_enabled() {
+			return HookDecision::Continue;
+		}
+		let Some(project) = &self.project else {
+			return HookDecision::Continue;
+		};
+		project
+			.pre_tool(session_id, turn_id, call_id, tool, arguments, cancel)
+			.await
+	}
+
+	/// Async project-hook PostToolUse evaluation: appends inject/shell
+	/// hints to the tail of the tool result (never messages[0]).
+	pub async fn project_post_tool(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		execution: &mut ToolExecution,
+		cancel: &CancelSignal,
+	) {
+		if !self.is_enabled() {
+			return;
+		}
+		if let Some(project) = &self.project {
+			project
+				.post_tool(session_id, turn_id, call_id, tool, arguments, execution, cancel)
+				.await;
+		}
+	}
+
+	/// Fire project `Stop` rules at turn end (non-blocking hints/warns).
+	pub async fn project_stop(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		stop_reason: Option<&str>,
+		cancel: &CancelSignal,
+	) {
+		if !self.is_enabled() {
+			return;
+		}
+		if let Some(project) = &self.project {
+			project.stop(session_id, turn_id, stop_reason, cancel).await;
+		}
+	}
+
+	/// Fire project `PreCompact` rules under the compaction guard.
+	pub async fn project_pre_compact(&self, session_id: &str, turn_id: &str, cancel: &CancelSignal) {
+		if !self.is_enabled() {
+			return;
+		}
+		if let Some(project) = &self.project {
+			project.pre_compact(session_id, turn_id, cancel).await;
+		}
+	}
+
+	/// Append queued project hint injections (`Stop`/`PreCompact`/soft
+	/// hints) to the tail of the model request messages, never to
+	/// `messages[0]`.
+	pub fn project_prepare_request(&self, session_id: &str, request: &mut ModelRequest) {
+		if !self.is_enabled() {
+			return;
+		}
+		if let Some(project) = &self.project {
+			project.prepare_request(session_id, request);
 		}
 	}
 
@@ -436,7 +656,7 @@ impl HookPipeline {
 		turn_id: &str,
 		matches_rule: impl Fn(&StreamRule) -> bool,
 	) -> Vec<StreamRuleMatch> {
-		if self.stream_rules.is_empty() {
+		if !self.is_enabled() || self.stream_rules.is_empty() {
 			return Vec::new();
 		}
 		let mut fired = self
@@ -495,6 +715,9 @@ impl HookPipeline {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner)
 			.reset_session(session_id);
+		for resetter in &self.resetters {
+			resetter.reset_session(session_id);
+		}
 	}
 }
 
@@ -534,6 +757,898 @@ fn stream_rule_matches(
 		|| matcher_entries
 			.iter()
 			.any(|entry| rule.matcher_entries.contains(entry))
+}
+
+/// Declarative project hooks file schema (`.aragent/hooks/hooks.json`, v1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookFileConfig {
+	#[serde(default = "default_hooks_version")]
+	pub version: u32,
+	#[serde(default)]
+	pub hooks:   Vec<HookEntry>,
+}
+
+fn default_hooks_version() -> u32 {
+	1
+}
+
+/// One project hook rule. `action` is required for event rules and absent
+/// for `StreamRule` entries (which carry the stream-rule fields directly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HookEntry {
+	pub event:           String,
+	#[serde(default)]
+	pub name:            Option<String>,
+	#[serde(default)]
+	pub matcher:         Option<HookMatcher>,
+	#[serde(default)]
+	pub action:          Option<HookAction>,
+	#[serde(default)]
+	pub matcher_digest:  Option<String>,
+	#[serde(default)]
+	pub matcher_entries: Vec<String>,
+	#[serde(default)]
+	pub injection:       Option<String>,
+	#[serde(default)]
+	pub repeat_gap:      Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HookMatcher {
+	#[serde(default)]
+	pub tool: Option<ToolMatcher>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ToolMatcher {
+	One(String),
+	Many(Vec<String>),
+}
+
+impl ToolMatcher {
+	fn matches(&self, tool: &str) -> bool {
+		match self {
+			Self::One(name) => name == "*" || name == tool,
+			Self::Many(names) => names.iter().any(|name| name == "*" || name == tool),
+		}
+	}
+}
+
+/// v1 project-hook actions. `rewrite_args` is deliberately absent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HookAction {
+	Allow,
+	Deny {
+		#[serde(default)]
+		reason: Option<String>,
+	},
+	DenyGlob {
+		#[serde(default, alias = "globs")]
+		paths:  Vec<String>,
+		#[serde(default)]
+		reason: Option<String>,
+	},
+	Ask {
+		#[serde(default)]
+		reason: Option<String>,
+	},
+	Inject {
+		#[serde(default)]
+		text: String,
+	},
+	Shell {
+		command:    String,
+		#[serde(default)]
+		timeout_ms: Option<u64>,
+		#[serde(default)]
+		on_error:   Option<String>,
+	},
+}
+
+/// Visible project-hook diagnostic (untrusted/broken file or shell warning).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookWarning {
+	pub code:    String,
+	pub message: String,
+}
+
+impl HookWarning {
+	#[must_use]
+	pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+		Self { code: code.into(), message: message.into() }
+	}
+}
+
+/// Outcome of the host-side project-hook load/trust check.
+#[derive(Debug, Clone)]
+pub struct ProjectHooksLoad {
+	/// `None` when the file is absent, broken, or untrusted (whole-file
+	/// block incl. declarative inject). `Some` only for a trusted parse.
+	pub project:       Option<HookFileConfig>,
+	pub warnings:      Vec<HookWarning>,
+	/// Full-file SHA-256 over hooks.json + local script bytes, used to
+	/// surface the non-persistent `NextSession` pending marker.
+	pub snapshot_hash: Option<String>,
+}
+
+/// Host port that reads `.aragent/hooks/hooks.json` through the
+/// [`Workspace`] port, verifies SHA-256 trust in host `local_state`, and
+/// reports visible warnings. The engine never touches the filesystem.
+#[async_trait]
+pub trait ProjectHooksLoader: Send + Sync {
+	async fn load_project_hooks(
+		&self,
+		workspace: &Arc<dyn Workspace>,
+		config: &AppConfig,
+	) -> ProjectHooksLoad;
+
+	/// Whether the current hooks snapshot differs from `snapshot_hash`
+	/// (non-persistent `NextSession` badge probe).
+	async fn project_hooks_changed(
+		&self,
+		_workspace: &Arc<dyn Workspace>,
+		_snapshot_hash: &str,
+	) -> bool {
+		false
+	}
+}
+
+/// Parse and validate a v1 hooks.json document.
+pub fn parse_hook_file(bytes: &[u8]) -> Result<HookFileConfig, String> {
+	let config: HookFileConfig =
+		serde_json::from_slice(bytes).map_err(|error| format!("invalid hooks.json: {error}"))?;
+	if config.version != 1 {
+		return Err(format!("unsupported hooks.json version {} (expected 1)", config.version));
+	}
+	for (index, entry) in config.hooks.iter().enumerate() {
+		let event = entry.event.trim();
+		match event {
+			"StreamRule" => {
+				if entry
+					.name
+					.as_deref()
+					.is_none_or(|name| name.trim().is_empty())
+				{
+					return Err(format!("hook[{index}] StreamRule requires a name"));
+				}
+				if entry
+					.injection
+					.as_deref()
+					.is_none_or(|text| text.trim().is_empty())
+				{
+					return Err(format!("hook[{index}] StreamRule requires an injection"));
+				}
+			},
+			"PreToolUse" | "PostToolUse" | "Stop" | "PreCompact" => {
+				let Some(action) = &entry.action else {
+					return Err(format!("hook[{index}] ({event}) requires an action"));
+				};
+				match action {
+					HookAction::DenyGlob { paths, .. } if paths.is_empty() => {
+						return Err(format!("hook[{index}] deny_glob requires paths"));
+					},
+					HookAction::Shell { command, .. } if command.trim().is_empty() => {
+						return Err(format!("hook[{index}] shell requires a command"));
+					},
+					HookAction::Inject { text } if text.trim().is_empty() => {
+						return Err(format!("hook[{index}] inject requires text"));
+					},
+					_ => {},
+				}
+			},
+			_ => return Err(format!("hook[{index}] unknown event '{event}'")),
+		}
+	}
+	Ok(config)
+}
+
+/// Workspace-relative local script paths referenced by shell actions.
+#[must_use]
+pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
+	let mut paths: Vec<String> = Vec::new();
+	for entry in &config.hooks {
+		let Some(HookAction::Shell { command, .. }) = &entry.action else {
+			continue;
+		};
+		for token in command.split_whitespace() {
+			let token = token.trim_matches(|ch| ch == '\'' || ch == '"');
+			if token.starts_with(".aragent/hooks/")
+				&& token.len() > ".aragent/hooks/".len()
+				&& !token.contains("..")
+				&& !paths.iter().any(|seen| seen == token)
+			{
+				paths.push(token.to_string());
+			}
+		}
+	}
+	paths.sort();
+	paths
+}
+
+/// Full-file SHA-256 trust hash over the hooks.json bytes plus every
+/// referenced local script's bytes (path + length-prefixed payload).
+#[must_use]
+pub fn hook_trust_hash(hooks_json: &[u8], scripts: &[(String, Vec<u8>)]) -> String {
+	let mut hasher = Sha256::new();
+	hasher.update(b"aragent.hooks.v1\0");
+	hasher.update((hooks_json.len() as u64).to_le_bytes());
+	hasher.update(hooks_json);
+	let mut sorted: Vec<&(String, Vec<u8>)> = scripts.iter().collect();
+	sorted.sort_by(|left, right| left.0.cmp(&right.0));
+	for (path, bytes) in sorted {
+		hasher.update(path.as_bytes());
+		hasher.update([0u8]);
+		hasher.update((bytes.len() as u64).to_le_bytes());
+		hasher.update(bytes);
+	}
+	hasher
+		.finalize()
+		.iter()
+		.map(|byte| format!("{byte:02x}"))
+		.collect()
+}
+
+#[derive(Default)]
+struct ProjectHookState {
+	pending_hints: HashMap<String, Vec<String>>,
+	session_hints: HashMap<String, Vec<String>>,
+	soft_fired:    HashSet<String>,
+}
+
+fn call_key(session_id: &str, call_id: &str) -> String {
+	format!("{session_id}\0{call_id}")
+}
+
+fn push_pending_hint(state: &mut ProjectHookState, session_id: &str, call_id: &str, hint: String) {
+	if hint.trim().is_empty() {
+		return;
+	}
+	state
+		.pending_hints
+		.entry(call_key(session_id, call_id))
+		.or_default()
+		.push(hint);
+}
+
+fn push_session_hint(state: &mut ProjectHookState, session_id: &str, hint: String) {
+	if hint.trim().is_empty() {
+		return;
+	}
+	state
+		.session_hints
+		.entry(session_id.to_string())
+		.or_default()
+		.push(hint);
+}
+
+enum ShellHookOutcome {
+	Continue { inject: Option<String> },
+	Block(String),
+	Warn(String),
+}
+
+/// Compiled project hooks runtime: declarative rules plus host-gated
+/// shell execution through the [`Shell`] port (temp 0600 payload file,
+/// never argv) with bounded timeout and cancellation.
+pub struct ProjectHooks {
+	config:           HookFileConfig,
+	shell:            Arc<dyn Shell>,
+	workspace:        Arc<dyn Workspace>,
+	approval:         Arc<dyn ApprovalPort>,
+	soft_mode:        bool,
+	shell_timeout_ms: u64,
+	state:            Mutex<ProjectHookState>,
+}
+
+impl ProjectHooks {
+	#[must_use]
+	pub fn new(
+		config: HookFileConfig,
+		shell: Arc<dyn Shell>,
+		workspace: Arc<dyn Workspace>,
+		approval: Arc<dyn ApprovalPort>,
+		soft_mode: bool,
+		shell_timeout_ms: u64,
+	) -> Self {
+		Self {
+			config,
+			shell,
+			workspace,
+			approval,
+			soft_mode,
+			shell_timeout_ms: shell_timeout_ms.clamp(100, 30_000),
+			state: Mutex::new(ProjectHookState::default()),
+		}
+	}
+
+	#[must_use]
+	pub fn stream_rules(&self) -> Vec<StreamRule> {
+		self
+			.config
+			.hooks
+			.iter()
+			.filter(|entry| entry.event.trim() == "StreamRule")
+			.map(|entry| StreamRule {
+				name:            entry.name.clone().unwrap_or_default(),
+				matcher_digest:  entry.matcher_digest.clone(),
+				matcher_entries: entry.matcher_entries.clone(),
+				injection:       entry.injection.clone().unwrap_or_default(),
+				repeat_gap:      entry.repeat_gap,
+			})
+			.collect()
+	}
+
+	fn entry_tool_matches(entry: &HookEntry, tool: &str) -> bool {
+		entry
+			.matcher
+			.as_ref()
+			.and_then(|matcher| matcher.tool.as_ref())
+			.is_none_or(|matcher| matcher.matches(tool))
+	}
+
+	fn rule_key(entry: &HookEntry, index: usize, event: &str) -> String {
+		entry
+			.name
+			.clone()
+			.filter(|name| !name.trim().is_empty())
+			.unwrap_or_else(|| format!("{event}#{index}"))
+	}
+
+	fn block_or_soft(
+		&self,
+		session_id: &str,
+		call_id: &str,
+		rule_key: &str,
+		reason: String,
+	) -> HookDecision {
+		if !self.soft_mode {
+			return HookDecision::Block { reason };
+		}
+		let soft_key = format!("{session_id}\0{rule_key}");
+		let hint = format!("[hook hint] {reason}");
+		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		if state.soft_fired.insert(soft_key) {
+			push_pending_hint(&mut state, session_id, call_id, hint);
+		}
+		HookDecision::Continue
+	}
+
+	fn session_soft_hint(&self, session_id: &str, event: &str, rule_key: &str, hint: String) {
+		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		if self.soft_mode {
+			let soft_key = format!("{session_id}\0{event}\0{rule_key}");
+			if !state.soft_fired.insert(soft_key) {
+				return;
+			}
+		}
+		push_session_hint(&mut state, session_id, hint);
+	}
+
+	fn glob_hit(paths: &[String], tool: &str, arguments: &Value) -> bool {
+		let subjects = crate::policy::call_subjects(tool, arguments);
+		subjects.iter().any(|subject| {
+			subject.canonical_path.as_deref().is_some_and(|path| {
+				paths
+					.iter()
+					.any(|pattern| crate::policy::glob_matches(pattern, path))
+			})
+		})
+	}
+
+	fn shell_payload(
+		event: &str,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		execution: Option<&ToolExecution>,
+	) -> Value {
+		let mut map = JsonMap::new();
+		map.insert("event".to_string(), json!(event));
+		map.insert("session_id".to_string(), json!(session_id));
+		map.insert("turn_id".to_string(), json!(turn_id));
+		map.insert("call_id".to_string(), json!(call_id));
+		map.insert("tool".to_string(), json!(tool));
+		map.insert("arguments".to_string(), arguments.clone());
+		if let Some(execution) = execution {
+			map.insert("ok".to_string(), json!(execution.ok));
+			if let Some(content) = &execution.content {
+				map.insert("content".to_string(), json!(content));
+			}
+		}
+		redact_json_value(Value::Object(map))
+	}
+
+	async fn run_shell_action(
+		&self,
+		payload: Value,
+		command: &str,
+		timeout_ms: Option<u64>,
+		on_error: Option<&str>,
+		cancel: &CancelSignal,
+	) -> ShellHookOutcome {
+		let payload_text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+		let temp_path = format!(".aragent/hooks/.hook-payload-{}.json", crate::unique_id("h"));
+		if let Err(error) = self
+			.workspace
+			.write_text_with_mode(&temp_path, &payload_text, Some(0o600))
+			.await
+		{
+			return ShellHookOutcome::Warn(format!("hook payload staging failed: {error}"));
+		}
+		let shell_command = format!("ARAGENT_HOOK_PAYLOAD_FILE={temp_path} {command}");
+		let timeout = Duration::from_millis(
+			timeout_ms
+				.unwrap_or(self.shell_timeout_ms)
+				.clamp(100, 30_000),
+		);
+		let result = self
+			.shell
+			.exec(&shell_command, Some(timeout), cancel.clone())
+			.await;
+		let _ = self.workspace.remove_file(&temp_path).await;
+		let output = match result {
+			Ok(output) => output,
+			Err(error) => {
+				let message = if error.code == crate::domain::ErrorCode::Cancelled {
+					"hook cancelled".to_string()
+				} else {
+					format!("hook shell failed: {}", error.message)
+				};
+				return if matches!(on_error, Some("block")) {
+					ShellHookOutcome::Block(message)
+				} else {
+					ShellHookOutcome::Warn(message)
+				};
+			},
+		};
+		Self::interpret_shell_output(output, on_error)
+	}
+
+	fn interpret_shell_output(output: ShellOutput, on_error: Option<&str>) -> ShellHookOutcome {
+		if output.cancelled {
+			return ShellHookOutcome::Warn("hook cancelled".to_string());
+		}
+		if output.timed_out {
+			let message = "hook timed out".to_string();
+			return if matches!(on_error, Some("block")) {
+				ShellHookOutcome::Block(message)
+			} else {
+				ShellHookOutcome::Warn(message)
+			};
+		}
+		let stdout = output.stdout.trim();
+		let stderr = output.stderr.trim();
+		match output.exit_code {
+			Some(0) => {
+				if !stdout.is_empty()
+					&& let Ok(Value::Object(object)) = serde_json::from_str::<Value>(stdout)
+				{
+					if let Some(decision) = object.get("decision").and_then(Value::as_str) {
+						match decision {
+							"block" | "deny" => {
+								let reason = object
+									.get("reason")
+									.and_then(Value::as_str)
+									.filter(|reason| !reason.trim().is_empty())
+									.unwrap_or("blocked by hook");
+								return ShellHookOutcome::Block(reason.to_string());
+							},
+							"allow" | "continue" | "approve" => {
+								return ShellHookOutcome::Continue { inject: None };
+							},
+							_ => {},
+						}
+					}
+					if let Some(inject) = object
+						.get("inject")
+						.and_then(Value::as_str)
+						.or_else(|| object.get("additionalContext").and_then(Value::as_str))
+						.or_else(|| object.get("text").and_then(Value::as_str))
+					{
+						return ShellHookOutcome::Continue { inject: Some(inject.to_string()) };
+					}
+				}
+				ShellHookOutcome::Continue { inject: None }
+			},
+			Some(2) => {
+				let reason = if !stderr.is_empty() {
+					stderr.to_string()
+				} else if !stdout.is_empty() {
+					stdout.to_string()
+				} else {
+					"blocked by hook".to_string()
+				};
+				ShellHookOutcome::Block(reason)
+			},
+			other => {
+				let message = if !stderr.is_empty() {
+					stderr.to_string()
+				} else if !stdout.is_empty() {
+					stdout.to_string()
+				} else {
+					format!(
+						"hook exited with code {}",
+						other.map_or_else(|| "unknown".to_string(), |code| code.to_string())
+					)
+				};
+				if matches!(on_error, Some("block")) {
+					ShellHookOutcome::Block(message)
+				} else {
+					ShellHookOutcome::Warn(message)
+				}
+			},
+		}
+	}
+
+	async fn pre_tool(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		cancel: &CancelSignal,
+	) -> HookDecision {
+		for (index, entry) in self.config.hooks.iter().enumerate() {
+			if entry.event.trim() != "PreToolUse" || !Self::entry_tool_matches(entry, tool) {
+				continue;
+			}
+			let Some(action) = &entry.action else {
+				continue;
+			};
+			let rule_key = Self::rule_key(entry, index, "PreToolUse");
+			match action {
+				HookAction::Allow => {},
+				HookAction::Deny { reason } => {
+					let reason = reason
+						.clone()
+						.filter(|reason| !reason.trim().is_empty())
+						.unwrap_or_else(|| "blocked by project hook".to_string());
+					let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+					if matches!(decision, HookDecision::Block { .. }) {
+						return decision;
+					}
+				},
+				HookAction::DenyGlob { paths, reason } => {
+					if Self::glob_hit(paths, tool, arguments) {
+						let reason = reason
+							.clone()
+							.filter(|reason| !reason.trim().is_empty())
+							.unwrap_or_else(|| "path matches project hook deny_glob".to_string());
+						let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+						if matches!(decision, HookDecision::Block { .. }) {
+							return decision;
+						}
+					}
+				},
+				HookAction::Ask { reason } => {
+					let reason = reason
+						.clone()
+						.filter(|reason| !reason.trim().is_empty())
+						.unwrap_or_else(|| format!("project hook requires approval for {tool}"));
+					if self.soft_mode {
+						let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+						if matches!(decision, HookDecision::Block { .. }) {
+							return decision;
+						}
+						continue;
+					}
+					let prompt = ApprovalPrompt {
+						session_id:      session_id.to_string(),
+						call_id:         call_id.to_string(),
+						tool:            tool.to_string(),
+						summary:         reason,
+						arguments:       arguments.clone(),
+						always_patterns: Vec::new(),
+						origin:          None,
+						tier:            ApprovalTier::Routine,
+					};
+					match self.approval.request(prompt, cancel.clone()).await {
+						ApprovalDecision::Allow | ApprovalDecision::AllowAlways { .. } => {},
+						ApprovalDecision::Deny => {
+							let decision = self.block_or_soft(
+								session_id,
+								call_id,
+								&rule_key,
+								"approval denied by project hook".to_string(),
+							);
+							if matches!(decision, HookDecision::Block { .. }) {
+								return decision;
+							}
+						},
+						ApprovalDecision::DenyWithFeedback { reason } => {
+							let decision = self.block_or_soft(
+								session_id,
+								call_id,
+								&rule_key,
+								format!("approval denied: {reason}"),
+							);
+							if matches!(decision, HookDecision::Block { .. }) {
+								return decision;
+							}
+						},
+						ApprovalDecision::Cancelled => {
+							return HookDecision::Block { reason: "hook approval cancelled".to_string() };
+						},
+					}
+				},
+				HookAction::Inject { text } => {
+					let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+					push_pending_hint(&mut state, session_id, call_id, text.clone());
+				},
+				HookAction::Shell { command, timeout_ms, on_error } => {
+					let payload = Self::shell_payload(
+						"PreToolUse",
+						session_id,
+						turn_id,
+						call_id,
+						tool,
+						arguments,
+						None,
+					);
+					let outcome = self
+						.run_shell_action(payload, command, *timeout_ms, on_error.as_deref(), cancel)
+						.await;
+					match outcome {
+						ShellHookOutcome::Continue { inject } => {
+							if let Some(inject) = inject {
+								let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+								push_pending_hint(&mut state, session_id, call_id, inject);
+							}
+						},
+						ShellHookOutcome::Block(reason) => {
+							let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+							if matches!(decision, HookDecision::Block { .. }) {
+								return decision;
+							}
+						},
+						ShellHookOutcome::Warn(message) => {
+							tracing::warn!(
+								ev = "hook.shell_warn",
+								sid = %session_id,
+								tool = %tool,
+								message = %message,
+							);
+							let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+							push_pending_hint(
+								&mut state,
+								session_id,
+								call_id,
+								format!("[hook warning] {message}"),
+							);
+						},
+					}
+				},
+			}
+		}
+		HookDecision::Continue
+	}
+
+	async fn post_tool(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		execution: &mut ToolExecution,
+		cancel: &CancelSignal,
+	) {
+		let mut hints = {
+			let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+			state
+				.pending_hints
+				.remove(&call_key(session_id, call_id))
+				.unwrap_or_default()
+		};
+		for (index, entry) in self.config.hooks.iter().enumerate() {
+			if entry.event.trim() != "PostToolUse" || !Self::entry_tool_matches(entry, tool) {
+				continue;
+			}
+			let Some(action) = &entry.action else {
+				continue;
+			};
+			let rule_key = Self::rule_key(entry, index, "PostToolUse");
+			match action {
+				HookAction::Inject { text } => {
+					if !text.trim().is_empty() {
+						hints.push(text.clone());
+					}
+				},
+				HookAction::Shell { command, timeout_ms, on_error } => {
+					let payload = Self::shell_payload(
+						"PostToolUse",
+						session_id,
+						turn_id,
+						call_id,
+						tool,
+						arguments,
+						Some(execution),
+					);
+					let outcome = self
+						.run_shell_action(payload, command, *timeout_ms, on_error.as_deref(), cancel)
+						.await;
+					match outcome {
+						ShellHookOutcome::Continue { inject } => {
+							if let Some(inject) = inject {
+								hints.push(inject);
+							}
+						},
+						ShellHookOutcome::Block(reason) => {
+							hints.push(format!("[hook blocked] {reason}"));
+							if self.soft_mode {
+								self
+									.state
+									.lock()
+									.unwrap_or_else(PoisonError::into_inner)
+									.soft_fired
+									.insert(format!("{session_id}\0{rule_key}"));
+							}
+						},
+						ShellHookOutcome::Warn(message) => {
+							tracing::warn!(
+								ev = "hook.shell_warn",
+								sid = %session_id,
+								tool = %tool,
+								message = %message,
+							);
+							hints.push(format!("[hook warning] {message}"));
+						},
+					}
+				},
+				_ => {},
+			}
+		}
+		if !hints.is_empty() {
+			let suffix = hints.join("\n\n");
+			match execution.content.as_mut() {
+				Some(content) => {
+					if !content.is_empty() {
+						content.push_str("\n\n");
+					}
+					content.push_str(&suffix);
+				},
+				None => execution.content = Some(suffix),
+			}
+		}
+	}
+
+	async fn stop(
+		&self,
+		session_id: &str,
+		turn_id: &str,
+		stop_reason: Option<&str>,
+		cancel: &CancelSignal,
+	) {
+		self
+			.fire_session_rules("Stop", session_id, turn_id, stop_reason, cancel)
+			.await;
+	}
+
+	async fn pre_compact(&self, session_id: &str, turn_id: &str, cancel: &CancelSignal) {
+		self
+			.fire_session_rules("PreCompact", session_id, turn_id, Some("pre_compact"), cancel)
+			.await;
+	}
+
+	async fn fire_session_rules(
+		&self,
+		event: &str,
+		session_id: &str,
+		turn_id: &str,
+		detail: Option<&str>,
+		cancel: &CancelSignal,
+	) {
+		for (index, entry) in self.config.hooks.iter().enumerate() {
+			if entry.event.trim() != event || !Self::entry_tool_matches(entry, "") {
+				continue;
+			}
+			let Some(action) = &entry.action else {
+				continue;
+			};
+			let rule_key = Self::rule_key(entry, index, event);
+			match action {
+				HookAction::Inject { text } => {
+					self.session_soft_hint(session_id, event, &rule_key, format!("[hook hint] {text}"));
+				},
+				HookAction::Shell { command, timeout_ms, on_error } => {
+					let mut map = JsonMap::new();
+					map.insert("event".to_string(), json!(event));
+					map.insert("session_id".to_string(), json!(session_id));
+					map.insert("turn_id".to_string(), json!(turn_id));
+					if let Some(detail) = detail {
+						map.insert("stop_reason".to_string(), json!(detail));
+					}
+					let payload = redact_json_value(Value::Object(map));
+					let outcome = self
+						.run_shell_action(payload, command, *timeout_ms, on_error.as_deref(), cancel)
+						.await;
+					match outcome {
+						ShellHookOutcome::Continue { inject } => {
+							if let Some(inject) = inject {
+								self.session_soft_hint(
+									session_id,
+									event,
+									&rule_key,
+									format!("[hook hint] {inject}"),
+								);
+							}
+						},
+						ShellHookOutcome::Block(reason) => {
+							self.session_soft_hint(
+								session_id,
+								event,
+								&rule_key,
+								format!("[hook blocked] {reason}"),
+							);
+						},
+						ShellHookOutcome::Warn(message) => {
+							tracing::warn!(
+								ev = "hook.shell_warn",
+								sid = %session_id,
+								event = %event,
+								message = %message,
+							);
+							self.session_soft_hint(
+								session_id,
+								event,
+								&rule_key,
+								format!("[hook warning] {message}"),
+							);
+						},
+					}
+				},
+				_ => {},
+			}
+		}
+	}
+
+	fn prepare_request(&self, session_id: &str, request: &mut ModelRequest) {
+		let hints = {
+			let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+			state.session_hints.remove(session_id).unwrap_or_default()
+		};
+		if hints.is_empty() {
+			return;
+		}
+		let hint_text = hints.join("\n\n");
+		let messages = Arc::make_mut(&mut request.messages);
+		if messages.is_empty() {
+			return;
+		}
+		// Never mutate messages[0] (system/first context): append to the
+		// last message tail, or push a new trailing message when only one
+		// message exists.
+		if messages.len() == 1 {
+			messages.push(Message::user(hint_text));
+			return;
+		}
+		if let Some(last) = messages.last_mut() {
+			if !last.text.is_empty() {
+				last.text.push_str("\n\n");
+			}
+			last.text.push_str(&hint_text);
+		}
+	}
+}
+
+impl SessionResetter for ProjectHooks {
+	fn reset_session(&self, session_id: &str) {
+		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		state.session_hints.remove(session_id);
+		let call_prefix = format!("{session_id}\0");
+		state
+			.pending_hints
+			.retain(|key, _| !key.starts_with(&call_prefix));
+		let soft_prefix = format!("{session_id}\0");
+		state
+			.soft_fired
+			.retain(|key| !key.starts_with(&soft_prefix));
+	}
 }
 
 #[cfg(test)]
@@ -699,7 +1814,7 @@ mod tests {
 			turn_id,
 			status: TurnStatus::Completed,
 			error: None,
-			reason: None,
+			stop_reason: None,
 		});
 	}
 
@@ -723,11 +1838,11 @@ mod tests {
 		});
 		let error = ApiError::internal("boom");
 		pipeline.on_turn_end(&TurnEndEvent {
-			session_id: "s1",
-			turn_id:    "t1",
-			status:     TurnStatus::Failed,
-			error:      Some(&error),
-			reason:     Some("nope"),
+			session_id:  "s1",
+			turn_id:     "t1",
+			status:      TurnStatus::Failed,
+			error:       Some(&error),
+			stop_reason: Some("nope"),
 		});
 		let arguments = json!({ "path": "a.rs" });
 		let execution = ToolExecution::success("ok".to_string(), false);
@@ -1197,5 +2312,538 @@ mod tests {
 		assert_eq!(pipeline.check_stream_rules("s0", "t1", None, &entries), vec![stream_match(
 			"entries-rule"
 		)]);
+	}
+
+	#[derive(Default)]
+	struct FakeWorkspace {
+		files:       Mutex<HashMap<String, String>>,
+		written:     Mutex<Vec<(String, Option<u32>)>>,
+		write_modes: Mutex<HashMap<String, Option<u32>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for FakeWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			_offset: Option<i64>,
+			_limit: Option<usize>,
+		) -> crate::domain::Result<String> {
+			self
+				.files
+				.lock()
+				.unwrap()
+				.get(path)
+				.cloned()
+				.ok_or_else(|| ApiError::new(crate::domain::ErrorCode::NotFound, "not found"))
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> crate::domain::Result<()> {
+			self.write_text_with_mode(path, content, None).await
+		}
+
+		async fn write_text_with_mode(
+			&self,
+			path: &str,
+			content: &str,
+			mode: Option<u32>,
+		) -> crate::domain::Result<()> {
+			self
+				.files
+				.lock()
+				.unwrap()
+				.insert(path.to_string(), content.to_string());
+			self.written.lock().unwrap().push((path.to_string(), mode));
+			self
+				.write_modes
+				.lock()
+				.unwrap()
+				.insert(path.to_string(), mode);
+			Ok(())
+		}
+
+		async fn edit_text(&self, path: &str, old: &str, new: &str) -> crate::domain::Result<()> {
+			let mut files = self.files.lock().unwrap();
+			let text = files
+				.get_mut(path)
+				.ok_or_else(|| ApiError::new(crate::domain::ErrorCode::NotFound, "not found"))?;
+			*text = text.replacen(old, new, 1);
+			Ok(())
+		}
+
+		async fn remove_file(&self, rel: &str) -> crate::domain::Result<()> {
+			self.files.lock().unwrap().remove(rel);
+			self.write_modes.lock().unwrap().remove(rel);
+			Ok(())
+		}
+	}
+
+	struct FakeShell {
+		commands:  Mutex<Vec<String>>,
+		exit_code: i32,
+		stdout:    String,
+		stderr:    String,
+	}
+
+	#[async_trait::async_trait]
+	impl Shell for FakeShell {
+		async fn exec(
+			&self,
+			command: &str,
+			_timeout: Option<Duration>,
+			_cancel: CancelSignal,
+		) -> crate::domain::Result<ShellOutput> {
+			self.commands.lock().unwrap().push(command.to_string());
+			Ok(ShellOutput {
+				stdout:    self.stdout.clone(),
+				stderr:    self.stderr.clone(),
+				exit_code: Some(self.exit_code),
+				truncated: false,
+				timed_out: false,
+				cancelled: false,
+			})
+		}
+	}
+
+	struct AllowApproval;
+
+	#[async_trait::async_trait]
+	impl ApprovalPort for AllowApproval {
+		async fn request(&self, _prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+			ApprovalDecision::Allow
+		}
+
+		fn respond(
+			&self,
+			_request_id: &str,
+			_decision: ApprovalDecision,
+		) -> crate::domain::Result<()> {
+			Ok(())
+		}
+
+		fn set_foreground(&self, _active: bool) {}
+	}
+
+	fn project_from_json(
+		value: Value,
+		soft_mode: bool,
+		shell: Arc<FakeShell>,
+		workspace: Arc<FakeWorkspace>,
+	) -> Arc<ProjectHooks> {
+		let bytes = serde_json::to_vec(&value).expect("hooks json");
+		let config = parse_hook_file(&bytes).expect("valid hooks");
+		Arc::new(ProjectHooks::new(
+			config,
+			shell,
+			workspace,
+			Arc::new(AllowApproval),
+			soft_mode,
+			5_000,
+		))
+	}
+
+	fn deny_write_hooks() -> Value {
+		json!({
+			"version": 1,
+			"hooks": [{
+				"event": "PreToolUse",
+				"name": "no-write",
+				"matcher": { "tool": "write" },
+				"action": { "type": "deny", "reason": "write is forbidden" }
+			}]
+		})
+	}
+
+	#[tokio::test]
+	async fn project_hooks_declarative_deny_blocks_pre_tool() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let hooks = project_from_json(deny_write_hooks(), false, shell, workspace);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let decision = hooks
+			.pre_tool("s1", "t1", "c1", "write", &json!({"path": "a.txt"}), &cancel)
+			.await;
+		assert_eq!(decision, HookDecision::Block { reason: "write is forbidden".to_string() });
+		let allowed = hooks
+			.pre_tool("s1", "t1", "c2", "read", &json!({"path": "a.txt"}), &cancel)
+			.await;
+		assert_eq!(allowed, HookDecision::Continue);
+	}
+
+	#[tokio::test]
+	async fn project_hooks_inject_appends_to_tail_never_first_message() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let config = json!({
+			"version": 1,
+			"hooks": [
+				{ "event": "PreToolUse", "matcher": {"tool": "*"}, "action": {"type": "inject", "text": "pre-hint"} },
+				{ "event": "PostToolUse", "matcher": {"tool": "*"}, "action": {"type": "inject", "text": "post-hint"} },
+				{ "event": "Stop", "action": {"type": "inject", "text": "stop-hint"} }
+			]
+		});
+		let hooks = project_from_json(config, false, shell, workspace);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		assert_eq!(
+			hooks
+				.pre_tool("s1", "t1", "c1", "read", &arguments, &cancel)
+				.await,
+			HookDecision::Continue
+		);
+		let mut execution = ToolExecution::success("body".to_string(), false);
+		hooks
+			.post_tool("s1", "t1", "c1", "read", &arguments, &mut execution, &cancel)
+			.await;
+		let content = execution.content.expect("content");
+		assert!(content.starts_with("body"), "content: {content}");
+		assert!(content.ends_with("post-hint"), "content: {content}");
+		assert!(content.contains("pre-hint"), "content: {content}");
+
+		let request = || ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            Arc::new(vec![
+				Message::user("first"),
+				Message::assistant("last", Vec::new()),
+			]),
+			first_user_override: None,
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		hooks.stop("s1", "t1", Some("completed"), &cancel).await;
+		let mut req = request();
+		hooks.prepare_request("s1", &mut req);
+		assert_eq!(req.messages[0].text, "first");
+		assert!(req.messages.last().unwrap().text.ends_with("stop-hint"));
+		// Single-message request: messages[0] stays byte-identical and a
+		// trailing message carries the hint.
+		hooks.stop("s1", "t1", Some("completed"), &cancel).await;
+		let mut one = request();
+		one.messages = Arc::new(vec![Message::user("only")]);
+		hooks.prepare_request("s1", &mut one);
+		assert_eq!(one.messages[0].text, "only");
+		assert_eq!(one.messages.len(), 2);
+		assert!(one.messages[1].text.contains("stop-hint"));
+	}
+
+	#[tokio::test]
+	async fn project_hooks_pre_compact_inject_appends_to_tail() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let hooks = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{ "event": "PreCompact", "action": {"type": "inject", "text": "compact-hint"} }]
+			}),
+			false,
+			shell,
+			workspace,
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		hooks.pre_compact("s1", "t1", &cancel).await;
+		let mut request = ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            Arc::new(vec![
+				Message::user("first"),
+				Message::assistant("last", Vec::new()),
+			]),
+			first_user_override: None,
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		hooks.prepare_request("s1", &mut request);
+		assert_eq!(request.messages[0].text, "first");
+		assert!(
+			request
+				.messages
+				.last()
+				.unwrap()
+				.text
+				.ends_with("compact-hint")
+		);
+	}
+
+	#[tokio::test]
+	async fn shell_hook_exit_two_blocks_exit_one_warns() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let block_shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 2,
+			stdout:    String::new(),
+			stderr:    "blocked by script".to_string(),
+		});
+		let blocking = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "write"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			false,
+			block_shell,
+			workspace,
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		let decision = blocking
+			.pre_tool("s1", "t1", "c1", "write", &arguments, &cancel)
+			.await;
+		assert_eq!(decision, HookDecision::Block { reason: "blocked by script".to_string() });
+
+		let workspace = Arc::new(FakeWorkspace::default());
+		let warn_shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 1,
+			stdout:    String::new(),
+			stderr:    "script warning".to_string(),
+		});
+		let warning = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "write"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			false,
+			warn_shell,
+			workspace,
+		);
+		let decision = warning
+			.pre_tool("s1", "t1", "c2", "write", &arguments, &cancel)
+			.await;
+		assert_eq!(decision, HookDecision::Continue);
+		let mut execution = ToolExecution::success("ok".to_string(), false);
+		warning
+			.post_tool("s1", "t1", "c2", "write", &arguments, &mut execution, &cancel)
+			.await;
+		assert!(
+			execution
+				.content
+				.as_deref()
+				.unwrap_or_default()
+				.contains("script warning")
+		);
+	}
+
+	#[tokio::test]
+	async fn shell_hook_payload_never_in_argv_temp_0600_cleaned() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let hooks = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "read"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			false,
+			Arc::clone(&shell),
+			Arc::clone(&workspace),
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let _ = hooks
+			.pre_tool(
+				"s1",
+				"t1",
+				"c1",
+				"read",
+				&json!({"path": "secret-token-file.txt", "token": "sk-secret-value"}),
+				&cancel,
+			)
+			.await;
+		let commands = shell.commands.lock().unwrap();
+		assert_eq!(commands.len(), 1);
+		assert!(commands[0].contains(".aragent/hooks/check.sh"));
+		assert!(!commands[0].contains("secret-token-file"));
+		assert!(!commands[0].contains("sk-secret-value"));
+		assert!(commands[0].contains("ARAGENT_HOOK_PAYLOAD_FILE="));
+		let written = workspace.written.lock().unwrap();
+		assert_eq!(written.len(), 1);
+		assert_eq!(written[0].1, Some(0o600));
+		assert!(written[0].0.starts_with(".aragent/hooks/.hook-payload-"));
+		assert!(workspace.files.lock().unwrap().is_empty(), "temp payload cleaned up");
+	}
+
+	#[tokio::test]
+	async fn soft_mode_hint_is_single_shot_and_rearmed_by_reset() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let project = project_from_json(deny_write_hooks(), true, shell, workspace);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		for call_id in ["c1", "c2"] {
+			assert_eq!(
+				pipeline
+					.project_pre_tool("s1", "t1", call_id, "write", &arguments, &cancel)
+					.await,
+				HookDecision::Continue,
+				"soft mode never blocks"
+			);
+			let mut execution = ToolExecution::success("ok".to_string(), false);
+			pipeline
+				.project_post_tool("s1", "t1", call_id, "write", &arguments, &mut execution, &cancel)
+				.await;
+			if call_id == "c1" {
+				assert!(
+					execution
+						.content
+						.as_deref()
+						.unwrap_or_default()
+						.contains("[hook hint] write is forbidden")
+				);
+			} else {
+				assert_eq!(execution.content.as_deref(), Some("ok"), "one-shot per series");
+			}
+		}
+		// Reset (compaction/rewind) re-arms the soft hint.
+		pipeline.reset_session("s1");
+		assert_eq!(
+			pipeline
+				.project_pre_tool("s1", "t1", "c3", "write", &arguments, &cancel)
+				.await,
+			HookDecision::Continue
+		);
+		let mut execution = ToolExecution::success("ok".to_string(), false);
+		pipeline
+			.project_post_tool("s1", "t1", "c3", "write", &arguments, &mut execution, &cancel)
+			.await;
+		assert!(
+			execution
+				.content
+				.as_deref()
+				.unwrap_or_default()
+				.contains("[hook hint] write is forbidden")
+		);
+	}
+
+	#[tokio::test]
+	async fn set_enabled_false_disables_hooks_and_project_shell() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell {
+			commands:  Mutex::new(Vec::new()),
+			exit_code: 0,
+			stdout:    String::new(),
+			stderr:    String::new(),
+		});
+		let project = project_from_json(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"matcher": {"tool": "write"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			false,
+			Arc::clone(&shell),
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		pipeline.set_enabled(false);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		assert_eq!(
+			pipeline
+				.project_pre_tool("s1", "t1", "c1", "write", &json!({"path": "a"}), &cancel)
+				.await,
+			HookDecision::Continue
+		);
+		assert!(shell.commands.lock().unwrap().is_empty(), "shell skipped when disabled");
+		pipeline.set_enabled(true);
+		assert_eq!(
+			pipeline
+				.project_pre_tool("s1", "t1", "c2", "write", &json!({"path": "a"}), &cancel)
+				.await,
+			HookDecision::Continue
+		);
+		assert_eq!(shell.commands.lock().unwrap().len(), 1);
+	}
+
+	#[test]
+	fn pre_compact_and_turn_end_stop_reason_reach_observers() {
+		struct Recorder(Arc<Mutex<Vec<String>>>);
+		impl ObserverHook for Recorder {
+			fn on_turn_end(&self, event: &TurnEndEvent<'_>) {
+				self
+					.0
+					.lock()
+					.unwrap()
+					.push(format!("end:{}", event.stop_reason.unwrap_or("none")));
+			}
+
+			fn on_pre_compact(&self, event: &PreCompactEvent<'_>) {
+				self
+					.0
+					.lock()
+					.unwrap()
+					.push(format!("compact:{}:{}", event.session_id, event.turn_id));
+			}
+		}
+		let log = Arc::new(Mutex::new(Vec::new()));
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_observer(Arc::new(Recorder(Arc::clone(&log))));
+		pipeline.on_pre_compact(&PreCompactEvent { session_id: "s1", turn_id: "t1" });
+		pipeline.on_turn_end(&TurnEndEvent {
+			session_id:  "s1",
+			turn_id:     "t1",
+			status:      TurnStatus::Cancelled,
+			error:       None,
+			stop_reason: Some("cancelled"),
+		});
+		assert_eq!(*log.lock().unwrap(), vec![
+			"compact:s1:t1".to_string(),
+			"end:cancelled".to_string(),
+		]);
+	}
+
+	#[test]
+	fn trust_hash_covers_hooks_bytes_and_local_scripts() {
+		let base = hook_trust_hash(b"{\"version\":1}", &[]);
+		let changed_hooks = hook_trust_hash(b"{\"version\":1} ", &[]);
+		assert_ne!(base, changed_hooks);
+		let script_a = vec![(".aragent/hooks/a.sh".to_string(), b"echo a".to_vec())];
+		let script_b = vec![(".aragent/hooks/a.sh".to_string(), b"echo b".to_vec())];
+		assert_ne!(
+			hook_trust_hash(b"{\"version\":1}", &script_a),
+			hook_trust_hash(b"{\"version\":1}", &script_b)
+		);
+		assert_ne!(base, hook_trust_hash(b"{\"version\":1}", &script_a));
 	}
 }

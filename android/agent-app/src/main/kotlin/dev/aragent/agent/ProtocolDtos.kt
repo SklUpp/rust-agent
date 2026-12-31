@@ -749,6 +749,12 @@ data class PolicySetParams(
 )
 
 @Serializable
+data class HooksSetEnabledParams(
+    @SerialName("session_id") val sessionId: String,
+    val enabled: Boolean
+)
+
+@Serializable
 data class SessionCompactResult(
     @SerialName("session_id") val sessionId: String,
     // Whether a compaction summary was journaled (history shrank).
@@ -803,7 +809,12 @@ data class SessionStatusResult(
     // Outstanding approval/ask gates for this session, sorted by
     // `request_id`. Omitted when empty so existing status shapes
     // stay byte-identical.
-    @SerialName("pending_gates") val pendingGates: List<PendingGateView> = emptyList()
+    @SerialName("pending_gates") val pendingGates: List<PendingGateView> = emptyList(),
+    // Visible project-hook warnings (untrusted/broken file, shell warns).
+    @SerialName("hook_warnings") val hookWarnings: List<JsonElement> = emptyList(),
+    // `Some(true)` when the project hooks changed after this session
+    // snapshotted them (NextSession pending badge; omitted otherwise).
+    @SerialName("hook_pending_next_session") val hookPendingNextSession: Boolean? = null
 )
 
 @Serializable

@@ -18,7 +18,7 @@ use crate::{
 		CancelSlot, EngineConfig, SESSION_STATUS_TIMEOUT, SessionActor, clean_title,
 		close_active_session, project_journal_event, signal_cancel, status_view_with_timeout,
 	},
-	hooks::HookPipeline,
+	hooks::{HookPipeline, HookWarning, ProjectHooks, ProjectHooksLoad, ProjectHooksLoader},
 	ports::{
 		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
 		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitDiffRequest, GitPort, GitUrlHandler,
@@ -31,15 +31,15 @@ use crate::{
 		wait_cancelled,
 	},
 	protocol::{
-		ApprovalRespondParams, AskRespondParams, EmptyResult, ModelsListResult, PolicySetParams,
-		PolicySetResult, QueueDropParams, QueueDropResult, QueueEntryResult, QueueListParams,
-		QueueListResult, SessionCompactParams, SessionCompactResult, SessionCreateParams,
-		SessionDeleteParams, SessionDeleteResult, SessionForkParams, SessionLimits,
-		SessionListResult, SessionOpenParams, SessionRenameParams, SessionRenameResult,
-		SessionResult, SessionRewindParams, SessionRewindPreviewParams, SessionRewindPreviewResult,
-		SessionRewindResult, SessionStatusParams, SessionStatusResult, TurnCancelParams,
-		TurnPromptParams, TurnPromptResult, invalid_method, parse_params, result_value,
-		truncate_rewind_preview,
+		ApprovalRespondParams, AskRespondParams, EmptyResult, HooksSetEnabledParams,
+		ModelsListResult, PolicySetParams, PolicySetResult, QueueDropParams, QueueDropResult,
+		QueueEntryResult, QueueListParams, QueueListResult, SessionCompactParams,
+		SessionCompactResult, SessionCreateParams, SessionDeleteParams, SessionDeleteResult,
+		SessionForkParams, SessionLimits, SessionListResult, SessionOpenParams, SessionRenameParams,
+		SessionRenameResult, SessionResult, SessionRewindParams, SessionRewindPreviewParams,
+		SessionRewindPreviewResult, SessionRewindResult, SessionStatusParams, SessionStatusResult,
+		TurnCancelParams, TurnPromptParams, TurnPromptResult, invalid_method, parse_params,
+		result_value, truncate_rewind_preview,
 	},
 	queue::{ActiveSession, ActorCommand, QueuedPromptView, TurnPromptInput},
 	todo::TodoPhase,
@@ -131,6 +131,13 @@ pub struct AppHost {
 	/// inner `Arc` per spawn.
 	subagent_semaphore: Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>,
 	subagent_spawner:   OnceLock<Arc<dyn SubagentSpawner>>,
+	/// Host project-hooks loader (Workspace read + local_state SHA-256
+	/// trust). `None` in tests/hosts without project hooks.
+	hooks_loader:       Mutex<Option<Arc<dyn ProjectHooksLoader>>>,
+	/// Visible hook warnings per session (surfaced via `session.status`).
+	hook_warnings:      Mutex<HashMap<String, Vec<HookWarning>>>,
+	/// Snapshot provenance per session for the NextSession pending probe.
+	hooks_snapshots:    Mutex<HashMap<String, (Arc<dyn Workspace>, String)>>,
 }
 
 impl AppHost {
@@ -216,13 +223,49 @@ impl AppHost {
 			hooks: Arc::new(Mutex::new(Arc::new(HookPipeline::default()))),
 			subagent_semaphore,
 			subagent_spawner: OnceLock::new(),
+			hooks_loader: Mutex::new(None),
+			hook_warnings: Mutex::new(HashMap::new()),
+			hooks_snapshots: Mutex::new(HashMap::new()),
 		})
 	}
 
-	/// Install (or replace) the layered hook pipeline. Actors opened
-	/// afterwards snapshot the pipeline at `session.create`/`session.open`
-	/// (same lifetime rule as `set_eval_kernel`); existing actors keep
-	/// the pipeline they were opened with.
+	/// Install the host project-hooks loader (Workspace read + local_state
+	/// SHA-256 trust). Sessions opened afterwards snapshot its result.
+	pub fn set_hooks_loader(&self, loader: Arc<dyn ProjectHooksLoader>) {
+		*self
+			.hooks_loader
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
+	}
+
+	fn hook_warnings_for(&self, session_id: &str) -> Vec<HookWarning> {
+		self
+			.hook_warnings
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.get(session_id)
+			.cloned()
+			.unwrap_or_default()
+	}
+
+	async fn hook_pending_next_session(&self, session_id: &str) -> Option<bool> {
+		let loader = self
+			.hooks_loader
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()?;
+		let (workspace, hash) = self
+			.hooks_snapshots
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.get(session_id)
+			.cloned()?;
+		loader
+			.project_hooks_changed(&workspace, &hash)
+			.await
+			.then_some(true)
+	}
+
 	/// Current effective config (host view; actors latch their own
 	/// Class-K snapshot at open).
 	#[must_use]
@@ -264,6 +307,10 @@ impl AppHost {
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = new;
 	}
 
+	/// Install (or replace) the layered hook pipeline. Actors opened
+	/// afterwards snapshot the pipeline at `session.create`/`session.open`
+	/// (same lifetime rule as `set_eval_kernel`); existing actors keep
+	/// the pipeline they were opened with.
 	pub fn set_hooks(&self, hooks: Arc<HookPipeline>) {
 		*self
 			.hooks
@@ -760,6 +807,9 @@ impl AppHost {
 						.filter(|active| active.session_id == params.session_id)
 						.map(|active| active.tx.clone())
 				};
+				let hook_warnings = self.hook_warnings_for(&params.session_id);
+				let hook_pending_next_session =
+					self.hook_pending_next_session(&params.session_id).await;
 				let Some(tx) = tx else {
 					return result_value(SessionStatusResult {
 						running: false,
@@ -767,6 +817,8 @@ impl AppHost {
 						active: false,
 						matched: false,
 						pending_gates,
+						hook_warnings,
+						hook_pending_next_session,
 					});
 				};
 				match status_view_with_timeout(&tx, SESSION_STATUS_TIMEOUT).await {
@@ -776,6 +828,8 @@ impl AppHost {
 						active: true,
 						matched: true,
 						pending_gates,
+						hook_warnings,
+						hook_pending_next_session,
 					}),
 					None => result_value(SessionStatusResult {
 						running: false,
@@ -783,8 +837,33 @@ impl AppHost {
 						active: false,
 						matched: true,
 						pending_gates,
+						hook_warnings,
+						hook_pending_next_session,
 					}),
 				}
+			},
+			"hooks.set_enabled" => {
+				let params: HooksSetEnabledParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let tx = {
+					let guard = self.active.lock().await;
+					guard
+						.as_ref()
+						.filter(|active| active.session_id == params.session_id)
+						.map(|active| active.tx.clone())
+				};
+				if let Some(tx) = tx {
+					let (reply, reply_rx) = oneshot::channel();
+					tx.send(ActorCommand::SetHooksEnabled { enabled: params.enabled, reply })
+						.await
+						.map_err(|_| {
+							ApiError::new(ErrorCode::Unavailable, "session actor is not running")
+						})?;
+					let _ = reply_rx.await;
+				} else {
+					self.hooks_snapshot().set_enabled(params.enabled);
+				}
+				result_value(EmptyResult {})
 			},
 			"turn.prompt" => {
 				let params: TurnPromptParams = parse_params(params)?;
@@ -1507,6 +1586,59 @@ impl AppHost {
 		let (tx, rx) = mpsc::channel(16);
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
 		let lease_store = artifact_store.clone();
+		let app = self.app_config();
+		let loaded = {
+			let loader = self
+				.hooks_loader
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clone();
+			match loader {
+				Some(loader) => loader.load_project_hooks(&workspace, &app).await,
+				None => ProjectHooksLoad {
+					project:       None,
+					warnings:      Vec::new(),
+					snapshot_hash: None,
+				},
+			}
+		};
+		{
+			let mut warnings = self
+				.hook_warnings
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			if loaded.warnings.is_empty() {
+				warnings.remove(session_id);
+			} else {
+				warnings.insert(session_id.to_string(), loaded.warnings.clone());
+			}
+		}
+		{
+			let mut snapshots = self
+				.hooks_snapshots
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			if let Some(hash) = loaded.snapshot_hash.clone() {
+				snapshots.insert(session_id.to_string(), (workspace.clone(), hash));
+			} else {
+				snapshots.remove(session_id);
+			}
+		}
+		let base_hooks = self.hooks_snapshot();
+		let actor_hooks = if let Some(project_config) = loaded.project {
+			let project = Arc::new(ProjectHooks::new(
+				project_config,
+				shell.clone(),
+				workspace.clone(),
+				self.approval.clone(),
+				app.hooks_soft_mode,
+				app.hooks_shell_timeout_ms,
+			));
+			Arc::new(base_hooks.compose_with_project(project))
+		} else {
+			base_hooks
+		};
+		actor_hooks.set_enabled(app.hooks_enabled);
 		let session_ports = SessionPorts {
 			ask: self.ask.clone(),
 			web_search: self.web_search.clone(),
@@ -1518,7 +1650,7 @@ impl AppHost {
 			eval_kernel,
 			git: git.clone(),
 			session_search: self.session_search_port(),
-			hooks: self.hooks_snapshot(),
+			hooks: actor_hooks,
 		};
 		let mut actor = open_session_actor(
 			SessionActor::new(

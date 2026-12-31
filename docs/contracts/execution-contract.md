@@ -100,6 +100,7 @@ Edit, formatter и merge используют один контракт верс
 | `ask.respond` | Ответы на запрос уточнения у пользователя |
 | `models.list` | Модели с metadata (context window, display name, owner) |
 | `policy.set` | Установить permission-mode пресет (`yolo`/`accept`/`prompt`/`readonly`) на живой policy; неизвестный режим отклоняется |
+| `hooks.set_enabled` | Kill-switch всех hook-слоёв активной сессии (`{session_id, enabled}`); выключение пропускает observers/mutators/gates/stream-rules и проектные hooks без изменения счётчиков |
 
 | Payload | Поля |
 |---|---|

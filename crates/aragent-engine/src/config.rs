@@ -164,6 +164,11 @@ pub struct AppConfig {
 	// [discovery]
 	pub discovery_skills: bool,
 	pub discovery_project_config: bool,
+	// [hooks]
+	pub hooks_enabled: bool,
+	pub hooks_trust: String,
+	pub hooks_soft_mode: bool,
+	pub hooks_shell_timeout_ms: u64,
 }
 
 impl Default for AppConfig {
@@ -221,6 +226,10 @@ impl Default for AppConfig {
 			web_fetch_allow_local: false,
 			discovery_skills: true,
 			discovery_project_config: true,
+			hooks_enabled: true,
+			hooks_trust: "ask".to_string(),
+			hooks_soft_mode: false,
+			hooks_shell_timeout_ms: 5_000,
 		}
 	}
 }
@@ -284,6 +293,10 @@ pub struct AppConfigPatch {
 	pub web_fetch_allow_local: Option<bool>,
 	pub discovery_skills: Option<bool>,
 	pub discovery_project_config: Option<bool>,
+	pub hooks_enabled: Option<bool>,
+	pub hooks_trust: Option<String>,
+	pub hooks_soft_mode: Option<bool>,
+	pub hooks_shell_timeout_ms: Option<u64>,
 }
 
 impl AppConfig {
@@ -445,6 +458,18 @@ impl AppConfig {
 		if let Some(v) = patch.discovery_project_config {
 			self.discovery_project_config = v;
 		}
+		if let Some(v) = patch.hooks_enabled {
+			self.hooks_enabled = v;
+		}
+		if let Some(v) = &patch.hooks_trust {
+			self.hooks_trust.clone_from(v);
+		}
+		if let Some(v) = patch.hooks_soft_mode {
+			self.hooks_soft_mode = v;
+		}
+		if let Some(v) = patch.hooks_shell_timeout_ms {
+			self.hooks_shell_timeout_ms = v;
+		}
 	}
 
 	/// Dotted keys whose effective value differs from `other`
@@ -511,6 +536,10 @@ impl AppConfig {
 		cmp!("web.fetch_allow_local", web_fetch_allow_local);
 		cmp!("discovery.skills", discovery_skills);
 		cmp!("discovery.project_config", discovery_project_config);
+		cmp!("hooks.enabled", hooks_enabled);
+		cmp!("hooks.trust", hooks_trust);
+		cmp!("hooks.soft_mode", hooks_soft_mode);
+		cmp!("hooks.shell_timeout_ms", hooks_shell_timeout_ms);
 		out
 	}
 }
@@ -1137,6 +1166,28 @@ fn apply_field(
 			patch.discovery_project_config =
 				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
 		},
+		"hooks.enabled" => {
+			patch.hooks_enabled = Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
+		"hooks.trust" => {
+			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
+			let normalized = raw.trim().to_ascii_lowercase();
+			if !matches!(normalized.as_str(), "ask" | "all") {
+				return Err(FieldError::Salvage(format!(
+					"config key {} must be ask|all, got '{raw}'",
+					meta.key
+				)));
+			}
+			patch.hooks_trust = Some(normalized);
+		},
+		"hooks.soft_mode" => {
+			patch.hooks_soft_mode =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
+		"hooks.shell_timeout_ms" => {
+			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.hooks_shell_timeout_ms = Some(clamp(n, 100, 30_000));
+		},
 		_ => {
 			// Unreachable while CONFIG_META and apply_field agree;
 			// treat as salvage so hosts surface future drift.
@@ -1171,6 +1222,7 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 			"embeddings.allow_remote" => patch.embeddings_allow_remote.is_some(),
 			"web.fetch_allow_local" => patch.web_fetch_allow_local.is_some(),
 			"discovery.project_config" => patch.discovery_project_config.is_some(),
+			"hooks.trust" => patch.hooks_trust.is_some(),
 			_ => false,
 		};
 		if present {
@@ -1192,6 +1244,7 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 	patch.embeddings_allow_remote = None;
 	patch.web_fetch_allow_local = None;
 	patch.discovery_project_config = None;
+	patch.hooks_trust = None;
 	warnings
 }
 
@@ -1277,9 +1330,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 52 keys: the META registry must cover every AppConfig
+		// 56 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 52);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 56);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1616,6 +1669,10 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"web.fetch_allow_local" => config.web_fetch_allow_local.to_string(),
 		"discovery.skills" => config.discovery_skills.to_string(),
 		"discovery.project_config" => config.discovery_project_config.to_string(),
+		"hooks.enabled" => config.hooks_enabled.to_string(),
+		"hooks.trust" => "\"ask\"".to_string(),
+		"hooks.soft_mode" => config.hooks_soft_mode.to_string(),
+		"hooks.shell_timeout_ms" => config.hooks_shell_timeout_ms.to_string(),
 		_ => "\"\"".to_string(),
 	}
 }

@@ -57,9 +57,11 @@ pub use engine::{
 	AppHost, EngineConfig, LatchedConfig, SubagentConfig, SubagentRoleBudget, SubagentRoleOverrides,
 };
 pub use hooks::{
-	AfterToolCall, BeforeModelCall, BeforeToolCall, GateHook, HookDecision, HookPipeline,
-	MutatorHook, ObserverHook, StreamRule, StreamRuleMatch, ToolGateEvent, ToolResultEvent,
-	TurnEndEvent, TurnStartEvent,
+	AfterToolCall, BeforeModelCall, BeforeToolCall, GateHook, HookAction, HookDecision, HookEntry,
+	HookFileConfig, HookMatcher, HookPipeline, HookWarning, PreCompactEvent, ProjectHooks,
+	ProjectHooksLoad, ProjectHooksLoader, SessionResetter, StreamRule, StreamRuleMatch,
+	ToolGateEvent, ToolMatcher, ToolResultEvent, TurnEndEvent, TurnStartEvent, hook_trust_hash,
+	local_script_paths, parse_hook_file,
 };
 pub use policy::{
 	CallSubject, PermissionMode, PolicyAction, PolicyConfig, ToolPolicy, call_subjects,

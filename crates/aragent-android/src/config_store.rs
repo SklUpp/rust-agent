@@ -199,6 +199,10 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("web.fetch_allow_local", web_fetch_allow_local);
 	present!("discovery.skills", discovery_skills);
 	present!("discovery.project_config", discovery_project_config);
+	present!("hooks.enabled", hooks_enabled);
+	present!("hooks.trust", hooks_trust);
+	present!("hooks.soft_mode", hooks_soft_mode);
+	present!("hooks.shell_timeout_ms", hooks_shell_timeout_ms);
 	keys
 }
 
@@ -439,6 +443,18 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(v) = patch.discovery_project_config {
 		section(&mut root, "discovery").insert("project_config".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.hooks_enabled {
+		section(&mut root, "hooks").insert("enabled".into(), toml::Value::Boolean(v));
+	}
+	if let Some(trust) = &patch.hooks_trust {
+		section(&mut root, "hooks").insert("trust".into(), toml::Value::String(trust.clone()));
+	}
+	if let Some(v) = patch.hooks_soft_mode {
+		section(&mut root, "hooks").insert("soft_mode".into(), toml::Value::Boolean(v));
+	}
+	if let Some(n) = patch.hooks_shell_timeout_ms {
+		section(&mut root, "hooks").insert("shell_timeout_ms".into(), int(n));
 	}
 	root
 }
@@ -928,6 +944,10 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("web.fetch_allow_local", serde_json::json!(config.web_fetch_allow_local));
 	put!("discovery.skills", serde_json::json!(config.discovery_skills));
 	put!("discovery.project_config", serde_json::json!(config.discovery_project_config));
+	put!("hooks.enabled", serde_json::json!(config.hooks_enabled));
+	put!("hooks.trust", serde_json::json!(config.hooks_trust));
+	put!("hooks.soft_mode", serde_json::json!(config.hooks_soft_mode));
+	put!("hooks.shell_timeout_ms", serde_json::json!(config.hooks_shell_timeout_ms));
 	serde_json::json!(map)
 }
 

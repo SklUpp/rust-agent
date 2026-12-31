@@ -484,6 +484,38 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Honor <workspace>/.aragent/config.toml.",
 		"Global kill-switch for project config; projects cannot set it.",
 	),
+	key(
+		"hooks.enabled",
+		"hooks",
+		Live,
+		Allow,
+		"Master kill-switch for all hook layers (agent + project).",
+		"True by default; hooks.set_enabled toggles the active session live.",
+	),
+	key(
+		"hooks.trust",
+		"hooks",
+		NextSession,
+		Forbid,
+		"Project hooks trust mode: ask (full-file SHA-256 trust required) or all.",
+		"ask blocks an untrusted .aragent/hooks/hooks.json wholesale, even in yolo.",
+	),
+	key(
+		"hooks.soft_mode",
+		"hooks",
+		NextSession,
+		Allow,
+		"Downgrade project hook blocks to a one-shot tail hint.",
+		"Off by default; hints append to tool results or the message tail, never messages[0].",
+	),
+	key(
+		"hooks.shell_timeout_ms",
+		"hooks",
+		NextSession,
+		Allow,
+		"Default timeout for shell hook actions in milliseconds (cap 30000).",
+		"5000 bounds hook latency; per-action timeout_ms may only tighten it.",
+	),
 ];
 
 /// All meta rows for one section, in registry order.

@@ -19,6 +19,7 @@ pub(crate) enum ActorCommand {
 	Status { reply: oneshot::Sender<SessionStatusView> },
 	Rewind { seq: u64, mode: RewindMode, reply: oneshot::Sender<Result<String>> },
 	Compact { model: Option<String>, reply: oneshot::Sender<Result<bool>> },
+	SetHooksEnabled { enabled: bool, reply: oneshot::Sender<bool> },
 	Shutdown { reply: oneshot::Sender<()> },
 }
 

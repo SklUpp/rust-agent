@@ -1749,6 +1749,7 @@ impl SessionActor {
 						call,
 						&ToolExecution::failed(ApiError::invalid_request(guidance)),
 						state,
+						cancel,
 					)
 					.await?;
 			}
@@ -1768,6 +1769,7 @@ impl SessionActor {
 						call,
 						&ToolExecution::failed(ApiError::cancelled()),
 						state,
+						cancel,
 					)
 					.await?;
 				call_index += 1;
@@ -1790,6 +1792,7 @@ impl SessionActor {
 							remaining,
 							&ToolExecution::failed(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
 							state,
+							cancel,
 						)
 						.await?;
 				}
@@ -1931,6 +1934,29 @@ impl SessionActor {
 								))),
 							});
 							continue;
+						}
+						{
+							let hooks = Arc::clone(&self.hooks);
+							if let HookDecision::Block { reason } = hooks
+								.project_pre_tool(
+									&self.session_id,
+									turn_id,
+									&run_call.id,
+									&run_call.name,
+									&arguments,
+									cancel,
+								)
+								.await
+							{
+								slots.push(Slot {
+									final_call,
+									outcome: SlotOutcome::Done(ToolExecution::failed(ApiError::new(
+										ErrorCode::Denied,
+										reason,
+									))),
+								});
+								continue;
+							}
 						}
 						let subjects = subjects_for_call(
 							&prepared,
@@ -2087,7 +2113,14 @@ impl SessionActor {
 							cancelled = true;
 						}
 						self
-							.append_step_tool_result(turn_id, model, &slot.final_call, execution, state)
+							.append_step_tool_result(
+								turn_id,
+								model,
+								&slot.final_call,
+								execution,
+								state,
+								cancel,
+							)
 							.await?;
 					}
 					call_index = run_end;
@@ -2107,7 +2140,14 @@ impl SessionActor {
 				thought_signature: call.thought_signature.clone(),
 			};
 			self
-				.append_step_tool_result(turn_id, model, &final_call, &executed.execution, state)
+				.append_step_tool_result(
+					turn_id,
+					model,
+					&final_call,
+					&executed.execution,
+					state,
+					cancel,
+				)
 				.await?;
 			call_index += 1;
 		}
@@ -2127,8 +2167,11 @@ impl SessionActor {
 		call: &ToolCall,
 		execution: &ToolExecution,
 		state: &mut TurnState,
+		cancel: &CancelSignal,
 	) -> Result<()> {
-		self.append_tool_result(turn_id, call, execution).await?;
+		self
+			.append_tool_result(turn_id, call, execution, cancel)
+			.await?;
 		// Composed tools (`task`) return child model usage. Journal it
 		// immediately as an accounting-only synthetic row so turn/session
 		// totals include it, parent ContextUsage never inflates from it,
