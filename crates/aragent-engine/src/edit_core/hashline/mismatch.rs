@@ -26,8 +26,17 @@ pub fn format_anchored_context_with(
 	file_lines: &[&str],
 	context: u32,
 ) -> Vec<String> {
-	let context = context.min(MAX_CONTEXT_LINES as u32);
 	let count = file_lines.len() as u32;
+	// Split the row budget across valid anchors so every anchor line
+	// itself stays visible even at maximum configured width.
+	let valid_anchors = anchor_lines
+		.iter()
+		.filter(|line| **line >= 1 && **line <= count)
+		.count();
+	let per_anchor = (MAX_CONTEXT_LINES / valid_anchors.max(1)).saturating_sub(1) / 2;
+	let context = context
+		.min(MAX_CONTEXT_LINES as u32)
+		.min(per_anchor.max(1) as u32);
 	let mut display = std::collections::BTreeSet::new();
 	for line in anchor_lines {
 		if *line < 1 || *line > count {

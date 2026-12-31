@@ -179,12 +179,14 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 	// Tail ring buffer with O(1) per-line section-label state: each kept
 	// line carries the latest heading label (`#`/`##`, `===`, `commit`,
 	// `@@`) without regex or a per-line Vec; the label line is re-emitted
-	// with the tail when it fell into the elided middle.
-	struct TailEntry {
+	// with the tail when it fell into the elided middle. Entries borrow
+	// the input lines; clamping happens only for emitted lines, so the
+	// elided middle is never clamped or allocated.
+	struct TailEntry<'a> {
 		line_index: usize,
 		cost:       usize,
 		label:      Option<(usize, Arc<str>)>,
-		text:       String,
+		text:       &'a str,
 	}
 	let mut tail: std::collections::VecDeque<TailEntry> = std::collections::VecDeque::new();
 	let mut tail_bytes = 0usize;
@@ -197,13 +199,11 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		}
 		let (line_len, ..) = line_metrics(line, limits.max_line_bytes);
 		let cost = line_len + 1;
-		let mut clamped = String::with_capacity(line_len);
-		push_clamped_line(&mut clamped, line, limits.max_line_bytes);
 		tail.push_back(TailEntry {
 			line_index: index,
 			cost,
 			label: current_label.clone(),
-			text: clamped,
+			text: line,
 		});
 		tail_bytes += cost;
 		while tail_bytes > tail_budget {
@@ -226,12 +226,14 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 			None
 		}
 	});
-	let marker = format!("... [{elided_bytes} bytes, {elided_lines} lines elided] ...");
+	// Displacement below can drop head lines, so the marker is only
+	// estimated here (for its cost) and recomputed afterwards.
+	let marker_cost =
+		format!("... [{elided_bytes} bytes, {elided_lines} lines elided] ...").len() + 1;
 	let extra_cost = prepend_label.as_ref().map_or(0, |label| label.len() + 1);
 	if elided_lines > 0 && extra_cost > 0 {
 		// Displace the lowest-value head lines to hold the inline budget
 		// when a recovered section label is added.
-		let marker_cost = marker.len() + 1;
 		let target_head = limits
 			.inline_max_bytes
 			.saturating_sub(tail_bytes + marker_cost + extra_cost);
@@ -245,6 +247,15 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 			}
 		}
 	}
+	let kept_head_lines = if inline.is_empty() {
+		0
+	} else {
+		inline.matches('\n').count() + 1
+	};
+	let elided_lines = total_lines.saturating_sub(kept_head_lines + tail.len());
+	let elided_bytes =
+		clamped_len.saturating_sub(inline.len() + usize::from(!inline.is_empty()) + tail_bytes);
+	let marker = format!("... [{elided_bytes} bytes, {elided_lines} lines elided] ...");
 	if elided_lines > 0 {
 		if !inline.is_empty() {
 			inline.push('\n');
@@ -261,7 +272,9 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		if !inline.is_empty() {
 			inline.push('\n');
 		}
-		inline.push_str(&entry.text);
+		let mut clamped = String::with_capacity(entry.text.len());
+		push_clamped_line(&mut clamped, entry.text, limits.max_line_bytes);
+		inline.push_str(&clamped);
 	}
 	BoundText { inline, needs_spill: spill_allowed, truncated: true, total_lines }
 }

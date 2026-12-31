@@ -9905,7 +9905,7 @@ retained):
 - crates/aragent-engine/src/output_sink.rs — streaming section-heading
   retention while eliding head/tail output, informed by oh-my-pi
   (OMP TS, MIT) packages/coding-agent/src/spotlight/shape/window.ts
-  (`labelsOf`/keep heading and commit-header labels, donor license:
+  (`HEADING`/`COMMIT` heading and commit-header label patterns, donor license:
   MIT, Copyright (c) 2025 Mario Zechner / (c) 2025-2026 Can Bölük /
   (c) 2026 Stencil Labs, Inc.). Reimplemented clean-room as an O(1)
   per-line state scan over the engine's bounded text, no regex and no

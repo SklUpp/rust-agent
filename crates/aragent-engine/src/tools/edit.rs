@@ -560,15 +560,19 @@ async fn execute_hashline(
 }
 
 /// Increments the consecutive-failure counter and returns the one-time
-/// `apply_patch` fallback hint when the configured threshold is hit
-/// and `apply_patch` is still on the roster.
+/// `apply_patch` fallback hint at the first failure where the
+/// threshold is reached and `apply_patch` is on the roster (a series
+/// suppressed while the tool was disabled fires on the first failure
+/// after re-enable; emitting resets the counter for the next series).
 fn hashline_failure_hint(ctx: &ToolContext<'_>) -> Option<String> {
 	let failures = ctx
 		.hashline_failures
 		.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 		+ 1;
 	let threshold = ctx.edit_settings.hashline_fallback_after;
-	if threshold > 0 && failures == threshold && ctx.edit_settings.apply_patch_available {
+	if threshold > 0 && failures >= threshold && ctx.edit_settings.apply_patch_available {
+		ctx.hashline_failures
+			.store(0, std::sync::atomic::Ordering::SeqCst);
 		Some(format!(
 			"Hashline has failed {threshold} times in a row this session — consider `apply_patch` \
 			 with a {{input}} V4A envelope for this edit (available in every edit mode), or re-read \
@@ -658,11 +662,19 @@ fn hashline_refresh_window(before: &str, after: &str, width: usize) -> String {
 	let mut end = max_line.saturating_add(width).min(line_count);
 	let span = end.saturating_sub(start) + 1;
 	if span > 40 {
-		let extra = span - 40;
-		let shrink_before = extra / 2;
-		let shrink_after = extra - shrink_before;
-		start = start.saturating_add(shrink_before);
-		end = end.saturating_sub(shrink_after);
+		// Shrink only outer context: the changed lines themselves
+		// must stay inside the emitted window.
+		let changed_span = max_line - min_line + 1;
+		if changed_span >= 40 {
+			start = min_line;
+			end = (min_line + 39).min(line_count);
+		} else {
+			let extra = span - 40;
+			let shrink_before = extra / 2;
+			let shrink_after = extra - shrink_before;
+			start = (start + shrink_before).min(min_line);
+			end = end.saturating_sub(shrink_after).max(max_line);
+		}
 	}
 	let mut out = Vec::new();
 	for line_no in start..=end {

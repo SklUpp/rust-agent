@@ -1863,7 +1863,11 @@ impl SessionActor {
 			.map(str::to_string)
 			.unwrap_or_else(|| self.turn_model.clone());
 		if model.is_empty() {
-			self.refresh_latched_dynamic().await;
+			// No model to rebuild bands against: defer the full
+			// rebuild to the next turn (always rebuilt pre-request)
+			// instead of refreshing only the Dynamic band and
+			// leaving stale Frozen/Stable bands in place.
+			self.latched_bands = None;
 			return;
 		}
 		self.latched_bands = None;
@@ -1873,44 +1877,6 @@ impl SessionActor {
 			self.turn_context_blocks(&model, &cancel),
 		)
 		.await;
-	}
-
-	/// Refreshes only the Dynamic band after a compaction/rewind
-	/// boundary; Frozen/Stable stay latched for the session.
-	async fn refresh_latched_dynamic(&mut self) {
-		if self.latched_bands.is_none() {
-			return;
-		}
-		if !self.latched.memory_enabled {
-			// Disabled mid-session: clear the latched band so the
-			// memory index leaves the prompt on the next compaction/
-			// rewind refresh.
-			if let Some(latched) = self.latched_bands.as_mut() {
-				let latched = Arc::make_mut(latched);
-				latched.set.dynamic.clear();
-				latched.dynamic_hash = crate::context_build::BandHash([0; 32]);
-			}
-			return;
-		}
-		let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
-		// No persistent actor cancel signal exists on the append
-		// path; bound the refresh so a wedged memory read can never
-		// stall event emission indefinitely.
-		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
-		let memory_index = tokio::time::timeout(
-			std::time::Duration::from_secs(2),
-			self.memory.index(memory_root.as_deref(), cancel),
-		)
-		.await
-		.ok()
-		.and_then(Result::ok)
-		.unwrap_or_default();
-		if let Some(latched) = self.latched_bands.as_mut() {
-			Arc::make_mut(latched).refresh_dynamic_with_cap(
-				&memory_index,
-				self.latched.context_memory_index_bytes.max(1),
-			);
-		}
 	}
 
 	pub(crate) async fn run_turn(

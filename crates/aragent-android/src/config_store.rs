@@ -689,6 +689,20 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 	let mut out = preamble;
 	let mut seen: Vec<String> = Vec::new();
 	for (name, block) in &blocks {
+		// A patched inline table replaces its `[section.key]`
+		// subtable block wholesale; keeping both redeclares the
+		// table in TOML (whole-document parse failure).
+		let superseded_subtable =
+			matches!(name.as_str(), "edit.model_overrides" | "permissions.tool_overrides")
+				&& name.rsplit_once('.').is_some_and(|(section, key)| {
+					patch
+						.get(section)
+						.and_then(toml::Value::as_table)
+						.is_some_and(|table| table.contains_key(key))
+				});
+		if superseded_subtable {
+			continue;
+		}
 		seen.push(name.clone());
 		match patch.get(name) {
 			Some(toml::Value::Table(table)) if !table.is_empty() => {
