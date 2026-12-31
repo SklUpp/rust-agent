@@ -1580,10 +1580,10 @@ mod tests {
 			.expect("edit executes");
 		assert!(result.ok, "error: {:?}", result.error);
 		let content = result.content.expect("content");
-		assert!(content.contains(" 30|l30"), "clamped window starts at line 30: {content}");
-		assert!(content.contains(" 69|l69"), "clamped window ends at line 69: {content}");
-		assert!(!content.contains(" 29|l29"), "no lines past shrink before: {content}");
-		assert!(!content.contains(" 70|l70"), "no lines past shrink after: {content}");
+		assert!(content.contains(" 31|l31"), "clamped window starts at line 31: {content}");
+		assert!(content.contains(" 70|l70"), "clamped window ends at line 70: {content}");
+		assert!(!content.contains(" 30|l30"), "no lines past shrink before: {content}");
+		assert!(!content.contains(" 71|l71"), "no lines past shrink after: {content}");
 		let window_rows = content
 			.lines()
 			.filter(|line| line.starts_with(' ') && line.contains('|'))

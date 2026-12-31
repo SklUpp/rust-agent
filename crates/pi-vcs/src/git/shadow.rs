@@ -47,7 +47,6 @@ const DIFF_PREVIEW_LIMIT: usize = 65_536;
 /// bounded renderer's output.
 const DIFF_RENDER_BUDGET: usize = DIFF_PREVIEW_LIMIT + 4;
 const BINARY_PROBE_BYTES: usize = 8_192;
-const MAX_TREE_DEPTH: u8 = 64;
 const DEFAULT_MAX_FILE_MB: u64 = 4;
 const DEFAULT_UNTRACKED_BINARY_MAX_BYTES: u64 = 1_024 * 1_024;
 const DEFAULT_MAX_FILES: usize = 20_000;
@@ -308,7 +307,13 @@ impl ShadowRepo {
 		let (session, seq) = parse_checkpoint_token(checkpoint)?;
 		let _lock = OpLock::acquire(&self.store)?;
 		let checkpoint_tree = self.read_checkpoint_tree(checkpoint)?;
-		let (safety_tree, _stats) = self.capture_tree(limits, true)?;
+		let (safety_tree, safety_stats) = self.capture_tree(limits, true)?;
+		if safety_stats.capped {
+			return Err(Error::backend(
+				"shadow restore",
+				"safety snapshot incomplete: capture capped",
+			));
+		}
 		let safety_ref = self.write_safety_ref(session, seq, safety_tree)?;
 		let repo = self.open_shadow_gix()?;
 		let checkpoint_index = repo
@@ -396,6 +401,7 @@ impl ShadowRepo {
 						&& entry.mtime == mtime
 						&& entry.mode == mode
 						&& cache_is_safe(mtime, index_mtime)
+						&& repo.find_object(entry.oid).is_ok()
 					{
 						files.push((candidate.rel.clone(), git_mode(mode), entry.oid));
 						new_cache.insert(candidate.rel, *entry);
@@ -791,34 +797,25 @@ impl Drop for RestoreGuard<'_> {
 }
 
 struct OpLock {
-	path: PathBuf,
+	file: fs::File,
 }
 
 impl OpLock {
+	/// Kernel `try_lock` on a held file: the lock releases
+	/// automatically when the process dies (SIGKILL/LMK/power
+	/// loss), so a crashed restore/prune can never brick the
+	/// store permanently with a stale sentinel file.
 	fn acquire(store: &Path) -> Result<Self> {
 		let path = store.join("op.lock");
-		let mut file = match fs::OpenOptions::new()
+		let file = fs::OpenOptions::new()
+			.read(true)
 			.write(true)
-			.create_new(true)
-			.open(&path)
-		{
-			Ok(file) => file,
-			Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-				return Err(Error::backend(
-					"shadow op_lock",
-					format!("lock exists: {}", path.display()),
-				));
-			},
-			Err(error) => return Err(error.into()),
-		};
-		let _ = write!(file, "{}", std::process::id());
-		Ok(Self { path })
-	}
-}
-
-impl Drop for OpLock {
-	fn drop(&mut self) {
-		let _ = fs::remove_file(&self.path);
+			.create(true)
+			.open(&path)?;
+		file.try_lock().map_err(|error| {
+			Error::backend("shadow op_lock", format!("lock exists ({}): {error}", path.display()))
+		})?;
+		Ok(Self { file })
 	}
 }
 
@@ -879,21 +876,51 @@ fn walk_workspace(
 	}
 	let rules_before = rules.len();
 	let ignore_file = dir.join(".gitignore");
-	if let Ok(text) = fs::read_to_string(&ignore_file) {
+	let ignore_text = fs::symlink_metadata(&ignore_file)
+		.ok()
+		.filter(|metadata| metadata.file_type().is_file())
+		.and_then(|_| fs::File::open(&ignore_file).ok())
+		.and_then(|mut file| {
+			let mut text = Vec::new();
+			file
+				.by_ref()
+				.take(1024 * 1024)
+				.read_to_end(&mut text)
+				.ok()?;
+			Some(String::from_utf8_lossy(&text).into_owned())
+		});
+	if let Some(text) = &ignore_text {
 		let base = if rel_dir.is_empty() {
 			String::new()
 		} else {
 			format!("{rel_dir}/")
 		};
-		rules.extend(parse_gitignore(&text, &base));
+		rules.extend(parse_gitignore(text, &base));
 	}
-	let entries = fs::read_dir(dir)?;
+	// Unreadable subdirectories are skipped (counted), never fatal:
+	// one concurrently-deleted dir must not abort the whole capture.
+	let entries = match fs::read_dir(dir) {
+		Ok(entries) => entries,
+		Err(error) if dir != root => {
+			stats.skipped_unreadable = stats.skipped_unreadable.saturating_add(1);
+			let _ = error;
+			rules.truncate(rules_before);
+			return Ok(());
+		},
+		Err(error) => return Err(error.into()),
+	};
 	for entry in entries {
 		if started.elapsed() >= limits.max_scan_duration || candidates.len() >= limits.max_files {
 			stats.capped = true;
 			break;
 		}
-		let entry = entry?;
+		let entry = match entry {
+			Ok(entry) => entry,
+			Err(_) => {
+				stats.skipped_unreadable = stats.skipped_unreadable.saturating_add(1);
+				continue;
+			},
+		};
 		let path = entry.path();
 		let Some(rel) = relative_path(root, &path) else {
 			continue;
@@ -914,7 +941,7 @@ fn walk_workspace(
 			continue;
 		}
 		if file_type.is_symlink() {
-			if is_ignored(&rel, rules) {
+			if !tracked.contains(&rel) && is_ignored(&rel, rules) {
 				continue;
 			}
 			match fs::canonicalize(&path) {
@@ -945,7 +972,7 @@ fn walk_workspace(
 		if !file_type.is_file() {
 			continue;
 		}
-		if is_hard_excluded(&rel, &name) || is_ignored(&rel, rules) {
+		if is_hard_excluded(&rel, &name) || (!tracked.contains(&rel) && is_ignored(&rel, rules)) {
 			continue;
 		}
 		if metadata.len() > limits.max_file_bytes() {
@@ -970,10 +997,13 @@ fn walk_workspace(
 }
 
 fn relative_path(root: &Path, path: &Path) -> Option<String> {
+	// Strict UTF-8: lossy names would collide distinct files and
+	// restore under replacement-character names; callers skip None.
 	path
 		.strip_prefix(root)
-		.ok()
-		.map(|relative| relative.to_string_lossy().replace('\\', "/"))
+		.ok()?
+		.to_str()
+		.map(|relative| relative.replace('\\', "/"))
 }
 
 fn parse_gitignore(text: &str, base: &str) -> Vec<IgnoreRule> {
@@ -1056,9 +1086,9 @@ fn rule_matches(rule: &IgnoreRule, rel: &str) -> bool {
 	}
 }
 
-const fn wildcard_match(pattern: &str, text: &str) -> bool {
-	let (mut p, mut t, mut star, mut mark) = (0, 0, None, 0);
+fn segment_match(pattern: &str, text: &str) -> bool {
 	let (pb, tb) = (pattern.as_bytes(), text.as_bytes());
+	let (mut p, mut t, mut star, mut mark) = (0usize, 0usize, None, 0usize);
 	while t < tb.len() {
 		if p < pb.len() && (pb[p] == b'?' || pb[p] == tb[t]) {
 			p += 1;
@@ -1067,8 +1097,8 @@ const fn wildcard_match(pattern: &str, text: &str) -> bool {
 			star = Some(p);
 			p += 1;
 			mark = t;
-		} else if let Some(s) = star {
-			p = s + 1;
+		} else if let Some(sp) = star {
+			p = sp + 1;
 			mark += 1;
 			t = mark;
 		} else {
@@ -1079,6 +1109,33 @@ const fn wildcard_match(pattern: &str, text: &str) -> bool {
 		p += 1;
 	}
 	p == pb.len()
+}
+
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+	let pat: Vec<&str> = pattern.split('/').collect();
+	let txt: Vec<&str> = text.split('/').collect();
+	let (mut p_idx, mut t_idx) = (0usize, 0usize);
+	let (mut star_p, mut star_t) = (None::<usize>, 0usize);
+	while t_idx < txt.len() {
+		if p_idx < pat.len() && pat[p_idx] == "**" {
+			star_p = Some(p_idx);
+			star_t = t_idx;
+			p_idx += 1;
+		} else if p_idx < pat.len() && segment_match(pat[p_idx], txt[t_idx]) {
+			p_idx += 1;
+			t_idx += 1;
+		} else if let Some(sp) = star_p {
+			p_idx = sp + 1;
+			star_t += 1;
+			t_idx = star_t;
+		} else {
+			return false;
+		}
+	}
+	while p_idx < pat.len() && pat[p_idx] == "**" {
+		p_idx += 1;
+	}
+	p_idx == pat.len()
 }
 
 fn is_env_excluded(name: &str) -> bool {
@@ -1234,8 +1291,8 @@ fn mark_reachable(repo: &gix::Repository, roots: &BTreeSet<String>, marked: &mut
 		.iter()
 		.map(|hex| (hex.to_ascii_lowercase(), 0))
 		.collect();
-	while let Some((hex, depth)) = stack.pop() {
-		if !marked.insert(hex.clone()) || depth >= MAX_TREE_DEPTH {
+	while let Some((hex, _depth)) = stack.pop() {
+		if !marked.insert(hex.clone()) {
 			continue;
 		}
 		let Ok(id) = gix::ObjectId::from_hex(hex.as_str()) else {
