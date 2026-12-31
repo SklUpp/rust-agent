@@ -115,6 +115,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import java.util.Date
@@ -2091,6 +2092,11 @@ private fun ChatContent(
                     }
                     }
                 }
+                if (!state.configPending.isEmpty) {
+                    item(key = "config-pending-badges", contentType = "config-pending") {
+                        ConfigPendingBadgesBlock(badges = state.configPending)
+                    }
+                }
             }
             }
             if (actionBarMessage != null) {
@@ -2746,6 +2752,48 @@ private fun PendingAttachmentStrip(
 }
 
 private val NOTICE_ROLES = setOf("status", "cancel", "compaction")
+
+/** Transient pending-config badges (`AtCompaction` / `NextSession`)
+ *  rendered in chat order directly under the last turn footer: a
+ *  fixed, non-interactive italic block (never floating or overlaid),
+ *  with vertical spacing; disappears when its boundary clears it. */
+@Suppress("FunctionNaming")
+@Composable
+private fun ConfigPendingBadgesBlock(badges: ConfigPendingBadges) {
+    if (badges.isEmpty) return
+    val spacing = LocalAragentSpacingTokens.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        shape = stripeAwareShape(active = false),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacing.sm),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = spacing.dense, vertical = spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+        ) {
+            if (badges.atCompaction.isNotEmpty()) {
+                PendingConfigBadgeText(R.string.config_pending_compaction)
+            }
+            if (badges.nextSession.isNotEmpty()) {
+                PendingConfigBadgeText(R.string.config_pending_next_session)
+            }
+        }
+    }
+}
+
+@Suppress("FunctionNaming")
+@Composable
+private fun PendingConfigBadgeText(labelRes: Int) {
+    Text(
+        text = stringResource(labelRes),
+        style = MaterialTheme.typography.bodySmall,
+        fontStyle = FontStyle.Italic,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
 
 @Suppress("FunctionNaming", "LongParameterList")
 @Composable

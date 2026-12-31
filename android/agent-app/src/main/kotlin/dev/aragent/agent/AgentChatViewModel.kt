@@ -55,9 +55,12 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -514,6 +517,9 @@ data class AgentChatUiState(
     /** Ephemeral retry-wait status for the active turn (`turn.retry_wait`);
      *  never journaled, cleared by the next turn event / finish / cancel. */
     val retryWait: UiRetryWait? = null,
+    /** Pending apply-scope keys from the latest host `ConfigReloadReport`
+     *  (`AtCompaction` / `NextSession`); runtime-derived, never persisted. */
+    val configPending: ConfigPendingBadges = ConfigPendingBadges(),
 )
 
 /** Ephemeral (`turn.retry_wait`) retry status; [deadlineMs] anchors the
@@ -525,6 +531,83 @@ data class UiRetryWait(
     val reason: String,
     val turnId: String = "",
 )
+
+/** Pending config keys from a host `ConfigReloadReport` awaiting their
+ *  apply boundary. `OnModelSwitch` keys never enter (they apply at the
+ *  user's model switch); the state is derived at runtime and never
+ *  persisted. */
+data class ConfigPendingBadges(
+    val atCompaction: List<String> = emptyList(),
+    val nextSession: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = atCompaction.isEmpty() && nextSession.isEmpty()
+}
+
+/** Boundary at which pending config keys become effective. */
+internal enum class ConfigReloadBoundary {
+    Compaction,
+    Rewind,
+    SessionReopen,
+}
+
+private fun JsonElement?.configKeyList(): List<String> =
+    (this as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { primitive -> primitive.isString }?.contentOrNull }
+        ?.filter { it.isNotBlank() }
+        ?.distinct()
+        .orEmpty()
+
+/** Parses the pending-scope split from a bare `ConfigReloadReport` or a
+ *  full `config.patch` result envelope (`{report, warnings, config}`).
+ *  `on_model_switch_keys` and live keys are deliberately ignored. */
+internal fun configPendingBadgesFromReport(report: JsonObject?): ConfigPendingBadges {
+    if (report == null) return ConfigPendingBadges()
+    val payload = (report["report"] as? JsonObject) ?: report
+    return ConfigPendingBadges(
+        atCompaction = payload["at_compaction_keys"].configKeyList(),
+        nextSession = payload["next_session_keys"].configKeyList(),
+    )
+}
+
+/** Folds a new reload report into the accumulated pending keys; pending
+ *  keys stay visible until their apply boundary clears them. Inputs are
+ *  not mutated, and a live-only or model-switch-only report leaves the
+ *  accumulated badges untouched. */
+internal fun mergeConfigPendingBadges(
+    current: ConfigPendingBadges,
+    report: JsonObject?,
+): ConfigPendingBadges {
+    val incoming = configPendingBadgesFromReport(report)
+    if (incoming.isEmpty) return current
+    val atCompaction = (current.atCompaction + incoming.atCompaction).distinct()
+    val nextSession = (current.nextSession + incoming.nextSession).distinct()
+    if (atCompaction == current.atCompaction && nextSession == current.nextSession) return current
+    return ConfigPendingBadges(atCompaction = atCompaction, nextSession = nextSession)
+}
+
+/** Applies one apply-boundary transition to the pending badge state. */
+internal fun configPendingAfterBoundary(
+    current: ConfigPendingBadges,
+    boundary: ConfigReloadBoundary,
+): ConfigPendingBadges = when (boundary) {
+    ConfigReloadBoundary.Compaction,
+    ConfigReloadBoundary.Rewind,
+    -> if (current.atCompaction.isEmpty()) current else current.copy(atCompaction = emptyList())
+    ConfigReloadBoundary.SessionReopen -> ConfigPendingBadges()
+}
+
+/** Event-driven pending transitions: a durable `session.compacted` or
+ *  `session.rewound` is an `AtCompaction` boundary; every other event
+ *  leaves the badges untouched (session reopen is an RPC/state path). */
+internal fun configPendingAfterEvent(
+    current: ConfigPendingBadges,
+    event: AgentEvent,
+): ConfigPendingBadges = when (event) {
+    is AgentEvent.ContextCompacted -> configPendingAfterBoundary(current, ConfigReloadBoundary.Compaction)
+    is AgentEvent.SessionRewound -> configPendingAfterBoundary(current, ConfigReloadBoundary.Rewind)
+    else -> current
+}
 
 /** Ephemeral retry-wait transition for one accepted event: `turn.retry_wait`
  *  starts/replaces the visible wait (deadline from local receipt time),
@@ -1611,6 +1694,20 @@ class AgentChatViewModel(
         }
     }
 
+    /**
+     * Consumes a host `config.patch` result (or a bare
+     * `ConfigReloadReport`) and updates the transient pending-apply
+     * badges. Only `AtCompaction` and `NextSession` keys render badges;
+     * `OnModelSwitch` keys apply immediately on model switch and are
+     * ignored. State lives in memory only and clears on its boundary.
+     */
+    fun acceptConfigReloadReport(result: JsonObject?) {
+        _state.update { state ->
+            val pending = mergeConfigPendingBadges(state.configPending, result)
+            if (pending == state.configPending) state else state.copy(configPending = pending)
+        }
+    }
+
     /** Loads persisted permission mode + custom thinking level and
      *  re-applies the mode to the engine (cold start). */
     private suspend fun restorePermissionAndThinkingPreferences() {
@@ -1885,6 +1982,10 @@ class AgentChatViewModel(
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
+                configPending = configPendingAfterBoundary(
+                    it.configPending,
+                    ConfigReloadBoundary.SessionReopen,
+                ),
                 // Retention budget is applied once inside the load
                 // projector (mapTimelineItems); no second pass here.
                 timeline = replay.timeline,
@@ -2201,6 +2302,10 @@ class AgentChatViewModel(
                 sessionId = null,
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
+                configPending = configPendingAfterBoundary(
+                    it.configPending,
+                    ConfigReloadBoundary.SessionReopen,
+                ),
                 approval = null,
                 pendingApprovals = emptyList(),
                 approvalReceipt = null,
@@ -2769,6 +2874,10 @@ class AgentChatViewModel(
                 contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
+                configPending = configPendingAfterBoundary(
+                    it.configPending,
+                    ConfigReloadBoundary.SessionReopen,
+                ),
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()
@@ -2905,6 +3014,10 @@ class AgentChatViewModel(
                 sessionId = sessionId,
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
+                configPending = configPendingAfterBoundary(
+                    it.configPending,
+                    ConfigReloadBoundary.SessionReopen,
+                ),
                 approval = null,
                 pendingApprovals = emptyList(),
                 approvalReceipt = null,
@@ -4152,6 +4265,7 @@ class AgentChatViewModel(
                         pendingAsks = emptyList(),
                         askSubmitting = false,
                         phase = UiPhase.Ready,
+                        configPending = configPendingAfterEvent(it.configPending, event),
                     )
                 }
             }
@@ -4195,6 +4309,7 @@ class AgentChatViewModel(
                         } else {
                             state.compactionInFlight
                         },
+                        configPending = configPendingAfterEvent(state.configPending, event),
                     )
                 }
                 // Compacted percent drops now, not on the next reply;
