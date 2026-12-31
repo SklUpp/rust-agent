@@ -354,23 +354,23 @@ private fun TableBlock(
                     }
                     }
                 }
-                IconButton(
-                    onClick = { showFullView = true },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(48.dp)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainerHigh,
-                            androidx.compose.foundation.shape.CircleShape,
-                        ),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                        contentDescription = expandLabel,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+            }
+            IconButton(
+                onClick = { showFullView = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        androidx.compose.foundation.shape.CircleShape,
+                    ),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = expandLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

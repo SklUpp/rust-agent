@@ -216,11 +216,7 @@ internal fun editMetaPills(
 internal fun formatMetaDuration(
     millis: Long,
     russianLocale: Boolean = Locale.getDefault().language == "ru",
-): String = if (millis > 0L && millis < 1_000L) {
-    if (russianLocale) "$millis мс" else "${millis}ms"
-} else {
-    formatDuration(millis)
-}
+): String = formatDuration(millis, russianLocale)
 
 /** Bash/eval duration pill: duration text only (shared [formatDuration]
  *  scale, `Nms`/`N.Ns`/`NmNs`), no icon and no `×1` badge. Null when no

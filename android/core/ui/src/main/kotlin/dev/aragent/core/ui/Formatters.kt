@@ -42,15 +42,21 @@ fun formatCost(cost: Double, withSymbol: Boolean = true): String {
 }
 
 /** Duration in OMP `formatDuration` shape (packages/utils/src/format.ts:10-27):
- *  `123ms`, `1.5s` (1dp, trailing `.0` trimmed), `30m15s`/`30m`, `2h30m`, `3d2h`. */
-fun formatDuration(millis: Long): String {
-    if (millis <= 0) return "0ms"
+ *  `123ms`, `1.5s` (1dp, trailing `.0` trimmed), `30m15s`/`30m`, `2h30m`, `3d2h`.
+ *  Sub-second values localize by [russianLocale] (wave 1.1 audit):
+ *  `141 мс` in Russian locales, `141ms` elsewhere — every surface
+ *  (pills, facts, digests) shares this one formatter. */
+fun formatDuration(
+    millis: Long,
+    russianLocale: Boolean = Locale.getDefault().language == "ru",
+): String {
+    if (millis <= 0) return if (russianLocale) "0 мс" else "0ms"
     val sec = 1_000L
     val min = 60 * sec
     val hour = 60 * min
     val day = 24 * hour
     return when {
-        millis < sec -> "${millis}ms"
+        millis < sec -> if (russianLocale) "$millis мс" else "${millis}ms"
         millis < min -> String.format(Locale.US, "%.1f", millis / 1_000.0).removeSuffix(".0") + "s"
         millis < hour -> {
             val mins = millis / min

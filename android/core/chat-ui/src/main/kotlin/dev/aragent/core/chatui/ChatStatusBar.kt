@@ -331,7 +331,7 @@ fun ChatStatusBar(
                 }
                 if (showThinking) {
                     ThinkingLevelSegment(
-                        level = resolvedThinkingLevel,
+                        level = resolvedThinkingLevel.orEmpty(),
                         thinkingLevels = thinkingLevels,
                         onThinkingLevelChange = onThinkingLevelChange,
                     )

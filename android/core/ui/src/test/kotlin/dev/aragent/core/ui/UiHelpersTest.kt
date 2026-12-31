@@ -21,6 +21,15 @@ class UiHelpersTest {
     }
 
     @Test
+    fun formatDurationLocalizesSubSecondValues() {
+        assertEquals("141 мс", formatDuration(141, russianLocale = true))
+        assertEquals("141ms", formatDuration(141, russianLocale = false))
+        assertEquals("0 мс", formatDuration(0, russianLocale = true))
+        assertEquals("1.5s", formatDuration(1500, russianLocale = true))
+        assertEquals("1m30s", formatDuration(90_000, russianLocale = false))
+    }
+
+    @Test
     fun popupBackdropScrimDarkensAmoledCanvasHarderThanLight() {
         val amoled = popupBackdropScrim(
             background = androidx.compose.ui.graphics.Color.Black,
