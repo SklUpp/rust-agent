@@ -511,7 +511,45 @@ data class AgentChatUiState(
      *  failed turn, with its wall-clock deadline; null when absent. */
     val rateLimitRetryAfterMs: Long? = null,
     val rateLimitDeadlineMs: Long? = null,
+    /** Ephemeral retry-wait status for the active turn (`turn.retry_wait`);
+     *  never journaled, cleared by the next turn event / finish / cancel. */
+    val retryWait: UiRetryWait? = null,
 )
+
+/** Ephemeral (`turn.retry_wait`) retry status; [deadlineMs] anchors the
+ *  planned sleep to local receipt time so countdowns ignore clock skew. */
+data class UiRetryWait(
+    val attempt: Int,
+    val delayMs: Long,
+    val deadlineMs: Long,
+    val reason: String,
+    val turnId: String = "",
+)
+
+/** Ephemeral retry-wait transition for one accepted event: `turn.retry_wait`
+ *  starts/replaces the visible wait (deadline from local receipt time),
+ *  while any later attempt/turn-progress or terminal event supersedes it.
+ *  Session housekeeping events and pending approval/ask gates do not.
+ *  Pure so the set/clear rules are testable without a runtime. */
+internal fun retryWaitAfterEvent(
+    current: UiRetryWait?,
+    event: AgentEvent,
+    nowMs: Long,
+): UiRetryWait? = when (event) {
+    is AgentEvent.RetryWait -> UiRetryWait(
+        attempt = event.attempt,
+        delayMs = event.delayMs,
+        deadlineMs = nowMs + event.delayMs,
+        reason = event.reason,
+        turnId = event.turnId,
+    )
+    is AgentEvent.ApprovalRequested,
+    is AgentEvent.AskRequested,
+    is AgentEvent.SessionRenamed,
+    is AgentEvent.TtsrInjection,
+    -> current
+    else -> null
+}
 
 /**
  * Maps VM state to the status-bar kind, in precedence order:
@@ -938,6 +976,7 @@ class AgentChatViewModel(
                 connecting = false,
                 userStopped = true,
                 cancelling = false,
+                retryWait = null,
                 approval = null,
                 pendingApprovals = emptyList(),
                 approvalReceipt = null,
@@ -968,6 +1007,7 @@ class AgentChatViewModel(
             it.copy(
                 running = false,
                 cancelling = false,
+                retryWait = null,
                 sessionInfo = UiSessionInfo(),
             )
         }
@@ -1858,6 +1898,7 @@ class AgentChatViewModel(
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
+                retryWait = null,
                 sessionInfo = UiSessionInfo(
                     workspace = header.workspace,
                     createdAt = header.createdAt,
@@ -2075,6 +2116,7 @@ class AgentChatViewModel(
                             ) text else state.input,
                             running = false,
                             cancelling = false,
+                            retryWait = null,
                         )
                     } else {
                         state
@@ -2168,6 +2210,7 @@ class AgentChatViewModel(
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
+                retryWait = null,
                 sessionInfo = UiSessionInfo(),
                 error = null,
                 rateLimitRetryAfterMs = null,
@@ -2289,6 +2332,7 @@ class AgentChatViewModel(
                     input = "",
                     running = true,
                     cancelling = false,
+                    retryWait = null,
                     approval = null,
                     pendingApprovals = emptyList(),
                     approvalReceipt = null,
@@ -2452,6 +2496,7 @@ class AgentChatViewModel(
                             input = restoredInput,
                             running = false,
                             cancelling = false,
+                            retryWait = null,
                             phase = UiPhase.Ready,
                             error = restoreError,
                             pendingAttachments = restoredAttachments,
@@ -2472,7 +2517,9 @@ class AgentChatViewModel(
         if (!snapshot.running || snapshot.cancelling) return
         if (snapshot.sessionBusy) return
         val sessionId = snapshot.sessionId ?: return
-        _state.update { it.copy(cancelling = true) }
+        // Stop during a retry sleep hides the ephemeral wait at once; the
+        // engine's cancel select aborts the sleep and lands turn.finished.
+        _state.update { it.copy(cancelling = true, retryWait = null) }
         inFlightTurnRpcs++
         viewModelScope.launch {
             val response =
@@ -2867,6 +2914,7 @@ class AgentChatViewModel(
                 askSubmitting = false,
                 running = false,
                 cancelling = false,
+                retryWait = null,
                 sessionInfo = UiSessionInfo(
                     workspace = header.workspace,
                     createdAt = header.createdAt,
@@ -3445,6 +3493,17 @@ class AgentChatViewModel(
             return false
         }
         if (event.durableSeqOrNull() != null && !acceptDurableEvent(event)) return false
+        if (event is AgentEvent.RetryWait || _state.value.retryWait != null) {
+            val now = nowMs()
+            _state.update { state ->
+                if (event is AgentEvent.RetryWait && (!state.running || state.cancelling)) {
+                    state
+                } else {
+                    val next = retryWaitAfterEvent(state.retryWait, event, now)
+                    if (next == state.retryWait) state else state.copy(retryWait = next)
+                }
+            }
+        }
         when (event) {
             is AgentEvent.TurnStarted -> {
                 activeTurnStarted = true
@@ -4006,6 +4065,7 @@ class AgentChatViewModel(
                     state.copy(
                         running = false,
                         cancelling = false,
+                        retryWait = null,
                         phase = when (turnStatus) {
                             TurnStatus.Completed -> UiPhase.Completed
                             TurnStatus.Cancelled -> UiPhase.Cancelled
@@ -4160,8 +4220,9 @@ class AgentChatViewModel(
                 // change here (no invented UI).
             }
             is AgentEvent.RetryWait -> {
-                // Retry-wait event: no UI rendering or state change in
-                // this slice (the retry UI is a separate slice).
+                // Ephemeral retry status was folded in above: not
+                // journaled, no durable seq (durableSeqOrNull is null),
+                // so no timeline item and no watermark effect.
             }
             is AgentEvent.BridgeOverflow -> return false
         }

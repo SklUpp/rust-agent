@@ -829,28 +829,34 @@ fun AgentChatScreen(
                                     option.label == state.model ||
                                     "${option.provider}/${option.modelId}" == state.model
                             }
-                            ChatStatusBar(
-                                model = modelPillText,
-                                statusKind = statusKind,
-                                onModelClick = if (state.connected && !state.connecting) {
-                                    { modelPickerOpen = true }
-                                } else {
-                                    null
-                                },
-                                permissionMode = state.permissionMode,
-                                thinkingLevel = state.thinkingLevel,
-                                thinkingLevels = chatThinkingMenuLevels(
-                                    modelReasoning = statusModelOption?.reasoning,
-                                    declaredLevels = statusModelOption?.effectiveThinkingLevels().orEmpty(),
-                                    customThinkingLevel = state.customThinkingLevel,
-                                ),
-                                customThinkingLevel = state.customThinkingLevel?.takeIf {
-                                    statusModelOption?.reasoning != false
-                                },
-                                onPermissionModeChange = viewModel::selectPermissionMode,
-                                onThinkingLevelChange = viewModel::selectThinkingLevel,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                val retryWait = state.retryWait
+                                if (retryWait != null && state.running && !state.cancelling) {
+                                    RetryWaitStatusRow(wait = retryWait)
+                                }
+                                ChatStatusBar(
+                                    model = modelPillText,
+                                    statusKind = statusKind,
+                                    onModelClick = if (state.connected && !state.connecting) {
+                                        { modelPickerOpen = true }
+                                    } else {
+                                        null
+                                    },
+                                    permissionMode = state.permissionMode,
+                                    thinkingLevel = state.thinkingLevel,
+                                    thinkingLevels = chatThinkingMenuLevels(
+                                        modelReasoning = statusModelOption?.reasoning,
+                                        declaredLevels = statusModelOption?.effectiveThinkingLevels().orEmpty(),
+                                        customThinkingLevel = state.customThinkingLevel,
+                                    ),
+                                    customThinkingLevel = state.customThinkingLevel?.takeIf {
+                                        statusModelOption?.reasoning != false
+                                    },
+                                    onPermissionModeChange = viewModel::selectPermissionMode,
+                                    onThinkingLevelChange = viewModel::selectThinkingLevel,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         },
                     )
                 }
@@ -999,6 +1005,79 @@ private fun TopBarContextMeter(
                 )
             }
         }
+    }
+}
+
+/** Ceil-remaining seconds for the retry-wait countdown; 0 once elapsed.
+ *  Pure so the countdown label is testable without Compose. */
+internal fun retryWaitRemainingSeconds(remainingMs: Long): Long =
+    if (remainingMs <= 0L) 0L else (remainingMs + 999L) / 1000L
+
+/**
+ * Compact ephemeral retry status above the composer status row:
+ * refresh icon + retry attempt and clock icon + seconds remaining
+ * (bare numbers, tnum); the full wording lives in the description.
+ */
+@Composable
+private fun RetryWaitStatusRow(
+    wait: UiRetryWait,
+    modifier: Modifier = Modifier,
+) {
+    var nowMs by remember(wait.deadlineMs) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(wait.deadlineMs) {
+        while (true) {
+            val current = System.currentTimeMillis()
+            nowMs = current
+            val remaining = wait.deadlineMs - current
+            if (remaining <= 0L) break
+            delay(minOf(1_000L, remaining))
+        }
+    }
+    val secondsLeft = retryWaitRemainingSeconds(wait.deadlineMs - nowMs)
+    val statusColors = LocalStatusColors.current
+    val description = stringResource(
+        R.string.retry_wait_description,
+        wait.attempt,
+        secondsLeft,
+        wait.reason,
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = LocalAragentSpacingTokens.current.lg,
+                vertical = LocalAragentSpacingTokens.current.xxs,
+            )
+            .semantics(mergeDescendants = true) { contentDescription = description },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        Icon(
+            imageVector = AragentIcons.Outlined.Refresh,
+            contentDescription = null,
+            tint = statusColors.warning,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+        )
+        Text(
+            text = wait.attempt.toString(),
+            style = MaterialTheme.typography.labelSmall.tnum,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Icon(
+            imageVector = AragentIcons.Outlined.Clock,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+        )
+        Text(
+            text = secondsLeft.toString(),
+            style = MaterialTheme.typography.labelSmall.tnum,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 
