@@ -1,5 +1,6 @@
 package dev.aragent.core.ui
 
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -51,6 +52,24 @@ class UiHelpersTest {
         assertEquals(MarkdownBlock.Paragraph("Hello **world** with `code`."), blocks[1])
         assertEquals(MarkdownBlock.Bullet("•", "First item"), blocks[2])
         assertEquals(MarkdownBlock.CodeFence("python", "def hi():\n    return 1"), blocks[3])
+    }
+
+    @Test
+    fun tableColumnWidthsAdaptToLongestCellWithClamps() {
+        // Wave 3: widths follow content (8dp/char, 72..240dp clamp) so
+        // date/number cells keep one unwrapped line.
+        val table = MarkdownBlock.Table(
+            header = listOf("Date", "Value"),
+            rows = listOf(listOf("2026-12-31", "1,234,567"), listOf("x", "y")),
+        )
+        assertEquals(listOf(80.dp, 72.dp), tableColumnWidths(table))
+        val wide = MarkdownBlock.Table(
+            header = listOf("h"),
+            rows = listOf(listOf("x".repeat(100))),
+        )
+        assertEquals(listOf(240.dp), tableColumnWidths(wide))
+        val narrow = MarkdownBlock.Table(header = listOf("a"), rows = emptyList())
+        assertEquals(listOf(72.dp), tableColumnWidths(narrow))
     }
 
     @Test

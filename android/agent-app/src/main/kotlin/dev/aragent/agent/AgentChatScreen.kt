@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -94,6 +95,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.runtime.remember
@@ -185,8 +187,8 @@ import androidx.compose.ui.unit.Dp
 /** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
 private const val JUMP_TO_LATEST_ANIMATION_MS = 120
 
-/** Translucent FAB circle opacity. */
-private const val JUMP_TO_LATEST_FAB_ALPHA = 0.85f
+/** Jump-to-latest FAB elevation (wave 3: opaque chip + light shadow). */
+private val JUMP_TO_LATEST_FAB_ELEVATION = 4.dp
 
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
@@ -288,6 +290,10 @@ private const val TOPBAR_CONTEXT_BAR_CORNER_PERCENT = 50
 /** TopBar scrim below the bar while the feed can scroll back to older
  *  rows: hairline plus a 10dp fade from the theme scrim token. */
 private val TOPBAR_SCROLL_SCRIM_HEIGHT = 10.dp
+
+/** Feed bottom scrim above the composer while the feed can scroll
+ *  forward to newer rows (wave 3): 10dp fade into the scrim token. */
+private val FEED_BOTTOM_SCRIM_HEIGHT = 10.dp
 
 /** Compact confirmation popover anchored under the TopBar action. */
 private val COMPACT_CONFIRM_MAX_WIDTH = 280.dp
@@ -1998,6 +2004,26 @@ private fun ChatContent(
                     )
                 }
             }
+            // Bottom feed scrim (wave 3): draw-only 10dp gradient just
+            // above the composer, strictly while forward content exists.
+            if (listState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(FEED_BOTTOM_SCRIM_HEIGHT)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.scrim.copy(
+                                        alpha = AragentAlpha.alpha45,
+                                    ),
+                                ),
+                            ),
+                        ),
+                )
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -2015,8 +2041,9 @@ private fun ChatContent(
                     shape = CircleShape,
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
+                        .shadow(JUMP_TO_LATEST_FAB_ELEVATION, CircleShape)
                         .size(36.dp)
-                        .graphicsLayer { alpha = JUMP_TO_LATEST_FAB_ALPHA },
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     onClick = {

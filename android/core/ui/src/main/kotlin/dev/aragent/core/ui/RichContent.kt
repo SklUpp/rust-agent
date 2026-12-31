@@ -27,7 +27,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,6 +45,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -287,6 +287,19 @@ fun MarkdownText(
     }
 }
 
+/** Adaptive column widths (wave 3): sized to the longest cell per
+ *  column (8dp/char, clamped 72..240dp); cells render unwrapped so
+ *  dates/numbers never split across lines and the table scrolls
+ *  horizontally when the columns sum past the screen. Pure/testable. */
+internal fun tableColumnWidths(table: MarkdownBlock.Table): List<Dp> =
+    table.header.indices.map { column ->
+        val longest = (
+            sequenceOf(table.header[column]) +
+                table.rows.asSequence().map { it.getOrElse(column) { "" } }
+            ).maxOfOrNull { it.length } ?: 0
+        ((longest * 8).coerceIn(72, 240)).dp
+    }
+
 @Composable
 private fun TableBlock(
     table: MarkdownBlock.Table,
@@ -296,15 +309,7 @@ private fun TableBlock(
 ) {
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val headerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    val columnWidths = remember(table) {
-        table.header.indices.map { column ->
-            val longest = (
-                sequenceOf(table.header[column]) +
-                    table.rows.asSequence().map { it.getOrElse(column) { "" } }
-                ).maxOfOrNull { it.length } ?: 0
-            ((longest * 8).coerceIn(72, 240)).dp
-        }
-    }
+    val columnWidths = remember(table) { tableColumnWidths(table) }
 
     var showFullView by remember(table) { mutableStateOf(false) }
     val expandLabel = stringResource(R.string.table_expand_details)
@@ -314,31 +319,13 @@ private fun TableBlock(
         shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column {
-            // Expand affordance lives in the header chrome, outside the
-            // SelectionContainer: cell taps/long-presses select text and
-            // must not open the full view (gesture arbitration).
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        start = LocalAragentSpacingTokens.current.md,
-                        end = LocalAragentSpacingTokens.current.xs,
-                        top = LocalAragentSpacingTokens.current.xxs,
-                        bottom = LocalAragentSpacingTokens.current.xxs,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                TextButton(onClick = { showFullView = true }) {
-                    Text(
-                        text = expandLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-            HorizontalDivider(color = borderColor.copy(alpha = AragentAlpha.alpha60))
-            MaybeSelectableContainer(selectable = selectable) {
+        // Wave 3: the expand affordance is a compact contour `↗`
+        // overlaying the table's top-end corner (48dp touch, no empty
+        // header strip, outside the SelectionContainer so cell taps
+        // still select text — gesture arbitration).
+        Box {
+            Column {
+                MaybeSelectableContainer(selectable = selectable) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -365,6 +352,24 @@ private fun TableBlock(
                             inlineCodeFg = inlineCodeFg,
                         )
                     }
+                    }
+                }
+                IconButton(
+                    onClick = { showFullView = true },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(48.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHigh,
+                            androidx.compose.foundation.shape.CircleShape,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = expandLabel,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -459,6 +464,9 @@ private fun MarkdownTableRow(
                     ),
                     codeBg = inlineCodeBg,
                     style = cellStyle,
+                    // Wave 3: cells never wrap (dates/numbers stay whole;
+                    // the table scrolls horizontally instead).
+                    softWrap = false,
                 )
             }
         }
@@ -479,6 +487,7 @@ private fun InlineMarkdownText(
     codeBg: Color,
     style: TextStyle,
     modifier: Modifier = Modifier,
+    softWrap: Boolean = true,
 ) {
     var layout by remember(text, style) { mutableStateOf<TextLayoutResult?>(null) }
     val pillRects = remember(layout, text) { inlinePillRects(layout, text) }
@@ -494,15 +503,20 @@ private fun InlineMarkdownText(
             val radius = INLINE_CODE_PILL_RADIUS.toPx()
             val corner = CornerRadius(radius, radius)
             pillRects.forEach { rect ->
+                // Wave 3: −1dp vertical pill padding per side so pills
+                // on adjacent lines never visually collide.
+                val inset = 1.dp.toPx()
+                val shrunkHeight = (rect.height - inset * 2f).coerceAtLeast(0f)
                 drawRoundRect(
                     color = pillColor,
-                    topLeft = rect.topLeft,
-                    size = rect.size,
+                    topLeft = Offset(rect.left, rect.top + inset),
+                    size = Size(rect.width, shrunkHeight),
                     cornerRadius = corner,
                 )
             }
         },
         style = style,
+        softWrap = softWrap,
         onTextLayout = { layout = it },
     )
 }

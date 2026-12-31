@@ -50,6 +50,9 @@ private const val SPEED_SEGMENT_KEY = "speed"
 /** Fixed 12dp cache icon size. */
 private const val CACHE_ICON_DP = 12
 
+/** Fixed 13dp speed icon size (wave 3: contour icon, number only). */
+private const val SPEED_ICON_DP = 13
+
 enum class ChatTurnOutcome {
     Completed,
     Cancelled,
@@ -242,15 +245,18 @@ fun ChatTurnFooter(
             )
         }
         turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary))?.let { rate ->
-            val speed = stringResource(R.string.chat_metrics_rate, formatRate(rate))
+            // Wave 3: visible words (`tok/s`) are gone — a contour bolt
+            // icon + bare number; the unit survives only in the
+            // accessibility description.
+            val rateText = formatRate(rate)
             put(
                 SPEED_SEGMENT_KEY,
                 TurnMetricSegment(
                     key = SPEED_SEGMENT_KEY,
-                    icon = null,
-                    iconSize = 0.dp,
-                    text = speed,
-                    description = speed,
+                    icon = AragentIcons.Outlined.Bolt,
+                    iconSize = SPEED_ICON_DP.dp,
+                    text = rateText,
+                    description = stringResource(R.string.chat_metrics_rate, rateText),
                 ),
             )
         }
