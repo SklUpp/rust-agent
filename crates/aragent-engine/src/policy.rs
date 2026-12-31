@@ -606,14 +606,50 @@ pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool 
 #[must_use]
 pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	fn tokens(text: &str) -> Vec<String> {
-		text
-			.split(|c: char| {
-				!(c.is_alphanumeric()
-					|| matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}'))
-			})
-			.filter(|token| !token.is_empty())
-			.map(|token| token.to_ascii_lowercase())
-			.collect()
+		let mut out: Vec<String> = Vec::new();
+		for raw in text.split(|c: char| {
+			!(c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}'))
+		}) {
+			if raw.is_empty() {
+				continue;
+			}
+			let token = raw.to_ascii_lowercase();
+			// Unfold combined short flags (`-rf`/`-fr` → `-r`, `-f`)
+			// so flag order cannot slip a deny pattern. Long
+			// flags (`--force`) and lone `-x` stay whole.
+			let flags: Option<String> = token
+				.strip_prefix('-')
+				.filter(|rest| !rest.is_empty() && !rest.starts_with('-') && rest.len() > 1)
+				.map(str::to_string);
+			if let Some(flags) = flags {
+				for flag in flags.chars() {
+					out.push(format!("-{flag}"));
+				}
+			} else {
+				out.push(token);
+			}
+		}
+		// Canonicalize flag runs: `-f -r`, `-r -f`, and `-fr` all
+		// unfold then sort to the same sequence, so flag order
+		// cannot slip a deny pattern.
+		let is_flag = |token: &String| {
+			let bytes = token.as_bytes();
+			bytes.len() == 2 && bytes[0] == b'-' && bytes[1].is_ascii_alphanumeric()
+		};
+		let mut start = 0;
+		while start < out.len() {
+			if !is_flag(&out[start]) {
+				start += 1;
+				continue;
+			}
+			let mut end = start + 1;
+			while end < out.len() && is_flag(&out[end]) {
+				end += 1;
+			}
+			out[start..end].sort();
+			start = end;
+		}
+		out
 	}
 	/// Basename of a path token (`/sbin/mkfs.btrfs` → `mkfs.btrfs`):
 	/// a deny pattern naming the command also matches it by path.
