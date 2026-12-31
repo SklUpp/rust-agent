@@ -123,7 +123,8 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		NextSession,
 		Forbid,
 		"Explicit git binary path for the host git port.",
-		"Leave unset to use the bundled git; projects must not redirect it.",
+		"Leave unset to use the bundled git; projects must not redirect it. Applies after app \
+		 restart.",
 	),
 	key(
 		"execution.max_steps",

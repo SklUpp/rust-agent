@@ -851,6 +851,10 @@ impl AppHost {
 				// protected_paths instead of wiping the override map.
 				let mut effective = self.app_config();
 				effective.permissions_mode = mode;
+				self
+					.policy
+					.set_permission_mode(mode)
+					.map_err(|error| ApiError::conflict(format!("policy.set rejected: {error}")))?;
 				self.policy.apply_permissions(&effective);
 				self.policy.clear_allow_always();
 				result_value(PolicySetResult {

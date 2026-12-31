@@ -518,7 +518,7 @@ impl MemoryStore {
 		let sql = format!(
 			"SELECT {RECORD_COLUMNS} FROM memories WHERE {clause} AND consolidated_into IS NULL AND \
 			 (ttl_secs IS NULL OR created_at + ttl_secs > ? OR origin = 'asserted') ORDER BY \
-			 updated_at DESC, rowid DESC LIMIT 64"
+			 updated_at DESC, rowid DESC"
 		);
 		let mut params: Vec<Value> = values;
 		params.push(Value::Integer(now));
