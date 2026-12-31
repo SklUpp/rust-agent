@@ -66,6 +66,9 @@ enum class ChatTurnOutcome {
  */
 @Immutable
 data class ChatTurnSummary(
+    /** Backend turn id (empty for purely local legacy summaries);
+     *  pending-config badges anchor to the footer carrying it. */
+    val turnId: String = "",
     val startedAt: Long? = null,
     val finishedAt: Long? = null,
     val hasAssistant: Boolean = false,

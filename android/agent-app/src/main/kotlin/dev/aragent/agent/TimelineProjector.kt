@@ -1278,6 +1278,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     val engine = backend?.takeIf { it.status != "open" }
     return when {
         engine != null -> ChatTurnSummary(
+            turnId = engine.turnId,
             startedAt = engine.startedAt,
             finishedAt = engine.finishedAt,
             hasAssistant = hasAssistant,
@@ -1295,6 +1296,7 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
         // derive everything from the projected timeline.
         !hasAssistant && startedAt == null && finishedAt == null -> null
         else -> ChatTurnSummary(
+            turnId = backend?.turnId.orEmpty(),
             startedAt = startedAt,
             finishedAt = finishedAt,
             hasAssistant = hasAssistant,
