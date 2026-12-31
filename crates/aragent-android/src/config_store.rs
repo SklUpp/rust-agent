@@ -421,9 +421,37 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 		if !out.is_empty() {
 			out.push('\n');
 		}
-		out.push_str(&format!("[{name}]\n"));
-		for (key, value) in table {
-			out.push_str(&format!("{} = {}\n", key, value));
+		out.push_str(&render_section(name, table));
+	}
+	out
+}
+
+/// Merge a patch into existing file text section by section:
+/// sections the patch touches are re-rendered from the patch
+/// table; every other section (and the pre-section preamble)
+/// keeps its verbatim text, comments included. Sections the
+/// patch introduces are appended. Unknown sections survive.
+fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
+	// Split into (preamble, [(header_name, verbatim_block)]).
+	let mut preamble = String::new();
+	let mut blocks: Vec<(String, String)> = Vec::new();
+	let mut current: Option<(String, String)> = None;
+	for line in existing.lines() {
+		let trimmed = line.trim();
+		let is_header =
+			trimmed.starts_with('[') && trimmed.ends_with(']') && !trimmed.starts_with("[[");
+		if is_header {
+			if let Some((name, block)) = current.take() {
+				blocks.push((name, block));
+			}
+			let name = trimmed[1..trimmed.len() - 1].trim().to_string();
+			current = Some((name, format!("{line}\n")));
+		} else if let Some((_, block)) = current.as_mut() {
+			block.push_str(line);
+			block.push('\n');
+		} else {
+			preamble.push_str(line);
+			preamble.push('\n');
 		}
 	}
 	if let Some((name, block)) = current.take() {
@@ -667,6 +695,29 @@ mod tests {
 		let parsed = parse_config_text(&text).expect("parse");
 		assert_eq!(parsed.patch.execution_max_steps, Some(42));
 		assert_eq!(parsed.patch.permissions_mode, Some(aragent_engine::PermissionMode::Accept));
+	}
+
+	#[test]
+	fn merge_patch_keeps_untouched_sections_verbatim() {
+		// Untouched sections (and the preamble) keep their exact
+		// text — comments and unknown keys included; only the
+		// patched section is re-rendered.
+		let existing = "# my config\n[tools]\n# keep me\ndisabled = \
+		                [\"eval\"]\n\n[execution]\nmax_steps = 7 # inline note\n\n[custom]\nanswer \
+		                = 42\n";
+		let mut patch = AppConfigPatch::default();
+		patch.execution_max_steps = Some(99);
+		let merged = merge_patch_into_text(existing, &patch_table(&patch));
+		assert!(merged.contains("# my config"), "preamble verbatim: {merged}");
+		assert!(merged.contains("# keep me"), "untouched section verbatim: {merged}");
+		assert!(merged.contains("disabled = [\"eval\"]"), "untouched keys kept: {merged}");
+		assert!(merged.contains("[custom]\nanswer = 42"), "unknown section kept: {merged}");
+		assert!(merged.contains("max_steps = 99"), "patched key replaced: {merged}");
+		assert!(!merged.contains("max_steps = 7"), "old value gone: {merged}");
+		// And the merged text still parses to the patched value.
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(parsed.patch.execution_max_steps, Some(99));
+		assert_eq!(parsed.patch.tools_disabled, Some(vec!["eval".to_string()]));
 	}
 
 	#[test]
