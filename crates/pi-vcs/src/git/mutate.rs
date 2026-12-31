@@ -469,6 +469,36 @@ impl GitRepo {
 				if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
 					continue;
 				}
+				let mut lock_name = path
+					.file_name()
+					.map(OsStr::to_os_string)
+					.unwrap_or_default();
+				lock_name.push(".lock");
+				let lock_path = path.with_file_name(lock_name);
+				if lock_path.exists() {
+					skipped_locked = true;
+					continue;
+				}
+				// Take the ref's own lock so a writer starting now
+				// either finishes before our remove (rename is
+				// atomic; we re-check existence after) or fails on
+				// its create_new instead of resurrecting the ref.
+				let lock = match fs::OpenOptions::new()
+					.write(true)
+					.create_new(true)
+					.open(&lock_path)
+				{
+					Ok(file) => file,
+					Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+						skipped_locked = true;
+						continue;
+					},
+					Err(error) => return Err(error.into()),
+				};
+				drop(lock);
+				fs::remove_file(&path)?;
+				let _ = fs::remove_file(&lock_path);
+				removed = removed.saturating_add(1);
 			}
 		}
 		if !skipped_locked {
