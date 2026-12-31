@@ -615,24 +615,60 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 			.map(|token| token.to_ascii_lowercase())
 			.collect()
 	}
+	/// Basename of a path token (`/sbin/mkfs.btrfs` → `mkfs.btrfs`):
+	/// a deny pattern naming the command also matches it by path.
+	fn basename(token: &str) -> &str {
+		token.rsplit('/').next().unwrap_or(token)
+	}
+	/// Lexical root resolution for a path token, mirroring pi-shell
+	/// `resolves_to_root`: absolute, and `.`/`..` segments net to
+	/// depth zero (`/`, `/..`, `/tmp/..`, `/*` glob).
+	fn resolves_to_root(token: &str) -> bool {
+		if token == "/*" {
+			return true;
+		}
+		if !token.starts_with('/') {
+			return false;
+		}
+		let mut depth = 0usize;
+		for segment in token.split('/') {
+			match segment {
+				"" | "." => {},
+				".." => depth = depth.saturating_sub(1),
+				_ => depth += 1,
+			}
+		}
+		depth == 0
+	}
 	let haystack = tokens(command);
 	for pattern in patterns {
 		let needle = tokens(pattern);
 		if needle.is_empty() || needle.len() > haystack.len() {
 			continue;
 		}
-		// All tokens must match contiguously and exactly, except a
-		// final pattern token that is a path prefix longer than
-		// the bare root (e.g. `dev/` from `of=/dev/`, covering
-		// `dev/sda`). The bare `/` of `rm -rf /` stays exact-only,
-		// and a plain final token never prefix-matches, so
-		// `mkfs` cannot trip on `mkfs.rs`.
+		// Tokens match contiguously: exactly, or by basename when
+		// the haystack token is a path. The final pattern token
+		// additionally prefix-matches path-prefix patterns longer
+		// than the bare root (`dev/` in `of=/dev/` covering
+		// `dev/sda`), and the bare `/` of `rm -rf /` also covers
+		// root-resolving targets (`/*`, `/..`, `/tmp/..`). A plain
+		// final token never prefix-matches, so `mkfs` cannot trip
+		// on `mkfs.rs`, and `/` cannot trip on `/home/user`.
 		let last = &needle[needle.len() - 1];
 		let prefix_ok = last.len() > 1 && last.ends_with('/');
-		let last_ok =
-			|token: &str| token == last.as_str() || (prefix_ok && token.starts_with(last.as_str()));
+		let token_eq = |pattern_token: &str, token: &str| {
+			token == pattern_token || basename(token) == pattern_token
+		};
+		let last_ok = |token: &str| {
+			token_eq(last, token)
+				|| (prefix_ok && token.starts_with(last.as_str()))
+				|| (last.as_str() == "/" && resolves_to_root(token))
+		};
 		if haystack.windows(needle.len()).any(|window| {
-			window[..needle.len() - 1] == needle[..needle.len() - 1]
+			window[..needle.len() - 1]
+				.iter()
+				.zip(needle[..needle.len() - 1].iter())
+				.all(|(token, pattern_token)| token_eq(pattern_token, token))
 				&& last_ok(&window[needle.len() - 1])
 		}) {
 			return true;

@@ -606,6 +606,34 @@ mod tests {
 			),
 			PolicyAction::Deny
 		);
+		// Edge spellings of the same catastrophic commands must
+		// not slip the token matcher: variant flags, glob root,
+		// path-qualified binaries, and wrapper prefixes.
+		for command in [
+			"mkfs.ext4 /dev/sda",
+			"/sbin/mkfs.btrfs /dev/sda",
+			"rm -rf /",
+			"rm -fr /",
+			"rm -f -r /",
+			"rm -rf /*",
+			"rm -rf /tmp/..",
+			"sudo rm -rf /",
+			"dd if=/dev/zero of=/dev/sda",
+		] {
+			assert_eq!(
+				policy.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Deny,
+				"{command}"
+			);
+		}
+		// …while ordinary paths and lookalikes stay allowed.
+		for command in ["rm -rf /home/user/build", "rm -rf ./target", "echo rm -rf /notes"] {
+			assert_eq!(
+				policy.evaluate("bash", &json!({ "command": command })),
+				PolicyAction::Allow,
+				"{command}"
+			);
+		}
 	}
 
 	#[test]
