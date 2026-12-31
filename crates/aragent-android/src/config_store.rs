@@ -239,9 +239,8 @@ pub fn load_effective(
 	Ok(EffectiveConfig { config, layers, warnings })
 }
 
-/// Serialize one patch (sparse: only Some fields) as TOML text.
-#[must_use]
-pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
+/// Build the sparse TOML table for one patch (only Some fields).
+fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	let mut root = toml::Table::new();
 	fn section<'a>(root: &'a mut toml::Table, name: &str) -> &'a mut toml::Table {
 		root
@@ -383,10 +382,22 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 	if let Some(v) = patch.discovery_project_config {
 		section(&mut root, "discovery").insert("project_config".into(), toml::Value::Boolean(v));
 	}
-	// Render a real TOML document (section headers + key lines),
-	// not an inline table: `patch_global_file` writes this text
-	// verbatim and the parser must round-trip it. Empty patch
-	// renders an empty (valid) document.
+	root
+}
+
+/// Render one `[section]` block from a patch table.
+fn render_section(name: &str, table: &toml::Table) -> String {
+	let mut out = format!("[{name}]\n");
+	for (key, value) in table {
+		out.push_str(&format!("{} = {}\n", key, value));
+	}
+	out
+}
+
+/// Serialize one patch (sparse: only Some fields) as TOML text.
+#[must_use]
+pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
+	let root = patch_table(patch);
 	let mut out = String::new();
 	for name in [
 		"permissions",
@@ -414,6 +425,38 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 		for (key, value) in table {
 			out.push_str(&format!("{} = {}\n", key, value));
 		}
+	}
+	if let Some((name, block)) = current.take() {
+		blocks.push((name, block));
+	}
+	let mut out = preamble;
+	let mut seen: Vec<String> = Vec::new();
+	for (name, block) in &blocks {
+		seen.push(name.clone());
+		match patch.get(name) {
+			Some(toml::Value::Table(table)) if !table.is_empty() => {
+				if !out.is_empty() && !out.ends_with('\n') {
+					out.push('\n');
+				}
+				out.push_str(&render_section(name, table));
+			},
+			_ => out.push_str(block),
+		}
+	}
+	for (name, value) in patch {
+		if seen.contains(name) {
+			continue;
+		}
+		let toml::Value::Table(table) = value else {
+			continue;
+		};
+		if table.is_empty() {
+			continue;
+		}
+		if !out.is_empty() && !out.ends_with("\n\n") {
+			out.push('\n');
+		}
+		out.push_str(&render_section(name, table));
 	}
 	out
 }
@@ -510,7 +553,17 @@ pub fn patch_global_file(
 	let before = current.clone();
 	let mut after = current.clone();
 	after.apply_patch(patch);
-	let text = patch_to_toml(patch);
+	// Merge into the existing file: untouched sections keep
+	// their verbatim text (comments included); only patched
+	// sections are re-rendered. A missing/unreadable file starts
+	// from the bare patch document.
+	let existing = std::fs::read_to_string(&paths.global).unwrap_or_default();
+	let table = patch_table(patch);
+	let text = if existing.trim().is_empty() {
+		patch_to_toml(patch)
+	} else {
+		merge_patch_into_text(&existing, &table)
+	};
 	write_atomic(&paths.global, &text)?;
 	let mut report = diff_configs(&before, &after);
 	mark_edited(&mut report, &patch_keys(patch));
