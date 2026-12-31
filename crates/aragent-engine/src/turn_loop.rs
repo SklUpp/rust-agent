@@ -1832,8 +1832,11 @@ impl SessionActor {
 						start_index = call_index,
 						count = run_end - call_index,
 					);
+					/// `Done` carries whether the tool actually executed
+					/// (false for blocks/denials/prepare failures), so
+					/// project `PostToolUse` fires only for real runs.
 					enum SlotOutcome {
-						Done(ToolExecution),
+						Done(ToolExecution, bool),
 						Launch(ValidatedCall),
 						Approval(ValidatedCall),
 					}
@@ -1847,16 +1850,20 @@ impl SessionActor {
 							cancelled = true;
 							slots.push(Slot {
 								final_call: run_call.clone(),
-								outcome:    SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
+								outcome:    SlotOutcome::Done(
+									ToolExecution::failed(ApiError::cancelled()),
+									false,
+								),
 							});
 							continue;
 						}
 						if (call_index + offset > 0) && self.has_pending_steer() {
 							slots.push(Slot {
 								final_call: run_call.clone(),
-								outcome:    SlotOutcome::Done(ToolExecution::failed(
-									ApiError::invalid_request(STEER_SKIPPED_GUIDANCE),
-								)),
+								outcome:    SlotOutcome::Done(
+									ToolExecution::failed(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
+									false,
+								),
 							});
 							continue;
 						}
@@ -1890,9 +1897,10 @@ impl SessionActor {
 						if run_call.id.trim().is_empty() {
 							slots.push(Slot {
 								final_call,
-								outcome: SlotOutcome::Done(ToolExecution::failed(
-									ApiError::invalid_request("missing tool call id"),
-								)),
+								outcome: SlotOutcome::Done(
+									ToolExecution::failed(ApiError::invalid_request("missing tool call id")),
+									false,
+								),
 							});
 							continue;
 						}
@@ -1914,7 +1922,7 @@ impl SessionActor {
 								);
 								slots.push(Slot {
 									final_call,
-									outcome: SlotOutcome::Done(ToolExecution::failed(error)),
+									outcome: SlotOutcome::Done(ToolExecution::failed(error), false),
 								});
 								continue;
 							},
@@ -1928,10 +1936,10 @@ impl SessionActor {
 						) {
 							slots.push(Slot {
 								final_call,
-								outcome: SlotOutcome::Done(ToolExecution::failed(ApiError::new(
-									ErrorCode::Denied,
-									reason,
-								))),
+								outcome: SlotOutcome::Done(
+									ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
+									false,
+								),
 							});
 							continue;
 						}
@@ -1950,10 +1958,10 @@ impl SessionActor {
 							{
 								slots.push(Slot {
 									final_call,
-									outcome: SlotOutcome::Done(ToolExecution::failed(ApiError::new(
-										ErrorCode::Denied,
-										reason,
-									))),
+									outcome: SlotOutcome::Done(
+										ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
+										false,
+									),
 								});
 								continue;
 							}
@@ -1984,10 +1992,10 @@ impl SessionActor {
 									Some(hint) => format!("tool denied by policy: {hint}"),
 									None => "tool denied by policy".to_string(),
 								};
-								SlotOutcome::Done(ToolExecution::failed(ApiError::new(
-									ErrorCode::Denied,
-									message,
-								)))
+								SlotOutcome::Done(
+									ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)),
+									false,
+								)
 							},
 							PolicyAction::Ask => {
 								tracing::info!(
@@ -2008,10 +2016,13 @@ impl SessionActor {
 							&& self.has_pending_steer()
 						{
 							for remaining in &mut slots[slot_index..] {
-								if !matches!(remaining.outcome, SlotOutcome::Done(_)) {
-									remaining.outcome = SlotOutcome::Done(ToolExecution::failed(
-										ApiError::invalid_request(STEER_SKIPPED_GUIDANCE),
-									));
+								if !matches!(remaining.outcome, SlotOutcome::Done(..)) {
+									remaining.outcome = SlotOutcome::Done(
+										ToolExecution::failed(ApiError::invalid_request(
+											STEER_SKIPPED_GUIDANCE,
+										)),
+										false,
+									);
 								}
 							}
 							break;
@@ -2020,11 +2031,11 @@ impl SessionActor {
 							let final_call = slots[slot_index].final_call.clone();
 							let replaced = std::mem::replace(
 								&mut slots[slot_index].outcome,
-								SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
+								SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled()), false),
 							);
 							if let SlotOutcome::Approval(prepared) = replaced {
-								let execution = if cancelled || is_cancelled(cancel) {
-									ToolExecution::failed(ApiError::cancelled())
+								let (execution, approval_executed) = if cancelled || is_cancelled(cancel) {
+									(ToolExecution::failed(ApiError::cancelled()), false)
 								} else {
 									self
 										.execute_after_approval(
@@ -2043,7 +2054,7 @@ impl SessionActor {
 								{
 									cancelled = true;
 								}
-								slots[slot_index].outcome = SlotOutcome::Done(execution);
+								slots[slot_index].outcome = SlotOutcome::Done(execution, approval_executed);
 							}
 							slot_index += 1;
 							continue;
@@ -2057,7 +2068,10 @@ impl SessionActor {
 								if matches!(slots[slot_index].outcome, SlotOutcome::Launch(_)) {
 									let replaced = std::mem::replace(
 										&mut slots[slot_index].outcome,
-										SlotOutcome::Done(ToolExecution::failed(ApiError::cancelled())),
+										SlotOutcome::Done(
+											ToolExecution::failed(ApiError::cancelled()),
+											false,
+										),
 									);
 									if let SlotOutcome::Launch(prepared) = replaced {
 										launch.push((slots[slot_index].final_call.id.clone(), prepared));
@@ -2088,7 +2102,7 @@ impl SessionActor {
 									.await
 								};
 								for (index, execution) in launch_slots.into_iter().zip(launched) {
-									slots[index].outcome = SlotOutcome::Done(execution);
+									slots[index].outcome = SlotOutcome::Done(execution, true);
 								}
 							}
 							continue;
@@ -2097,12 +2111,12 @@ impl SessionActor {
 					}
 					for slot in &slots {
 						let fallback;
-						let execution = match &slot.outcome {
-							SlotOutcome::Done(execution) => execution,
+						let (execution, slot_executed) = match &slot.outcome {
+							SlotOutcome::Done(execution, executed) => (execution, *executed),
 							SlotOutcome::Launch(_) | SlotOutcome::Approval(_) => {
 								fallback =
 									ToolExecution::failed(ApiError::internal("read-only tool task failed"));
-								&fallback
+								(&fallback, false)
 							},
 						};
 						if execution
@@ -2118,6 +2132,7 @@ impl SessionActor {
 								model,
 								&slot.final_call,
 								execution,
+								slot_executed,
 								state,
 								cancel,
 							)
@@ -2145,6 +2160,7 @@ impl SessionActor {
 					model,
 					&final_call,
 					&executed.execution,
+					executed.executed,
 					state,
 					cancel,
 				)
@@ -2166,11 +2182,12 @@ impl SessionActor {
 		model: &str,
 		call: &ToolCall,
 		execution: &ToolExecution,
+		executed: bool,
 		state: &mut TurnState,
 		cancel: &CancelSignal,
 	) -> Result<()> {
 		self
-			.append_tool_result(turn_id, call, execution, cancel)
+			.append_tool_result(turn_id, call, execution, executed, cancel)
 			.await?;
 		// Composed tools (`task`) return child model usage. Journal it
 		// immediately as an accounting-only synthetic row so turn/session

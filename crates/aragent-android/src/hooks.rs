@@ -29,6 +29,9 @@ struct TrustState {
 /// Host adapter for project hooks loading and SHA-256 trust checks.
 pub struct LocalProjectHooksLoader {
 	local_state: PathBuf,
+	/// Serializes trust read-modify-write across concurrent
+	/// load/record/clear callers sharing this loader instance.
+	trust_lock:  std::sync::Mutex<()>,
 }
 
 impl LocalProjectHooksLoader {
@@ -36,7 +39,7 @@ impl LocalProjectHooksLoader {
 	/// `<config_root>/local_state/hooks_trust.json`.
 	#[must_use]
 	pub fn new(config_root: &Path) -> Self {
-		Self { local_state: config_root.join("local_state") }
+		Self { local_state: config_root.join("local_state"), trust_lock: std::sync::Mutex::new(()) }
 	}
 
 	fn trust_path(&self) -> PathBuf {
@@ -58,6 +61,10 @@ impl LocalProjectHooksLoader {
 
 	/// Persist a full-file SHA-256 trust hash for `workspace_key`.
 	pub fn record_trust(&self, workspace_key: &str, hash: &str) -> Result<(), String> {
+		let _guard = self
+			.trust_lock
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		let mut state = self.read_trust();
 		state
 			.workspaces
@@ -67,6 +74,10 @@ impl LocalProjectHooksLoader {
 
 	/// Drop a trust record (SHA-256 mismatch resets trust).
 	pub fn clear_trust(&self, workspace_key: &str) -> Result<(), String> {
+		let _guard = self
+			.trust_lock
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		let mut state = self.read_trust();
 		if state.workspaces.remove(workspace_key).is_some() {
 			self.write_trust(&state)?;
@@ -89,6 +100,11 @@ struct Snapshot {
 	broken_script: Option<String>,
 }
 
+/// Trust-hash snapshot over hooks.json + enumerated local scripts.
+/// Soundness relies on `Workspace::read_text` rejecting oversize
+/// files instead of silently truncating (host impls return an
+/// error past `WHOLE_FILE_READ_LIMIT`); an oversize script then
+/// surfaces as `broken_script`, never a partial-bytes hash.
 async fn snapshot(workspace: &dyn Workspace) -> Result<Option<Snapshot>, String> {
 	let text = match workspace.read_text(HOOKS_JSON_PATH, None, None).await {
 		Ok(text) => text,

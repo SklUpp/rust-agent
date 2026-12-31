@@ -602,6 +602,14 @@ impl HookPipeline {
 		}
 	}
 
+	/// Drop queued PreToolUse pending hints for one call without
+	/// firing PostToolUse (used when the call never executed).
+	pub fn project_drain_pending_hints(&self, session_id: &str, call_id: &str) {
+		if let Some(project) = &self.project {
+			project.drain_pending_hints(session_id, call_id);
+		}
+	}
+
 	/// Fire project `Stop` rules at turn end (non-blocking hints/warns).
 	pub async fn project_stop(
 		&self,
@@ -963,7 +971,60 @@ pub fn parse_hook_file(bytes: &[u8]) -> Result<HookFileConfig, String> {
 }
 
 /// Workspace-relative local script paths referenced by shell actions.
+///
+/// Tokenization is deliberately permissive (the trust hash must
+/// cover every script the shell may read, at the cost of hashing a
+/// few extra files): split on whitespace and shell separators
+/// (`;|&()<>`), trim quotes and `$`/`{}` wrappers, strip leading
+/// `./`, `$PWD/` and `${PWD}/`, then take any token containing
+/// `.aragent/hooks/` from that substring on. Bare script filenames
+/// (`check.sh`) are also collected when the command references the
+/// hooks directory at all (`cd .aragent/hooks && sh check.sh`).
+/// `..` segments are rejected. Scripts that in turn source other
+/// files are a documented residual: only direct references hash.
 #[must_use]
+pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
+	const PREFIX: &str = ".aragent/hooks/";
+	let mut paths: Vec<String> = Vec::new();
+	let mut push = |candidate: &str| {
+		let candidate = candidate.trim_start_matches("./");
+		if candidate.len() > PREFIX.len()
+			&& candidate.starts_with(PREFIX)
+			&& !candidate.split('/').any(|segment| segment == "..")
+			&& !paths.iter().any(|seen| seen == candidate)
+		{
+			paths.push(candidate.to_string());
+		}
+	};
+	for entry in &config.hooks {
+		let Some(HookAction::Shell { command, .. }) = &entry.action else {
+			continue;
+		};
+		let mentions_hooks_dir = command.contains(PREFIX);
+		for raw in command.split(|ch: char| {
+			ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
+		}) {
+			let token = raw
+				.trim_matches(|ch| matches!(ch, '\'' | '"' | '`' | '$' | '{' | '}'))
+				.trim_start_matches("./")
+				.trim_start_matches("$PWD/")
+				.trim_start_matches("${PWD}/");
+			if let Some(pos) = token.find(PREFIX) {
+				push(&token[pos..]);
+			} else if mentions_hooks_dir
+				&& token.rsplit('.').next().is_some_and(|ext| {
+					matches!(ext, "sh" | "bash" | "zsh" | "py" | "js" | "rb" | "pl" | "php")
+				}) && !token.contains('/')
+				&& !token.contains("..")
+			{
+				push(&format!("{PREFIX}{token}"));
+			}
+		}
+	}
+	paths.sort();
+	paths
+}
+
 pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 	let mut paths: Vec<String> = Vec::new();
 	for entry in &config.hooks {
@@ -1444,6 +1505,14 @@ impl ProjectHooks {
 			}
 		}
 		HookDecision::Continue
+	}
+
+	/// Remove pending PreToolUse hints queued for one call (the call
+	/// was blocked before execution, so no PostToolUse pass drains
+	/// them).
+	fn drain_pending_hints(&self, session_id: &str, call_id: &str) {
+		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		state.pending_hints.remove(&call_key(session_id, call_id));
 	}
 
 	async fn post_tool(

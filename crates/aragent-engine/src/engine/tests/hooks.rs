@@ -102,6 +102,7 @@ async fn hook_pipeline_mutates_blocks_and_observes_tool_calls() {
 			"t-hooks",
 			&final_call,
 			&executed.execution,
+			executed.executed,
 			&tokio::sync::watch::channel(false).1,
 		)
 		.await

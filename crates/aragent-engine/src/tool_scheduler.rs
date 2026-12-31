@@ -115,6 +115,10 @@ pub(crate) struct ToolProgressBuffer {
 pub(crate) struct ExecutedCall {
 	pub execution: ToolExecution,
 	pub arguments: Value,
+	/// True when the tool actually ran (false for hook/policy/
+	/// approval blocks and prepare failures): project `PostToolUse`
+	/// rules fire only for calls that executed.
+	pub executed:  bool,
 }
 
 impl SessionActor {
@@ -173,12 +177,14 @@ impl SessionActor {
 			return Ok(ExecutedCall {
 				execution: ToolExecution::failed(ApiError::invalid_request("missing tool call id")),
 				arguments,
+				executed: false,
 			});
 		}
 		if let Some(reason) = blocked_reason {
 			return Ok(ExecutedCall {
 				execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
 				arguments,
+				executed: false,
 			});
 		}
 		let prepared = match prepare_depth0_call(&self.registry, &call.name, &arguments, &self.config)
@@ -193,7 +199,11 @@ impl SessionActor {
 					tool = %call.name,
 					error_code = ?error.code,
 				);
-				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(error),
+					arguments,
+					executed: false,
+				});
 			},
 		};
 		if matches!(prepared.parsed(), ParsedArgs::EditHashline { .. }) {
@@ -212,6 +222,7 @@ impl SessionActor {
 				return Ok(ExecutedCall {
 					execution: ToolExecution::failed(ApiError::invalid_request(message)),
 					arguments,
+					executed: false,
 				});
 			}
 		}
@@ -241,6 +252,7 @@ impl SessionActor {
 				return Ok(ExecutedCall {
 					execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, message)),
 					arguments,
+					executed: false,
 				});
 			},
 			PolicyAction::Ask => {
@@ -250,10 +262,10 @@ impl SessionActor {
 					cid = %call.id,
 					tool = %prepared.name(),
 				);
-				let execution = self
+				let (execution, executed) = self
 					.execute_after_approval(prepared, turn_id, call, cancel, cancelled)
 					.await;
-				return Ok(ExecutedCall { execution, arguments });
+				return Ok(ExecutedCall { execution, arguments, executed });
 			},
 			PolicyAction::Allow => {},
 		}
@@ -262,7 +274,7 @@ impl SessionActor {
 		let execution = self
 			.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
 			.await;
-		Ok(ExecutedCall { execution, arguments })
+		Ok(ExecutedCall { execution, arguments, executed: true })
 	}
 
 	/// Runs one prepared call after an interactive approval (`Ask`
@@ -277,7 +289,7 @@ impl SessionActor {
 		call: &ToolCall,
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
-	) -> ToolExecution {
+	) -> (ToolExecution, bool) {
 		let subjects =
 			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
 		// Remembered approvals skip the prompt, but protected
@@ -289,9 +301,12 @@ impl SessionActor {
 				cid = %call.id,
 				tool = %prepared.name(),
 			);
-			return self
-				.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
-				.await;
+			return (
+				self
+					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+					.await,
+				true,
+			);
 		}
 		let (always_patterns, origin, tier) =
 			approval_context(&subjects, &self.session_id, self.policy.protected_floor(&subjects));
@@ -322,11 +337,12 @@ impl SessionActor {
 			decision = decision_label,
 		);
 		match decision {
-			ApprovalDecision::Allow => {
+			ApprovalDecision::Allow => (
 				self
 					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
-					.await
-			},
+					.await,
+				true,
+			),
 			ApprovalDecision::AllowAlways { patterns } => {
 				// Only patterns the prompt actually offered may be
 				// remembered; the wire decision is client-controlled.
@@ -335,20 +351,26 @@ impl SessionActor {
 					.filter(|pattern| offered_patterns.contains(pattern))
 					.collect();
 				self.policy.record_allow_always(&remembered);
-				self
-					.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
-					.await
+				(
+					self
+						.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
+						.await,
+					true,
+				)
 			},
 			ApprovalDecision::Deny => {
-				ToolExecution::failed(ApiError::new(ErrorCode::Denied, "approval denied"))
+				(ToolExecution::failed(ApiError::new(ErrorCode::Denied, "approval denied")), false)
 			},
-			ApprovalDecision::DenyWithFeedback { reason } => ToolExecution::failed(ApiError::new(
-				ErrorCode::Denied,
-				format!("approval denied: {reason}"),
-			)),
+			ApprovalDecision::DenyWithFeedback { reason } => (
+				ToolExecution::failed(ApiError::new(
+					ErrorCode::Denied,
+					format!("approval denied: {reason}"),
+				)),
+				false,
+			),
 			ApprovalDecision::Cancelled => {
 				*cancelled = true;
-				ToolExecution::failed(ApiError::cancelled())
+				(ToolExecution::failed(ApiError::cancelled()), false)
 			},
 		}
 	}
@@ -851,6 +873,23 @@ impl ToolInvoker for ActorToolInvoker {
 				arguments:  &args,
 				execution:  &mut execution,
 			});
+			// Project PostToolUse for nested calls: the depth-0
+			// append path never sees these, and PreToolUse pending
+			// hints were already queued for this call id.
+			{
+				let hooks = Arc::clone(&self.hooks);
+				hooks
+					.project_post_tool(
+						&ctx.session_id,
+						&self.turn_id,
+						&nested_call_id,
+						name,
+						&args,
+						&mut execution,
+						&ctx.cancel,
+					)
+					.await;
+			}
 			Ok(execution)
 		})
 	}

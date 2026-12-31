@@ -2240,6 +2240,7 @@ impl SessionActor {
 		turn_id: &str,
 		call: &ToolCall,
 		execution: &ToolExecution,
+		executed: bool,
 		cancel: &CancelSignal,
 	) -> Result<()> {
 		let mut execution = execution.clone();
@@ -2259,7 +2260,7 @@ impl SessionActor {
 			arguments: &call.arguments,
 			execution: &execution,
 		});
-		{
+		if executed {
 			let hooks = Arc::clone(&self.hooks);
 			hooks
 				.project_post_tool(
@@ -2272,6 +2273,14 @@ impl SessionActor {
 					cancel,
 				)
 				.await;
+		} else {
+			// Blocked/denied before execution: project PostToolUse
+			// must not fire for a tool that never ran, but queued
+			// PreToolUse pending hints are drained so they cannot
+			// leak into a later call.
+			self
+				.hooks
+				.project_drain_pending_hints(&self.session_id, &call.id);
 		}
 		tracing::info!(
 			ev = "tool.result",
