@@ -1291,7 +1291,7 @@ fn mark_reachable(repo: &gix::Repository, roots: &BTreeSet<String>, marked: &mut
 		.iter()
 		.map(|hex| (hex.to_ascii_lowercase(), 0))
 		.collect();
-	while let Some((hex, _depth)) = stack.pop() {
+	while let Some((hex, depth)) = stack.pop() {
 		if !marked.insert(hex.clone()) {
 			continue;
 		}
