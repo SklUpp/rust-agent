@@ -528,7 +528,10 @@ fn merge_section_block(block: &str, name: &str, table: &toml::Table) -> String {
 	while index < lines.len() {
 		let line = lines[index];
 		let trimmed = line.trim();
-		let assignment = if trimmed.starts_with('#') {
+		// `[[array]]` headers are body lines, not assignments: the
+		// first '=' on such a line sits in the trailing comment and
+		// must not start a multi-line value scan.
+		let assignment = if trimmed.starts_with('#') || trimmed.starts_with('[') {
 			None
 		} else {
 			line.split_once('=')
@@ -623,6 +626,7 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 				preamble.push('\n');
 			}
 			if !trimmed.starts_with('#')
+				&& !trimmed.starts_with('[')
 				&& let Some((_, value)) = line.split_once('=')
 			{
 				scan.feed(value);
@@ -992,6 +996,28 @@ mod tests {
 			"nested array kept verbatim: {merged}"
 		);
 		assert!(merged.contains("max_steps = 9"), "patched key applied: {merged}");
+	}
+
+	#[test]
+	fn merge_patch_ignores_equals_in_array_table_header_comments() {
+		// `[[items]] # ports = [` — the '=' lives in the trailing
+		// comment; feeding it to the value scan would swallow the
+		// following section as a multi-line value (ReviewAtt33ConfigStore F2).
+		let existing =
+			"[execution]\n[[items]] # ports = [\nname = \"a\"\n\n[tools]\nbash_timeout_secs = 30\n";
+		let mut patch = AppConfigPatch::default();
+		patch.execution_max_steps = Some(9);
+		let merged = merge_patch_into_text(existing, &patch_table(&patch));
+		assert!(
+			merged.contains("[[items]] # ports = ["),
+			"array-table header kept verbatim: {merged}"
+		);
+		assert!(merged.contains("name = \"a\""), "array body kept: {merged}");
+		assert!(merged.contains("max_steps = 9"), "patched key applied: {merged}");
+		assert!(
+			merged.contains("[tools]\nbash_timeout_secs = 30"),
+			"following section not swallowed: {merged}"
+		);
 	}
 
 	#[test]
