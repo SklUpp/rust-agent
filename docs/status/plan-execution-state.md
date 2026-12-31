@@ -247,7 +247,7 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   решением.
 - **Q3 (checkpoint GC):** сейчас — страхующий `<ref>.lock` +
   чистка на `session.delete`; полная GC-политика и Shadow Git —
-  Фаза 4. Источник решений — PLAN.md Supplement 12.
+  Фаза 4. Источник решений — PLAN.md §0.
 - **Config-запись без `toml_edit` (осознанный компромисс):**
   `config.patch` сливает патч в существующий файл по секциям:
   нетронутые секции сохраняются verbatim (комментарии целы),
