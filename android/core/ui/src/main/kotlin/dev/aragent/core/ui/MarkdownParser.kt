@@ -24,25 +24,21 @@ private val markdownHeading = Regex("""^(#{1,6})\s+(.+)$""")
 
 private val markdownBullet = Regex("""^([-*+•]|\d+\.)\s+(.+)$""")
 
-/** Leading run of [ch] in [trimmed] (already start-trimmed): the fence
- *  marker length for CommonMark fences (``` / ```` / ~~~ / ~~~~ …). */
-private fun fenceRunLength(trimmed: String, ch: Char): Int {
-    var count = 0
-    while (count < trimmed.length && trimmed[count] == ch) count++
-    return count
-}
+private const val MIN_FENCE_LENGTH = 3
 
 /** Fence opener at the start of [trimmed]: `` ` `` or `~` repeated at
- *  least 3 times. Returns `(char, runLength)` or null. */
+ *  least [MIN_FENCE_LENGTH] times. Returns `(char, runLength)` or null. */
 private fun fenceOpener(trimmed: String): Pair<Char, Int>? {
-    val first = trimmed.firstOrNull() ?: return null
-    if (first != '`' && first != '~') return null
-    val run = fenceRunLength(trimmed, first)
+    val first = trimmed.firstOrNull()
+    val run = if (first == null) 0 else trimmed.takeWhile { it == first }.length
+    val isFenceChar = first == '`' || first == '~'
     // Backtick fence info strings may not contain backticks (the run
     // already consumed the maximal prefix, so any further backtick in
     // the info disqualifies it as an opener).
-    if (first == '`' && trimmed.substring(run).contains('`')) return null
-    return if (run >= 3) first to run else null
+    val hasBacktickInfo = first == '`' && trimmed.substring(run).contains('`')
+    val validRun = first != null && isFenceChar && run >= MIN_FENCE_LENGTH
+    val valid = validRun && !hasBacktickInfo
+    return if (first != null && valid) first to run else null
 }
 
 private fun startsOtherMarkdownBlock(line: String): Boolean {
@@ -61,7 +57,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     val paragraphBuf = mutableListOf<String>()
     var inFence = false
     var fenceChar = '`'
-    var fenceLength = 3
+    var fenceLength = MIN_FENCE_LENGTH
     var fenceLang = ""
     val fenceBuf = mutableListOf<String>()
     var idx = 0
@@ -77,7 +73,10 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
         val rawLine = lines[idx]
         val trimmed = rawLine.trimStart()
         val fence = fenceOpener(trimmed)
-        if (fence != null && (!inFence || (fence.first == fenceChar && fence.second >= fenceLength))) {
+        val fenceMatches = fence != null &&
+            fence.first == fenceChar &&
+            fence.second >= fenceLength
+        if (fence != null && (!inFence || fenceMatches)) {
             if (!inFence) {
                 flushParagraph()
                 inFence = true
@@ -92,7 +91,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                 )
                 inFence = false
                 fenceChar = '`'
-                fenceLength = 3
+                fenceLength = MIN_FENCE_LENGTH
                 fenceLang = ""
                 fenceBuf.clear()
             }
@@ -145,7 +144,8 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                     ) {
                         break
                     }
-                    rows += fitMarkdownTableRow(splitMarkdownTableRow(candidate), header.size)
+                    val cells = splitMarkdownTableRow(candidate)
+                    rows += List(header.size) { index -> cells.getOrElse(index) { "" } }
                     rowIdx++
                 }
                 blocks += MarkdownBlock.Table(header = header, rows = rows)
@@ -238,9 +238,6 @@ private fun endsWithUnescapedPipe(value: String): Boolean {
     }
     return backslashes % 2 == 0
 }
-
-private fun fitMarkdownTableRow(cells: List<String>, columnCount: Int): List<String> =
-    List(columnCount) { index -> cells.getOrElse(index) { "" } }
 
 /** Inline Markdown link `[label](url)` parsed by [parseMarkdownLinkAt]. */
 data class MarkdownLink(val label: String, val url: String, val nextIndex: Int)

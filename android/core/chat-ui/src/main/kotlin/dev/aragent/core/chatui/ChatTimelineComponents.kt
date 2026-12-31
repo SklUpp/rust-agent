@@ -88,6 +88,7 @@ fun decodeChatAttachmentBitmap(dataBase64: String, maxPx: Int = 512): androidx.c
 }
 
 @Composable
+@Suppress("FunctionNaming")
 internal fun ChatAttachmentThumbnails(
     attachments: List<ChatAttachment>,
     stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
@@ -145,6 +146,7 @@ private const val USER_BUBBLE_WIDTH_FRACTION = 0.88f
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+@Suppress("FunctionNaming")
 fun UserMessageBubble(
     message: ChatMessage,
     onContextRequest: (ChatMessage) -> Unit = {},
@@ -161,19 +163,7 @@ fun UserMessageBubble(
     // right-aligned, capped at 88% of the row width. The 48dp
     // min-height stays as an invisible touch zone (visualRules:
     // keep the compact look, expand the touch area invisibly).
-    val userBubbleShape = RoundedCornerShape(
-        topStart = 12.dp,
-        topEnd = 12.dp,
-        bottomEnd = 3.dp,
-        bottomStart = 12.dp,
-    )
-    // Targeted message (contextual action bar open): lift the surface one
-    // tonal step so the selection is visible in both palettes.
-    val userBubbleColor = if (isActionTargeted) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
+    val (userBubbleShape, userBubbleColor) = userBubbleAppearance(isActionTargeted)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
         Box(
@@ -202,23 +192,13 @@ fun UserMessageBubble(
                 )
                 if (message.text.isNotEmpty()) {
                     if (compact) {
-                        Text(
+                        userMessageCompactText(
                             text = message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = if (textExpanded) Int.MAX_VALUE else 4,
-                            onTextLayout = { if (!textExpanded) textOverflow = it.hasVisualOverflow },
+                            textExpanded = textExpanded,
+                            textOverflow = textOverflow,
+                            onToggleExpanded = { textExpanded = !textExpanded },
+                            onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
                         )
-                        if (textExpanded || textOverflow) {
-                            Icon(
-                                imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore,
-                                contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clickable(role = Role.Button) { textExpanded = !textExpanded }
-                                    .padding(LocalAragentSpacingTokens.current.lg)
-                                    .size(LocalAragentDimensTokens.current.iconSmMd),
-                            )
-                        }
                     } else {
                         Text(
                             text = message.text,
@@ -228,6 +208,61 @@ fun UserMessageBubble(
                 }
             }
         }
+    }
+}
+
+/** Bubble shape and fill: 12dp corners with a 3dp tail at bottom-end
+ *  on the L2 surface; a targeted message (contextual action bar open)
+ *  lifts the surface one tonal step so the selection is visible in
+ *  both palettes. */
+@Composable
+private fun userBubbleAppearance(isActionTargeted: Boolean): Pair<RoundedCornerShape, Color> {
+    val shape = RoundedCornerShape(
+        topStart = 12.dp,
+        topEnd = 12.dp,
+        bottomEnd = 3.dp,
+        bottomStart = 12.dp,
+    )
+    val color = if (isActionTargeted) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    return shape to color
+}
+
+/** Compact-variant body text: capped at 4 lines with an expand toggle
+ *  shown while expanded or overflowing. */
+@Composable
+private fun userMessageCompactText(
+    text: String,
+    textExpanded: Boolean,
+    textOverflow: Boolean,
+    onToggleExpanded: () -> Unit,
+    onTextLayoutOverflow: (Boolean) -> Unit,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge,
+        maxLines = if (textExpanded) Int.MAX_VALUE else 4,
+        onTextLayout = { onTextLayoutOverflow(it.hasVisualOverflow) },
+    )
+    if (textExpanded || textOverflow) {
+        Icon(
+            imageVector = if (textExpanded) {
+                AragentIcons.Outlined.ExpandLess
+            } else {
+                AragentIcons.Outlined.ExpandMore
+            },
+            contentDescription = stringResource(
+                if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more,
+            ),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clickable(role = Role.Button) { onToggleExpanded() }
+                .padding(LocalAragentSpacingTokens.current.lg)
+                .size(LocalAragentDimensTokens.current.iconSmMd),
+        )
     }
 }
 
