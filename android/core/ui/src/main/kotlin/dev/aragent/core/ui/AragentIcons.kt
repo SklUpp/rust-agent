@@ -2163,6 +2163,15 @@ private const val BRANCH_LEFT_X = 6.0f
 /** Right spine x of the git branch fork. */
 private const val BRANCH_RIGHT_X = 18.0f
 
+/** Radius of the GitBranch node rings. */
+private const val BRANCH_NODE_RADIUS = 1.8f
+
+/** Kappa offset of the GitBranch node rings (r * 0.5523, rounded). */
+private const val BRANCH_NODE_KAPPA = 1.0f
+
+/** Top Y of the bottom-left GitBranch node ring. */
+private const val BRANCH_NODE_BOTTOM_TOP = 11.4f
+
 /** Top y of the right branch spine. */
 private const val BRANCH_RIGHT_TOP = 6.0f
 
