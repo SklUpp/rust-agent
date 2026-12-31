@@ -1299,6 +1299,12 @@ fn rule_matches(rule: &IgnoreRule, rel: &str, is_dir: bool) -> bool {
 			if rule.dir_only && index == last && !is_dir {
 				continue;
 			}
+			// `foo/**` matches paths inside `foo`, not `foo` itself
+			// (git does not ignore the directory itself, so a
+			// `!foo/keep.txt` negation still works).
+			if index == last && pattern.ends_with("/**") {
+				continue;
+			}
 			if wildcard_match(pattern, &prefix) {
 				return true;
 			}
@@ -1721,6 +1727,18 @@ fn init_store(store: &Path, workspace_root: &Path) -> Result<()> {
 }
 
 pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+	// A symlinked destination (e.g. `.git/config` linked elsewhere)
+	// must be written through to its target, not replaced by a
+	// regular file.
+	let resolved;
+	let path = match fs::symlink_metadata(path) {
+		Ok(meta) if meta.file_type().is_symlink() => {
+			resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+			resolved.as_path()
+		},
+		_ => path,
+	};
+	let existing_perms = fs::metadata(path).ok().map(|meta| meta.permissions());
 	let parent = path.parent().unwrap_or_else(|| Path::new("."));
 	let name = path
 		.file_name()
@@ -1733,6 +1751,11 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 			.write(true)
 			.create_new(true)
 			.open(&temp)?;
+		if let Some(perms) = existing_perms {
+			// Keep a 0600 `.git/config` (credentials in remote URLs)
+			// restrictive across the temp+rename replacement.
+			file.set_permissions(perms)?;
+		}
 		file.write_all(bytes)?;
 		file.sync_all()?;
 		drop(file);

@@ -1879,6 +1879,13 @@ fn collect_ignore_rules(root: &Path, dir: &Path, rel_dir: &str, rules: &mut Vec<
 		} else {
 			format!("{rel_dir}/{name}")
 		};
+		// Git never re-includes paths inside an excluded directory, so
+		// a `.gitignore` inside an ignored directory (e.g. `!keep.txt`
+		// under a root `sub/` exclusion) must not be consulted — and
+		// an ignored subtree (target/, node_modules/) is skipped whole.
+		if super::shadow::is_ignored(&rel, rules, true) {
+			continue;
+		}
 		collect_ignore_rules(root, &path, &rel, rules);
 	}
 }

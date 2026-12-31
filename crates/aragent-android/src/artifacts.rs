@@ -822,6 +822,20 @@ fn write_artifact_file(root: &Path, id: u64, bytes: &[u8], cancel: &CancelSignal
 	if outcome.is_ok() {
 		outcome = temp_file.sync_all().map_err(|_| write_failed());
 	}
+	// Re-apply the restrictive mode after sync so a pathological
+	// umask cannot strip owner bits from the temp file.
+	#[cfg(unix)]
+	if outcome.is_ok() {
+		use std::os::unix::fs::PermissionsExt;
+		outcome = temp_file
+			.set_permissions(fs::Permissions::from_mode(FILE_MODE))
+			.map_err(|_| write_failed());
+	}
+	// Cancellation arriving during sync_all must still abort before
+	// the rename commits the artifact.
+	if outcome.is_ok() && is_cancelled(cancel) {
+		outcome = Err(ApiError::cancelled());
+	}
 	drop(temp_file);
 	if outcome.is_err() {
 		let _ = fs::remove_file(&temp_path);
@@ -832,8 +846,14 @@ fn write_artifact_file(root: &Path, id: u64, bytes: &[u8], cancel: &CancelSignal
 		return Err(write_failed());
 	}
 	// Required parent-dir sync, matching `DirSync::Required` callers.
-	let dir = fs::File::open(root).map_err(|_| write_failed())?;
-	dir.sync_all().map_err(|_| write_failed())
+	// If it fails after the rename landed, remove the target so the
+	// caller's reserve accounting stays consistent with what is on disk.
+	let dir_sync = fs::File::open(root).and_then(|dir| dir.sync_all());
+	if dir_sync.is_err() {
+		let _ = fs::remove_file(&target);
+		return Err(write_failed());
+	}
+	Ok(())
 }
 
 fn list_artifact_ids(root: &Path) -> Result<Vec<String>> {
