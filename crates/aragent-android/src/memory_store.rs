@@ -1708,7 +1708,11 @@ async fn embed_with_timeout(
 	if is_cancelled(cancel) {
 		return Err(ApiError::cancelled());
 	}
-	let timeout = Duration::from_millis(port.timeout_ms().max(1));
+	let timeout = Duration::from_millis(
+		port
+			.timeout_ms()
+			.clamp(1, aragent_engine::DEFAULT_EMBED_TIMEOUT_MS),
+	);
 	let mut cancel_wait = cancel.clone();
 	let mut cancel_arg = cancel.clone();
 	let future = port.embed(kind, &inputs, cancel_arg);
@@ -1738,6 +1742,9 @@ async fn embed_query(
 	let mut vectors = embed_with_timeout(port, EmbedKind::Query, vec![input], cancel)
 		.await
 		.ok()?;
+	if vectors.len() != 1 {
+		return None;
+	}
 	let vector = vectors.pop()?;
 	if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
 		return None;
