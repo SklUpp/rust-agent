@@ -163,6 +163,8 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("execution.stream_retries", execution_stream_retries);
 	present!("execution.read_only_window", execution_read_only_window);
 	present!("execution.retry_sleep_cap_secs", execution_retry_sleep_cap_secs);
+	present!("execution.retry_on_thinking_only", execution_retry_on_thinking_only);
+	present!("execution.preserve_and_continue", execution_preserve_and_continue);
 	present!("execution.thinking_level", execution_thinking_level);
 	present!("subagents.max_depth", subagents_max_depth);
 	present!("subagents.max_concurrent", subagents_max_concurrent);
@@ -308,6 +310,14 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(n) = patch.execution_retry_sleep_cap_secs {
 		section(&mut root, "execution").insert("retry_sleep_cap_secs".into(), int(n));
+	}
+	if let Some(v) = patch.execution_retry_on_thinking_only {
+		section(&mut root, "execution")
+			.insert("retry_on_thinking_only".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.execution_preserve_and_continue {
+		section(&mut root, "execution")
+			.insert("preserve_and_continue".into(), toml::Value::Boolean(v));
 	}
 	if let Some(level) = &patch.execution_thinking_level {
 		section(&mut root, "execution")
@@ -817,6 +827,14 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("execution.stream_retries", serde_json::json!(config.execution_stream_retries));
 	put!("execution.read_only_window", serde_json::json!(config.execution_read_only_window));
 	put!("execution.retry_sleep_cap_secs", serde_json::json!(config.execution_retry_sleep_cap_secs));
+	put!(
+		"execution.retry_on_thinking_only",
+		serde_json::json!(config.execution_retry_on_thinking_only)
+	);
+	put!(
+		"execution.preserve_and_continue",
+		serde_json::json!(config.execution_preserve_and_continue)
+	);
 	put!("execution.thinking_level", serde_json::json!(config.execution_thinking_level));
 	put!("subagents.max_depth", serde_json::json!(config.subagents_max_depth));
 	put!("subagents.max_concurrent", serde_json::json!(config.subagents_max_concurrent));
