@@ -180,8 +180,9 @@ ATT-24. Волны 1.1–4.2 приземлены (хеши — в `plan-executi
   `MessageSelectionSheet` (Копировать / Цитировать `> ...` в
   композер через `quoteMessageInput`).
 - **Композер и TopBar (волны 3.1–3.2, приземлено):** `ComposerPanel`
-  — единый 2-рядный контейнер в окне с рамкой (`surfaceContainerLow`
-  + hairline `outline`), редактор `ChatComposerCore` + нижний ряд
+  — единый 2-рядный контейнер без внешней рамки, только заливка
+  (`surfaceContainerLow`, правка владельца 2026-12-31, PLAN.md
+  ATT-30 UI), редактор `ChatComposerCore` + нижний ряд
   `ChatStatusBar`. В поле: `[+]` вложение, единый `BasicTextField`
   (Enter = `\n`, Ctrl+Enter = отправка), кнопка очистки `×` удалена;
   рост до 280dp с `animateContentSize` и fullscreen-handle без
@@ -230,9 +231,8 @@ ATT-24. Волны 1.1–4.2 приземлены (хеши — в `plan-executi
   `LazyLayoutCacheWindow(ahead = 150dp, behind = 100dp)` +
   `contentType` у `LazyColumn`; `HapticFeedback.Confirm` на
   раскрытие/копирование/отправку/Stop, `LongPress` на long-press.
-  Разделитель ходов — 1dp `outlineVariant` без дополнительного
-  alpha (в 4.2 снят `alpha45`; фактически контрастнее, чем до волны,
-  — цель «приглушить» не подтверждена).
+  Разделителя ходов нет (правка владельца 2026-12-31, PLAN.md
+  ATT-30 UI): между ходами только верхний отступ `md` у старта хода.
 
 ## Платформа и доступность
 
