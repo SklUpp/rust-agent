@@ -132,6 +132,7 @@ import dev.aragent.core.chatui.ContextTurnUsage
 import dev.aragent.core.chatui.ContextUsedBreakdown
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.aragent.core.chatui.ContextProviderTotal
 import dev.aragent.core.chatui.ContextUsedPopup
 import dev.aragent.core.chatui.ChatStatusBar
 import dev.aragent.core.chatui.ComposerPanel
@@ -1669,8 +1670,9 @@ private fun ChatContent(
                 onDismissRequest = { contextUsedExpanded = false },
                 breakdown = contextUsedBreakdown,
                 turnUsages = contextUsedTurnUsages,
-                providerTotalTokens = state.contextUsedTokens.takeIf { it > 0L },
-                providerPercent = state.contextPercent,
+                providerTotal = state.contextUsedTokens.takeIf { it > 0L }?.let {
+                    ContextProviderTotal(tokens = it, percent = state.contextPercent)
+                },
             )
         }
         } else {

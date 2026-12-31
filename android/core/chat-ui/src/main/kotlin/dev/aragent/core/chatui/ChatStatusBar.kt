@@ -195,7 +195,6 @@ fun ChatStatusBar(
         },
     )
     val modelDescription = stringResource(R.string.chat_status_model_description, model)
-    val fontWeightAdjustment = systemFontWeightAdjustment()
 
     Row(
         modifier = modifier
@@ -264,78 +263,19 @@ fun ChatStatusBar(
                 )
             }
         }
-        // One bordered block, two 48dp tap zones; thinking hidden
-        // when levels are empty (reasoning unavailable).
         val resolvedThinkingLevel = resolveCurrentThinkingLevel(
             thinkingLevel,
             customThinkingLevel,
             thinkingLevels,
         )
-        val showThinking = resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()
-        if (model.isNotBlank() || showThinking) {
-            Row(
-                modifier = Modifier
-                    .clip(MaterialTheme.shapes.small)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceContainerLow,
-                        MaterialTheme.shapes.small,
-                    )
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (model.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .heightIn(min = ChatStatusBarTouchMinHeight)
-                            .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-                            .padding(
-                                horizontal = LocalAragentSpacingTokens.current.md,
-                                vertical = LocalAragentSpacingTokens.current.sm,
-                            )
-                            .semantics { contentDescription = modelDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(
-                                LocalAragentSpacingTokens.current.xxs,
-                            ),
-                        ) {
-                            Text(
-                                text = modelDisplayName(model),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = normalizedFontWeight(
-                                    FontWeight.SemiBold,
-                                    fontWeightAdjustment,
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 200.dp),
-                            )
-                            if (onModelClick != null) {
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(
-                                        LocalAragentDimensTokens.current.iconSm,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (showThinking) {
-                    ThinkingLevelSegment(
-                        level = resolvedThinkingLevel.orEmpty(),
-                        thinkingLevels = thinkingLevels,
-                        onThinkingLevelChange = onThinkingLevelChange,
-                    )
-                }
-            }
-        }
+        ModelThinkingBlock(
+            model = model,
+            modelDescription = modelDescription,
+            onModelClick = onModelClick,
+            resolvedThinkingLevel = resolvedThinkingLevel,
+            thinkingLevels = thinkingLevels,
+            onThinkingLevelChange = onThinkingLevelChange,
+        )
         Box(modifier = Modifier.weight(1f))
         if (permissionMode.isNotBlank()) {
             PermissionModePill(
@@ -449,6 +389,84 @@ private fun ThinkingLevelSegment(
  */
 @Composable
 @Suppress("FunctionNaming")
+private fun ModelThinkingBlock(
+    model: String,
+    modelDescription: String,
+    onModelClick: (() -> Unit)?,
+    resolvedThinkingLevel: String?,
+    thinkingLevels: List<String>,
+    onThinkingLevelChange: (String) -> Unit,
+) {
+    val fontWeightAdjustment = systemFontWeightAdjustment()
+    val showThinking = resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()
+    if (model.isNotBlank() || showThinking) {
+        Row(
+            modifier = Modifier
+                .clip(MaterialTheme.shapes.small)
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    MaterialTheme.shapes.small,
+                )
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (model.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .heightIn(min = ChatStatusBarTouchMinHeight)
+                        .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+                        .padding(
+                            horizontal = LocalAragentSpacingTokens.current.md,
+                            vertical = LocalAragentSpacingTokens.current.sm,
+                        )
+                        .semantics { contentDescription = modelDescription },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(
+                            LocalAragentSpacingTokens.current.xxs,
+                        ),
+                    ) {
+                        Text(
+                            text = modelDisplayName(model),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = normalizedFontWeight(
+                                FontWeight.SemiBold,
+                                fontWeightAdjustment,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 200.dp),
+                        )
+                        if (onModelClick != null) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(
+                                    LocalAragentDimensTokens.current.iconSm,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            if (showThinking) {
+                ThinkingLevelSegment(
+                    level = resolvedThinkingLevel.orEmpty(),
+                    thinkingLevels = thinkingLevels,
+                    onThinkingLevelChange = onThinkingLevelChange,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
 private fun PermissionModePill(
     permissionMode: String,
     onPermissionModeChange: ((String) -> Unit)?,
@@ -499,18 +517,34 @@ private fun PermissionModePill(
             }
         }
         if (onPermissionModeChange != null) {
-            DropdownMenu(expanded = showPermissionMenu, onDismissRequest = { showPermissionMenu = false }) {
-                CHAT_PERMISSION_MODES.forEach { mode ->
-                    ChatMenuOptionRow(
-                        label = permissionModeLabel(mode),
-                        active = isDropdownOptionActive(mode, permissionMode, ignoreCase = true),
-                        onClick = {
-                            showPermissionMenu = false
-                            onPermissionModeChange(mode)
-                        },
-                    )
-                }
-            }
+            PermissionModeDropdown(
+                expanded = showPermissionMenu,
+                permissionMode = permissionMode,
+                onDismiss = { showPermissionMenu = false },
+                onSelect = { mode ->
+                    showPermissionMenu = false
+                    onPermissionModeChange(mode)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun PermissionModeDropdown(
+    expanded: Boolean,
+    permissionMode: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        CHAT_PERMISSION_MODES.forEach { mode ->
+            ChatMenuOptionRow(
+                label = permissionModeLabel(mode),
+                active = isDropdownOptionActive(mode, permissionMode, ignoreCase = true),
+                onClick = { onSelect(mode) },
+            )
         }
     }
 }

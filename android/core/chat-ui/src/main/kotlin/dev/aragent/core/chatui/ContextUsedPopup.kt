@@ -46,9 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -71,9 +69,6 @@ private val CONTEXT_USED_CHART_HEIGHT = 72.dp
 private val CONTEXT_USED_LEGEND_DOT_SIZE = 8.dp
 private val CONTEXT_USED_ROW_BAR_HEIGHT = 4.dp
 private const val CONTEXT_USED_CHART_BAR_WIDTH_FRACTION = 0.72f
-
-/** Cap on charted turns (wave 2): the latest 30 bars of the window. */
-private const val CONTEXT_USED_CHART_MAX_TURNS = 30
 
 /** Card anchor offset below the status-bar inset (TopBar height zone). */
 private val CONTEXT_USED_POPUP_TOP_OFFSET = 64.dp
@@ -147,6 +142,13 @@ internal data class ContextAddedBar(
     val addedFraction: Float,
     val totalFraction: Float,
     val cacheFraction: Float,
+)
+
+/** Provider prompt total shown in the popup header. */
+@Immutable
+data class ContextProviderTotal(
+    val tokens: Long,
+    val percent: Int?,
 )
 
 /** Chart series selectable in the tabbed per-turn chart. */
@@ -227,52 +229,6 @@ internal fun contextAddedBars(usages: List<ContextTurnUsage>): List<ContextAdded
     }
 }
 
-/** Latest-[maxTurns] window of [bars]. */
-internal fun contextChartWindow(
-    bars: List<ContextAddedBar>,
-    maxTurns: Int = CONTEXT_USED_CHART_MAX_TURNS,
-): List<ContextAddedBar> = bars.takeLast(maxTurns.coerceAtLeast(1))
-
-/** Token value of [bar] in [series]. */
-internal fun contextBarTokens(bar: ContextAddedBar, series: ContextChartSeries): Long = when (series) {
-    ContextChartSeries.Added -> bar.addedTokens
-    ContextChartSeries.Total -> bar.totalTokens
-    ContextChartSeries.Cache -> bar.cacheTokens
-}
-
-/** Fractions rescaled to the selected series peak. */
-internal fun contextChartFractions(
-    bars: List<ContextAddedBar>,
-    series: ContextChartSeries,
-): List<Float> {
-    val peak = bars.maxOfOrNull { contextBarTokens(it, series) } ?: 0L
-    if (peak <= 0L) return bars.map { 0f }
-    return bars.map { (contextBarTokens(it, series).toDouble() / peak.toDouble()).toFloat() }
-}
-
-/** Index of the peak bar of [series] inside [bars], or -1 when empty. */
-internal fun contextBarPeak(
-    bars: List<ContextAddedBar>,
-    series: ContextChartSeries,
-): Int {
-    var peakIndex = -1
-    var peakValue = -1L
-    bars.forEachIndexed { index, bar ->
-        val value = contextBarTokens(bar, series)
-        if (value > peakValue) {
-            peakValue = value
-            peakIndex = index
-        }
-    }
-    return peakIndex
-}
-
-/** Token subtotal of one breakdown group. */
-internal fun contextGroupSubtotal(
-    slices: List<ContextUsedSlice>,
-    group: ContextUsedGroup,
-): Long = slices.filter { it.category.group == group }.sumOf { it.tokens }
-
 /** Context details Dialog: backdrop scrim, card anchored top-end
  *  under the TopBar. */
 @Composable
@@ -282,8 +238,7 @@ fun ContextUsedPopup(
     onDismissRequest: () -> Unit,
     breakdown: ContextUsedBreakdown?,
     turnUsages: List<ContextTurnUsage>,
-    providerTotalTokens: Long? = null,
-    providerPercent: Int? = null,
+    providerTotal: ContextProviderTotal? = null,
     modifier: Modifier = Modifier,
 ) {
     if (!expanded) return
@@ -312,8 +267,7 @@ fun ContextUsedPopup(
             ContextUsedPopupSurface(
                 breakdown = breakdown,
                 turnUsages = turnUsages,
-                providerTotalTokens = providerTotalTokens,
-                providerPercent = providerPercent,
+                providerTotal = providerTotal,
                 onDismissRequest = onDismissRequest,
                 modifier = modifier
                     .align(Alignment.TopEnd)
@@ -332,13 +286,11 @@ fun ContextUsedPopup(
 private fun ContextUsedPopupSurface(
     breakdown: ContextUsedBreakdown?,
     turnUsages: List<ContextTurnUsage>,
-    providerTotalTokens: Long?,
-    providerPercent: Int?,
+    providerTotal: ContextProviderTotal?,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
     val slices = remember(breakdown) { breakdown?.let(::contextUsedSlices).orEmpty() }
     Surface(
         modifier = modifier
@@ -355,40 +307,7 @@ private fun ContextUsedPopupSurface(
                 .padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.context_used_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                if (providerTotalTokens != null && providerTotalTokens > 0L) {
-                    Text(
-                        text = "${formatCompactCount(providerTotalTokens)} · " +
-                            formatContextPercent(providerPercent ?: 0, providerTotalTokens),
-                        style = MaterialTheme.typography.bodySmall.tnum,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        softWrap = false,
-                        maxLines = 1,
-                    )
-                }
-                IconButton(
-                    onClick = onDismissRequest,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(dimens.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = stringResource(R.string.context_used_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(dimens.iconMd),
-                    )
-                }
-            }
+            ContextPopupHeader(providerTotal, onDismissRequest)
             ContextTreemapSection(slices = slices)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ContextAddedChartSection(turnUsages = turnUsages)
@@ -425,66 +344,76 @@ private fun ContextTreemapSection(
                 )
             }
             val description = parts.joinToString(" · ")
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(CONTEXT_USED_TREEMAP_HEIGHT)
-                    .clip(MaterialTheme.shapes.small)
-                    .semantics { contentDescription = description },
-            ) {
-                val cells = remember(slices, maxWidth, maxHeight) {
-                    contextUsedTreemapCells(slices, maxWidth.value, maxHeight.value)
-                }
-                // Tonal cells, 1dp frame, in-cell labels by area.
-                val cellShape = MaterialTheme.shapes.small
-                val cellBorder = MaterialTheme.colorScheme.outlineVariant
-                for (cell in cells) {
-                    val color = when (cell.category) {
-                        ContextUsedCategory.System -> MaterialTheme.colorScheme.surfaceContainerHighest
-                        ContextUsedCategory.Tools -> MaterialTheme.colorScheme.secondaryContainer
-                        ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primaryContainer
-                        ContextUsedCategory.ToolResults -> MaterialTheme.colorScheme.tertiaryContainer
-                        ContextUsedCategory.Summary -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                    val showLabel = cell.width >= CONTEXT_USED_CELL_LABEL_MIN_WIDTH &&
-                        cell.height >= CONTEXT_USED_CELL_LABEL_MIN_HEIGHT
-                    Box(
-                        modifier = Modifier
-                            .offset(x = cell.left.dp, y = cell.top.dp)
-                            .size(width = cell.width.dp, height = cell.height.dp)
-                            .clip(cellShape)
-                            .background(color, cellShape)
-                            .border(1.dp, cellBorder, cellShape)
-                            .padding(spacing.dense),
-                    ) {
-                        if (showLabel) {
-                            Column {
-                                Text(
-                                    text = stringResource(cell.category.labelRes),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    softWrap = false,
-                                    maxLines = 1,
-                                )
-                                if (cell.height >= CONTEXT_USED_CELL_TOKENS_MIN_HEIGHT) {
-                                    Text(
-                                        text = formatCompactCount(cell.tokens),
-                                        style = MaterialTheme.typography.labelSmall.tnum,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        softWrap = false,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            ContextTreemapCells(slices, description)
             Text(
                 text = stringResource(R.string.context_used_treemap_scaling_footnote),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun ContextTreemapCells(
+    slices: List<ContextUsedSlice>,
+    description: String,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(CONTEXT_USED_TREEMAP_HEIGHT)
+            .clip(MaterialTheme.shapes.small)
+            .semantics { contentDescription = description },
+    ) {
+        val cells = remember(slices, maxWidth, maxHeight) {
+            contextUsedTreemapCells(slices, maxWidth.value, maxHeight.value)
+        }
+        // Tonal cells, 1dp frame, in-cell labels by area.
+        val cellShape = MaterialTheme.shapes.small
+        val cellBorder = MaterialTheme.colorScheme.outlineVariant
+        for (cell in cells) {
+            val color = when (cell.category) {
+                ContextUsedCategory.System -> MaterialTheme.colorScheme.surfaceContainerHighest
+                ContextUsedCategory.Tools -> MaterialTheme.colorScheme.secondaryContainer
+                ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primaryContainer
+                ContextUsedCategory.ToolResults -> MaterialTheme.colorScheme.tertiaryContainer
+                ContextUsedCategory.Summary -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val showLabel = cell.width >= CONTEXT_USED_CELL_LABEL_MIN_WIDTH &&
+                cell.height >= CONTEXT_USED_CELL_LABEL_MIN_HEIGHT
+            Box(
+                modifier = Modifier
+                    .offset(x = cell.left.dp, y = cell.top.dp)
+                    .size(width = cell.width.dp, height = cell.height.dp)
+                    .clip(cellShape)
+                    .background(color, cellShape)
+                    .border(1.dp, cellBorder, cellShape)
+                    .padding(spacing.dense),
+            ) {
+                if (showLabel) {
+                    Column {
+                        Text(
+                            text = stringResource(cell.category.labelRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = false,
+                            maxLines = 1,
+                        )
+                        if (cell.height >= CONTEXT_USED_CELL_TOKENS_MIN_HEIGHT) {
+                            Text(
+                                text = formatCompactCount(cell.tokens),
+                                style = MaterialTheme.typography.labelSmall.tnum,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -521,60 +450,21 @@ private fun ContextAddedChartSection(
 @Composable
 @Suppress("FunctionNaming")
 private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
-    val spacing = LocalAragentSpacingTokens.current
-    var selected by remember { mutableStateOf(ContextChartSeries.Added) }
+    var selectedSeries by remember { mutableStateOf(ContextChartSeries.Added) }
     val window = remember(bars) { contextChartWindow(bars) }
-    val fractions = remember(window, selected) { contextChartFractions(window, selected) }
-    val barColor = when (selected) {
+    val fractions = remember(window, selectedSeries) {
+        contextChartFractions(window, selectedSeries)
+    }
+    val barColor = when (selectedSeries) {
         ContextChartSeries.Added -> MaterialTheme.colorScheme.onSurface
         ContextChartSeries.Total -> MaterialTheme.colorScheme.outlineVariant
         ContextChartSeries.Cache -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val values = window.joinToString(" · ") { bar ->
-        formatCompactCount(contextBarTokens(bar, selected))
+        formatCompactCount(contextBarTokens(bar, selectedSeries))
     }
     val description = stringResource(R.string.context_used_chart_description, values)
-    // Series tabs; one column per turn (latest 30); axis first/peak/last.
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
-    ) {
-        for (series in ContextChartSeries.entries) {
-            val isSelected = series == selected
-            Box(
-                modifier = Modifier
-                    .clip(MaterialTheme.shapes.small)
-                    .background(
-                        if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
-                        MaterialTheme.shapes.small,
-                    )
-                    .clickable { selected = series }
-                    .semantics {
-                        role = Role.Tab
-                        selected = isSelected
-                    }
-                    .heightIn(min = 40.dp)
-                    .padding(horizontal = spacing.sm, vertical = spacing.xs),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(series.labelRes),
-                    style = MaterialTheme.typography.labelMedium.tnum,
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    softWrap = false,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    ContextChartTabs(selectedSeries) { selectedSeries = it }
     Canvas(
         Modifier.fillMaxWidth().height(CONTEXT_USED_CHART_HEIGHT)
             .semantics { contentDescription = description },
@@ -592,34 +482,7 @@ private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
             )
         }
     }
-    val peakIndex = contextBarPeak(window, selected)
-    val axisTextStyle = MaterialTheme.typography.labelSmall.tnum
-    val axisColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = "#1", style = axisTextStyle, color = axisColor, softWrap = false)
-        if (peakIndex >= 0) {
-            Text(
-                text = stringResource(
-                    R.string.context_used_chart_peak,
-                    formatCompactCount(contextBarTokens(window[peakIndex], selected)),
-                ),
-                style = axisTextStyle,
-                color = axisColor,
-                softWrap = false,
-                maxLines = 1,
-            )
-        }
-        Text(
-            text = "#${window.size}",
-            style = axisTextStyle,
-            color = axisColor,
-            softWrap = false,
-        )
-    }
+    ContextChartAxis(window, selectedSeries)
 }
 
 @Composable

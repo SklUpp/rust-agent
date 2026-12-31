@@ -580,6 +580,26 @@ internal fun metaPillIconVector(icon: MetaPillIcon): ImageVector? = when (icon) 
     MetaPillIcon.Ask -> AragentIcons.Outlined.HelpOutline
 }
 
+/** Soft right-edge fade for over-cap error pill text. */
+private fun Modifier.errorRightFade(enabled: Boolean): Modifier = if (!enabled) {
+    this
+} else {
+    drawWithContent {
+        drawContent()
+        val fadeStart = size.width * ERROR_PILL_FADE_START_FRACTION
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startX = fadeStart,
+                endX = size.width,
+            ),
+            topLeft = Offset(fadeStart, 0f),
+            size = Size(size.width - fadeStart, size.height),
+            blendMode = BlendMode.DstOut,
+        )
+    }
+}
+
 /**
  * One compact tool meta pill: `surfaceContainerHigh` fill (or
  * `errorContainer` for [MetaPillTone.Error]), 6dp corners, no border,
@@ -642,24 +662,7 @@ internal fun ToolMetaPill(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (errorFade) {
-                    Modifier.drawWithContent {
-                        drawContent()
-                        val fadeStart = size.width * ERROR_PILL_FADE_START_FRACTION
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(Color.Transparent, Color.Black),
-                                startX = fadeStart,
-                                endX = size.width,
-                            ),
-                            topLeft = Offset(fadeStart, 0f),
-                            size = Size(size.width - fadeStart, size.height),
-                            blendMode = BlendMode.DstOut,
-                        )
-                    }
-                } else {
-                    Modifier
-                },
+                modifier = Modifier.errorRightFade(errorFade),
             )
         }
     }
