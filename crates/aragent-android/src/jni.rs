@@ -132,8 +132,8 @@ pub extern "system" fn Java_dev_aragent_agent_AgentNative_nativeInitRuntime<'loc
 					.map(Path::to_path_buf)
 			})
 			.unwrap_or_else(|| PathBuf::from("."));
-		crate::log::init(files_dir);
-		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key) {
+		crate::log::init(files_dir.clone());
+		match Bridge::new(sessions_dir, workspace_dir, router_url, api_key, files_dir) {
 			Ok(bridge) => {
 				*guard = Some(Arc::new(bridge));
 				ok_json()

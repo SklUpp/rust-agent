@@ -150,6 +150,9 @@ pub struct AppConfig {
 	pub context_append_system_prompt: Option<String>,
 	// [checkpoints]
 	pub checkpoints_per_turn: bool,
+	pub checkpoints_max_file_mb: u64,
+	pub checkpoints_max_turns_per_session: usize,
+	pub checkpoints_excludes: Vec<String>,
 	// [memory]
 	pub memory_enabled: bool,
 	pub memory_recall_limit: usize,
@@ -216,6 +219,9 @@ impl Default for AppConfig {
 			context_memory_index_bytes: 4096,
 			context_append_system_prompt: None,
 			checkpoints_per_turn: true,
+			checkpoints_max_file_mb: 4,
+			checkpoints_max_turns_per_session: 50,
+			checkpoints_excludes: Vec::new(),
 			memory_enabled: true,
 			memory_recall_limit: 20,
 			embeddings_backend: "disabled".to_string(),
@@ -283,6 +289,9 @@ pub struct AppConfigPatch {
 	pub context_memory_index_bytes: Option<usize>,
 	pub context_append_system_prompt: Option<Option<String>>,
 	pub checkpoints_per_turn: Option<bool>,
+	pub checkpoints_max_file_mb: Option<u64>,
+	pub checkpoints_max_turns_per_session: Option<usize>,
+	pub checkpoints_excludes: Option<Vec<String>>,
 	pub memory_enabled: Option<bool>,
 	pub memory_recall_limit: Option<usize>,
 	pub embeddings_backend: Option<String>,
@@ -428,6 +437,15 @@ impl AppConfig {
 		if let Some(v) = patch.checkpoints_per_turn {
 			self.checkpoints_per_turn = v;
 		}
+		if let Some(v) = patch.checkpoints_max_file_mb {
+			self.checkpoints_max_file_mb = v;
+		}
+		if let Some(v) = patch.checkpoints_max_turns_per_session {
+			self.checkpoints_max_turns_per_session = v;
+		}
+		if let Some(v) = &patch.checkpoints_excludes {
+			self.checkpoints_excludes.clone_from(v);
+		}
 		if let Some(v) = patch.memory_enabled {
 			self.memory_enabled = v;
 		}
@@ -526,6 +544,9 @@ impl AppConfig {
 		cmp!("context.memory_index_bytes", context_memory_index_bytes);
 		cmp!("context.append_system_prompt", context_append_system_prompt);
 		cmp!("checkpoints.per_turn", checkpoints_per_turn);
+		cmp!("checkpoints.max_file_mb", checkpoints_max_file_mb);
+		cmp!("checkpoints.max_turns_per_session", checkpoints_max_turns_per_session);
+		cmp!("checkpoints.excludes", checkpoints_excludes);
 		cmp!("memory.enabled", memory_enabled);
 		cmp!("memory.recall_limit", memory_recall_limit);
 		cmp!("embeddings.backend", embeddings_backend);
@@ -1119,6 +1140,18 @@ fn apply_field(
 			patch.checkpoints_per_turn =
 				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
 		},
+		"checkpoints.max_file_mb" => {
+			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.checkpoints_max_file_mb = Some(clamp(n, 0, 256));
+		},
+		"checkpoints.max_turns_per_session" => {
+			let n = as_usize(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.checkpoints_max_turns_per_session = Some(clamp(n, 1, 500));
+		},
+		"checkpoints.excludes" => {
+			patch.checkpoints_excludes =
+				Some(as_str_vec(value).ok_or_else(|| bad_type(meta.key, "an array of strings"))?);
+		},
 		"memory.enabled" => {
 			patch.memory_enabled =
 				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
@@ -1250,7 +1283,7 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 
 /// Union the `AddOnly` lists of a sanitized project patch over
 /// the global config values (append-only, order-stable). The
-/// three fields are `take()`n from the patch so a later
+/// four fields are `take()`n from the patch so a later
 /// `apply_patch` can never replace the global lists with the
 /// project's short ones — AddOnly becomes structurally enforced.
 pub fn union_add_only_lists(global: &mut AppConfig, project: &mut AppConfigPatch) {
@@ -1269,6 +1302,9 @@ pub fn union_add_only_lists(global: &mut AppConfig, project: &mut AppConfigPatch
 	}
 	if let Some(extra) = project.tools_disabled.take() {
 		union(&mut global.tools_disabled, &extra);
+	}
+	if let Some(extra) = project.checkpoints_excludes.take() {
+		union(&mut global.checkpoints_excludes, &extra);
 	}
 }
 
@@ -1330,9 +1366,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 56 keys: the META registry must cover every AppConfig
+		// 59 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 56);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 59);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1408,6 +1444,43 @@ mod tests {
 		// replace the global lists with the project ones.
 		assert!(parsed.patch.permissions_deny_commands.is_none());
 		assert!(parsed.patch.tools_disabled.is_none());
+	}
+
+	#[test]
+	fn checkpoint_limits_and_addonly_excludes_parse_and_union() {
+		let parsed = parse_config_text(
+			"[checkpoints]\nmax_file_mb = 8\nmax_turns_per_session = 20\nexcludes = [\"target/\", \
+			 \"*.log\"]\n",
+		)
+		.expect("parse");
+		assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+		assert_eq!(parsed.patch.checkpoints_max_file_mb, Some(8));
+		assert_eq!(parsed.patch.checkpoints_max_turns_per_session, Some(20));
+		assert_eq!(
+			parsed.patch.checkpoints_excludes,
+			Some(vec!["target/".to_string(), "*.log".to_string()])
+		);
+		let clamped =
+			parse_config_text("[checkpoints]\nmax_file_mb = -1\nmax_turns_per_session = 0\n")
+				.expect("parse");
+		// Negative is not a u64; zero turns clamps to one. Both salvage
+		// independently without dropping the rest of the section.
+		assert!(
+			clamped
+				.warnings
+				.iter()
+				.any(|w| w.key == "checkpoints.max_file_mb")
+		);
+		assert_eq!(clamped.patch.checkpoints_max_turns_per_session, Some(1));
+		let mut global = AppConfig::default();
+		global.checkpoints_excludes = vec!["dist/".to_string()];
+		let mut project = parse_config_text("[checkpoints]\nexcludes = [\"dist/\", \"*.tmp\"]\n")
+			.expect("parse")
+			.patch;
+		sanitize_project_patch(&mut project);
+		union_add_only_lists(&mut global, &mut project);
+		assert_eq!(global.checkpoints_excludes, vec!["dist/".to_string(), "*.tmp".to_string()]);
+		assert!(project.checkpoints_excludes.is_none());
 	}
 
 	#[test]
@@ -1659,6 +1732,9 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"context.memory_index_bytes" => config.context_memory_index_bytes.to_string(),
 		"context.append_system_prompt" => "\"\" # unset".to_string(),
 		"checkpoints.per_turn" => config.checkpoints_per_turn.to_string(),
+		"checkpoints.max_file_mb" => config.checkpoints_max_file_mb.to_string(),
+		"checkpoints.max_turns_per_session" => config.checkpoints_max_turns_per_session.to_string(),
+		"checkpoints.excludes" => format!("{:?}", config.checkpoints_excludes),
 		"memory.enabled" => config.memory_enabled.to_string(),
 		"memory.recall_limit" => config.memory_recall_limit.to_string(),
 		"embeddings.backend" => "\"disabled\"".to_string(),

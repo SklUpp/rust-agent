@@ -90,7 +90,7 @@ Edit, formatter и merge используют один контракт верс
 | `session.rename` | Durable-переименование; пустой после очистки title отклоняется |
 | `session.fork` | Скопировать журнал источника от `at_seq` и открыть новую сессию, источник не меняется |
 | `session.rewind` | Откатить сессию к `seq`: `mode` = `both` (по умолчанию, журнал + файлы), `chat_only` (только журнал), `files_only` (только файлы, журнал не меняется, `mutation_epoch` растёт); возвращает текст точки возврата |
-| `session.rewind_preview` | Ограниченный (≤64 КиБ) diff файлов, которые восстановит `session.rewind` из чекпоинта `seq`; `{session_id, seq, diff, truncated}` |
+| `session.rewind_preview` | Ограниченный (≤64 КиБ) diff файлов, которые восстановит `session.rewind` из чекпоинта `seq`; `{session_id, seq, diff, truncated, skipped_nested_repos?}`; `skipped_nested_repos` перечисляет вложенные репозитории, пропущенные shadow-снимком (не восстанавливаются), и опускается при пустом списке |
 | `session.compact` | Ручная single-flight компактизация активной сессии (вызов во время активного хода — ошибка; повторный вызов при идущей ручной компактизации сериализуется в mailbox актора и выполняется после неё, как правило no-op); `{session_id, compacted}` |
 | `turn.prompt` | Принять prompt; в idle выполняется, во время хода ставится в очередь; возвращает `turn_id` |
 | `turn.cancel` | Отменить активный turn; идемпотентно |

@@ -352,13 +352,17 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	)));
 	let hooks_loader: Arc<dyn aragent_engine::ProjectHooksLoader> =
 		Arc::new(aragent_android::hooks::LocalProjectHooksLoader::new(&config_root));
-	let manager = Arc::new(WorkspaceManager::new(
-		workspace.clone(),
-		sessions_dir,
-		Some(config_root),
-		config.max_output_bytes,
-		MAX_CACHED_WORKSPACES,
-	)?);
+	let manager = Arc::new(
+		WorkspaceManager::new(
+			workspace.clone(),
+			sessions_dir,
+			Some(config_root.clone()),
+			config.max_output_bytes,
+			MAX_CACHED_WORKSPACES,
+		)?
+		.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from))
+		.with_checkpoints_config(config_root, &app_config),
+	);
 	let initial = manager.initial_bundle()?;
 	let workspace_port: Arc<dyn Workspace> = initial.workspace.clone();
 	let shell: Arc<dyn Shell> = initial.shell.clone();

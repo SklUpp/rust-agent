@@ -1796,6 +1796,19 @@ pub enum GitFileScope {
 	Recent { count: usize },
 }
 
+/// Checkpoint-vs-worktree rewind preview returned by
+/// [`GitPort::checkpoint_preview`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckpointPreview {
+	/// Unified diff, bounded to the rewind preview byte cap.
+	pub diff:                 String,
+	/// Whether `diff` was cut at the preview byte cap.
+	pub truncated:            bool,
+	/// Nested repositories skipped by the checkpoint capture (these
+	/// directories are never snapshotted or restored).
+	pub skipped_nested_repos: Vec<String>,
+}
+
 /// Engine-facing git seam rooted at one workspace. Hosts implement it
 /// over `pi-vcs`/gix; every value crossing the seam is a plain engine
 /// type (no gix types in the engine).
@@ -1825,6 +1838,23 @@ pub trait GitPort: Send + Sync {
 	async fn create_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
 	/// Restore the worktree to a previously created checkpoint.
 	async fn restore_checkpoint(&self, checkpoint: &CheckpointRef) -> Result<()>;
+	/// Preview the file changes restoring `checkpoint` would apply.
+	/// Default: bounded diff against the checkpoint ref name with no
+	/// nested-repository report, so hosts without a shadow store keep
+	/// working unchanged.
+	async fn checkpoint_preview(&self, checkpoint: &CheckpointRef) -> Result<CheckpointPreview> {
+		let request = GitDiffRequest {
+			base:             Some(checkpoint.ref_name()),
+			head:             None,
+			staged:           false,
+			paths:            Vec::new(),
+			context:          None,
+			max_output_bytes: Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 4),
+		};
+		let raw = self.diff(&request).await?;
+		let (diff, truncated) = crate::protocol::truncate_rewind_preview(&raw);
+		Ok(CheckpointPreview { diff, truncated, skipped_nested_repos: Vec::new() })
+	}
 	/// Current tree hash for the session checkout, used by repeat-call
 	/// detection to tell whether a repeated tool call changed the tree.
 	/// Default reports [`ErrorCode::UnsupportedCapability`], so hosts

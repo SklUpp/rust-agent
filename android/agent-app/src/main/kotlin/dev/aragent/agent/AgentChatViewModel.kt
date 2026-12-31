@@ -106,6 +106,7 @@ data class DrillInContext(
 data class RewindPreviewData(
     val diff: String,
     val truncated: Boolean,
+    val skippedNestedRepos: List<String> = emptyList(),
 )
 
 /** Settles every still-running tool row as a benign cancelled skip, so a
@@ -2306,7 +2307,13 @@ class AgentChatViewModel(
         } else {
             null
         }
-        return result?.let { RewindPreviewData(diff = it.diff, truncated = it.truncated) }
+        return result?.let {
+            RewindPreviewData(
+                diff = it.diff,
+                truncated = it.truncated,
+                skippedNestedRepos = it.skippedNestedRepos,
+            )
+        }
     }
 
     private fun resetActiveSession() {
