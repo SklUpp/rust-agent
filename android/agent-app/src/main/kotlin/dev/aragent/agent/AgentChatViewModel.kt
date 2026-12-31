@@ -854,8 +854,9 @@ class AgentChatViewModel(
             // next poll tick would (ATT-33).
             viewModelScope.launch {
                 askCoordinator.recoverGatesOnForeground {
-                    val sid = _state.value.sessionId
-                    if (sid != null) {
+                    val snapshot = _state.value
+                    val sid = snapshot.sessionId
+                    if (sid != null && !snapshot.sessionBusy) {
                         resyncSessionFromPoll(sid, "foreground gate recovery")
                     }
                 }
@@ -2575,13 +2576,21 @@ class AgentChatViewModel(
                         )
                     }
                     .orEmpty()
+                var droppedAttachments: List<UiAttachment> = emptyList()
                 _state.update { state ->
                     if (state.sessionId != sessionId) {
                         state
                     } else {
+                        val vanished = state.queuedPrompts.filter { chip ->
+                            chip.promptId in knownPromptIds &&
+                                serverQueue.none { it.promptId == chip.promptId }
+                        }
+                        droppedAttachments = (vanished.flatMap { it.attachments } +
+                            state.pendingAttachments).drop(AttachmentLimitState.maxAttachments)
                         reconciledQueueAfterCancel(state, serverQueue, knownPromptIds)
                     }
                 }
+                deleteStagedAttachments(droppedAttachments)
             }
         }
     }

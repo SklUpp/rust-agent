@@ -540,6 +540,9 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 	// first segment against a real path component.
 	let patterns: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
 	let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+	if patterns.is_empty() {
+		return false;
+	}
 	// Relative patterns match at any depth (like the built-in
 	// `.aragent/hooks/**` anywhere rule); a leading `/` anchors.
 	if pattern.starts_with('/') {

@@ -514,6 +514,26 @@ impl GitRepo {
 				removed = removed.saturating_add(1);
 			}
 		}
+		// Sweep orphan insuring locks whose ref is already gone (a
+		// crashed writer's leftover): they would otherwise wedge
+		// every future write of that ref and block remove_dir
+		// forever. A racing writer loses only its rename (fails
+		// safe); it can never lose live ref files here.
+		if let Ok(entries) = fs::read_dir(&dir) {
+			for entry in entries.flatten() {
+				let path = entry.path();
+				let Some(stem) = path
+					.file_name()
+					.and_then(|name| name.to_str())
+					.and_then(|name| name.strip_suffix(".lock"))
+				else {
+					continue;
+				};
+				if !dir.join(stem).exists() {
+					let _ = fs::remove_file(&path);
+				}
+			}
+		}
 		if !skipped_locked {
 			// remove_dir, never remove_dir_all: a checkpoint writer
 			// may have created a fresh ref (or its insuring lock)
@@ -2454,19 +2474,19 @@ mod tests {
 	}
 
 	#[test]
-	fn delete_checkpoints_keeps_dir_with_only_stale_lock_files() {
-		// ATT-33: a dir holding only `<ref>.lock` files (writers'
-		// insuring locks, skipped by the loop) must not be removed
-		// out from under a possible live writer — remove_dir fails
-		// on the non-empty dir and the sweep leaves it intact.
+	fn delete_checkpoints_sweeps_orphan_locks_and_removes_dir() {
+		// ATT-33 + phase-review F5: after the refs are gone, an
+		// orphan insuring lock (crashed writer, no live ref) is
+		// swept so it cannot wedge future writes of that ref; the
+		// then-empty dir is removed with remove_dir.
 		let (_temp, repo) = fixture();
 		repo.create_checkpoint("s-stale", 3).unwrap();
 		let common = &repo.info().common_dir;
 		let dir = common.join("refs/aragent/checkpoints/s-stale");
 		fs::write(dir.join("999.lock"), "stale").unwrap();
 		assert_eq!(repo.delete_checkpoints("s-stale").unwrap(), 1);
-		assert!(dir.join("999.lock").exists(), "stale lock file untouched");
-		assert!(dir.exists(), "non-empty session dir retained");
+		assert!(!dir.join("999.lock").exists(), "orphan lock swept");
+		assert!(!dir.exists(), "empty session dir removed");
 	}
 
 	#[test]

@@ -230,6 +230,9 @@ fun ChatComposerCore(
         }
     }
     // IME-hide edge only: park selection at end + clear focus.
+    // latestFieldValue: the effect outlives text edits, so it must
+    // read the current derived value, not the launch-time capture.
+    val latestFieldValue by rememberUpdatedState(fieldValue)
     val imeInsets = WindowInsets.ime
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -237,8 +240,8 @@ fun ChatComposerCore(
         var wasVisible = false
         snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { visible ->
             if (imeDismissEdge(wasVisible, visible)) {
-                rawFieldValue = fieldValue.copy(
-                    selection = TextRange(fieldValue.text.length),
+                rawFieldValue = latestFieldValue.copy(
+                    selection = TextRange(latestFieldValue.text.length),
                     composition = null,
                 )
                 focusManager.clearFocus()
