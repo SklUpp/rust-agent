@@ -472,13 +472,34 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 	let mut in_multiline: Option<&'static str> = None;
 	for line in existing.lines() {
 		let trimmed = line.trim();
-		let is_header =
-			trimmed.starts_with('[') && trimmed.ends_with(']') && !trimmed.starts_with("[[");
+		if let Some(delim) = in_multiline {
+			if trimmed.contains(delim) {
+				in_multiline = None;
+			}
+		} else if trimmed.contains("\"\"\"") || trimmed.contains("'''") {
+			let delim = if trimmed.contains("\"\"\"") {
+				"\"\"\""
+			} else {
+				"'''"
+			};
+			// Opening and closing on one line net out; only an odd
+			// count enters string state.
+			if trimmed.matches(delim).count() % 2 == 1 {
+				in_multiline = Some(delim);
+			}
+		}
+		let header_candidate = trimmed.split('#').next().unwrap_or("").trim();
+		let is_header = in_multiline.is_none()
+			&& header_candidate.starts_with('[')
+			&& header_candidate.ends_with(']')
+			&& !header_candidate.starts_with("[[");
 		if is_header {
 			if let Some((name, block)) = current.take() {
 				blocks.push((name, block));
 			}
-			let name = trimmed[1..trimmed.len() - 1].trim().to_string();
+			let name = header_candidate[1..header_candidate.len() - 1]
+				.trim()
+				.to_string();
 			current = Some((name, format!("{line}\n")));
 		} else if let Some((_, block)) = current.as_mut() {
 			block.push_str(line);
@@ -757,6 +778,31 @@ mod tests {
 		let parsed = parse_config_text(&merged).expect("merged parses");
 		assert_eq!(parsed.patch.execution_max_steps, Some(99));
 		assert_eq!(parsed.patch.tools_disabled, Some(vec!["eval".to_string()]));
+	}
+
+	#[test]
+	fn merge_patch_preserves_sibling_keys_in_touched_section() {
+		// Patching one key of a section must not drop its sibling
+		// keys (the Kotlin migration patches only permissions.mode;
+		// deny_commands/protected_paths must survive in the file).
+		let existing = "[permissions] # hand note\nmode = \"yolo\"\ndeny_commands = [\"rm -rf \
+		                /\"]\nprotected_paths = [\".aragent/hooks/**\"]\n\n[execution]\nmax_steps = \
+		                7\nstream_retries = 3\n";
+		let mut patch = AppConfigPatch::default();
+		patch.permissions_mode = Some(aragent_engine::PermissionMode::Accept);
+		let merged = merge_patch_into_text(existing, &patch_table(&patch));
+		assert!(merged.contains("mode = \"accept\""), "patched key replaced: {merged}");
+		assert!(
+			merged.contains("deny_commands = [\"rm -rf /\"]"),
+			"sibling deny_commands survives: {merged}"
+		);
+		assert!(
+			merged.contains("protected_paths = [\".aragent/hooks/**\"]"),
+			"sibling protected_paths survives: {merged}"
+		);
+		assert!(merged.contains("max_steps = 7"), "untouched section verbatim: {merged}");
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(parsed.patch.permissions_deny_commands, Some(vec!["rm -rf /".to_string()]));
 	}
 
 	#[test]
