@@ -176,6 +176,36 @@ pub struct ToolCall {
 	pub thought_signature: Option<String>,
 }
 
+/// One heavy historical tool result replaced by an `artifact://` stub in
+/// the `session.context_masked` fold. `artifact_ref` is stored as the
+/// canonical `artifact://<id>` reference (the fold also accepts a bare id).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaskedToolRef {
+	pub call_id:        String,
+	pub artifact_ref:   String,
+	pub original_bytes: u64,
+}
+
+/// Prefix of the stub a `session.context_masked` fold writes in place of
+/// one spilled heavy tool result. Together with `artifact://` it also
+/// identifies an already-masked result so a later compaction never
+/// re-spills a stub.
+pub const MASKED_TOOL_STUB_PREFIX: &str = "[tool output masked:";
+
+/// Pure replacement text for a masked tool result. Accepts either a bare
+/// artifact id or a canonical `artifact://<id>` reference and normalizes
+/// to the latter so live and reopened folds produce byte-identical text.
+#[must_use]
+pub fn masked_tool_stub(artifact_ref: &str, original_bytes: u64) -> String {
+	let reference = artifact_ref.trim();
+	let url = if reference.starts_with("artifact://") {
+		reference.to_string()
+	} else {
+		format!("artifact://{reference}")
+	};
+	format!("{MASKED_TOOL_STUB_PREFIX} {url} ({original_bytes} original bytes)]")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
 	pub name:        String,
@@ -775,6 +805,23 @@ pub enum EventKind {
 		/// compaction request.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		usage:               Option<ModelUsage>,
+	},
+	/// Soft context shake: heavy historical tool results before
+	/// `masked_until_seq` are replaced by `artifact://` stubs in the pure
+	/// history fold, and completed assistant rows with `seq <=` this
+	/// event's seq drop `reasoning` + `thought_signature` atomically
+	/// (provider signature recovery after the prefix changes).
+	#[serde(rename = "session.context_masked")]
+	ContextMasked {
+		masked_until_seq: u64,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		masked_results:   Vec<MaskedToolRef>,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_before:    u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_after:     u64,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model:            Option<String>,
 	},
 	/// Stream-rule (TTSR) injection delivered for `turn_id`
 	/// (PR 2.4): `rules` names the fired stream rules and
@@ -2037,6 +2084,25 @@ pub enum AgentEvent {
 		/// percent immediately instead of on the next reply.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		context:             Option<ContextUsage>,
+	},
+	/// Live mirror of a durable `session.context_masked` journal event.
+	/// The event is journaled but not part of the replay watermark set on
+	/// the client (see `ProtocolEventDecoder.kt`): its seq never advances
+	/// the durable watermark and never triggers a gap resync.
+	#[serde(rename = "session.context_masked")]
+	ContextMasked {
+		session_id:       String,
+		seq:              u64,
+		ts:               u64,
+		masked_until_seq: u64,
+		#[serde(default, skip_serializing_if = "Vec::is_empty")]
+		masked_results:   Vec<MaskedToolRef>,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_before:    u64,
+		#[serde(default, skip_serializing_if = "is_zero_u64")]
+		tokens_after:     u64,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		model:            Option<String>,
 	},
 	/// Live mirror of a durable `ttsr_injection` journal event,
 	/// mirroring the [`Self::SessionRenamed`] shape. Like

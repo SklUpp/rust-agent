@@ -130,6 +130,10 @@ pub struct AppConfig {
 	pub compaction_keep_recent_tokens: u64,
 	pub compaction_max_output_tokens: u64,
 	pub compaction_fast_model: Option<String>,
+	pub compaction_shake_enabled: bool,
+	pub compaction_shake_min_tool_tokens: u64,
+	pub compaction_progress_guard_percent: u32,
+	pub compaction_http413_headroom_percent: u32,
 	// [edit]
 	pub edit_mode: EditMode,
 	pub edit_model_overrides: BTreeMap<String, EditMode>,
@@ -190,6 +194,10 @@ impl Default for AppConfig {
 			compaction_keep_recent_tokens: 20_000,
 			compaction_max_output_tokens: 4096,
 			compaction_fast_model: None,
+			compaction_shake_enabled: true,
+			compaction_shake_min_tool_tokens: 2_000,
+			compaction_progress_guard_percent: 80,
+			compaction_http413_headroom_percent: 10,
 			edit_mode: EditMode::Replace,
 			edit_model_overrides: BTreeMap::new(),
 			edit_enforce_seen_lines: false,
@@ -249,6 +257,10 @@ pub struct AppConfigPatch {
 	pub compaction_keep_recent_tokens: Option<u64>,
 	pub compaction_max_output_tokens: Option<u64>,
 	pub compaction_fast_model: Option<Option<String>>,
+	pub compaction_shake_enabled: Option<bool>,
+	pub compaction_shake_min_tool_tokens: Option<u64>,
+	pub compaction_progress_guard_percent: Option<u32>,
+	pub compaction_http413_headroom_percent: Option<u32>,
 	pub edit_mode: Option<EditMode>,
 	pub edit_model_overrides: Option<BTreeMap<String, EditMode>>,
 	pub edit_enforce_seen_lines: Option<bool>,
@@ -351,6 +363,18 @@ impl AppConfig {
 		}
 		if let Some(v) = &patch.compaction_fast_model {
 			self.compaction_fast_model.clone_from(v);
+		}
+		if let Some(v) = patch.compaction_shake_enabled {
+			self.compaction_shake_enabled = v;
+		}
+		if let Some(v) = patch.compaction_shake_min_tool_tokens {
+			self.compaction_shake_min_tool_tokens = v;
+		}
+		if let Some(v) = patch.compaction_progress_guard_percent {
+			self.compaction_progress_guard_percent = v;
+		}
+		if let Some(v) = patch.compaction_http413_headroom_percent {
+			self.compaction_http413_headroom_percent = v;
 		}
 		if let Some(v) = patch.edit_mode {
 			self.edit_mode = v;
@@ -460,6 +484,10 @@ impl AppConfig {
 		cmp!("compaction.keep_recent_tokens", compaction_keep_recent_tokens);
 		cmp!("compaction.max_output_tokens", compaction_max_output_tokens);
 		cmp!("compaction.fast_model", compaction_fast_model);
+		cmp!("compaction.shake_enabled", compaction_shake_enabled);
+		cmp!("compaction.shake_min_tool_tokens", compaction_shake_min_tool_tokens);
+		cmp!("compaction.progress_guard_percent", compaction_progress_guard_percent);
+		cmp!("compaction.http413_headroom_percent", compaction_http413_headroom_percent);
 		cmp!("edit.mode", edit_mode);
 		cmp!("edit.model_overrides", edit_model_overrides);
 		cmp!("edit.enforce_seen_lines", edit_enforce_seen_lines);
@@ -969,6 +997,24 @@ fn apply_field(
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
 		},
+		"compaction.shake_enabled" => {
+			patch.compaction_shake_enabled =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
+		"compaction.shake_min_tool_tokens" => {
+			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.compaction_shake_min_tool_tokens = Some(clamp(n, 256, 100_000));
+		},
+		"compaction.progress_guard_percent" => {
+			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.compaction_progress_guard_percent =
+				Some(u32::try_from(clamp(n, 10, 99)).unwrap_or(99));
+		},
+		"compaction.http413_headroom_percent" => {
+			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.compaction_http413_headroom_percent =
+				Some(u32::try_from(clamp(n, 0, 50)).unwrap_or(0));
+		},
 		"edit.mode" => {
 			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
 			patch.edit_mode = Some(parse_edit_mode(raw).ok_or_else(|| {
@@ -1231,9 +1277,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 44 keys: the META registry must cover every AppConfig
+		// 52 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 48);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 52);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1541,6 +1587,12 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"compaction.keep_recent_tokens" => config.compaction_keep_recent_tokens.to_string(),
 		"compaction.max_output_tokens" => config.compaction_max_output_tokens.to_string(),
 		"compaction.fast_model" => "\"\" # unset".to_string(),
+		"compaction.shake_enabled" => config.compaction_shake_enabled.to_string(),
+		"compaction.shake_min_tool_tokens" => config.compaction_shake_min_tool_tokens.to_string(),
+		"compaction.progress_guard_percent" => config.compaction_progress_guard_percent.to_string(),
+		"compaction.http413_headroom_percent" => {
+			config.compaction_http413_headroom_percent.to_string()
+		},
 		"edit.mode" => "\"replace\"".to_string(),
 		"edit.model_overrides" => "{}".to_string(),
 		"edit.enforce_seen_lines" => config.edit_enforce_seen_lines.to_string(),

@@ -97,6 +97,7 @@ internal fun AgentEvent.sessionIdOrNull(): String? = when (this) {
     is AgentEvent.SessionRenamed -> sessionId
     is AgentEvent.SessionRewound -> sessionId
     is AgentEvent.ContextCompacted -> sessionId
+    is AgentEvent.ContextMasked -> sessionId
     is AgentEvent.TtsrInjection -> sessionId
     is AgentEvent.RetryWait -> sessionId
     is AgentEvent.BridgeOverflow -> null
@@ -111,6 +112,9 @@ internal fun AgentEvent.durableSeqOrNull(): Long? = when (this) {
     is AgentEvent.ToolResult -> seq
     is AgentEvent.TurnFinished -> seq
     is AgentEvent.ContextCompacted -> seq
+    // Journaled but not a replay-watermark source (like ttsr_injection):
+    // its seq must not advance the durable cursor or flag a gap.
+    is AgentEvent.ContextMasked -> null
     else -> null
 }
 

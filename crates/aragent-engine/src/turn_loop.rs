@@ -197,6 +197,32 @@ fn retry_sleep(attempt: u32, retry_after: Duration, jitter_ms: u64, cap: Duratio
 		.min(cap.min(MAX_RETRY_SLEEP))
 }
 
+/// Whether a provider `HTTP 400` rejection is a thinking/tool-signature
+/// mismatch our one-shot recovery may clear. Normalizes the message by
+/// stripping backticks and lowercasing, then matches ONLY the known
+/// Anthropic/Gemini signature rejection phrases — never the benign
+/// missing/expected-thinking diagnostics, which a clear cannot fix.
+#[must_use]
+pub(crate) fn is_signature_retryable_error(error: &ApiError) -> bool {
+	if error.code != ErrorCode::InvalidRequest {
+		return false;
+	}
+	let normalized: String = error
+		.message
+		.chars()
+		.filter(|ch| *ch != '`')
+		.flat_map(char::to_lowercase)
+		.collect();
+	[
+		"invalid signature in thinking block",
+		"bound to a different conversation",
+		"invalid thought signature",
+		"corrupted thought signature",
+	]
+	.iter()
+	.any(|needle| normalized.contains(needle))
+}
+
 /// A repeated-call warning awaiting attachment to the tool result of
 /// the next model request. Anchored to the assistant entry's journal
 /// seq and the call's position inside that message so

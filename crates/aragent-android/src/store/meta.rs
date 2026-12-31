@@ -103,7 +103,8 @@ impl SessionMeta {
 			EventKind::AssistantMessage { .. }
 			| EventKind::ToolResult { .. }
 			| EventKind::TtsrInjection { .. }
-			| EventKind::ContextCompacted { .. } => {},
+			| EventKind::ContextCompacted { .. }
+			| EventKind::ContextMasked { .. } => {},
 		}
 	}
 

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::domain::{
-	ContextBreakdown, EventKind, HistoryEntry, JournalEvent, Message, MessageRole,
+	ContextBreakdown, EventKind, HistoryEntry, JournalEvent, Message, MessageRole, masked_tool_stub,
 };
 
 /// Idempotency record for one user prompt, keyed by `prompt_id`.
@@ -277,6 +277,28 @@ pub fn apply_history_event(
 				HistoryEntry::new(event.seq, Some(*compacted_until_seq), summary_message, 0),
 			);
 		},
+		// Soft context shake: replace each masked heavy tool result with its
+		// `artifact://` stub and atomically clear reasoning + provider tool
+		// signatures on every completed assistant row at or before this
+		// event (including rows between `masked_until_seq` and the event).
+		// Pure projection: no I/O, journal untouched; a later rewind past
+		// this event simply replays without it and restores the originals.
+		EventKind::ContextMasked { masked_results, .. } => {
+			for entry in entries.iter_mut() {
+				if entry.message.role == MessageRole::Tool
+					&& let Some(call_id) = entry.message.tool_call_id.as_deref()
+					&& let Some(masked) = masked_results.iter().find(|item| item.call_id == call_id)
+				{
+					entry.message.text = masked_tool_stub(&masked.artifact_ref, masked.original_bytes);
+				}
+				if entry.message.role == MessageRole::Assistant && entry.seq <= event.seq {
+					entry.message.reasoning.clear();
+					for call in &mut entry.message.tool_calls {
+						call.thought_signature = None;
+					}
+				}
+			}
+		},
 		EventKind::TurnFinished { .. } => {},
 		EventKind::TtsrInjection { injection, .. } => {
 			if !injection.is_empty() {
@@ -353,5 +375,161 @@ pub fn tool_result_text(data: &crate::domain::ToolResultData) -> String {
 		(Some(error), _) => format!("Error ({}): {}", error.code.as_str(), error.message),
 		(None, Some(content)) => content.clone(),
 		(None, None) => "Tool failed".to_string(),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::domain::{
+		AssistantMessageData, MASKED_TOOL_STUB_PREFIX, MaskedToolRef, ToolCall, ToolResultData,
+		UserMessageData,
+	};
+
+	fn event(seq: u64, kind: EventKind) -> JournalEvent {
+		JournalEvent { seq, event_id: format!("ev-{seq}"), ts: seq * 100, kind }
+	}
+
+	fn assistant(seq: u64, text: &str, reasoning: &str, signature: Option<&str>) -> JournalEvent {
+		event(seq, EventKind::AssistantMessage {
+			turn_id: format!("t{seq}"),
+			data:    AssistantMessageData {
+				text:       text.to_string(),
+				tool_calls: if signature.is_some() {
+					vec![ToolCall {
+						id:                if seq == 2 {
+							"c1".to_string()
+						} else {
+							format!("c{seq}")
+						},
+						name:              "bash".to_string(),
+						arguments:         serde_json::json!({"command": "ls"}),
+						thought_signature: signature.map(str::to_string),
+					}]
+				} else {
+					Vec::new()
+				},
+				reasoning:  reasoning.to_string(),
+				usage:      None,
+				model:      Some("m".to_string()),
+				synthetic:  false,
+				step_index: 0,
+			},
+		})
+	}
+
+	fn mask_events() -> Vec<JournalEvent> {
+		vec![
+			event(1, EventKind::UserMessage {
+				turn_id: "t1".to_string(),
+				data:    UserMessageData {
+					text:        "ask".to_string(),
+					prompt_id:   None,
+					attachments: Vec::new(),
+				},
+			}),
+			assistant(2, "run ls", "old-think", Some("sig-old")),
+			event(3, EventKind::ToolResult {
+				turn_id: "t1".to_string(),
+				data:    ToolResultData {
+					call_id:             "c1".to_string(),
+					name:                Some("bash".to_string()),
+					ok:                  true,
+					content:             Some("ORIGINAL-HEAVY-OUTPUT".to_string()),
+					error:               None,
+					truncated:           false,
+					edit_context_before: None,
+					edit_context_after:  None,
+					details:             None,
+					duration_ms:         None,
+					step_index:          0,
+				},
+			}),
+			assistant(4, "mid answer", "mid-think", Some("sig-mid")),
+			event(5, EventKind::ContextMasked {
+				masked_until_seq: 3,
+				masked_results:   vec![MaskedToolRef {
+					call_id:        "c1".to_string(),
+					artifact_ref:   "7".to_string(),
+					original_bytes: 22,
+				}],
+				tokens_before:    900,
+				tokens_after:     120,
+				model:            Some("m".to_string()),
+			}),
+			assistant(6, "after answer", "after-think", Some("sig-after")),
+		]
+	}
+
+	#[test]
+	fn context_masked_fold_replaces_stub_and_clears_reasoning_signature_scope() {
+		let events = mask_events();
+		let snapshot = history_snapshot_from_events(&events);
+		// Tool result at or before masked_until_seq becomes the normalized stub.
+		let tool = snapshot
+			.entries
+			.iter()
+			.find(|entry| entry.message.role == MessageRole::Tool)
+			.expect("tool entry");
+		assert_eq!(tool.message.text, masked_tool_stub("artifact://7", 22));
+		assert!(tool.message.text.starts_with(MASKED_TOOL_STUB_PREFIX));
+		// Assistant seq 2 (before masked_until) and seq 4 (between mask boundary
+		// and event seq) lose reasoning + signature atomically.
+		for seq in [2, 4] {
+			let entry = snapshot
+				.entries
+				.iter()
+				.find(|entry| entry.seq == seq)
+				.expect("assistant entry");
+			assert!(entry.message.reasoning.is_empty(), "seq {seq} reasoning cleared");
+			assert!(
+				entry
+					.message
+					.tool_calls
+					.iter()
+					.all(|call| call.thought_signature.is_none()),
+				"seq {seq} signatures cleared"
+			);
+		}
+		// An assistant row after the event keeps its reasoning and signature.
+		let after = snapshot
+			.entries
+			.iter()
+			.find(|entry| entry.seq == 6)
+			.expect("after entry");
+		assert_eq!(after.message.reasoning, "after-think");
+		assert_eq!(after.message.tool_calls[0].thought_signature.as_deref(), Some("sig-after"));
+	}
+
+	#[test]
+	fn context_masked_fold_open_matches_incremental_apply_and_rewind_restores() {
+		let events = mask_events();
+		let open = history_snapshot_from_events(&events);
+		let mut entries = Vec::new();
+		let mut records = HashMap::new();
+		for event in &events {
+			apply_history_event(&mut entries, &mut records, event);
+		}
+		assert_eq!(
+			serde_json::to_value(&open.entries).expect("open json"),
+			serde_json::to_value(&entries).expect("live json"),
+			"fold_open_session == apply_history_event parity"
+		);
+		// Rewind past the ContextMasked event (truncate journal before seq 5)
+		// replays the unmasked originals: stub and cleared signatures restored.
+		let rewound = history_snapshot_from_events(&events[..4]);
+		let tool = rewound
+			.entries
+			.iter()
+			.find(|entry| entry.message.role == MessageRole::Tool)
+			.expect("tool entry");
+		assert_eq!(tool.message.text, "ORIGINAL-HEAVY-OUTPUT");
+		let assistant = rewound
+			.entries
+			.iter()
+			.find(|entry| entry.seq == 2)
+			.expect("assistant entry");
+		assert_eq!(assistant.message.reasoning, "old-think");
+		assert_eq!(assistant.message.tool_calls[0].thought_signature.as_deref(), Some("sig-old"));
 	}
 }

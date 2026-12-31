@@ -4355,6 +4355,12 @@ class AgentChatViewModel(
                 // seq is not a watermark, so no timeline row or state
                 // change here (no invented UI).
             }
+            is AgentEvent.ContextMasked -> {
+                // Journaled soft-mask event: the engine already projects the
+                // masked stubs into history and clears old signatures. Not a
+                // watermark source (durableSeqOrNull is null); no timeline row
+                // or context change here, and no parse/render crash.
+            }
             is AgentEvent.RetryWait -> {
                 // Ephemeral retry status was folded in above: not
                 // journaled, no durable seq (durableSeqOrNull is null),

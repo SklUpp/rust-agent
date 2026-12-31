@@ -489,6 +489,7 @@ fn fold_session(
 				});
 				last_compaction = Some((event.seq, *tokens_after, model.clone()));
 			},
+			EventKind::ContextMasked { .. } => {},
 			EventKind::SessionRenamed { .. } => {},
 			EventKind::TtsrInjection { turn_id, injection, .. } => {
 				// `apply_history_event` above already materialized the

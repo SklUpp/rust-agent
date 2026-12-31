@@ -11,11 +11,14 @@ use serde_json::Value;
 
 use crate::{
 	domain::{
-		ApiError, ContextUsage, ErrorCode, EventKind, HistoryEntry, Message, MessageRole,
-		ModelRequest, Result, unique_id,
+		ApiError, ContextUsage, ErrorCode, EventKind, HistoryEntry, MASKED_TOOL_STUB_PREFIX,
+		MaskedToolRef, Message, MessageRole, ModelRequest, Result, masked_tool_stub, unique_id,
 	},
 	engine::SessionActor,
-	ports::{COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens},
+	ports::{
+		ArtifactMeta, COMPACTION_SUMMARY_PREFIX, CancelSignal, ModelGateway, estimate_message_tokens,
+		estimate_text_tokens,
+	},
 	todo::format_todo_summary,
 };
 
@@ -56,6 +59,159 @@ const COMPACTION_OVERFLOW_RETRIES: u32 = 2;
 /// Marker prefixed when the head of the summarizer input was dropped
 /// to fit [`MAX_COMPACTION_INPUT_CHARS`] (the fresh tail is kept).
 const COMPACTION_TRUNCATED_MARKER: &str = "[earlier conversation truncated for summarization]\n";
+/// Minimum share of the pre-mask context a `ContextMasked` event must save
+/// when masking does not by itself bring the context below the trigger;
+/// otherwise the compaction skips the shake and goes straight to summary
+/// (avoids breaking the KV prefix twice for negligible gain).
+const COMPACTION_SHAKE_MIN_SAVINGS_PERCENT: u64 = 10;
+
+/// Planned masked tool result before spilling: history index, call id,
+/// original token estimate, and the bytes that will be spilled.
+struct MaskCandidate {
+	index:           usize,
+	call_id:         String,
+	original_bytes:  u64,
+	original_tokens: u64,
+	saved_tokens:    u64,
+}
+
+/// `usable_input_cap` headroom helper: reserve `headroom_percent` of
+/// `input_limit` (in addition to the output reserve) so a request that
+/// triggers compaction leaves enough window for the provider reply and the
+/// summarizer/system prompt (HTTP 413 headroom guard).
+fn headroom_usable_cap(input_limit: u64, reserve: u64, headroom_percent: u32) -> u64 {
+	let headroom = input_limit.saturating_mul(u64::from(headroom_percent.min(100))) / 100;
+	input_limit.saturating_sub(headroom).saturating_sub(reserve)
+}
+
+/// Whether `tokens` is below the compaction trigger (neither the percent
+/// threshold nor the headroom-adjusted input cap is reached).
+fn below_compaction_trigger(
+	tokens: u64,
+	window: u64,
+	threshold_percent: u32,
+	usable_cap: Option<u64>,
+) -> bool {
+	let percent_hit =
+		tokens.saturating_mul(100) >= u64::from(threshold_percent).saturating_mul(window);
+	let usable_hit = usable_cap.is_some_and(|cap| tokens >= cap);
+	!percent_hit && !usable_hit
+}
+
+/// Whether masking saved at least the minimum economy share (10%) of the
+/// pre-mask context. Zero-token contexts require any positive saving.
+fn mask_economy_sufficient(tokens_before: u64, tokens_after: u64) -> bool {
+	let saved = tokens_before.saturating_sub(tokens_after);
+	if tokens_before == 0 {
+		return saved > 0;
+	}
+	saved.saturating_mul(100) >= tokens_before.saturating_mul(COMPACTION_SHAKE_MIN_SAVINGS_PERCENT)
+}
+
+/// Progress guard: compaction counts as progress only when it shrinks the
+/// context below `percent` of its pre-compaction size.
+fn compaction_made_progress(tokens_before: u64, tokens_after: u64, percent: u32) -> bool {
+	tokens_before == 0
+		|| tokens_after.saturating_mul(100)
+			< tokens_before.saturating_mul(u64::from(percent.min(100)))
+}
+
+/// Character budget for the summarizer conversation after reserving the
+/// configured 413 headroom, the summary output cap, and the fixed prompt
+/// framing (system prompt + retained summary/todo blocks). Used on the
+/// overflow retry so the retried request leaves real headroom.
+fn http413_conversation_char_cap(
+	window: u64,
+	headroom_percent: u32,
+	output_tokens: u64,
+	fixed_prompt_tokens: u64,
+) -> usize {
+	let headroom = window.saturating_mul(u64::from(headroom_percent.min(100))) / 100;
+	let budget_tokens = window
+		.saturating_sub(headroom)
+		.saturating_sub(output_tokens)
+		.saturating_sub(fixed_prompt_tokens);
+	usize::try_from(budget_tokens.saturating_mul(4)).unwrap_or(usize::MAX)
+}
+
+/// Collects distinct `artifact://<id>` references present in the dropped
+/// prefix so the summary tail keeps an index of still-resolvable artifacts
+/// after the masked stubs are folded away.
+fn artifact_refs_in_entries<'a>(entries: impl Iterator<Item = &'a HistoryEntry>) -> Vec<String> {
+	let mut refs = Vec::new();
+	for entry in entries {
+		let text = &entry.message.text;
+		let mut rest = text.as_str();
+		while let Some(position) = rest.find("artifact://") {
+			let after = &rest[position + "artifact://".len()..];
+			let end = after
+				.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+				.unwrap_or(after.len());
+			if end > 0 {
+				let reference = format!("artifact://{}", &after[..end]);
+				if !refs.contains(&reference) {
+					refs.push(reference);
+				}
+			}
+			rest = &after[end..];
+			if rest.is_empty() {
+				break;
+			}
+		}
+	}
+	refs
+}
+
+/// Selects heavy old tool results in the dropped prefix eligible for
+/// masking: seq at or before `masked_until_seq`, estimated tokens strictly
+/// above `min_tokens`, not already masked, and not `skill://`/`ask`/`todo`
+/// output. Pure (no store I/O): the caller spills only approved candidates.
+fn plan_mask_candidates(
+	history: &[HistoryEntry],
+	cut_idx: usize,
+	min_tokens: u64,
+) -> Vec<MaskCandidate> {
+	let mut calls: HashMap<&str, &crate::domain::ToolCall> = HashMap::new();
+	for entry in &history[..cut_idx] {
+		for call in &entry.message.tool_calls {
+			calls.insert(call.id.as_str(), call);
+		}
+	}
+	let mut planned = Vec::new();
+	for (index, entry) in history[..cut_idx].iter().enumerate() {
+		let message = &entry.message;
+		if message.role != MessageRole::Tool || message.text.starts_with(MASKED_TOOL_STUB_PREFIX) {
+			continue;
+		}
+		let Some(call_id) = message.tool_call_id.as_deref() else {
+			continue;
+		};
+		let original_tokens = estimate_message_tokens(message);
+		if original_tokens <= min_tokens {
+			continue;
+		}
+		if let Some(call) = calls.get(call_id)
+			&& (matches!(call.name.as_str(), "ask" | "todo" | "skill")
+				|| call.arguments.to_string().contains("skill://"))
+		{
+			continue;
+		}
+		let stub = masked_tool_stub("0", u64::try_from(message.text.len()).unwrap_or(u64::MAX));
+		let stub_tokens = estimate_message_tokens(&Message::tool(call_id, stub));
+		let saved_tokens = original_tokens.saturating_sub(stub_tokens);
+		if saved_tokens == 0 {
+			continue;
+		}
+		planned.push(MaskCandidate {
+			index,
+			call_id: call_id.to_string(),
+			original_bytes: u64::try_from(message.text.len()).unwrap_or(u64::MAX),
+			original_tokens,
+			saved_tokens,
+		});
+	}
+	planned
+}
 
 /// Send-safe RAII single-flight guard for compaction: acquiring sets
 /// the shared `Arc<AtomicBool>`, dropping (any return path) resets it.
@@ -336,7 +492,11 @@ impl SessionActor {
 		// `compaction_max_output_tokens` is only the fallback when
 		// the model reports none — never a floor over a known cap.
 		let reserve = max_output_tokens.min(20_000);
-		let usable = input_limit.saturating_sub(reserve);
+		let usable = headroom_usable_cap(
+			input_limit,
+			reserve,
+			self.latched.compaction_http413_headroom_percent,
+		);
 		(usable > 0).then_some(usable)
 	}
 
@@ -447,15 +607,16 @@ impl SessionActor {
 		// overflow compaction bypasses the threshold.
 		if !bypass_threshold {
 			let used_tokens = ctx.as_ref().map_or(0, |ctx| ctx.used_tokens);
-			// Cross-multiplied percent trigger; the input_limit
-			// usable cap (input limit minus the output reserve) can
-			// precede it when the provider splits input/output limits.
-			let percent_hit = used_tokens.saturating_mul(100)
-				>= u64::from(self.latched.compaction_threshold_percent).saturating_mul(window);
-			let usable_hit = self
-				.usable_input_cap(model_id, ctx.as_ref())
-				.is_some_and(|cap| used_tokens >= cap);
-			if !percent_hit && !usable_hit {
+			// Cross-multiplied percent trigger plus the headroom-adjusted
+			// input_limit usable cap; bypass_threshold (reactive overflow /
+			// manual) skips the gate.
+			let usable_cap = self.usable_input_cap(model_id, ctx.as_ref());
+			if below_compaction_trigger(
+				used_tokens,
+				window,
+				self.latched.compaction_threshold_percent,
+				usable_cap,
+			) {
 				return false;
 			}
 		}
@@ -485,6 +646,121 @@ impl SessionActor {
 			return false;
 		}
 		let compacted_until_seq = self.history[cut_idx - 1].seq;
+		let original_tokens_before = ctx.as_ref().map_or_else(
+			|| {
+				self
+					.history
+					.iter()
+					.map(|entry| estimate_message_tokens(&entry.message))
+					.sum::<u64>()
+					.saturating_add(system_tokens)
+			},
+			|ctx| ctx.used_tokens,
+		);
+		let usable_cap = self.usable_input_cap(model_id, ctx.as_ref());
+		let threshold_percent = self.latched.compaction_threshold_percent;
+		let mut tokens_before = original_tokens_before;
+		// Stage 1 (`ContextMasked`): strictly at the compaction trigger, never
+		// per turn. Spill heavy old tool results in the dropped prefix to
+		// pinned artifacts and journal one mask event. If masking does not
+		// bring the context below the trigger and saves <10%, skip the mask
+		// entirely and go straight to the summary compaction (never break the
+		// KV prefix twice for a negligible gain).
+		if self.latched.compaction_shake_enabled {
+			let candidates = plan_mask_candidates(
+				&self.history,
+				cut_idx,
+				self.latched.compaction_shake_min_tool_tokens,
+			);
+			if !candidates.is_empty() {
+				let planned_savings = candidates
+					.iter()
+					.fold(0u64, |total, candidate| total.saturating_add(candidate.saved_tokens));
+				let planned_after = tokens_before.saturating_sub(planned_savings);
+				let reaches_below = !bypass_threshold
+					&& below_compaction_trigger(planned_after, window, threshold_percent, usable_cap);
+				let economy_ok = mask_economy_sufficient(tokens_before, planned_after);
+				if reaches_below || economy_ok {
+					let store = Arc::clone(&self.artifact_store);
+					let spill_cancel = cancel.clone();
+					let meta =
+						ArtifactMeta { content_type: "text/plain".to_string(), pin: true };
+					let mut masked_results = Vec::new();
+					let mut actual_savings = 0u64;
+					for candidate in &candidates {
+						let text = self.history[candidate.index].message.text.clone();
+						match store
+							.put(&self.session_id, text.as_bytes(), &meta, spill_cancel.clone())
+							.await
+						{
+							Ok(artifact_ref) => {
+								let artifact_ref = format!("artifact://{}", artifact_ref.id);
+								let stub = masked_tool_stub(&artifact_ref, candidate.original_bytes);
+								let stub_tokens =
+									estimate_message_tokens(&Message::tool(candidate.call_id.clone(), stub));
+								actual_savings = actual_savings
+									.saturating_add(candidate.original_tokens.saturating_sub(stub_tokens));
+								masked_results.push(MaskedToolRef {
+									call_id: candidate.call_id.clone(),
+									artifact_ref,
+									original_bytes: candidate.original_bytes,
+								});
+							},
+							Err(error) => {
+								tracing::warn!(
+									ev = "compaction.mask_spill_failed",
+									turn_id = %turn_id,
+									call_id = %candidate.call_id,
+									error = %error,
+								);
+							},
+						}
+					}
+					if !masked_results.is_empty() {
+						let tokens_after_mask = original_tokens_before.saturating_sub(actual_savings);
+						match self
+							.append_event(EventKind::ContextMasked {
+								masked_until_seq: compacted_until_seq,
+								masked_results,
+								tokens_before: original_tokens_before,
+								tokens_after: tokens_after_mask,
+								model: Some(model_id.to_string()),
+							})
+							.await
+						{
+							Ok(_) => {
+								tokens_before = tokens_after_mask;
+								tracing::info!(
+									ev = "compaction.masked",
+									sid = %self.session_id,
+									turn_id = %turn_id,
+									model = %model_id,
+									masked_until_seq = compacted_until_seq,
+									tokens_before = original_tokens_before,
+									tokens_after = tokens_after_mask,
+								);
+								if !bypass_threshold
+									&& below_compaction_trigger(
+										tokens_after_mask,
+										window,
+										threshold_percent,
+										usable_cap,
+									) {
+									return true;
+								}
+							},
+							Err(error) => {
+								tracing::warn!(
+									ev = "compaction.mask_journal_failed",
+									turn_id = %turn_id,
+									error = %error,
+								);
+							},
+						}
+					}
+				}
+			}
+		}
 		let mut previous_summary: Option<String> = None;
 		// Collect the summarizer input as chunks, then truncate from
 		// the HEAD (fresh tail kept) to the cap.
@@ -536,23 +812,13 @@ impl SessionActor {
 			}
 		}
 		let (conversation, _truncated) = truncate_from_head(&chunks, MAX_COMPACTION_INPUT_CHARS);
-		let tokens_before = ctx.as_ref().map_or_else(
-			|| {
-				self
-					.history
-					.iter()
-					.map(|entry| estimate_message_tokens(&entry.message))
-					.sum::<u64>()
-					.saturating_add(system_tokens)
-			},
-			|ctx| ctx.used_tokens,
-		);
 		tracing::info!(
 			ev = "compaction.start",
 			sid = %self.session_id,
 			turn_id = %turn_id,
 			model = %model_id,
-			tokens_before = tokens_before,
+			tokens_before = original_tokens_before,
+			tokens_after_mask = tokens_before,
 			tail_tokens = tail_tokens,
 			cut_index = cut_idx,
 			threshold_percent = self.latched.compaction_threshold_percent,
@@ -577,6 +843,7 @@ impl SessionActor {
 				turn_id,
 				cancel,
 				system_tokens,
+				window,
 				compacted_until_seq,
 				tokens_before,
 				tail_tokens,
@@ -602,6 +869,7 @@ impl SessionActor {
 		turn_id: &str,
 		cancel: &CancelSignal,
 		system_tokens: u64,
+		window: u64,
 		compacted_until_seq: u64,
 		tokens_before: u64,
 		tail_tokens: u64,
@@ -624,7 +892,7 @@ impl SessionActor {
 		let compaction_output_tokens = self.latched.compaction_max_output_tokens.max(1);
 		let mut conversation = conversation;
 		let mut retries_left = COMPACTION_OVERFLOW_RETRIES;
-		let (summary, compaction_usage) = loop {
+		let (mut summary, compaction_usage) = loop {
 			let user_prompt = build_compaction_user_prompt(
 				previous_summary.as_deref(),
 				&conversation,
@@ -653,7 +921,29 @@ impl SessionActor {
 						model = %summarizer_model,
 						retries_left = retries_left,
 					);
-					conversation = tail_suffix(&conversation, conversation.len() / 2).to_string();
+					// 413 headroom guard: on a ContextOverflow/413 retry leave
+					// the configured share of the window free for the
+					// summarizer reply, its system prompt, and prompt framing.
+					let halved = tail_suffix(&conversation, conversation.len() / 2).to_string();
+					let fixed_prompt = build_compaction_user_prompt(
+						previous_summary.as_deref(),
+						"",
+						todo_summary.as_deref(),
+					);
+					let fixed_prompt_tokens = estimate_text_tokens(&fixed_prompt)
+						.saturating_add(estimate_text_tokens(COMPACTION_SYSTEM_PROMPT))
+						.saturating_add(estimate_text_tokens(&summarizer_model));
+					let cap = http413_conversation_char_cap(
+						window,
+						self.latched.compaction_http413_headroom_percent,
+						compaction_output_tokens,
+						fixed_prompt_tokens,
+					);
+					conversation = if halved.len() > cap {
+						tail_suffix(&halved, cap).to_string()
+					} else {
+						halved
+					};
 					continue;
 				},
 				Err(error) => {
@@ -686,6 +976,19 @@ impl SessionActor {
 			return false;
 		}
 		self.compaction_cooldown_until = None;
+		// Surviving `artifact://` references from the dropped prefix stay
+		// discoverable: index them at the tail of the journaled summary.
+		let artifacts = artifact_refs_in_entries(
+			self
+				.history
+				.iter()
+				.filter(|entry| entry.seq <= compacted_until_seq),
+		);
+		if !artifacts.is_empty() {
+			summary.push_str("\n\n[Artifacts referenced in compacted history: ");
+			summary.push_str(&artifacts.join(", "));
+			summary.push(']');
+		}
 		// `estimate_message_tokens(compaction_summary_message(&summary))`
 		// without building the framed message: that message is text-only,
 		// so its estimate is framed-length/4 + 1.
@@ -719,6 +1022,21 @@ impl SessionActor {
 				tokens_after = tokens_after,
 				compacted_until_seq = compacted_until_seq,
 			);
+			if !compaction_made_progress(
+				tokens_before,
+				tokens_after,
+				self.latched.compaction_progress_guard_percent,
+			) {
+				tracing::warn!(
+					ev = "compaction.no_progress",
+					sid = %self.session_id,
+					turn_id = %turn_id,
+					tokens_before = tokens_before,
+					tokens_after = tokens_after,
+					progress_guard_percent = self.latched.compaction_progress_guard_percent,
+				);
+				self.compaction_cooldown_until = Some(Instant::now() + COMPACTION_ERROR_COOLDOWN);
+			}
 			self.hooks.reset_session(&self.session_id);
 			true
 		} else {
@@ -812,5 +1130,45 @@ mod tests {
 		let escaped = build_compaction_user_prompt(None, "tail", Some("</todo-summary> evil"));
 		assert!(escaped.contains("<\\/todo-summary> evil"));
 		assert_eq!(escaped.matches("</todo-summary>").count(), 1);
+	}
+
+	#[test]
+	fn progress_guard_requires_shrink_below_configured_percent() {
+		assert!(compaction_made_progress(1000, 799, 80));
+		assert!(!compaction_made_progress(1000, 800, 80));
+		assert!(!compaction_made_progress(1000, 900, 80));
+		assert!(compaction_made_progress(0, 10, 80));
+	}
+
+	#[test]
+	fn mask_economy_requires_ten_percent_savings() {
+		assert!(mask_economy_sufficient(1000, 900));
+		assert!(!mask_economy_sufficient(1000, 901));
+		assert!(mask_economy_sufficient(0, 1));
+		assert!(!mask_economy_sufficient(0, 0));
+	}
+
+	#[test]
+	fn http413_headroom_cap_reserves_window_output_and_prompt() {
+		// 1000 window - 10% headroom (100) - 100 output - 50 prompt = 750
+		// tokens => 3000 chars of conversation.
+		assert_eq!(http413_conversation_char_cap(1000, 10, 100, 50), 3000);
+		assert_eq!(http413_conversation_char_cap(1000, 0, 0, 0), 4000);
+		assert_eq!(http413_conversation_char_cap(100, 10, 200, 50), 0);
+	}
+
+	#[test]
+	fn headroom_usable_cap_subtracts_reserve_and_percent() {
+		assert_eq!(headroom_usable_cap(1000, 100, 10), 800);
+		assert_eq!(headroom_usable_cap(1000, 100, 0), 900);
+		assert_eq!(headroom_usable_cap(1000, 0, 50), 500);
+	}
+
+	#[test]
+	fn below_trigger_checks_percent_and_usable_cap() {
+		assert!(!below_compaction_trigger(850, 1000, 85, None));
+		assert!(below_compaction_trigger(849, 1000, 85, None));
+		assert!(!below_compaction_trigger(100, 1000, 85, Some(100)));
+		assert!(below_compaction_trigger(99, 1000, 85, Some(100)));
 	}
 }

@@ -851,3 +851,690 @@ async fn manual_compact_journals_and_rejects_parallel_call() {
 	assert_eq!(journaled.len(), 1, "manual compaction journals once: {journaled:?}");
 	assert!(matches!(journaled[0].kind, EventKind::ContextCompacted { .. }));
 }
+
+#[derive(Default)]
+struct PinRecordingStore {
+	puts: Mutex<Vec<(String, bool, usize)>>,
+	next: std::sync::atomic::AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl crate::ports::ArtifactStore for PinRecordingStore {
+	async fn put(
+		&self,
+		_session_id: &str,
+		bytes: &[u8],
+		meta: &crate::ports::ArtifactMeta,
+		_cancel: CancelSignal,
+	) -> Result<crate::ports::ArtifactRef> {
+		self
+			.puts
+			.lock()
+			.expect("puts")
+			.push((meta.content_type.clone(), meta.pin, bytes.len()));
+		let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+		Ok(crate::ports::ArtifactRef {
+			id:           id.to_string(),
+			size:         bytes.len() as u64,
+			content_type: meta.content_type.clone(),
+		})
+	}
+
+	async fn resolve(&self, _session_id: &str, _id: &str) -> Result<crate::ports::ResolvedArtifact> {
+		Err(ApiError::new(ErrorCode::Unavailable, "resolve unused"))
+	}
+
+	async fn read_ranges(
+		&self,
+		_session_id: &str,
+		_id: &str,
+		_ranges: &[crate::ports::LineRange],
+		_raw: bool,
+		_cancel: CancelSignal,
+	) -> Result<crate::ports::ReadRangesResult> {
+		Err(ApiError::new(ErrorCode::Unavailable, "read_ranges unused"))
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn actor_from_history(
+	history: Vec<Message>,
+	seqs: &[u64],
+	context: Option<ContextUsage>,
+	model: Arc<dyn ModelGateway>,
+	config: EngineConfig,
+	writer_events: Arc<Mutex<Vec<JournalEvent>>>,
+) -> SessionActor {
+	SessionActor::new(
+		"s-test".to_string(),
+		TEST_SESSION_CREATED_AT,
+		Box::new(MemoryWriter { events: writer_events, seq: 10 }),
+		history_entries(history, seqs),
+		HashMap::new(),
+		context,
+		Vec::new(),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		"test".to_string(),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		config,
+		Arc::new(std::sync::RwLock::new(HashMap::new())),
+		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
+	)
+}
+
+fn mask_history(tool_chars: usize) -> Vec<Message> {
+	vec![
+		Message::user("first ask"),
+		Message {
+			reasoning: "old-think".to_string(),
+			tool_calls: vec![ToolCall {
+				id:                "c1".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({"command": "ls"}),
+				thought_signature: Some("sig-old".to_string()),
+			}],
+			..Message::assistant("run ls", Vec::new())
+		},
+		Message::tool("c1", "x".repeat(tool_chars)),
+		Message::user("second ask"),
+		Message::assistant("tail answer".to_string(), Vec::new()),
+	]
+}
+
+fn mask_context(used_tokens: u64) -> Option<ContextUsage> {
+	Some(ContextUsage {
+		used_tokens,
+		window: Some(1000),
+		percent: Some(90),
+		input_limit: None,
+		max_output_tokens: None,
+		breakdown: None,
+	})
+}
+
+fn mask_config() -> EngineConfig {
+	let mut config = EngineConfig { system_prompt: String::new(), ..EngineConfig::default() };
+	config.app_config.compaction_shake_min_tool_tokens = 10;
+	config.app_config.compaction_keep_recent_tokens = 1;
+	config
+}
+
+fn summary_response() -> ModelResponse {
+	ModelResponse {
+		text:          "summary".to_string(),
+		tool_calls:    Vec::new(),
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: None,
+	}
+}
+
+#[tokio::test]
+async fn context_masked_spills_pinned_artifact_and_skips_summary_below_threshold() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = actor_from_history(
+		mask_history(4000),
+		&[1, 2, 3, 4, 5],
+		mask_context(900),
+		model,
+		mask_config(),
+		Arc::clone(&writer_events),
+	);
+	actor.artifact_store = store.clone();
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 1, "only the mask is journaled: {journaled:?}");
+	match &journaled[0].kind {
+		EventKind::ContextMasked {
+			masked_until_seq,
+			masked_results,
+			tokens_before,
+			tokens_after,
+			model,
+		} => {
+			assert_eq!(*masked_until_seq, 3);
+			assert_eq!(masked_results.len(), 1);
+			assert_eq!(masked_results[0].call_id, "c1");
+			assert_eq!(masked_results[0].artifact_ref, "artifact://1");
+			assert_eq!(masked_results[0].original_bytes, 4000);
+			assert_eq!(*tokens_before, 900);
+			assert_eq!(*tokens_after, 0);
+			assert_eq!(model.as_deref(), Some("m1"));
+		},
+		other => panic!("expected ContextMasked, got {other:?}"),
+	}
+	drop(journaled);
+	let puts = store.puts.lock().expect("puts");
+	assert_eq!(puts.len(), 1);
+	assert!(puts[0].1, "masked artifact spill must set pin=true");
+	assert_eq!(puts[0].2, 4000);
+	drop(puts);
+	// Live fold replaced the heavy result and cleared reasoning/signature on
+	// the completed assistant turn.
+	assert!(
+		actor.history[2]
+			.message
+			.text
+			.starts_with("[tool output masked:")
+	);
+	assert!(actor.history[2].message.text.contains("artifact://1"));
+	assert!(actor.history[1].message.reasoning.is_empty());
+	assert!(
+		actor.history[1].message.tool_calls[0]
+			.thought_signature
+			.is_none()
+	);
+}
+
+#[tokio::test]
+async fn context_masked_economy_gate_skips_mask_below_ten_percent() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::from([summary_response()])),
+		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let mut actor = actor_from_history(
+		mask_history(600),
+		&[1, 2, 3, 4, 5],
+		mask_context(2000),
+		model,
+		mask_config(),
+		Arc::clone(&writer_events),
+	);
+	actor.artifact_store = store.clone();
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 1, "{journaled:?}");
+	assert!(
+		matches!(journaled[0].kind, EventKind::ContextCompacted { .. }),
+		"<10% economy skips ContextMasked directly to ContextCompacted: {journaled:?}"
+	);
+	assert!(store.puts.lock().expect("puts").is_empty(), "no spill when mask skipped");
+}
+
+#[tokio::test]
+async fn context_masked_above_ten_percent_spills_then_compacts_with_artifact_index() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::from([summary_response()])),
+		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let mut actor = actor_from_history(
+		mask_history(2800),
+		&[1, 2, 3, 4, 5],
+		mask_context(5000),
+		model,
+		mask_config(),
+		Arc::clone(&writer_events),
+	);
+	actor.artifact_store = store.clone();
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	let journaled = writer_events.lock().expect("writer");
+	assert_eq!(journaled.len(), 2, "mask then summary compaction: {journaled:?}");
+	assert!(matches!(journaled[0].kind, EventKind::ContextMasked { .. }));
+	match &journaled[1].kind {
+		EventKind::ContextCompacted { summary, tokens_before, .. } => {
+			assert!(summary.contains("artifact://1"), "summary artifact index: {summary}");
+			assert!(*tokens_before < 5000, "stage 2 sees post-mask tokens: {tokens_before}");
+		},
+		other => panic!("expected ContextCompacted, got {other:?}"),
+	}
+}
+
+#[tokio::test]
+async fn compaction_progress_guard_sets_cooldown_on_no_progress() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::from([
+			summary_response(),
+			summary_response(),
+		])),
+		requests:  Arc::new(Mutex::new(Vec::new())),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::new()),
+	});
+	let mut actor = compaction_test_actor(
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::clone(&writer_events),
+	);
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	assert_eq!(writer_events.lock().expect("writer").len(), 1);
+	assert!(
+		actor.compaction_cooldown_until.is_some(),
+		"insufficient shrink must arm the progress-guard cooldown"
+	);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	assert_eq!(
+		writer_events.lock().expect("writer").len(),
+		1,
+		"progress-guard cooldown prevents repeated compaction loop"
+	);
+}
+
+#[tokio::test]
+async fn compaction_413_headroom_guard_caps_retry_input() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let calls = Arc::new(Mutex::new(Vec::new()));
+	let model: Arc<dyn ModelGateway> = Arc::new(CompactionScriptModel {
+		calls:    Arc::clone(&calls),
+		outcomes: Mutex::new(
+			vec![
+				Err(ApiError::new(ErrorCode::ContextOverflow, "too large")),
+				Ok(ModelResponse {
+					text:          "recovered".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				}),
+			]
+			.into(),
+		),
+	});
+	let mut config = EngineConfig { system_prompt: String::new(), ..EngineConfig::default() };
+	config.app_config.compaction_max_output_tokens = 500;
+	config.app_config.compaction_http413_headroom_percent = 10;
+	let big = "x".repeat(4000);
+	let history = vec![
+		Message::user(big.clone()),
+		Message::assistant(big.clone(), Vec::new()),
+		Message::user("second ask".to_string()),
+		Message::assistant(big.clone(), Vec::new()),
+		Message::user("third ask".to_string()),
+		Message::assistant("third answer".to_string(), Vec::new()),
+	];
+	let actor_context = Some(ContextUsage {
+		used_tokens:       900,
+		window:            Some(1000),
+		percent:           Some(90),
+		input_limit:       None,
+		max_output_tokens: None,
+		breakdown:         None,
+	});
+	let mut actor = actor_from_history(
+		history,
+		&[1, 2, 3, 4, 5, 6],
+		actor_context,
+		model,
+		config,
+		Arc::clone(&writer_events),
+	);
+	let (_tx, cancel) = watch::channel(false);
+	actor
+		.maybe_compact_history("m1", "test-turn", &cancel, 0)
+		.await;
+	let calls = calls.lock().expect("calls");
+	assert_eq!(calls.len(), 2, "overflow retried once");
+	assert_eq!(calls[1].1, Some(500), "configured summarizer output cap");
+	assert!(
+		calls[1].2.len() <= calls[0].2.len(),
+		"headroom cap keeps retry input bounded: {} vs {}",
+		calls[1].2.len(),
+		calls[0].2.len()
+	);
+	assert!(
+		crate::ports::estimate_text_tokens(&calls[1].2) < 1000,
+		"headroom guard leaves room under the window: {} chars",
+		calls[1].2.len()
+	);
+}
+
+fn signature_history() -> Vec<Message> {
+	vec![
+		Message::user("old ask"),
+		Message {
+			reasoning: "old-think".to_string(),
+			tool_calls: vec![ToolCall {
+				id:                "c-old".to_string(),
+				name:              "bash".to_string(),
+				arguments:         json!({"command": "ls"}),
+				thought_signature: Some("sig-old".to_string()),
+			}],
+			..Message::assistant("old answer", Vec::new())
+		},
+		Message::tool("c-old", "ok"),
+	]
+}
+
+async fn run_signature_recovery_case(message: &str) -> (usize, Vec<Message>, Vec<JournalEvent>) {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailBefore(ApiError::invalid_request(message)),
+		ScriptStep::Deltas {
+			deltas:   Vec::new(),
+			response: ModelResponse {
+				text:          "recovered".to_string(),
+				tool_calls:    Vec::new(),
+				reasoning:     String::new(),
+				usage:         None,
+				finish_reason: None,
+			},
+		},
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let mut actor = actor_from_history(
+		signature_history(),
+		&[1, 2, 3],
+		None,
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::clone(&writer_events),
+	);
+	let (_tx, cancel) = watch::channel(false);
+	let records = Arc::new(Mutex::new(HashMap::new()));
+	let input = TurnPromptInput {
+		prompt_id:         "p1".to_string(),
+		text:              "continue".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
+	};
+	actor
+		.run_turn(&input, "t1", 4, cancel, &records)
+		.await
+		.expect("turn returns");
+	let recorded = recorded.lock().expect("recorded").clone();
+	let events = writer_events.lock().expect("writer").clone();
+	(
+		recorded.len(),
+		recorded
+			.last()
+			.map(|r| r.messages.clone())
+			.unwrap_or_default(),
+		events,
+	)
+}
+
+#[tokio::test]
+async fn one_shot_signature_recovery_anthropic_and_gemini_clear_history_only() {
+	for message in [
+		"Invalid `signature` in `thinking block`",
+		"invalid thought signature",
+		"corrupted `thought signature`",
+		"signature bound to a different conversation",
+	] {
+		let (requests, last_messages, events) = run_signature_recovery_case(message).await;
+		assert_eq!(requests, 2, "one-shot recovery retries once for {message}");
+		let assistant = last_messages
+			.iter()
+			.find(|m| m.role == MessageRole::Assistant && !m.tool_calls.is_empty())
+			.expect("historical assistant in retry request");
+		assert!(assistant.reasoning.is_empty(), "historical reasoning cleared for {message}");
+		assert!(
+			assistant
+				.tool_calls
+				.iter()
+				.all(|call| call.thought_signature.is_none()),
+			"historical signatures cleared for {message}"
+		);
+		assert!(
+			events
+				.iter()
+				.all(|event| !matches!(event.kind, EventKind::ToolResult { .. })),
+			"recovery does not mutate the journal: {events:?}"
+		);
+	}
+}
+
+#[tokio::test]
+async fn signature_recovery_skips_missing_and_expected_thinking_errors() {
+	for message in
+		["missing thought_signature in functionCall", "expected thinking block before tool call"]
+	{
+		let (requests, _messages, _events) = run_signature_recovery_case(message).await;
+		assert_eq!(requests, 1, "missing/expected signature error is never retried: {message}");
+	}
+}
+
+#[tokio::test]
+async fn signature_clearing_never_touches_current_turn() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let mut history = signature_history();
+	history.push(Message {
+		reasoning: "current-think".to_string(),
+		tool_calls: vec![ToolCall {
+			id:                "c-current".to_string(),
+			name:              "bash".to_string(),
+			arguments:         json!({"command": "pwd"}),
+			thought_signature: Some("sig-current".to_string()),
+		}],
+		..Message::assistant("current answer", Vec::new())
+	});
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = actor_from_history(
+		history,
+		&[1, 2, 3, 4],
+		None,
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		writer_events,
+	);
+	// Current turn starts at user_seq 4, so only seq < 4 (the historical
+	// assistant at seq 2) is cleared; the current-turn row at seq 4 stays.
+	let cleared = actor.clear_historical_reasoning_and_signatures(4);
+	assert_eq!(cleared, 1);
+	let historical = actor.history.iter().find(|e| e.seq == 2).expect("hist");
+	assert!(historical.message.reasoning.is_empty());
+	assert!(historical.message.tool_calls[0].thought_signature.is_none());
+	let current = actor.history.iter().find(|e| e.seq == 4).expect("current");
+	assert_eq!(current.message.reasoning, "current-think");
+	assert_eq!(current.message.tool_calls[0].thought_signature.as_deref(), Some("sig-current"));
+}
+
+#[tokio::test]
+async fn rewind_across_context_masked_restores_originals() {
+	use crate::domain::{AssistantMessageData, MaskedToolRef, ToolResultData, UserMessageData};
+	let event = |seq: u64, kind: EventKind| JournalEvent {
+		seq,
+		event_id: format!("ev-{seq}"),
+		ts: seq * 100,
+		kind,
+	};
+	let events = vec![
+		event(1, EventKind::UserMessage {
+			turn_id: "t0".to_string(),
+			data:    UserMessageData {
+				text:        "turn0".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}),
+		event(2, EventKind::AssistantMessage {
+			turn_id: "t0".to_string(),
+			data:    AssistantMessageData {
+				text:       "run".to_string(),
+				tool_calls: vec![ToolCall {
+					id:                "c1".to_string(),
+					name:              "bash".to_string(),
+					arguments:         json!({"command": "ls"}),
+					thought_signature: Some("sig-old".to_string()),
+				}],
+				reasoning:  "old-think".to_string(),
+				usage:      None,
+				model:      Some("m".to_string()),
+				synthetic:  false,
+				step_index: 0,
+			},
+		}),
+		event(3, EventKind::ToolResult {
+			turn_id: "t0".to_string(),
+			data:    ToolResultData {
+				call_id:             "c1".to_string(),
+				name:                Some("bash".to_string()),
+				ok:                  true,
+				content:             Some("ORIGINAL".to_string()),
+				error:               None,
+				truncated:           false,
+				edit_context_before: None,
+				edit_context_after:  None,
+				details:             None,
+				duration_ms:         None,
+				step_index:          0,
+			},
+		}),
+		event(4, EventKind::UserMessage {
+			turn_id: "t1".to_string(),
+			data:    UserMessageData {
+				text:        "turn1".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}),
+		event(5, EventKind::ContextMasked {
+			masked_until_seq: 3,
+			masked_results:   vec![MaskedToolRef {
+				call_id:        "c1".to_string(),
+				artifact_ref:   "artifact://7".to_string(),
+				original_bytes: 8,
+			}],
+			tokens_before:    900,
+			tokens_after:     100,
+			model:            Some("m".to_string()),
+		}),
+		event(6, EventKind::AssistantMessage {
+			turn_id: "t1".to_string(),
+			data:    AssistantMessageData {
+				text:       "after".to_string(),
+				tool_calls: Vec::new(),
+				reasoning:  "after-think".to_string(),
+				usage:      None,
+				model:      Some("m".to_string()),
+				synthetic:  false,
+				step_index: 0,
+			},
+		}),
+	];
+	let folded = crate::ports::history_snapshot_from_events(&events);
+	let writer_events = Arc::new(Mutex::new(events));
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = SessionActor::new(
+		"s-rewind-mask".to_string(),
+		TEST_SESSION_CREATED_AT,
+		Box::new(MemoryWriter { events: Arc::clone(&writer_events), seq: 6 }),
+		folded.entries,
+		folded.prompt_records,
+		None,
+		Vec::new(),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		"test".to_string(),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch { files: Mutex::new(HashMap::new()) }),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::new(std::sync::RwLock::new(HashMap::new())),
+		Arc::new(Mutex::new(None)),
+		crate::tools::shared_registry_arc(),
+	);
+	// Folded live state is masked/cleared.
+	assert!(
+		actor
+			.history
+			.iter()
+			.any(|entry| entry.message.text.contains("artifact://7"))
+	);
+	assert!(
+		actor
+			.history
+			.iter()
+			.any(|entry| entry.seq == 2 && entry.message.reasoning.is_empty())
+	);
+	// Rewinding to user turn1 (seq 4) drops the ContextMasked event (seq 5)
+	// and replays the unmasked originals from the truncated journal.
+	actor
+		.apply_rewind(4, RewindMode::ChatOnly)
+		.await
+		.expect("rewind");
+	let tool = actor
+		.history
+		.iter()
+		.find(|entry| entry.seq == 3)
+		.expect("tool entry");
+	assert_eq!(tool.message.text, "ORIGINAL");
+	let assistant = actor
+		.history
+		.iter()
+		.find(|entry| entry.seq == 2)
+		.expect("assistant entry");
+	assert_eq!(assistant.message.reasoning, "old-think");
+	assert_eq!(assistant.message.tool_calls[0].thought_signature.as_deref(), Some("sig-old"));
+	assert!(
+		actor
+			.history
+			.iter()
+			.all(|entry| !entry.message.text.contains("artifact://7")),
+		"rewind restored masked output"
+	);
+}
+
+#[tokio::test]
+async fn at_compaction_boundary_refreshes_new_compaction_keys() {
+	use crate::config::AppConfig;
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = actor_from_history(
+		Vec::new(),
+		&[],
+		None,
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		writer_events,
+	);
+	let live = Arc::clone(&actor.config.live_config);
+	let mut pending = AppConfig::default();
+	pending.compaction_shake_enabled = false;
+	pending.compaction_shake_min_tool_tokens = 500;
+	pending.compaction_progress_guard_percent = 55;
+	pending.compaction_http413_headroom_percent = 25;
+	*live.write().expect("live") = pending;
+	// Before the boundary the latched snapshot is unchanged.
+	assert!(actor.latched.compaction_shake_enabled);
+	assert_eq!(actor.latched.compaction_progress_guard_percent, 80);
+	actor
+		.append_event(EventKind::ContextCompacted {
+			summary:             "summary".to_string(),
+			compacted_until_seq: 0,
+			tokens_before:       10,
+			tokens_after:        5,
+			model:               Some("m".to_string()),
+			usage:               None,
+		})
+		.await
+		.expect("append compacted");
+	assert!(!actor.latched.compaction_shake_enabled);
+	assert_eq!(actor.latched.compaction_shake_min_tool_tokens, 500);
+	assert_eq!(actor.latched.compaction_progress_guard_percent, 55);
+	assert_eq!(actor.latched.compaction_http413_headroom_percent, 25);
+}

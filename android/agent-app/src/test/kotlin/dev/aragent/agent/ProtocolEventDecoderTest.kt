@@ -35,12 +35,41 @@ class ProtocolEventDecoderTest {
             AgentEvent.AskRequested("r2", "s1", "c2", emptyList()),
             AgentEvent.SessionRenamed("s1", 11, 220, "New"),
             AgentEvent.TtsrInjection("s1", 13, 240, "t1", listOf("probe-check")),
+            AgentEvent.ContextMasked("s1", 14, 250, 8),
             AgentEvent.SessionRewound("s1", targetSeq = 5),
             AgentEvent.BridgeOverflow(dropped = 3, ts = 123),
         )
         ephemeral.forEach { assertNull(it.durableSeqOrNull()) }
         assertTrue(looksDurablePayload("""{"type":"tool.result"}"""))
         assertFalse(looksDurablePayload("""{"type":"turn.started"}"""))
+    }
+
+    @Test
+    fun contextMaskedDecodesEphemerallyWithoutWatermarkOrGap() {
+        val raw = obj(
+            """{"type":"session.context_masked","session_id":"s1","seq":14,"ts":250,""" +
+                """"masked_until_seq":8,"masked_results":[{"call_id":"c1",""" +
+                """"artifact_ref":"artifact://7","original_bytes":120}]}""",
+        )
+        val event = decodeAgentEvent(raw)
+        assertNotNull(event)
+        assertTrue(event is AgentEvent.ContextMasked)
+        assertEquals("s1", event!!.sessionIdOrNull())
+        // Journaled row occupies a seq but is not a watermark source: the
+        // watermark stays put and no gap is flagged (no session.open resync).
+        assertNull(event.durableSeqOrNull())
+        assertFalse(looksDurablePayload(raw.toString()))
+        val applied = mutableListOf<AgentEvent>()
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { true },
+            appendDelta = {},
+            appendReasoning = {},
+            isStaleBatch = { _, _ -> false },
+            applyEvent = { applied += it; true },
+        )
+        assertTrue(decoder.applyEvents(listOf(raw), batchEpoch = 1))
+        assertEquals(1, applied.size)
+        assertTrue(applied[0] is AgentEvent.ContextMasked)
     }
 
     @Test
@@ -105,6 +134,8 @@ class ProtocolEventDecoderTest {
             """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,
             """{"type":"session.rewound","session_id":"s1","target_seq":5}""" to AgentEvent.SessionRewound::class,
             """{"type":"session.compacted","session_id":"s1","seq":12,"ts":230,"compacted_until_seq":8}""" to AgentEvent.ContextCompacted::class,
+            """{"type":"session.context_masked","session_id":"s1","seq":14,"ts":250,"masked_until_seq":8,""" +
+                """"masked_results":[{"call_id":"c1","artifact_ref":"artifact://7","original_bytes":120}]}""" to AgentEvent.ContextMasked::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1","rules":["probe-check"]}""" to AgentEvent.TtsrInjection::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1"}""" to AgentEvent.TtsrInjection::class,
             """{"type":"bridge.overflow","dropped":3,"ts":123}""" to AgentEvent.BridgeOverflow::class,
@@ -361,6 +392,7 @@ class ProtocolEventDecoderTest {
             "tool.update",
             "session.renamed",
             "session.rewound",
+            "session.context_masked",
             "ttsr_injection",
             "approval.requested",
             "ask.requested",

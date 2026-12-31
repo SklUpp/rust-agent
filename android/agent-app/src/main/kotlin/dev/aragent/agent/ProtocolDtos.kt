@@ -311,6 +311,13 @@ data class ApiError(
 )
 
 @Serializable
+data class MaskedToolRef(
+    @SerialName("call_id") val callId: String,
+    @SerialName("artifact_ref") val artifactRef: String,
+    @SerialName("original_bytes") val originalBytes: Long
+)
+
+@Serializable
 @JsonClassDiscriminator("kind")
 sealed class TimelineItem {
     @Serializable
@@ -555,6 +562,19 @@ sealed class AgentEvent {
         val model: String? = null,
         val usage: ModelUsage? = null,
         val context: ContextUsage? = null
+    ) : AgentEvent()
+
+    @Serializable
+    @SerialName("session.context_masked")
+    data class ContextMasked(
+        @SerialName("session_id") val sessionId: String,
+        val seq: Long,
+        val ts: Long,
+        @SerialName("masked_until_seq") val maskedUntilSeq: Long,
+        @SerialName("masked_results") val maskedResults: List<MaskedToolRef> = emptyList(),
+        @SerialName("tokens_before") val tokensBefore: Long = 0L,
+        @SerialName("tokens_after") val tokensAfter: Long = 0L,
+        val model: String? = null
     ) : AgentEvent()
 
     @Serializable

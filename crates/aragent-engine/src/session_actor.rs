@@ -471,6 +471,38 @@ impl SessionActor {
 		self.history_messages_stale_from = self.history_messages_stale_from.min(from);
 	}
 
+	/// Clears provider reasoning and tool `thought_signature` from all
+	/// historical turns (`seq < current_user_seq`) in memory after a
+	/// provider HTTP 400 signature rejection. The current turn and the
+	/// journal are never mutated; invalidates the shared message mirror.
+	pub(crate) fn clear_historical_reasoning_and_signatures(
+		&mut self,
+		current_user_seq: u64,
+	) -> usize {
+		let mut cleared = 0usize;
+		for entry in &mut self.history {
+			if entry.seq >= current_user_seq {
+				continue;
+			}
+			let mut touched = !entry.message.reasoning.is_empty();
+			if touched {
+				entry.message.reasoning.clear();
+			}
+			for call in &mut entry.message.tool_calls {
+				if call.thought_signature.take().is_some() {
+					touched = true;
+				}
+			}
+			if touched {
+				cleared += 1;
+			}
+		}
+		if cleared > 0 {
+			self.history_messages_stale_from = 0;
+		}
+		cleared
+	}
+
 	/// Brings the shared message mirror up to date with `history`,
 	/// cloning only entries at or after the stale index (the new
 	/// appends since the last build; everything after a sanitize,
@@ -1352,7 +1384,8 @@ impl SessionActor {
 				Some(usage) if !data.synthetic => self.context_for_usage(usage, data.model.as_deref()),
 				_ => self.context_for(data),
 			},
-			EventKind::ContextCompacted { tokens_after, model, .. } => {
+			EventKind::ContextCompacted { tokens_after, model, .. }
+			| EventKind::ContextMasked { tokens_after, model, .. } => {
 				let window = model
 					.as_deref()
 					.filter(|id| !id.is_empty())
@@ -1400,7 +1433,9 @@ impl SessionActor {
 		// leave both untouched, and any unexpected length change
 		// falls back to a full resync.
 		match &event.kind {
-			EventKind::ContextCompacted { .. } => self.history_messages_stale_from = 0,
+			EventKind::ContextCompacted { .. } | EventKind::ContextMasked { .. } => {
+				self.history_messages_stale_from = 0;
+			},
 			EventKind::UserMessage { .. }
 			| EventKind::TtsrInjection { .. }
 			| EventKind::ToolResult { .. }
@@ -1477,6 +1512,19 @@ impl SessionActor {
 				if self.pending_tool_calls > 0 {
 					self.pending_tool_calls = 0;
 					self.pending_batch_clean = false;
+					self.history_clean = false;
+				}
+			},
+			EventKind::ContextMasked { .. } => {
+				// Masking clears reasoning on completed assistants; a row
+				// left blank (empty text, no calls) must be sanitized out on
+				// the next request build like a reopened fold.
+				if self.history.iter().any(|entry| {
+					entry.seq <= event.seq
+						&& entry.message.role == MessageRole::Assistant
+						&& entry.message.tool_calls.is_empty()
+						&& entry.message.text.trim().is_empty()
+				}) {
 					self.history_clean = false;
 				}
 			},
@@ -1929,6 +1977,10 @@ impl SessionActor {
 		// on a step that committed nothing: compact once and retry the
 		// same step; a second overflow fails the turn normally.
 		let mut reactive_compaction_tried = false;
+		// One-shot HTTP 400 signature recovery: clear historical reasoning +
+		// thought signatures once and retry the same step without spending
+		// the stream retry budget or mutating the journal.
+		let mut signature_recovery_tried = false;
 		loop {
 			if let Some(result) = self
 				.turn_step_boundary(
@@ -2033,6 +2085,23 @@ impl SessionActor {
 							state.refund_step();
 							continue;
 						}
+					}
+					if !emitted
+						&& !signature_recovery_tried
+						&& crate::turn_loop::is_signature_retryable_error(&error)
+					{
+						signature_recovery_tried = true;
+						let cleared = self.clear_historical_reasoning_and_signatures(user_seq);
+						tracing::warn!(
+							ev = "model.signature_recovery",
+							sid = %self.session_id,
+							turn_id = %turn_id,
+							model = %effective_model,
+							cleared_messages = cleared,
+						);
+						state.pending_reasoning.clear();
+						state.refund_step();
+						continue;
 					}
 					return self
 						.finish_failed_pending(turn_id, &effective_model, &state, Some(error), None)

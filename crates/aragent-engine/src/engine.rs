@@ -243,21 +243,25 @@ impl Default for EngineConfig {
 /// from here (they go through `EngineConfig::live_config`).
 #[derive(Debug, Clone)]
 pub struct LatchedConfig {
-	pub edit_mode:                     EditMode,
-	pub enforce_seen_lines:            bool,
-	pub tools_disabled:                Vec<String>,
+	pub edit_mode: EditMode,
+	pub enforce_seen_lines: bool,
+	pub tools_disabled: Vec<String>,
 	pub subagents_finish_timeout_secs: u64,
-	pub compaction_threshold_percent:  u32,
+	pub compaction_threshold_percent: u32,
 	pub compaction_keep_recent_tokens: u64,
-	pub compaction_max_output_tokens:  u64,
-	pub context_context_files:         bool,
-	pub context_max_file_bytes:        usize,
-	pub context_max_total_bytes:       usize,
-	pub context_skills_index_bytes:    usize,
-	pub context_memory_index_bytes:    usize,
-	pub context_append_system_prompt:  Option<String>,
-	pub discovery_skills:              bool,
-	pub memory_enabled:                bool,
+	pub compaction_max_output_tokens: u64,
+	pub compaction_shake_enabled: bool,
+	pub compaction_shake_min_tool_tokens: u64,
+	pub compaction_progress_guard_percent: u32,
+	pub compaction_http413_headroom_percent: u32,
+	pub context_context_files: bool,
+	pub context_max_file_bytes: usize,
+	pub context_max_total_bytes: usize,
+	pub context_skills_index_bytes: usize,
+	pub context_memory_index_bytes: usize,
+	pub context_append_system_prompt: Option<String>,
+	pub discovery_skills: bool,
+	pub memory_enabled: bool,
 }
 
 impl LatchedConfig {
@@ -265,21 +269,25 @@ impl LatchedConfig {
 	#[must_use]
 	pub fn from_app_config(app: &crate::config::AppConfig) -> Self {
 		Self {
-			edit_mode:                     app.edit_mode,
-			enforce_seen_lines:            app.edit_enforce_seen_lines,
-			tools_disabled:                app.tools_disabled.clone(),
+			edit_mode: app.edit_mode,
+			enforce_seen_lines: app.edit_enforce_seen_lines,
+			tools_disabled: app.tools_disabled.clone(),
 			subagents_finish_timeout_secs: app.subagents_finish_timeout_secs,
-			compaction_threshold_percent:  app.compaction_threshold_percent,
+			compaction_threshold_percent: app.compaction_threshold_percent,
 			compaction_keep_recent_tokens: app.compaction_keep_recent_tokens,
-			compaction_max_output_tokens:  app.compaction_max_output_tokens,
-			context_context_files:         app.context_context_files,
-			context_max_file_bytes:        app.context_max_file_bytes,
-			context_max_total_bytes:       app.context_max_total_bytes,
-			context_skills_index_bytes:    app.context_skills_index_bytes,
-			context_memory_index_bytes:    app.context_memory_index_bytes,
-			context_append_system_prompt:  app.context_append_system_prompt.clone(),
-			discovery_skills:              app.discovery_skills,
-			memory_enabled:                app.memory_enabled,
+			compaction_max_output_tokens: app.compaction_max_output_tokens,
+			compaction_shake_enabled: app.compaction_shake_enabled,
+			compaction_shake_min_tool_tokens: app.compaction_shake_min_tool_tokens,
+			compaction_progress_guard_percent: app.compaction_progress_guard_percent,
+			compaction_http413_headroom_percent: app.compaction_http413_headroom_percent,
+			context_context_files: app.context_context_files,
+			context_max_file_bytes: app.context_max_file_bytes,
+			context_max_total_bytes: app.context_max_total_bytes,
+			context_skills_index_bytes: app.context_skills_index_bytes,
+			context_memory_index_bytes: app.context_memory_index_bytes,
+			context_append_system_prompt: app.context_append_system_prompt.clone(),
+			discovery_skills: app.discovery_skills,
+			memory_enabled: app.memory_enabled,
 		}
 	}
 
@@ -299,6 +307,13 @@ impl LatchedConfig {
 			.clone_from(&app.context_append_system_prompt);
 		self.discovery_skills = app.discovery_skills;
 		self.memory_enabled = app.memory_enabled;
+		// Compaction-behavior keys are consumed only by `compact_history`
+		// at a compaction/rewind boundary; refreshing them here makes them
+		// apply from the next compaction without touching the live prefix.
+		self.compaction_shake_enabled = app.compaction_shake_enabled;
+		self.compaction_shake_min_tool_tokens = app.compaction_shake_min_tool_tokens;
+		self.compaction_progress_guard_percent = app.compaction_progress_guard_percent;
+		self.compaction_http413_headroom_percent = app.compaction_http413_headroom_percent;
 	}
 }
 
@@ -631,6 +646,22 @@ pub(crate) fn project_journal_event(
 			model: model.clone(),
 			usage: usage.clone(),
 			context,
+		}),
+		EventKind::ContextMasked {
+			masked_until_seq,
+			masked_results,
+			tokens_before,
+			tokens_after,
+			model,
+		} => Some(AgentEvent::ContextMasked {
+			session_id:       session_id.to_string(),
+			seq:              event.seq,
+			ts:               event.ts,
+			masked_until_seq: *masked_until_seq,
+			masked_results:   masked_results.clone(),
+			tokens_before:    *tokens_before,
+			tokens_after:     *tokens_after,
+			model:            model.clone(),
 		}),
 		EventKind::TtsrInjection { turn_id, rules, .. } => Some(AgentEvent::TtsrInjection {
 			session_id: session_id.to_string(),
