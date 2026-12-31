@@ -565,7 +565,7 @@ impl AppConfig {
 
 /// Key names whose values changed values between two configs,
 /// plus the split of which changes are ready now, on model switch,
-/// at compaction, or only in the next session.
+/// at compaction, in the next session, or only after a restart.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadReport {
 	pub changed_keys:         Vec<String>,
@@ -575,6 +575,8 @@ pub struct ConfigReloadReport {
 	#[serde(default)]
 	pub at_compaction_keys:   Vec<String>,
 	pub next_session_keys:    Vec<String>,
+	#[serde(default)]
+	pub restart_keys:         Vec<String>,
 	/// Keys present in the edited layers (file/env/cli) whose
 	/// effective values are in `changed_keys` (subset).
 	pub edited_keys:          Vec<String>,
@@ -589,6 +591,7 @@ pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 		on_model_switch_keys: Vec::new(),
 		at_compaction_keys:   Vec::new(),
 		next_session_keys:    Vec::new(),
+		restart_keys:         Vec::new(),
 		edited_keys:          Vec::new(),
 	};
 	// filled by callers via `mark_edited` when they know the layer keys
@@ -596,6 +599,7 @@ pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 		report.changed_keys.push(key.to_string());
 		match crate::config_meta::key_meta(key).map(|meta| meta.scope) {
 			Some(ApplyScope::NextSession) => report.next_session_keys.push(key.to_string()),
+			Some(ApplyScope::Restart) => report.restart_keys.push(key.to_string()),
 			Some(ApplyScope::OnModelSwitch) => {
 				report.on_model_switch_keys.push(key.to_string());
 			},
@@ -1290,8 +1294,8 @@ pub fn render_commented_template() -> String {
 	let mut out = String::from(
 		"# aragent configuration. Uncomment and adjust.\n# Precedence: this file < project file \
 		 (sanitized) < env < CLI flags.\n# Keys marked [NextSession] apply from the next session; \
-		 [AtCompaction] after compaction or rewind; [OnModelSwitch] on model switch; the rest apply \
-		 live.\n",
+		 [Restart] after a process restart; [AtCompaction] after compaction or rewind; \
+		 [OnModelSwitch] on model switch; the rest apply live.\n",
 	);
 	for section in crate::config_meta::known_sections() {
 		out.push_str(&format!("\n[{section}]\n"));
@@ -1301,6 +1305,7 @@ pub fn render_commented_template() -> String {
 				ApplyScope::OnModelSwitch => "OnModelSwitch",
 				ApplyScope::AtCompaction => "AtCompaction",
 				ApplyScope::NextSession => "NextSession",
+				ApplyScope::Restart => "Restart",
 			};
 			let policy = match meta.project_policy {
 				ProjectPolicy::Allow => "project: allow",
@@ -1619,6 +1624,44 @@ mod tests {
 				.iter()
 				.any(|k| k == "execution.retry_sleep_cap_secs")
 		);
+	}
+
+	#[test]
+	fn web_and_embeddings_keys_are_restart_scoped() {
+		for key in [
+			"embeddings.backend",
+			"embeddings.base_url",
+			"embeddings.model",
+			"embeddings.allow_remote",
+			"web.search_fallback_ddg",
+			"web.fetch_allow_local",
+		] {
+			assert_eq!(
+				crate::config_meta::key_meta(key).map(|meta| meta.scope),
+				Some(ApplyScope::Restart),
+				"{key}"
+			);
+		}
+		let before = AppConfig::default();
+		let mut after = before.clone();
+		after.web_fetch_allow_local = !before.web_fetch_allow_local;
+		after.embeddings_backend = "loopback".to_string();
+		let report = diff_configs(&before, &after);
+		assert!(
+			report
+				.restart_keys
+				.iter()
+				.any(|k| k == "web.fetch_allow_local"),
+			"{report:?}"
+		);
+		assert!(
+			report
+				.restart_keys
+				.iter()
+				.any(|k| k == "embeddings.backend"),
+			"{report:?}"
+		);
+		assert!(report.next_session_keys.is_empty(), "{report:?}");
 	}
 
 	#[test]

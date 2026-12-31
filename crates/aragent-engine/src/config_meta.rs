@@ -20,6 +20,10 @@ pub enum ApplyScope {
 	/// Latched at session open (KV-cache sensitive): applies from
 	/// the next session only.
 	NextSession,
+	/// Host ports are built once at process/host construction and
+	/// never rebuilt by a config reload: applies only after a
+	/// process restart (not merely the next session).
+	Restart,
 }
 
 /// What `<workspace>/.aragent/config.toml` may do with a key.
@@ -61,7 +65,7 @@ const fn key(
 	ConfigKeyMeta { key, section, scope, project_policy, hint_what, hint_recommendation }
 }
 
-use ApplyScope::{AtCompaction, Live, NextSession, OnModelSwitch};
+use ApplyScope::{AtCompaction, Live, NextSession, OnModelSwitch, Restart};
 use ProjectPolicy::{AddOnly, Allow, Forbid};
 
 /// Every `AppConfig` key, grouped by section. Order matters only
@@ -449,7 +453,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"embeddings.backend",
 		"embeddings",
-		NextSession,
+		Restart,
 		Forbid,
 		"Embedding backend: disabled, loopback, or openai_compat.",
 		"disabled keeps lexical FTS5 recall; loopback targets a local server.",
@@ -457,7 +461,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"embeddings.base_url",
 		"embeddings",
-		NextSession,
+		Restart,
 		Forbid,
 		"Base URL for the embedding backend.",
 		"\"\" means unset; loopback accepts local hosts only.",
@@ -465,7 +469,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"embeddings.model",
 		"embeddings",
-		NextSession,
+		Restart,
 		Forbid,
 		"Embedding model name keying stored vectors.",
 		"\"\" means unset; switching the model starts a new vector space.",
@@ -473,7 +477,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"embeddings.allow_remote",
 		"embeddings",
-		NextSession,
+		Restart,
 		Forbid,
 		"Allow openai_compat embeddings to reach a non-loopback host.",
 		"false keeps vectors local; enable only for a trusted remote provider.",
@@ -481,7 +485,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"web.search_fallback_ddg",
 		"web",
-		NextSession,
+		Restart,
 		Allow,
 		"Fall back to DuckDuckGo when the primary search provider fails.",
 		"Keep true for resilience; disable for strict provider-only setups.",
@@ -489,7 +493,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"web.fetch_allow_local",
 		"web",
-		NextSession,
+		Restart,
 		Forbid,
 		"Allow web_fetch to reach loopback/private addresses.",
 		"False blocks SSRF to a local router; projects must not enable it.",

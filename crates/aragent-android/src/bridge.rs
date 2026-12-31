@@ -1480,6 +1480,11 @@ impl Bridge {
 		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
 		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
 		let file_search: Arc<dyn FileSearch> = Arc::new(PlaceholderFileSearch);
+		// The web/embeddings ports below are built once from the boot
+		// config and never rebuilt by `reload_config`
+		// (`ApplyScope::Restart`): changing `web.*`/`embeddings.*`
+		// takes effect only after a process restart, not from the
+		// next session.
 		// Web search rides the same loopback gateway as the model router
 		// (POST /v1/search, Bearer key) — one configured endpoint, no new
 		// credentials. Built from clones before the router consumes them.

@@ -98,16 +98,13 @@ impl BlobStore {
 			self.evict_if_over_budget(MAX_BLOB_STORE_BYTES);
 			return Ok(sha256);
 		}
-		// Keep the CAS under its total budget before
-		// storing. Referenced set comes from the journal scan of the
-		// sessions dir (CAS root's parent); if the scan fails, skip
-		// eviction entirely — never evict on an unknown reference set.
-		// Best-effort: eviction failure never fails the put.
-		if let Some(sessions_dir) = self.root.parent() {
-			if let Some(referenced) = super::referenced_blob_shas(sessions_dir) {
-				let _ = self.evict_to_budget(&referenced, MAX_BLOB_STORE_BYTES);
-			}
-		}
+		// Keep the CAS under its total budget before storing.
+		// `evict_if_over_budget` pays the journal scan (referenced set
+		// from the sessions dir, CAS root's parent; scan failure skips
+		// eviction entirely) only when the cheap CAS total actually
+		// exceeds the budget, so a cache miss under budget never reads
+		// every `.jsonl`. Best-effort: failure never fails the put.
+		self.evict_if_over_budget(MAX_BLOB_STORE_BYTES);
 		if self.blob_cached(&path) {
 			self.evict_if_over_budget(MAX_BLOB_STORE_BYTES);
 			return Ok(sha256);

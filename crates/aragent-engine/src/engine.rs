@@ -83,8 +83,9 @@ pub struct SubagentConfig {
 	/// Maximum concurrently running subagents; overflow behavior
 	/// follows [`Self::semaphore_policy`].
 	pub max_concurrent:       usize,
-	/// Overflow policy for [`Self::max_concurrent`]: `Reject` fails
-	/// fast (low-RAM Android default), `Queue` waits for a slot.
+	/// Overflow policy for [`Self::max_concurrent`]: `Queue` waits
+	/// for a slot (the host default: `apply_app_config` forces it);
+	/// `Reject` fails fast immediately when configured directly.
 	pub semaphore_policy:     SubagentSemaphorePolicy,
 	/// Nested per-role overrides over the common values.
 	pub roles:                SubagentRoleOverrides,
