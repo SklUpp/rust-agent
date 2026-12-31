@@ -67,26 +67,26 @@ struct Args {
 	#[arg(long)]
 	model:                    Option<String>,
 	/// Maximum engine steps per turn (overrides `execution.max_steps`).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	max_steps:                Option<usize>,
 	/// Maximum subagent spawn nesting depth.
-	#[arg(long)]
+	#[arg(long, global = true)]
 	max_spawn_depth:          Option<u32>,
 	/// Common soft step budget for every subagent role.
-	#[arg(long)]
+	#[arg(long, global = true)]
 	subagent_soft_steps:      Option<usize>,
 	/// Explorer soft step budget override (nested over the common value).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	explorer_soft_steps:      Option<usize>,
 	/// Reviewer soft step budget override (nested over the common value).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	reviewer_soft_steps:      Option<usize>,
 	/// Hard step cap multiplier over the resolved soft cap (>= 1.0).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	subagent_hard_multiplier: Option<f32>,
 	/// Permission mode: yolo, accept, prompt or readonly (overrides
 	/// `permissions.mode`).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	permission_mode:          Option<String>,
 	/// Bare http(s) origin of the router / direct API.
 	#[arg(long, default_value = "http://127.0.0.1:8299")]
@@ -95,10 +95,10 @@ struct Args {
 	#[arg(long)]
 	api_key:                  Option<String>,
 	/// Cheaper/faster model used for compaction summarization.
-	#[arg(long)]
+	#[arg(long, global = true)]
 	fast_model:               Option<String>,
 	/// Reasoning effort level passed with the prompt (e.g. low, medium, high).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	thinking:                 Option<String>,
 	/// Existing session id to resume; with no value, list sessions
 	/// for the workspace and exit.
@@ -112,10 +112,10 @@ struct Args {
 	#[arg(long, global = true)]
 	untrusted:                bool,
 	/// Disable memory (no memory port, no passive index).
-	#[arg(long = "no-memory")]
+	#[arg(long = "no-memory", global = true)]
 	no_memory:                bool,
 	/// Disable web search/fetch ports.
-	#[arg(long = "no-web")]
+	#[arg(long = "no-web", global = true)]
 	no_web:                   bool,
 	/// Explicit config file path (overrides the default global file).
 	#[arg(long, global = true)]
