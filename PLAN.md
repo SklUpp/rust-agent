@@ -174,6 +174,52 @@
 
 ---
 
+## ATT-32 — полировочный проход UI/UX (записан 2026-12-31, поверх актуального `HEAD`)
+
+> Отдельный план владельца. Действует после ATT-30; при конфликтах с более ранними UI-формулировками побеждает этот раздел.
+> Инварианты: re-anchor на `HEAD` перед каждым пунктом; 1 подпункт = 1 атомарный коммит + независимый read-only Reviewer + Termux-гейты (`ktlint`, DTO, contracts, docs, `git diff --check`); тяжёлые Gradle/detekt/APK — на CI без paths-filter skip; 0 новых detekt-подавлений; 0 захардкоженных цветов вне темы в AMOLED и Light; 0 изменений в `aragent-engine`/протоколе; интерактивные зоны ≥48dp; метрики `tnum`/моно; футер без видимых слов.
+
+### Волна 1 — карточки тулов, `↗`, `[Wrap]`, свёрнутые строки, пилюли, `Glob`
+- **1.1 Коммит `fix(chat-ui): frameless collapsed tool rows, expanded-only overflow FullView, compact Wrap gating, wider error pill`:**
+  - свёрнутый однострочный тул — компактная строка 34–36dp **без внешней рамки/коробки**, вдоль направляющей полосы группы; hairline `outlineVariant` r8 только у раскрытого контейнера `input`/`output`; тот же `item(key = callId)`, одинаковый верхний отступ текста шапки в свёрнутом/раскрытом виде (без прыжка при тапе); свёрнутая ошибка — 2dp красная полоса непосредственно под безрамочной строкой заголовка, без разрыва;
+  - `↗` только при `expanded == true` И реальном `inputOverflows || outputOverflows || isTruncated || tabs.size > 1` (не на свёрнутых строках, 1-строчной ошибке, пустом Recall 0, поместившемся `Glob *`);
+  - плавающая `[Wrap]` только на текстовых/кодовых/логовых `output` с переносом длинных строк; никогда на 1-строчной ошибке, пустом выводе, `Glob`, multi-file `Read`; компактная 26–28dp визуально, иконка 14dp, ON = `surfaceContainerHighest` 100%, OFF = приглушённый контур 55%; правый/верхний резерв, чтобы не перекрывала текст;
+  - error-pill кап ~88–96dp для `NotFound`/`Timeout`/`Denied`/`Invalid`/`exit 128` без обрезки, длиннее — мягкий правый фейд; миллисекунды локализовать (`141 мс` / `141ms`); `Recall` — одна пилюля `[▣ N]` без ложной `[✓]` на 0; парная `[▣ N | ✓]`/`[▣ N | ⊘]` только для `Retain`/`MemoryEdit`;
+  - тесты: предикат `↗`, предикат `[Wrap]`, `NotFound` без обрезки, формат `Recall` vs `Retain`.
+- **1.2 Коммит `fix(chat-ui): multi-file Read & outline polish, scroll fade on clipped outputs, bounded Glob FlowRow, syntax contrast`:**
+  - нижний градиентный фейд ~20dp без перехвата касаний строго при `canScrollForward == true` + затухающая микро-полоса прокрутки на прокручиваемых `output`/`input` (`Find`, multi-file `Read` и др.);
+  - multi-file `Read` свёрнуто: `<первый_файл> +<N-1>`; раскрыто: `FileTypeIcons` векторы 16–18dp, строки 44–48dp, диапазоны `10-55` при наличии, приглушённый правый `›`; `Read :outline`: нижние поля input 6–8dp вместо ~20dp, без двойной синтетической нумерации когда строки уже начинаются с `[lines a-b]`;
+  - `Glob` на `HEAD`: ограничить композицию (`ContextualFlowRow(maxLines = 8)` или первые 60 путей + `+N`, `outputOverflows=true` → `↗`), чтобы 300+ путей не просаживали кадры;
+  - монохромная подсветка читаемее: keyword 100% + SemiBold, идентификаторы 88%, строки/числа 72%, комментарии 48%, проверка AMOLED + Light;
+  - тесты: `<file> +N`, скрытие gutter для `:outline`, кап `Glob`.
+
+### Волна 2 — попапы контекста и сжатия
+- **2.1 Коммит `fix(ui): fix 0% in compact popover, add AMOLED backdrop scrim, redesign ContextUsedPopup treemap & tabbed chart`:**
+  - попап сжатия: вместо raw `0%` единый `formatContextPercent` (`<1%` при `used > 0`, совпадение с TopBar);
+  - оба попапа: с `Popup` на `Dialog(usePlatformDefaultWidth=false, decorFitsSystemWindows=false)` или root-overlay `Box` + `BackHandler`, кликабельный scrim (`Color.Black` 0.72 AMOLED / `scrim` 0.45 Light), карточка заякорена в `TopEnd` под TopBar;
+  - `ContextUsedPopup`: шапка «Использование контекста» + итог провайдера справа (`9.0k · <1%`); тремап приглушёнными тональными контейнерами с тонкой рамкой 1dp и подписями внутри ячеек по площади (никогда пустые глухие квадраты); график — 3 вкладки (`Добавлено|Всего|Кэш`), 1 столбец на ход, кап 24–30 ходов, ось X (`#1 · …`, `пик +…`, `#N · …`); подитоги токенов справа в заголовках секций «Сессия» и «Настройка и правила»;
+  - тесты: `formatContextPercent` в попапе сжатия, переключение серий графика, подитоги секций.
+
+### Волна 3 — футер, таблицы, inline-code, FAB, scrims ленты
+- **3.1 Коммит `fix(chat-ui): icon-only footer speed & spacing, icon-only table expand with adaptive columns, opaque FAB and feed scrims`:**
+  - футер: видимые слова `ток/с` заменить контурной иконкой скорости 12–13dp (`contentDescription`) + число; зазор иконка↔число 2–3dp во всех сегментах справа (`↑ 3.0k`, `↓ 654`, `[кэш] 12.3k`, `[⚡] 194.7`), без слипаний;
+  - Markdown-таблицы: текстовую кнопкуexpand заменить компактной контурной `↗` 48dp с `contentDescription`, без пустой 40dp-полосы; ширина колонок адаптивно по содержимому с горизонтальным скроллом при сумме > экрана (даты/числа не рвутся на 2 строки);
+  - inline-code: вертикальный паддинг `drawBehind`-пилюль −1dp или `lineHeight` абзацев +1sp (без слипания соседних строк);
+  - FAB `[↓]`: непрозрачный фон (`surfaceContainerHigh` + 1dp `outlineVariant` + лёгкая тень); scrims ленты 8–10dp градиентом без перехвата касаний: сверху под TopBar при `canScrollBackward`, снизу над композером при `canScrollForward`.
+
+### Волна 4 — композер, TopBar, сайдбар, доки
+- **4.1 Коммит `fix(ui): fix phantom composer cursor on IME dismiss, cohesive bottom status chips, TopBar live title & sidebar polish`:**
+  - поле ввода не захватывает фокус автоматически без тапа; edge-triggered сброс фокуса строго на `wasImeVisible && !isImeVisible` по `WindowInsets.ime.getBottom(density) > 0`, открытие по тапу не ломать;
+  - модель+thinking — один обособленный блок (`surfaceContainerLow` + тонкий `outlineVariant`, 2 тап-зоны ≥48dp, шеврон `⌄` на обоих, thinking скрыт при `reasoning == false`); `YOLO ⌄` той же минимальной пилюлей; индикатор ближе к контексту; кнопка отправки визуально 36dp при тап-зоне 48dp;
+  - TopBar: живое имя сессии вместо `Aragent` во время хода; `ctx <1%` лёгкой кликабельной пилюлей; штрих `ServerStack` выровнять с `≡`;
+  - сайдбар: `scrimColor` AMOLED `Color.Black` 0.72; строки недавних сессий — `воркспейс · время` (или превью/модель) для различимости одноимённых; одиночный контурный полумесяц вместо двойного; толщина `+` выровнена;
+  - тесты: edge-triggered IME dismiss, обновление заголовка TopBar.
+- **4.2 Коммит `docs(status): update pr-d-interface-rules.md and PLAN.md with expanded-only FullView and icon-only footer speed`:**
+  - зафиксировать безрамочные свёрнутые строки тулов, `↗` только у раскрытого переполненного блока, иконку скорости в футере без слов, `Recall` без ложной галочки, цветные MIT-иконки файлов в шапках vs контурный лист в пилюлях;
+  - после зелёного CI — APK + короткий Device Smoke по Волнам 1–4 в AMOLED и Light на 360dp.
+
+---
+
 ## 6. Отложенные модули и опциональный бэклог (только по явной команде владельца)
 
 | Модуль / фича | Почему отложено | Что разблокирует |
