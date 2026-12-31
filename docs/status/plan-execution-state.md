@@ -236,6 +236,17 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   CLI `ask` переспрос multi-select, осиротевший
   `packages/coding-agent/` удалён (rg по коду: 0 живых ссылок).
 
+## Решения владельца Q1–Q3 (2026-12-31, ATT-30)
+
+- **Q1 (icon-only):** текстовые кнопки `ApprovalCard`/`AskSheet` —
+  документированное исключение (см. `pr-d-interface-rules.md`).
+- **Q2 (Hooks/TTSR):** вне Фаз 1–2; Фаза 4 — единая система
+  agent + project hooks с SHA-256 ask trust, TTSR отдельным
+  решением.
+- **Q3 (checkpoint GC):** сейчас — страхующий `<ref>.lock` +
+  чистка на `session.delete`; полная GC-политика и Shadow Git —
+  Фаза 4. Источник решений — PLAN.md Supplement 12.
+
 ## Отложенные модули
 
 Не начаты и не планируются без решения владельца: `aragent-host`,
