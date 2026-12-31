@@ -205,7 +205,10 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 	) -> bool {
 		match snapshot(workspace.as_ref()).await {
 			Ok(Some(current)) => current.hash != snapshot_hash,
-			Ok(None) => true,
+			// Still absent matches only the empty-hash sentinel
+			// recorded at open; absent→present (or present→absent
+			// via a real hash) reports changed.
+			Ok(None) => !snapshot_hash.is_empty(),
 			Err(_) => true,
 		}
 	}

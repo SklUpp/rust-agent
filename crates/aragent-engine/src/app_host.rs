@@ -97,47 +97,50 @@ fn root_switch_clears_allow_always(previous_root: Option<&str>, next_root: &str)
 /// Application service: owns session lifecycle and dispatches protocol
 /// commands.
 pub struct AppHost {
-	store:              Arc<dyn SessionLog>,
-	model:              Arc<dyn ModelGateway>,
-	workspace:          Arc<dyn Workspace>,
-	shell:              Arc<dyn Shell>,
-	file_search:        Arc<dyn FileSearch>,
-	policy:             Arc<dyn Policy>,
-	approval:           Arc<dyn ApprovalPort>,
-	ask:                Arc<dyn AskPort>,
-	web_search:         Arc<dyn WebSearchPort>,
-	web_fetch:          Arc<dyn WebFetchPort>,
-	memory:             Mutex<Option<Arc<dyn MemoryPort>>>,
-	skills:             Mutex<Option<Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>>>,
-	artifact_store:     Mutex<Option<Arc<dyn ArtifactStore>>>,
-	internal_urls:      Mutex<Option<Arc<InternalUrlRouter>>>,
-	eval_kernel:        Mutex<Option<Arc<dyn EvalKernelPort>>>,
-	git:                Mutex<Option<Arc<dyn GitPort>>>,
-	session_search:     Mutex<Option<Arc<dyn SessionSearchPort>>>,
-	registry:           Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
-	workspace_resolver: Mutex<Option<Arc<dyn WorkspaceResolver>>>,
-	sink:               Arc<dyn EventSink>,
-	config:             EngineConfig,
+	store:                 Arc<dyn SessionLog>,
+	model:                 Arc<dyn ModelGateway>,
+	workspace:             Arc<dyn Workspace>,
+	shell:                 Arc<dyn Shell>,
+	file_search:           Arc<dyn FileSearch>,
+	policy:                Arc<dyn Policy>,
+	approval:              Arc<dyn ApprovalPort>,
+	ask:                   Arc<dyn AskPort>,
+	web_search:            Arc<dyn WebSearchPort>,
+	web_fetch:             Arc<dyn WebFetchPort>,
+	memory:                Mutex<Option<Arc<dyn MemoryPort>>>,
+	skills:                Mutex<Option<Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>>>,
+	artifact_store:        Mutex<Option<Arc<dyn ArtifactStore>>>,
+	internal_urls:         Mutex<Option<Arc<InternalUrlRouter>>>,
+	eval_kernel:           Mutex<Option<Arc<dyn EvalKernelPort>>>,
+	git:                   Mutex<Option<Arc<dyn GitPort>>>,
+	session_search:        Mutex<Option<Arc<dyn SessionSearchPort>>>,
+	registry:              Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
+	workspace_resolver:    Mutex<Option<Arc<dyn WorkspaceResolver>>>,
+	sink:                  Arc<dyn EventSink>,
+	config:                EngineConfig,
 	/// Host-wide live config shared with every actor: `reload_config`
 	/// writes here; actors re-read `Live` keys per turn/step.
-	live_config:        Arc<std::sync::RwLock<crate::config::AppConfig>>,
-	active:             tokio::sync::Mutex<Option<ActiveSession>>,
-	prompt_gate:        tokio::sync::Mutex<()>,
-	lifecycle_gate:     tokio::sync::Mutex<()>,
-	model_windows:      Arc<std::sync::RwLock<HashMap<String, u64>>>,
-	hooks:              Arc<Mutex<Arc<HookPipeline>>>,
+	live_config:           Arc<std::sync::RwLock<crate::config::AppConfig>>,
+	active:                tokio::sync::Mutex<Option<ActiveSession>>,
+	prompt_gate:           tokio::sync::Mutex<()>,
+	lifecycle_gate:        tokio::sync::Mutex<()>,
+	model_windows:         Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	hooks:                 Arc<Mutex<Arc<HookPipeline>>>,
 	/// Swappable gate: `reload_config` replaces the inner semaphore
 	/// when `max_concurrent` changes; spawns snapshot the current
 	/// inner `Arc` per spawn.
-	subagent_semaphore: Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>,
-	subagent_spawner:   OnceLock<Arc<dyn SubagentSpawner>>,
+	subagent_semaphore:    Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>,
+	subagent_spawner:      OnceLock<Arc<dyn SubagentSpawner>>,
 	/// Host project-hooks loader (Workspace read + local_state SHA-256
 	/// trust). `None` in tests/hosts without project hooks.
-	hooks_loader:       Mutex<Option<Arc<dyn ProjectHooksLoader>>>,
+	hooks_loader:          Mutex<Option<Arc<dyn ProjectHooksLoader>>>,
 	/// Visible hook warnings per session (surfaced via `session.status`).
-	hook_warnings:      Mutex<HashMap<String, Vec<HookWarning>>>,
+	hook_warnings:         Mutex<HashMap<String, Vec<HookWarning>>>,
 	/// Snapshot provenance per session for the NextSession pending probe.
-	hooks_snapshots:    Mutex<HashMap<String, (Arc<dyn Workspace>, String)>>,
+	hooks_snapshots:       Mutex<HashMap<String, (Arc<dyn Workspace>, String)>>,
+	/// Live per-session hook pipelines (kill-switch fan-out on
+	/// config reload + parent lookup for subagent spawns).
+	active_hook_pipelines: Mutex<HashMap<String, Arc<HookPipeline>>>,
 }
 
 impl AppHost {
@@ -226,6 +229,7 @@ impl AppHost {
 			hooks_loader: Mutex::new(None),
 			hook_warnings: Mutex::new(HashMap::new()),
 			hooks_snapshots: Mutex::new(HashMap::new()),
+			active_hook_pipelines: Mutex::new(HashMap::new()),
 		})
 	}
 
@@ -236,6 +240,27 @@ impl AppHost {
 			.hooks_loader
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loader);
+	}
+
+	/// Drop per-session hook bookkeeping (warnings, snapshot
+	/// provenance, live pipeline registry entry) on close/delete so
+	/// long-lived hosts do not retain workspace Arcs indefinitely.
+	fn forget_session_hook_state(&self, session_id: &str) {
+		self
+			.hook_warnings
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id);
+		self
+			.hooks_snapshots
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id);
+		self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(session_id);
 	}
 
 	fn hook_warnings_for(&self, session_id: &str) -> Vec<HookWarning> {
@@ -301,10 +326,22 @@ impl AppHost {
 				crate::tools::SubagentSemaphorePolicy::Queue,
 			));
 		}
+		let hooks_enabled = new.hooks_enabled;
 		*self
 			.live_config
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = new;
+		// `hooks.enabled` is Live: push to the snapshot pipeline and
+		// every active per-session pipeline immediately.
+		self.hooks_snapshot().set_enabled(hooks_enabled);
+		for pipeline in self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.values()
+		{
+			pipeline.set_enabled(hooks_enabled);
+		}
 	}
 
 	/// Install (or replace) the layered hook pipeline. Actors opened
@@ -655,6 +692,7 @@ impl AppHost {
 						if !is_subagent_session_id(&params.session_id) {
 							self.policy.clear_allow_always();
 						}
+						self.forget_session_hook_state(&params.session_id);
 						// Dispose only on success: a failed delete that
 						// restores the active actor must keep its kernel
 						// (and the resolver cache entry) alive.
@@ -1364,6 +1402,7 @@ impl AppHost {
 	async fn close_active(&self) {
 		let active = self.active.lock().await.take();
 		if let Some(active) = active {
+			self.forget_session_hook_state(&active.session_id);
 			close_active_session(active).await;
 		}
 	}
@@ -1381,6 +1420,7 @@ impl AppHost {
 			}
 		};
 		if let Some(active) = active {
+			self.forget_session_hook_state(&active.session_id);
 			close_active_session(active).await;
 			true
 		} else {
@@ -1613,11 +1653,11 @@ impl AppHost {
 				.hooks_snapshots
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner);
-			if let Some(hash) = loaded.snapshot_hash.clone() {
-				snapshots.insert(session_id.to_string(), (workspace.clone(), hash));
-			} else {
-				snapshots.remove(session_id);
-			}
+			// Always record provenance: an absent file stores the
+			// empty-hash sentinel so creating hooks.json later still
+			// raises the NextSession pending badge.
+			let hash = loaded.snapshot_hash.clone().unwrap_or_default();
+			snapshots.insert(session_id.to_string(), (workspace.clone(), hash));
 		}
 		let base_hooks = self.hooks_snapshot();
 		let actor_hooks = if let Some(project_config) = loaded.project {
@@ -1631,9 +1671,14 @@ impl AppHost {
 			));
 			Arc::new(base_hooks.compose_with_project(project))
 		} else {
-			base_hooks
+			Arc::new(base_hooks.forked_for_session())
 		};
 		actor_hooks.set_enabled(app.hooks_enabled);
+		self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.insert(session_id.to_string(), Arc::clone(&actor_hooks));
 		let session_ports = SessionPorts {
 			ask: self.ask.clone(),
 			web_search: self.web_search.clone(),
@@ -2171,11 +2216,23 @@ impl SubagentSpawner for AppHostSpawner {
 		let sink: Arc<dyn EventSink> =
 			Arc::new(SubagentBridgeSink { state: Arc::clone(&bridge_state) });
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
+		// Inherit the parent actor's composed pipeline (project
+		// hooks + kill-switch) when known; subagents must not evade
+		// project deny/ask/shell rules by delegation. Fallback is a
+		// per-child fork of the base snapshot.
 		let hooks = self
-			.hooks
+			.active_hook_pipelines
 			.lock()
-			.unwrap_or_else(|poison| poison.into_inner())
-			.clone();
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.get(&parent_session_id)
+			.cloned()
+			.unwrap_or_else(|| Arc::new(self.hooks_snapshot().forked_for_session()));
+		let registry_child_id = child_id.clone();
+		self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.insert(child_id.clone(), Arc::clone(&hooks));
 		let supervisor = SubagentSupervisor {
 			child_id,
 			parent_session_id: parent_session_id.clone(),
@@ -2203,9 +2260,15 @@ impl SubagentSpawner for AppHostSpawner {
 			let outcome = supervise_subagent(supervisor).await;
 			let _ = outcome_tx.send(outcome);
 		});
-		outcome_rx
+		let outcome_result = outcome_rx
 			.await
-			.map_err(|_| ApiError::internal("subagent supervisor dropped outcome"))?
+			.map_err(|_| ApiError::internal("subagent supervisor dropped outcome"));
+		self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(&registry_child_id);
+		let outcome = outcome_result?;
 	}
 }
 

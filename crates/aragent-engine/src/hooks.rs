@@ -378,6 +378,24 @@ impl HookPipeline {
 		merged
 	}
 
+	/// Per-session fork: same executors/rules, but a fresh enabled
+	/// flag and fresh L3 fired-state, so one session's kill-switch
+	/// (`hooks.set_enabled`) or stream-rule consumption never leaks
+	/// into another session sharing the base pipeline.
+	#[must_use]
+	pub fn forked_for_session(&self) -> Self {
+		Self {
+			observers:          self.observers.clone(),
+			mutators:           self.mutators.clone(),
+			gates:              self.gates.clone(),
+			stream_rules:       self.stream_rules.clone(),
+			fired_stream_rules: Mutex::new(FiredStreamRules::default()),
+			resetters:          self.resetters.clone(),
+			enabled:            AtomicBool::new(self.is_enabled()),
+			project:            self.project.clone(),
+		}
+	}
+
 	/// Registers a stream rule by name: re-registering the same name
 	/// replaces the previous rule in place (order and `last_fired`
 	/// continuity preserved), so two rules never share one name.
