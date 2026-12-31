@@ -56,6 +56,85 @@ class ProcessDiagnosticsTest {
     }
 
     @Test
+    fun dumpFileNamesIncludePid() {
+        assertEquals("exit-1700000000000-4242.json", exitFileName(1_700_000_000_000L, 4242))
+        assertEquals("anr-1700000000000-4242-ui.txt", anrDumpFileName(1_700_000_000_000L, 4242))
+    }
+
+    @Test
+    fun parseExitRecordReadsNamespacedFieldsFromRealJson() {
+        val text = """
+            {
+              "ts": 1700000000000,
+              "pid": 4242,
+              "reason": 4,
+              "status": 0,
+              "description": "quoted \"reason\":99 inside\nnext line"
+            }
+        """.trimIndent()
+        val record = parseExitRecord(text)
+        assertEquals(1_700_000_000_000L, record?.ts)
+        assertEquals(4242L, record?.pid)
+        assertEquals(4, record?.reason)
+        assertEquals(0, record?.status)
+        assertEquals("quoted \"reason\":99 inside\nnext line", record?.description)
+    }
+
+    @Test
+    fun parseExitRecordAcceptsMissingOptionalFields() {
+        val record = parseExitRecord("""{"ts":10,"pid":7}""")
+        assertEquals(10L, record?.ts)
+        assertEquals(7L, record?.pid)
+        assertEquals(null, record?.reason)
+        assertEquals(null, record?.status)
+        assertEquals("", record?.description)
+    }
+
+    @Test
+    fun parseExitRecordRejectsMalformedOrNonObjectJson() {
+        assertEquals(null, parseExitRecord(""))
+        assertEquals(null, parseExitRecord("not json"))
+        assertEquals(null, parseExitRecord("[1,2]"))
+        assertEquals(null, parseExitRecord("""{"ts":}"""))
+    }
+
+    @Test
+    fun stallTrackerPausesInBackgroundAndResetsOnForeground() {
+        val tracker = MainStallTracker()
+        // Fresh process with no started activity stays paused.
+        assertEquals(null, tracker.stalledMs(100_000L))
+
+        tracker.onForeground(1_000L)
+        assertEquals(null, tracker.stalledMs(2_000L))
+
+        // Background/frozen: elapsedRealtime jumps ~10s on unfreeze, no stall.
+        tracker.onBackground()
+        assertEquals(null, tracker.stalledMs(20_000L))
+        assertEquals(null, tracker.stalledMs(40_000L))
+
+        // Foreground return re-bases the pong clock, so the frozen jump is gone.
+        tracker.onForeground(40_000L)
+        assertEquals(null, tracker.stalledMs(42_000L))
+        assertEquals(3_000L, tracker.stalledMs(43_000L))
+        // Reported once until the main thread answers.
+        assertEquals(null, tracker.stalledMs(45_000L))
+
+        tracker.onPong(45_000L)
+        assertEquals(null, tracker.stalledMs(46_000L))
+        assertEquals(3_000L, tracker.stalledMs(48_000L))
+    }
+
+    @Test
+    fun stallTrackerClearsReportedOnRecovery() {
+        val tracker = MainStallTracker()
+        tracker.onForeground(0L)
+        assertEquals(3_000L, tracker.stalledMs(3_000L))
+        tracker.onPong(3_100L)
+        assertEquals(null, tracker.stalledMs(4_000L))
+        assertEquals(3_000L, tracker.stalledMs(6_100L))
+    }
+
+    @Test
     fun exitReasonNamesCoverThirteenAndAbove() {
         assertEquals("REASON_OTHER", exitReasonName(13))
         assertEquals("REASON_FREEZER", exitReasonName(14))

@@ -3,11 +3,13 @@
 package dev.aragent.agent
 
 import android.annotation.TargetApi
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -15,8 +17,12 @@ import android.os.Process
 import android.os.SystemClock
 import dev.aragent.core.diagnostics.DiagLog
 import dev.aragent.core.diagnostics.LogRedactor
+import dev.aragent.core.json.longOrNull
+import dev.aragent.core.json.stringOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -45,15 +51,10 @@ object ProcessDiagnostics {
     private val started = AtomicBoolean(false)
     private val sampling = AtomicBoolean(false)
     private val pingPending = AtomicBoolean(false)
+    private val stallTracker = MainStallTracker()
 
     @Volatile
     private var appContext: Context? = null
-
-    @Volatile
-    private var lastMainPongMs = 0L
-
-    @Volatile
-    private var mainStallReported = false
 
     fun start(context: Context) {
         val app = context.applicationContext
@@ -61,6 +62,11 @@ object ProcessDiagnostics {
         if (!started.compareAndSet(false, true)) return
         appContext = app
         val filesDir = app.filesDir
+        if (app is Application) {
+            registerForegroundTracking(app)
+        } else {
+            stallTracker.onForeground(SystemClock.elapsedRealtime())
+        }
         Thread(
             { loadExitReasonsSafe(app, filesDir) },
             "diag-exit-reasons",
@@ -202,7 +208,7 @@ object ProcessDiagnostics {
             if (seen.add("$timestamp:$pid")) {
                 writeCrashFile(
                     crashesDir,
-                    "exit-$timestamp.json",
+                    exitFileName(timestamp, pid),
                     buildExitPayload(info),
                     filesDir,
                 )
@@ -233,27 +239,47 @@ object ProcessDiagnostics {
         }
     }
 
+    private fun registerForegroundTracking(app: Application) {
+        app.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                private var startedCount = 0
+
+                override fun onActivityStarted(activity: Activity) {
+                    startedCount++
+                    stallTracker.onForeground(SystemClock.elapsedRealtime())
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    if (startedCount > 0) startedCount--
+                    if (startedCount == 0) stallTracker.onBackground()
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+                override fun onActivityResumed(activity: Activity) = Unit
+
+                override fun onActivityPaused(activity: Activity) = Unit
+
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
+    }
+
     private fun startWatchdog(filesDir: File) {
         val mainHandler = Handler(Looper.getMainLooper())
         val watchdogThread = HandlerThread(WATCHDOG_THREAD).apply { start() }
         val watchdogHandler = Handler(watchdogThread.looper)
-        lastMainPongMs = SystemClock.elapsedRealtime()
-        mainStallReported = false
         val runnable = object : Runnable {
             override fun run() {
                 val now = SystemClock.elapsedRealtime()
-                val stalledForMs = now - lastMainPongMs
-                if (stalledForMs > MAIN_STALL_THRESHOLD_MS) {
-                    if (!mainStallReported) {
-                        mainStallReported = true
-                        dumpMainThreadStack(filesDir, stalledForMs)
-                    }
-                } else if (mainStallReported) {
-                    mainStallReported = false
+                stallTracker.stalledMs(now)?.let { stalledForMs ->
+                    dumpMainThreadStack(filesDir, stalledForMs)
                 }
                 if (pingPending.compareAndSet(false, true)) {
                     mainHandler.post {
-                        lastMainPongMs = SystemClock.elapsedRealtime()
+                        stallTracker.onPong(SystemClock.elapsedRealtime())
                         pingPending.set(false)
                     }
                 }
@@ -273,7 +299,7 @@ object ProcessDiagnostics {
             appendLine(stack)
         }
         val crashesDir = File(filesDir, "logs/crashes")
-        val name = "anr-$now-ui.txt"
+        val name = anrDumpFileName(now, Process.myPid())
         writeCrashFile(crashesDir, name, text, filesDir)
         pruneCrashes(crashesDir)
         DiagLog.w(
@@ -282,6 +308,54 @@ object ProcessDiagnostics {
             "main thread stalled over ${MAIN_STALL_THRESHOLD_MS}ms",
             mapOf("stalledMs" to stalledForMs, "file" to name),
         )
+    }
+}
+
+internal class MainStallTracker {
+    private var foreground = false
+    private var lastPongMs = 0L
+    private var reported = false
+
+    @Synchronized
+    fun onForeground(nowMs: Long) {
+        foreground = true
+        lastPongMs = nowMs
+        reported = false
+    }
+
+    @Synchronized
+    fun onBackground() {
+        foreground = false
+        reported = false
+    }
+
+    @Synchronized
+    fun onPong(nowMs: Long) {
+        lastPongMs = nowMs
+    }
+
+    /** Stall duration in ms when a dump is due, else null. While paused
+     *  (no started activity: backgrounded or frozen) it reports nothing and
+     *  re-bases the pong clock so elapsedRealtime jumps are not counted. */
+    @Synchronized
+    fun stalledMs(nowMs: Long): Long? {
+        if (!foreground) {
+            lastPongMs = nowMs
+            reported = false
+        }
+        val stalledForMs = nowMs - lastPongMs
+        return when {
+            !foreground -> null
+            stalledForMs <= MAIN_STALL_THRESHOLD_MS -> {
+                reported = false
+                null
+            }
+            reported -> null
+            else -> {
+                reported = true
+                stalledForMs
+            }
+        }
     }
 }
 
@@ -343,19 +417,44 @@ internal fun isCrashExit(reason: Int, status: Int, description: String): Boolean
             else -> false
         }
 
+internal fun exitFileName(timestamp: Long, pid: Int): String = "exit-$timestamp-$pid.json"
+
+internal fun anrDumpFileName(now: Long, pid: Int): String = "anr-$now-$pid-ui.txt"
+
+internal data class ExitRecord(
+    val ts: Long?,
+    val pid: Long?,
+    val reason: Int?,
+    val status: Int?,
+    val description: String,
+)
+
+internal fun parseExitRecord(text: String): ExitRecord? {
+    val obj = (runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonObject) ?: return null
+    return ExitRecord(
+        ts = obj.longOrNull("ts"),
+        pid = obj.longOrNull("pid"),
+        reason = obj.longOrNull("reason")?.toInt(),
+        status = obj.longOrNull("status")?.toInt(),
+        description = obj.stringOrNull("description").orEmpty(),
+    )
+}
+
+private fun readExitRecord(file: File): ExitRecord? {
+    val text = runCatching { file.readText() }.getOrNull() ?: return null
+    return parseExitRecord(text)
+}
+
 @TargetApi(Build.VERSION_CODES.R)
 private fun pruneNonCrashExitFiles(crashesDir: File) {
     crashesDir.listFiles { file ->
         file.isFile && file.name.startsWith("exit-") && file.name.endsWith(".json")
     }?.forEach { file ->
-        val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
-        val reason = extractJsonLong(text, "reason")?.toInt()
-        val status = extractJsonLong(text, "status")?.toInt()
-        if (reason != null && status != null) {
-            val description = extractJsonString(text, "description").orEmpty()
-            if (!isCrashExit(reason, status, description)) {
-                runCatching { file.delete() }
-            }
+        val record = readExitRecord(file) ?: return@forEach
+        val reason = record.reason
+        val status = record.status
+        if (reason != null && status != null && !isCrashExit(reason, status, record.description)) {
+            runCatching { file.delete() }
         }
     }
 }
@@ -365,60 +464,12 @@ private fun existingExitKeys(crashesDir: File): MutableSet<String> {
     crashesDir.listFiles { file ->
         file.isFile && file.name.startsWith("exit-") && file.name.endsWith(".json")
     }?.forEach { file ->
-        val text = runCatching { file.readText() }.getOrNull() ?: return@forEach
-        val ts = extractJsonLong(text, "ts")
-        val pid = extractJsonLong(text, "pid")
+        val record = readExitRecord(file) ?: return@forEach
+        val ts = record.ts
+        val pid = record.pid
         if (ts != null && pid != null) seen.add("$ts:$pid")
     }
     return seen
-}
-
-private fun extractJsonLong(text: String, key: String): Long? {
-    val marker = "\"$key\":"
-    val index = text.indexOf(marker)
-    return if (index < 0) {
-        null
-    } else {
-        var end = index + marker.length
-        val start = end
-        if (end < text.length && text[end] == '-') end++
-        while (end < text.length && text[end].isDigit()) end++
-        text.substring(start, end).toLongOrNull()
-    }
-}
-
-private fun extractJsonString(text: String, key: String): String? {
-    val marker = "\"$key\":\""
-    val start = text.indexOf(marker)
-    var result: String? = null
-    if (start >= 0) {
-        val out = StringBuilder()
-        var index = start + marker.length
-        var done = false
-        while (index < text.length && !done) {
-            val ch = text[index]
-            if (ch == '"') {
-                result = out.toString()
-                done = true
-            } else if (ch == '\\' && index + 1 < text.length) {
-                out.append(
-                    when (val escaped = text[index + 1]) {
-                        'n' -> '\n'
-                        'r' -> '\r'
-                        't' -> '\t'
-                        'b' -> '\b'
-                        'f' -> '\u000C'
-                        else -> escaped
-                    },
-                )
-                index += 2
-            } else {
-                out.append(ch)
-                index++
-            }
-        }
-    }
-    return result
 }
 
 private fun writeCrashFile(crashesDir: File, name: String, content: String, filesDir: File) {
@@ -428,7 +479,6 @@ private fun writeCrashFile(crashesDir: File, name: String, content: String, file
         val target = File(crashesDir, name)
         val temp = File(crashesDir, "$name.tmp")
         temp.writeText(redacted, Charsets.UTF_8)
-        if (target.exists()) target.delete()
         if (!temp.renameTo(target)) {
             target.writeText(redacted, Charsets.UTF_8)
             temp.delete()
