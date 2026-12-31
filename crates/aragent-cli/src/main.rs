@@ -157,7 +157,7 @@ async fn config_command(
 	config_root: &Path,
 	args: &Args,
 	action: ConfigAction,
-) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+) -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	let path = args
 		.config
 		.clone()
@@ -264,7 +264,7 @@ impl Args {
 	}
 }
 
-async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
+async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	let args = Args::parse();
 	if !matches!(args.format.as_str(), "text" | "json") {
 		return Err("--format must be text or json".into());
@@ -421,7 +421,7 @@ async fn drive(
 	resume_id: Option<&str>,
 	prompt: &str,
 	turn_done: oneshot::Receiver<TurnStatus>,
-) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+) -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	let session = match resume_id {
 		Some(session_id) => {
 			host
@@ -755,14 +755,16 @@ fn decision_from_line(line: &str, always_patterns: Vec<String>) -> ApprovalDecis
 async fn initial_prompt(
 	compact: bool,
 	prompt: Option<&str>,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
 	if compact {
 		return Ok(String::new());
 	}
 	read_prompt(prompt).await
 }
 
-async fn read_prompt(prompt: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
+async fn read_prompt(
+	prompt: Option<&str>,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
 	if let Some(text) = prompt
 		&& text != "-"
 	{
@@ -984,7 +986,7 @@ fn scan_skills_for(
 async fn list_sessions(
 	sessions_dir: &Path,
 	json: bool,
-) -> Result<TurnStatus, Box<dyn std::error::Error>> {
+) -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	let store = JsonlSessionStore::new(sessions_dir.to_path_buf())?;
 	let mut summaries = store.list().await?;
 	summaries.sort_by(|left, right| session_recency(right).cmp(&session_recency(left)));
@@ -1025,7 +1027,7 @@ fn session_recency(summary: &aragent_engine::SessionSummary) -> (u64, u64, &str)
 async fn latest_session_for_workspace(
 	store: &JsonlSessionStore,
 	workspace: &Path,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
 	let workspace_text = workspace.to_string_lossy().into_owned();
 	let latest = store
 		.list()

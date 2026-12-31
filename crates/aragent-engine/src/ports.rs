@@ -1164,7 +1164,7 @@ impl ToolExecution {
 	}
 
 	#[must_use]
-	pub fn failed(error: ApiError) -> Self {
+	pub const fn failed(error: ApiError) -> Self {
 		Self {
 			ok:                  false,
 			content:             None,

@@ -1157,8 +1157,8 @@ mod parser_tests {
 		assert!(chunk.usage.is_none());
 		assert!(chunk.content.is_none());
 
-		let chunk = chunk(r#"{"eval_duration":2000000}"#);
-		assert_eq!(chunk.native_generation_ms, Some(2));
+		let eval_duration_chunk = chunk(r#"{"eval_duration":2000000}"#);
+		assert_eq!(eval_duration_chunk.native_generation_ms, Some(2));
 	}
 
 	#[test]

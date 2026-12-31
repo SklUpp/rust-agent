@@ -16,6 +16,8 @@ private const val UTF8_TWO_BYTE_MIN = 0x80
 private const val UTF8_THREE_BYTE_MIN = 0x800
 private const val UTF8_SURROGATE_MIN = 0xD800
 private const val UTF8_SURROGATE_MAX = 0xDFFF
+private const val UTF8_THREE_BYTE_LEN = 3
+private const val UTF8_SURROGATE_BYTE_LEN = 4
 
 /**
  * Foreground-only palette for [SyntaxHighlighter]. Callers resolve every
@@ -325,7 +327,7 @@ private fun utf8ByteCountExceeds(code: String, limit: Int): Boolean {
             }
             ch.isHighSurrogate() && index + 1 < length && code[index + 1].isLowSurrogate() -> {
                 step = 2
-                add = 4
+                add = UTF8_SURROGATE_BYTE_LEN
             }
             unit in UTF8_SURROGATE_MIN..UTF8_SURROGATE_MAX -> {
                 step = 1
@@ -333,7 +335,7 @@ private fun utf8ByteCountExceeds(code: String, limit: Int): Boolean {
             }
             else -> {
                 step = 1
-                add = 3
+                add = UTF8_THREE_BYTE_LEN
             }
         }
         bytes += add

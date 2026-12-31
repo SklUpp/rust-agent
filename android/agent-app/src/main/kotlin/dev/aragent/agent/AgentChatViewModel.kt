@@ -127,6 +127,13 @@ internal fun settleRunningTools(timeline: List<ChatTimelineItem>): List<ChatTime
         }
     }
 
+/** Turn-cancelled ask queue: EVERY effective ask is marked
+ *  cancelled (head and queued alike) — the engine dropped those
+ *  gates with the turn, so none may surface later as a live-looking
+ *  zombie prompt. Order and identity preserved. */
+internal fun cancelledAskQueue(effective: List<UiAsk>): List<UiAsk> =
+    effective.map { it.copy(cancelled = true) }
+
 /** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
 private fun effectiveAsksOf(state: AgentChatUiState): List<UiAsk> =
     state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
@@ -2540,6 +2547,22 @@ class AgentChatViewModel(
      * texts return to the draft. Two passes: `turn.finished` is journaled
      * just before the actor drops the queue, so an immediate list can
      * race the drop; the second pass after a beat settles it. */
+    /** Staged attachments the cancel reconcile's cap will drop:
+     *  vanished known chips' attachments plus the autocomplete
+     *  pending list, past the per-message cap. Pure over [state]. */
+    private fun cancelDroppedAttachments(
+        state: AgentChatUiState,
+        serverQueue: List<UiQueuedPrompt>,
+        knownPromptIds: Set<String>,
+    ): List<UiAttachment> {
+        val vanished = state.queuedPrompts.filter { chip ->
+            chip.promptId in knownPromptIds &&
+                serverQueue.none { it.promptId == chip.promptId }
+        }
+        return (vanished.flatMap { it.attachments } +
+            state.pendingAttachments).drop(AttachmentLimitState.maxAttachments)
+    }
+
     private fun reconcileQueuedPromptsAfterCancel() {
         if (_state.value.queuedPrompts.isEmpty()) return
         val sessionId = _state.value.sessionId ?: return
@@ -2587,12 +2610,11 @@ class AgentChatViewModel(
                     if (state.sessionId != sessionId) {
                         state
                     } else {
-                        val vanished = state.queuedPrompts.filter { chip ->
-                            chip.promptId in knownPromptIds &&
-                                serverQueue.none { it.promptId == chip.promptId }
-                        }
-                        droppedAttachments = (vanished.flatMap { it.attachments } +
-                            state.pendingAttachments).drop(AttachmentLimitState.maxAttachments)
+                        droppedAttachments = cancelDroppedAttachments(
+                            state,
+                            serverQueue,
+                            knownPromptIds,
+                        )
                         reconciledQueueAfterCancel(state, serverQueue, knownPromptIds)
                     }
                 }
