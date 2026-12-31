@@ -21,7 +21,6 @@ use crate::{
 #[serde(rename_all = "lowercase")]
 pub enum ConfigProvenance {
 	Default,
-	Preset,
 	Global,
 	Project,
 	Env,
@@ -33,7 +32,6 @@ impl ConfigProvenance {
 	pub fn label(self) -> &'static str {
 		match self {
 			Self::Default => "default",
-			Self::Preset => "preset",
 			Self::Global => "global",
 			Self::Project => "project",
 			Self::Env => "env",
@@ -586,42 +584,6 @@ pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 		}
 	}
 	report
-}
-
-/// Preset patches layered under the global file. Presets are
-/// engine-original named starting points (not ported from a donor;
-/// `THIRD-PARTY-NOTICES.txt` carries no preset attribution), not
-/// modes: explicit user fields always win because the global patch
-/// applies after the preset.
-#[must_use]
-pub fn preset_patch(name: &str) -> Option<AppConfigPatch> {
-	let mut patch = AppConfigPatch::default();
-	match name {
-		"balanced" => Some(AppConfigPatch::default()),
-		"economy" => {
-			patch.execution_max_steps = Some(60);
-			patch.execution_stream_retries = Some(2);
-			patch.execution_read_only_window = Some(2);
-			patch.subagents_max_concurrent = Some(2);
-			patch.subagents_explorer_steps = Some(25);
-			patch.subagents_reviewer_steps = Some(35);
-			patch.compaction_threshold_percent = Some(75);
-			patch.memory_recall_limit = Some(10);
-			Some(patch)
-		},
-		"unrestricted" => {
-			patch.execution_max_steps = Some(250);
-			patch.execution_stream_retries = Some(8);
-			patch.execution_read_only_window = Some(8);
-			patch.subagents_max_concurrent = Some(8);
-			patch.subagents_explorer_steps = Some(120);
-			patch.subagents_reviewer_steps = Some(150);
-			patch.compaction_threshold_percent = Some(92);
-			patch.tools_bash_timeout_secs = Some(900);
-			Some(patch)
-		},
-		_ => None,
-	}
 }
 
 /// Registered tool names for `tools.disabled` validation and
@@ -1290,10 +1252,10 @@ pub fn mark_edited(report: &mut ConfigReloadReport, layer_keys: &[String]) {
 pub fn render_commented_template() -> String {
 	let default = AppConfig::default();
 	let mut out = String::from(
-		"# aragent configuration. Uncomment and adjust.\n# Precedence: preset < this file < project \
-		 file (sanitized) < env < CLI flags.\n# Keys marked [NextSession] apply from the next \
-		 session; [AtCompaction] after compaction or rewind; [OnModelSwitch] on model switch; the \
-		 rest apply live.\n",
+		"# aragent configuration. Uncomment and adjust.\n# Precedence: this file < project file \
+		 (sanitized) < env < CLI flags.\n# Keys marked [NextSession] apply from the next session; \
+		 [AtCompaction] after compaction or rewind; [OnModelSwitch] on model switch; the rest apply \
+		 live.\n",
 	);
 	for section in crate::config_meta::known_sections() {
 		out.push_str(&format!("\n[{section}]\n"));
@@ -1372,7 +1334,8 @@ mod tests {
 		let text = "[permissions]\nmodee = \"readonly\"\n[execution]\nmax_steps = 7\n";
 		let parsed = parse_config_text(text).expect("parse");
 		assert!(parsed.permissions_failure.is_some(), "{parsed:?}");
-		assert_eq!(parsed.patch.permissions_mode, Some(PermissionMode::Yolo));
+		// Fail-closed: broken [permissions] forces Prompt, never Yolo.
+		assert_eq!(parsed.patch.permissions_mode, Some(PermissionMode::Prompt));
 		assert_eq!(parsed.patch.execution_max_steps, Some(7));
 	}
 
@@ -1381,7 +1344,7 @@ mod tests {
 		let text = "[permissions]\nmode = \"bogus\"\n[execution]\nmax_steps = 7\n";
 		let parsed = parse_config_text(text).expect("parse");
 		assert!(parsed.permissions_failure.is_some());
-		assert_eq!(parsed.patch.permissions_mode, Some(PermissionMode::Yolo));
+		assert_eq!(parsed.patch.permissions_mode, Some(PermissionMode::Prompt));
 		assert_eq!(parsed.patch.execution_max_steps, Some(7));
 	}
 
@@ -1464,20 +1427,6 @@ mod tests {
 		let parsed =
 			parse_config_text("[context]\nappend_system_prompt = \"Be terse\"\n").expect("parse");
 		assert_eq!(parsed.patch.context_append_system_prompt, Some(Some("Be terse".to_string())));
-	}
-
-	#[test]
-	fn presets_layer_under_user_patch() {
-		let mut config = AppConfig::default();
-		config.apply_patch(&preset_patch("economy").expect("economy"));
-		assert_eq!(config.execution_max_steps, 60);
-		config.apply_patch(&preset_patch("balanced").expect("balanced"));
-		// Balanced is the empty patch: economy values survive until
-		// the user file patches them explicitly.
-		assert_eq!(config.execution_max_steps, 60);
-		let user = parse_config_text("[execution]\nmax_steps = 9\n").expect("parse");
-		config.apply_patch(&user.patch);
-		assert_eq!(config.execution_max_steps, 9);
 	}
 
 	#[test]

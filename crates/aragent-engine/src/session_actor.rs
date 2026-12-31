@@ -791,6 +791,11 @@ impl SessionActor {
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner)
 				.validate(seq)?;
+			// Files-only rewind restores file contents without
+			// truncating the journal; hook single-shot state must
+			// still re-arm for the restored content (mirrors the
+			// journal-truncating branch above).
+			self.hooks.reset_session(&self.session_id);
 			None
 		};
 		// Rewind is an AtCompaction boundary: apply pending latched config

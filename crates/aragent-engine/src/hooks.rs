@@ -1639,7 +1639,10 @@ impl ProjectHooks {
 impl SessionResetter for ProjectHooks {
 	fn reset_session(&self, session_id: &str) {
 		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-		state.session_hints.remove(session_id);
+		// Queued session hints (PreCompact/Stop injects) survive the
+		// reset: compaction resets right after PreCompact queues its
+		// hints, and clearing here would silently discard them. They
+		// are removed only when consumed in prepare_request.
 		let call_prefix = format!("{session_id}\0");
 		state
 			.pending_hints

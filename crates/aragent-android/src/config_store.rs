@@ -1,5 +1,5 @@
 //! Host-side `AppConfig` file store: loads layered TOML
-//! (`preset < global < project(sanitized) < env`), writes sparse
+//! (`global < project(sanitized) < env`), writes sparse
 //! patches atomically, and discovers the project file strictly at
 //! `<workspace_root>/.aragent/config.toml` (no parent traversal).
 //!
@@ -20,8 +20,8 @@ use std::{
 
 use aragent_engine::{
 	AppConfig, AppConfigPatch, ConfigProvenance, ConfigReloadReport, ConfigWarning, ParsedConfig,
-	PermissionsParseFailure, diff_configs, mark_edited, parse_config_text, preset_patch,
-	sanitize_project_patch, union_add_only_lists,
+	PermissionsParseFailure, diff_configs, mark_edited, parse_config_text, sanitize_project_patch,
+	union_add_only_lists,
 };
 
 /// One loaded layer with its provenance and warnings.
@@ -72,12 +72,10 @@ fn layer_from(parsed: &ParsedConfig, provenance: ConfigProvenance) -> LoadedLaye
 }
 
 /// Merge layers in precedence order:
-/// `default < preset < global < project < env < cli`.
-/// `preset_name` comes from `ARAGENT_PRESET` (or the CLI flag).
+/// `default < global < project < env < cli`.
 /// Project patches are sanitized (Forbid cuts) and their AddOnly
 /// lists unioned over the accumulated value instead of replaced.
 pub fn merge_layers(
-	preset_name: Option<&str>,
 	global: Option<&ParsedConfig>,
 	project: Option<&ParsedConfig>,
 	env_patch: Option<&AppConfigPatch>,
@@ -85,21 +83,6 @@ pub fn merge_layers(
 ) -> (AppConfig, Vec<LoadedLayer>) {
 	let mut config = AppConfig::default();
 	let mut layers = Vec::new();
-	if let Some(name) = preset_name
-		&& let Some(patch) = preset_patch(name)
-	{
-		let keys: Vec<String> = patch_keys(&patch);
-		config.apply_patch(&patch);
-		layers.push(LoadedLayer {
-			// The preset layer is its own rung (default < preset <
-			// global): labeling it Global misstated which layer a
-			// preset-pinned key came from in config.get provenance.
-			provenance: ConfigProvenance::Preset,
-			keys,
-			warnings: Vec::new(),
-			failure: None,
-		});
-	}
 	if let Some(parsed) = global {
 		config.apply_patch(&parsed.patch);
 		layers.push(layer_from(parsed, ConfigProvenance::Global));
@@ -215,19 +198,15 @@ pub fn load_file(path: &Path) -> Result<Option<ParsedConfig>, String> {
 	}
 }
 
-/// Load the full stack for a host: preset env, global file,
-/// optional project file (only when `discovery.project_config`
-/// resolves true in the global layer and `untrusted` is false),
-/// env patch (`ARAGENT_PRESET` only — no `${VAR}` substitution).
+/// Load the full stack for a host: global file, optional project
+/// file (only when `discovery.project_config` resolves true in the
+/// global layer and `untrusted` is false).
 pub fn load_effective(
 	paths: &ConfigPaths,
 	workspace_root: Option<&Path>,
 	untrusted: bool,
 	cli_patch: Option<&AppConfigPatch>,
 ) -> Result<EffectiveConfig, String> {
-	let preset_name = std::env::var("ARAGENT_PRESET")
-		.ok()
-		.filter(|s| !s.is_empty());
 	let global = load_file(&paths.global)?;
 	let global_allows_project = global
 		.as_ref()
@@ -248,8 +227,7 @@ pub fn load_effective(
 	} else {
 		None
 	};
-	let (config, layers) =
-		merge_layers(preset_name.as_deref(), global.as_ref(), project.as_ref(), None, cli_patch);
+	let (config, layers) = merge_layers(global.as_ref(), project.as_ref(), None, cli_patch);
 	let warnings = layers
 		.iter()
 		.flat_map(|layer| layer.warnings.iter().cloned())
@@ -956,14 +934,6 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn preset_layer_reports_preset_provenance() {
-		let (_config, layers) = merge_layers(Some("economy"), None, None, None, None);
-		assert_eq!(layers.len(), 1);
-		assert_eq!(layers[0].provenance, ConfigProvenance::Preset);
-		assert_eq!(layers[0].provenance.label(), "preset");
-	}
-
-	#[test]
 	fn merge_layers_project_addonly_and_forbid() {
 		let global = parse_config_text("[tools]\ndisabled = [\"eval\"]\n").expect("global");
 		let project = parse_config_text(
@@ -971,7 +941,7 @@ mod tests {
 			 \"readonly\"\n",
 		)
 		.expect("project");
-		let (config, _) = merge_layers(None, Some(&global), Some(&project), None, None);
+		let (config, _) = merge_layers(Some(&global), Some(&project), None, None);
 		assert_eq!(config.tools_disabled, vec!["eval".to_string(), "bash".to_string()]);
 		assert!(config.tools_git_bin.is_none());
 		assert_eq!(config.permissions_mode, aragent_engine::PermissionMode::Yolo);
