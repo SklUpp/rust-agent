@@ -1721,9 +1721,9 @@ class AgentChatViewModel(
      */
     fun acceptConfigReloadReport(result: JsonObject?) {
         _state.update { state ->
-            val anchorTurnId = state.timeline.asReversed()
-                .firstOrNull { it is TimelineRow.TurnFooter }
-                ?.let { (it as TimelineRow.TurnFooter).summary.turnId }
+            // Anchor = last completed turn (timeline holds
+            // ChatTimelineItems, not TimelineRows; summaries carry ids).
+            val anchorTurnId = state.turnSummaries.lastOrNull()?.turnId
             val pending = mergeConfigPendingBadges(state.configPending, result, anchorTurnId)
             if (pending == state.configPending) state else state.copy(configPending = pending)
         }

@@ -171,7 +171,14 @@ class ConfigPendingBadgesTest {
     fun mergeCapturesAnchorTurnAndBoundaryPreservesIt() {
         val merged = mergeConfigPendingBadges(
             ConfigPendingBadges(),
-            report(atCompaction = listOf("edit.mode"), nextSession = listOf("edit.enforce_seen_lines")),
+            obj(
+                """
+            {
+              "at_compaction_keys": ["edit.mode"],
+              "next_session_keys": ["edit.enforce_seen_lines"]
+            }
+            """.trimIndent(),
+            ),
             anchorTurnId = "t7",
         )
         assertEquals("t7", merged.anchorTurnId)
