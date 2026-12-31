@@ -99,6 +99,11 @@ struct Args {
 	/// Preset layer name: economy | balanced | unrestricted.
 	#[arg(long)]
 	preset:                   Option<String>,
+	/// `config show` already prints per-layer provenance; this
+	/// flag is accepted as an explicit no-op alias so scripts
+	/// written against the documented spelling keep working.
+	#[arg(long)]
+	provenance:               bool,
 	/// Output format: text (human) or json (JSONL events on stdout).
 	#[arg(long, default_value = "text")]
 	format:                   String,
