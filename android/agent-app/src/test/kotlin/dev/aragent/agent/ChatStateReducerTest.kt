@@ -336,4 +336,44 @@ class ChatStateReducerTest {
         owners.reset()
         assertFalse(owners.release(stale))
     }
+
+    @Test
+    fun withSelectedModelSelectsBuiltinHighWhenCurrentInvalid() {
+        // custom == built-in "high" with a stale current level: the
+        // custom shadow clears and "high" is selected as built-in.
+        val state = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("low", "high"))),
+            model = "old",
+            thinkingLevel = "bogus",
+            customThinkingLevel = "high",
+        )
+        val next = withSelectedModel(state, "m")
+        assertEquals("high", next.thinkingLevel)
+        assertNull(next.customThinkingLevel)
+    }
+
+    @Test
+    fun withSelectedModelPreservesCustomWithoutLadder() {
+        // No declared levels: the custom level cannot be judged
+        // stale, so it is kept as both custom and effective level.
+        val state = AgentChatUiState(
+            modelOptions = listOf(model("m", emptyList())),
+            model = "old",
+            thinkingLevel = "turbo",
+            customThinkingLevel = "turbo",
+        )
+        val next = withSelectedModel(state, "m")
+        assertEquals("turbo", next.thinkingLevel)
+        assertEquals("turbo", next.customThinkingLevel)
+    }
+
+    @Test
+    fun sessionBusyStaleReleaseAfterResetCannotClearNewOwner() {
+        val owners = SessionBusyOwners()
+        val stale = owners.acquire()
+        owners.reset()
+        val fresh = owners.acquire()
+        assertFalse(owners.release(stale))
+        assertTrue(owners.release(fresh))
+    }
 }

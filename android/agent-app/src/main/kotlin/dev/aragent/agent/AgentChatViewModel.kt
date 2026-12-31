@@ -1291,21 +1291,19 @@ class AgentChatViewModel(
             dataBase64 = dataBase64,
             stagedPath = stagedPath.orEmpty(),
         )
-        var registered = false
-        _state.update { state ->
+        val updated = _state.updateAndGet { state ->
             if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
                 state.copy(
                     error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
                 )
             } else {
-                registered = true
                 state.copy(
                     pendingAttachments = state.pendingAttachments + attachment,
                     error = null,
                 )
             }
         }
-        if (!registered && stagedPath != null) {
+        if (stagedPath != null && updated.pendingAttachments.none { it.stagedPath == stagedPath }) {
             runtime.deleteStagedAttachment(stagedPath)
         }
     }
@@ -4173,12 +4171,13 @@ internal data class DurableWatermarkStep(
 )
 
 internal fun durableWatermarkStep(seq: Long?, lastReplayedSeq: Long): DurableWatermarkStep = when {
+    durableSeqIgnored(seq, lastReplayedSeq) ->
+        DurableWatermarkStep(ignored = true, watermark = lastReplayedSeq, jumped = false)
     seq == null -> DurableWatermarkStep(ignored = false, watermark = lastReplayedSeq, jumped = false)
-    seq <= lastReplayedSeq -> DurableWatermarkStep(ignored = true, watermark = lastReplayedSeq, jumped = false)
     else -> DurableWatermarkStep(
         ignored = false,
         watermark = seq,
-        jumped = lastReplayedSeq >= 0L && seq > lastReplayedSeq + 1L,
+        jumped = durableSeqGap(seq, lastReplayedSeq),
     )
 }
 
