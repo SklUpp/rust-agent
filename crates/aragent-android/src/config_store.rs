@@ -307,7 +307,7 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(level) = &patch.execution_thinking_level {
 		section(&mut root, "execution")
-			.insert("thinking_level".into(), toml::Value::String(level.clone()));
+			.insert("thinking_level".into(), toml::Value::String(level.clone().unwrap_or_default()));
 	}
 	if let Some(n) = patch.subagents_max_depth {
 		section(&mut root, "subagents").insert("max_depth".into(), int_u32(n));
@@ -335,7 +335,7 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(model) = &patch.compaction_fast_model {
 		section(&mut root, "compaction")
-			.insert("fast_model".into(), toml::Value::String(model.clone()));
+			.insert("fast_model".into(), toml::Value::String(model.clone().unwrap_or_default()));
 	}
 	if let Some(mode) = patch.edit_mode {
 		section(&mut root, "edit")
