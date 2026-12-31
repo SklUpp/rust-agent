@@ -833,6 +833,17 @@ class AgentChatViewModel(
         foreground = active
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
+            // Backgrounding cleared the local Approval/Ask gates;
+            // recover any gate the engine still holds before the
+            // next poll tick would (ATT-33).
+            viewModelScope.launch {
+                askCoordinator.recoverGatesOnForeground {
+                    val sid = _state.value.sessionId
+                    if (sid != null) {
+                        resyncSessionFromPoll(sid, "foreground gate recovery")
+                    }
+                }
+            }
         } else if (!active) {
             askCoordinator.invalidateAsk()
             _state.update {
@@ -3887,6 +3898,11 @@ class AgentChatViewModel(
                     } else {
                         finalized
                     }
+                    val cancelledAsks = if (turnStatus == TurnStatus.Cancelled) {
+                        effectiveAsksOf(state).map { it.copy(cancelled = true) }
+                    } else {
+                        emptyList()
+                    }
                     state.copy(
                         running = false,
                         cancelling = false,
@@ -3899,18 +3915,8 @@ class AgentChatViewModel(
                         pendingApprovals = emptyList(),
                         approvalReceipt = null,
                         approvalSubmitting = false,
-                        ask = if (turnStatus == TurnStatus.Cancelled) {
-                            state.ask?.copy(cancelled = true)
-                        } else {
-                            null
-                        },
-                        pendingAsks = if (turnStatus == TurnStatus.Cancelled) {
-                            effectiveAsksOf(state).mapIndexed { index, ask ->
-                                if (index == 0) ask.copy(cancelled = true) else ask
-                            }
-                        } else {
-                            emptyList()
-                        },
+                        ask = cancelledAsks.firstOrNull(),
+                        pendingAsks = cancelledAsks,
                         askSubmitting = false,
                         timeline = nextTimeline,
                         turnSummaries = applyTurnFinishedSummary(

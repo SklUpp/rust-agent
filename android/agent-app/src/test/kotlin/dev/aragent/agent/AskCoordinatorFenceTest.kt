@@ -273,4 +273,47 @@ class AskCoordinatorFenceTest {
             pendingGateProbeDecision(SessionStatusResult(running = true, active = true, matched = true)),
         )
     }
+
+    @Test
+    fun foregroundRecoveryRestoresGateStillHeldByEngine() = runTest {
+        // ATT-33: backgrounding clears local gates; on foreground the
+        // coordinator probes session.status and restores the gate.
+        val state = MutableStateFlow(AgentChatUiState(sessionId = "s1"))
+        var resynced = false
+        val coordinator = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { method, _ ->
+                if (method == "session.status") {
+                    statusResponse(
+                        running = true,
+                        pendingGates = listOf(
+                            PendingGateView(
+                                requestId = "a1",
+                                kind = "approval",
+                                approval = ApprovalPrompt(
+                                    sessionId = "s1",
+                                    callId = "c-a1",
+                                    tool = "bash",
+                                    summary = "run a1",
+                                    arguments = JsonObject(emptyMap()),
+                                    alwaysPatterns = emptyList(),
+                                    tier = ApprovalTier.Routine,
+                                ),
+                            ),
+                        ),
+                    )
+                } else {
+                    okResponse()
+                }
+            },
+            responseError = { "err" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+        coordinator.recoverGatesOnForeground { resynced = true }
+        assertFalse(resynced)
+        assertEquals("a1", state.value.approval?.requestId)
+        assertEquals(listOf("a1"), state.value.pendingApprovals.map { it.requestId })
+    }
 }

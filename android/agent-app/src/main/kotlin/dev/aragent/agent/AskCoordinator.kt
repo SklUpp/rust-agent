@@ -751,6 +751,16 @@ internal class AskCoordinator(
         }
     }
 
+    /** Foreground gate recovery: backgrounding clears the local
+     *  gates, so on return probe `session.status` and restore any
+     *  gate the engine still holds (or resync when the turn ended
+     *  meanwhile). Unknown probe result leaves state untouched. */
+    suspend fun recoverGatesOnForeground(resync: suspend () -> Unit) {
+        val sessionId = state.value.sessionId ?: return
+        val status = probeSessionStatus(sessionId, sendRequest) ?: return
+        reconcileFromStatus(sessionId, status, resync)
+    }
+
     /** Reconcile pending gates from an already-probed `session.status`
      *  ([pendingGateProbeDecision] is the shared decision tree):
      *  - unknown/mismatched/inactive status: no-op;
