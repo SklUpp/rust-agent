@@ -1160,6 +1160,33 @@ mod tests {
 	}
 
 	#[test]
+	fn empty_string_options_parse_as_unset() {
+		// The template spells unset optionals as `""`. Parsing
+		// that must yield inner None (unset), never Some("") —
+		// an empty thinking level would otherwise reach the
+		// provider as reasoning_effort="".
+		let text = "[tools]\ngit_bin = \"\"\n[execution]\nthinking_level = \"\" # \
+		            unset\n[compaction]\nfast_model = \"\"\n";
+		let parsed = parse_config_text(text).expect("parse");
+		assert_eq!(parsed.patch.tools_git_bin, Some(None));
+		assert_eq!(parsed.patch.execution_thinking_level, Some(None));
+		assert_eq!(parsed.patch.compaction_fast_model, Some(None));
+		let mut config = AppConfig {
+			tools_git_bin: Some("/usr/bin/git".to_string()),
+			execution_thinking_level: Some("high".to_string()),
+			compaction_fast_model: Some("fast-1".to_string()),
+			..AppConfig::default()
+		};
+		config.apply_patch(&parsed.patch);
+		assert!(config.tools_git_bin.is_none());
+		assert!(config.execution_thinking_level.is_none());
+		assert!(config.compaction_fast_model.is_none());
+		// Non-empty values still parse through.
+		let parsed = parse_config_text("[execution]\nthinking_level = \"low\"\n").expect("parse");
+		assert_eq!(parsed.patch.execution_thinking_level, Some(Some("low".to_string())));
+	}
+
+	#[test]
 	fn presets_layer_under_user_patch() {
 		let mut config = AppConfig::default();
 		config.apply_patch(&preset_patch("economy").expect("economy"));
