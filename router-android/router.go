@@ -339,6 +339,7 @@ func startRouterPayload(rawConfig string) string {
 		WithConfigPath(filepath.Join(stateDir, "config.yaml")).
 		WithServerOptions(
 			sdkapi.WithMiddleware(
+				loopbackHostOriginMiddleware(cfg.Port),
 				panelSessionMiddleware(rawMgmtKey, panelSessionToken),
 				stripIsWebUIMiddleware,
 			),
@@ -1035,6 +1036,44 @@ func requestMgmtSecretMatches(r *http.Request, rawMgmtKey string) bool {
 		return constantTimeEqual(strings.TrimSpace(auth[len(bearer):]), rawMgmtKey)
 	}
 	return false
+}
+
+// loopbackHostOriginMiddleware rejects requests whose Host is not a loopback
+// authority for the router port (DNS-rebinding guard: a hostile page resolving
+// its own domain to 127.0.0.1 still sends Host: evil.example) and any request
+// carrying an Origin that is not the local panel itself (cross-origin guard
+// for state-changing requests; SameSite cookies already block the common
+// case). Requests without Origin (curl, native fetch, readiness probe) pass.
+func loopbackHostOriginMiddleware(port int) gin.HandlerFunc {
+	allowed := map[string]bool{
+		fmt.Sprintf("127.0.0.1:%d", port): true,
+		fmt.Sprintf("localhost:%d", port): true,
+		fmt.Sprintf("[::1]:%d", port):     true,
+	}
+	isAllowedAuthority := func(authority string) bool {
+		return allowed[strings.ToLower(strings.TrimSpace(authority))]
+	}
+	return func(c *gin.Context) {
+		if c.Request == nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden host"})
+			return
+		}
+		if !isAllowedAuthority(c.Request.Host) {
+			routerWarn("loopbackHostOriginMiddleware 403 host=%q", c.Request.Host)
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden host"})
+			return
+		}
+		if origin := c.Request.Header.Get("Origin"); origin != "" {
+			lower := strings.ToLower(strings.TrimSpace(origin))
+			authority := strings.TrimPrefix(strings.TrimPrefix(lower, "http://"), "https://")
+			if authority == lower || !isAllowedAuthority(authority) {
+				routerWarn("loopbackHostOriginMiddleware 403 origin=%q", origin)
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden origin"})
+				return
+			}
+		}
+		c.Next()
+	}
 }
 
 // panelSessionMiddleware issues an HttpOnly SameSite=Strict session cookie on

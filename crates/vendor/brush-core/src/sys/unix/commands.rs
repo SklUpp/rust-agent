@@ -107,6 +107,21 @@ fn pre_exec_take_foreground() -> Result<(), std::io::Error> {
 }
 
 fn pre_exec_lead_session() -> Result<(), std::io::Error> {
+	// Die with the spawning harness parent: a shell started as a new
+	// session leader would otherwise survive host death as an orphan
+	// (the agent's persistent shell carries no PDEATHSIG through setsid).
+	// Only async-signal-safe libc calls run in this forked child.
+	#[cfg(any(target_os = "linux", target_os = "android"))]
+	unsafe {
+		let parent = libc::getppid();
+		if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) < 0 {
+			return Err(std::io::Error::last_os_error());
+		}
+		// Race: the parent may have died before `prctl` took effect.
+		if libc::getppid() != parent {
+			libc::_exit(128 + libc::SIGKILL);
+		}
+	}
 	if let Err(e) = nix::unistd::setsid() {
 		return Err(std::io::Error::other(format!("failed to become session leader: {e}")));
 	}

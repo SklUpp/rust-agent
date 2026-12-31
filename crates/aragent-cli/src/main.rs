@@ -385,7 +385,13 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	let web_fetch: Arc<dyn WebFetchPort> = if args.no_web {
 		Arc::new(aragent_engine::UnavailableWebFetchPort)
 	} else {
-		Arc::new(GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local))
+		let mut fetcher = GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local);
+		// Same guard as the Android bridge: the local router port stays
+		// unreachable from web_fetch even with web.fetch_allow_local.
+		if let Some(port) = aragent_android::web_fetch::router_port_from_url(&args.api_url) {
+			fetcher = fetcher.with_blocked_loopback_port(port);
+		}
+		Arc::new(fetcher)
 	};
 	let router: Arc<dyn ModelGateway> = Arc::new(RouterModelGateway::new(router_config)?);
 	let policy: Arc<dyn Policy> = Arc::new(BashAwarePolicy::from_app_config(&app_config));

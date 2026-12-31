@@ -333,6 +333,47 @@ func TestStripIsWebUIMiddlewareRemovesFlagOnly(t *testing.T) {
 	}
 }
 
+func TestLoopbackHostOriginMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(loopbackHostOriginMiddleware(8090))
+	engine.GET("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
+	engine.POST("/ok", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	cases := []struct {
+		name   string
+		method string
+		host   string
+		origin string
+		want   int
+	}{
+		{"loopback v4", http.MethodGet, "127.0.0.1:8090", "", http.StatusOK},
+		{"localhost", http.MethodGet, "localhost:8090", "", http.StatusOK},
+		{"loopback v6", http.MethodGet, "[::1]:8090", "", http.StatusOK},
+		{"dns rebinding host", http.MethodGet, "evil.example:8090", "", http.StatusForbidden},
+		{"wrong port", http.MethodGet, "127.0.0.1:9999", "", http.StatusForbidden},
+		{"empty host", http.MethodGet, "", "", http.StatusForbidden},
+		{"same-origin post", http.MethodPost, "127.0.0.1:8090", "http://127.0.0.1:8090", http.StatusOK},
+		{"cross-origin post", http.MethodPost, "127.0.0.1:8090", "http://evil.example", http.StatusForbidden},
+		{"null origin", http.MethodPost, "127.0.0.1:8090", "null", http.StatusForbidden},
+		{"scheme-less origin", http.MethodPost, "127.0.0.1:8090", "127.0.0.1:8090", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "http://"+tc.host+"/ok", nil)
+			req.Host = tc.host
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status = %d, want %d", rec.Code, tc.want)
+			}
+		})
+	}
+}
+
 func TestWaitForReadyRejectsForeignListener(t *testing.T) {
 	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not-our-nonce"))

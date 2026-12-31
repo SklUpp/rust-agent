@@ -2245,7 +2245,11 @@ private fun ChatContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = BOTTOM_DOCK_MAX_HEIGHT),
+                    .heightIn(max = BOTTOM_DOCK_MAX_HEIGHT)
+                    // Dock-capped scroll (review P2): expanded Todo plus a
+                    // priority banner can exceed 200dp; scroll instead of
+                    // clipping the banner's action buttons.
+                    .verticalScroll(rememberScrollState()),
             ) {
                     val hasActiveTodo = todoItems.any {
                                 it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
@@ -2473,6 +2477,18 @@ private fun ChatContent(
             }
         }
         val rateLimitDeadline = state.rateLimitDeadlineMs
+        if (rateLimitDeadline != null) {
+            // Deadline dismissal runs regardless of which banner owns the
+            // slot: a rate limit that expires under a higher-priority
+            // banner must not flash "0s" once that banner clears.
+            LaunchedEffect(rateLimitDeadline) {
+                val remainingMs = rateLimitDeadline - System.currentTimeMillis()
+                if (remainingMs > 0L) {
+                    delay(remainingMs)
+                }
+                viewModel.dismissRateLimit()
+            }
+        }
         if (rateLimitDeadline != null && rateLimitBannerVisible) {
             var secondsLeft by remember(rateLimitDeadline) {
                 mutableStateOf(
@@ -2483,7 +2499,6 @@ private fun ChatContent(
                 while (true) {
                     val remainingMs = rateLimitDeadline - System.currentTimeMillis()
                     if (remainingMs <= 0L) {
-                        viewModel.dismissRateLimit()
                         break
                     }
                     secondsLeft = (remainingMs / 1000L).coerceAtLeast(0L)
@@ -3140,7 +3155,7 @@ private fun HookWarningsBanner(
                 }
                 if (pendingNextSession) {
                     Text(
-                        text = stringResource(R.string.config_pending_next_session),
+                        text = stringResource(R.string.hooks_pending_next_session),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -3154,7 +3169,7 @@ private fun HookWarningsBanner(
                         Text(text = stringResource(R.string.chat_interrupted_dismiss))
                     }
                     TextButton(onClick = onDisableHooks) {
-                        Text(text = "Disable hooks")
+                        Text(text = stringResource(R.string.chat_hooks_disable))
                     }
                 }
             }

@@ -191,9 +191,24 @@ impl Kernel {
 			.kill_on_drop(true);
 		#[cfg(unix)]
 		{
-			// SAFETY: `setsid` in the child before exec; it cannot affect the host.
+			// SAFETY: `setsid` + `PR_SET_PDEATHSIG(SIGKILL)` are
+			// async-signal-safe syscalls in the forked child before exec;
+			// they cannot affect the host. The kernel dies with the
+			// harness process instead of lingering as an orphan.
 			unsafe {
 				command.pre_exec(|| {
+					#[cfg(any(target_os = "linux", target_os = "android"))]
+					{
+						let parent = libc::getppid();
+						if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0)
+							< 0
+						{
+							return Err(std::io::Error::last_os_error());
+						}
+						if libc::getppid() != parent {
+							libc::_exit(128 + libc::SIGKILL);
+						}
+					}
 					libc::setsid();
 					Ok(())
 				});
