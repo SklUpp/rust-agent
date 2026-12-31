@@ -125,7 +125,9 @@ internal class TimelineProjector(
         var maxSeq = -1L
         var lastEventTs: Long? = null
         val messageSeqById = mutableMapOf<String, Long>()
-        var entries: List<ChatTimelineItem> = emptyList()
+        val entries = ArrayList<ChatTimelineItem>(items.size + interruptedTurns.size)
+        val toolIndexById = HashMap<String, Int>()
+        var lastToolId: String? = null
         items.forEachIndexed { index, item ->
             val seqValue = when (item) {
                 is TimelineItem.Message -> item.seq
@@ -163,34 +165,44 @@ internal class TimelineProjector(
                             premiumRequests = u.premiumRequests,
                         )
                     }
-                    entries = entries + ChatTimelineItem.Message(
-                        ChatMessage(
-                            id = id,
-                            role = role,
-                            text = text,
-                            thinking = thinking,
-                            tokensIn = usage?.inputTokens,
-                            tokensOut = usage?.outputTokens,
-                            cacheRead = usage?.cacheReadTokens,
-                            ttftMs = usage?.ttftMs,
-                            durationMs = usage?.durationMs,
-                            generationMs = usage?.generationMs,
-                            model = item.model?.takeIf { it.isNotBlank() },
-                            cost = usage?.cost,
-                            premiumRequests = usage?.premiumRequests,
-                            createdAt = ts,
-                            seq = seqValue,
-                            turnId = item.turnId,
-                            stepIndex = item.stepIndex,
-                            attachments = item.attachments.toUiAttachments()
-                                .map { it.toChatAttachment() },
+                    entries.add(
+                        ChatTimelineItem.Message(
+                            ChatMessage(
+                                id = id,
+                                role = role,
+                                text = text,
+                                thinking = thinking,
+                                tokensIn = usage?.inputTokens,
+                                tokensOut = usage?.outputTokens,
+                                cacheRead = usage?.cacheReadTokens,
+                                ttftMs = usage?.ttftMs,
+                                durationMs = usage?.durationMs,
+                                generationMs = usage?.generationMs,
+                                model = item.model?.takeIf { it.isNotBlank() },
+                                cost = usage?.cost,
+                                premiumRequests = usage?.premiumRequests,
+                                createdAt = ts,
+                                seq = seqValue,
+                                turnId = item.turnId,
+                                stepIndex = item.stepIndex,
+                                attachments = item.attachments.toUiAttachments()
+                                    .map { it.toChatAttachment() },
+                            ),
                         ),
                     )
                     messageSeqById[id] = seqValue
                 }
                 is TimelineItem.Tool -> {
                     val tool = snapshotToolRun(item, item.stepIndex) ?: return@forEachIndexed
-                    entries = upsertTool(entries, tool)
+                    val entry = ChatTimelineItem.Tool(tool)
+                    val existing = toolIndexById[tool.id]
+                    if (existing != null) {
+                        entries[existing] = entry
+                    } else {
+                        toolIndexById[tool.id] = entries.size
+                        entries.add(entry)
+                    }
+                    lastToolId = tool.id
                 }
                 is TimelineItem.Notice -> {
                     val id = "event-$seq-$index"
@@ -203,7 +215,7 @@ internal class TimelineProjector(
                         createdAt = ts,
                     )
                     if (notice != null) {
-                        entries = entries + ChatTimelineItem.Message(notice)
+                        entries.add(ChatTimelineItem.Message(notice))
                         messageSeqById[id] = seqValue
                     }
                 }
@@ -215,25 +227,31 @@ internal class TimelineProjector(
                         id = id,
                         createdAt = ts,
                     )
-                    entries = entries + ChatTimelineItem.Message(note)
+                    entries.add(ChatTimelineItem.Message(note))
                     messageSeqById[id] = seqValue
                 }
             }
         }
         interruptedTurns.forEach { turnId ->
             if (turnId.isNotBlank()) {
-                entries = entries + ChatTimelineItem.Message(
-                    ChatMessage(
-                        id = "interrupted-$turnId",
-                        role = "cancel",
-                        text = "interrupted turn $turnId (no turn.finished)",
-                        customType = INTERRUPTED_NOTICE_TYPE,
-                        createdAt = snapshotLastEventTs ?: lastEventTs ?: nowMs(),
+                entries.add(
+                    ChatTimelineItem.Message(
+                        ChatMessage(
+                            id = "interrupted-$turnId",
+                            role = "cancel",
+                            text = "interrupted turn $turnId (no turn.finished)",
+                            customType = INTERRUPTED_NOTICE_TYPE,
+                            createdAt = snapshotLastEventTs ?: lastEventTs ?: nowMs(),
+                        ),
                     ),
                 )
             }
         }
-        return ReplayTimelineResult(entries, snapshotLastSeq ?: maxSeq, messageSeqById)
+        return ReplayTimelineResult(
+            withDetailsRetentionBudget(entries, keepId = lastToolId.orEmpty()),
+            snapshotLastSeq ?: maxSeq,
+            messageSeqById,
+        )
     }
 
     /** Subtle timeline note for a durable `session.compacted` event
@@ -853,6 +871,7 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
         tokensOut = sumLong { it.tokensOut },
         cacheRead = sumLong { it.cacheRead },
         durationMs = sumLong { it.durationMs },
+        generationMs = sumLong { it.generationMs },
         tokensPerSecond = null,
         ttftMs = messages.firstNotNullOfOrNull { it.ttftMs },
         cost = sumDouble { it.cost },

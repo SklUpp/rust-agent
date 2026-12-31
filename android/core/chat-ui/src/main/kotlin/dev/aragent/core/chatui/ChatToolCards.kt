@@ -1499,23 +1499,27 @@ fun ToolExecutionCard(
     )
     // No trailing colon after the tool name (Write/xd resolve alike).
     val headerTitle = presentation.headerName.removeSuffix(":").ifBlank { displayName }
-    val readTargetLines = presentation.readTargets.ifEmpty {
-        listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
+    val readTargetLines = remember(presentation.readTargets, presentation.readBodyLine) {
+        presentation.readTargets.ifEmpty {
+            listOfNotNull(presentation.readBodyLine.takeIf { it.isNotBlank() })
+        }
     }
     // Pre-diff preamble (ast_edit staging prose etc.): the diff
     // rendering itself is deduped out of primaryText by presentation.
-    val preDiffText = if (isEditFamily && !presentation.diffLines.isNullOrEmpty()) {
-        val diffRendering = presentation.diffLines.orEmpty().joinToString("\n") { line ->
-            val num = line.number?.let { "$it|" } ?: ""
-            when (line.kind) {
-                DiffKind.Added -> "+$num${line.text}"
-                DiffKind.Removed -> "-$num${line.text}"
-                DiffKind.Context -> " $num${line.text}"
+    val preDiffText = remember(isEditFamily, presentation.diffLines, presentation.primaryText) {
+        if (isEditFamily && !presentation.diffLines.isNullOrEmpty()) {
+            val diffRendering = presentation.diffLines.orEmpty().joinToString("\n") { line ->
+                val num = line.number?.let { "$it|" } ?: ""
+                when (line.kind) {
+                    DiffKind.Added -> "+$num${line.text}"
+                    DiffKind.Removed -> "-$num${line.text}"
+                    DiffKind.Context -> " $num${line.text}"
+                }
             }
+            presentation.primaryText.takeIf { it.isNotBlank() && it != diffRendering }
+        } else {
+            null
         }
-        presentation.primaryText.takeIf { it.isNotBlank() && it != diffRendering }
-    } else {
-        null
     }
     val errorText = if (failed || denied) {
         presentation.outputText.ifBlank { presentation.primaryText }
@@ -1603,6 +1607,7 @@ fun ToolExecutionCard(
         tool.id,
         tool.name,
         tool.args,
+        tool.argsPreview,
         tool.output,
         tool.partialOutput,
         tool.running,
@@ -1610,6 +1615,7 @@ fun ToolExecutionCard(
         tool.isError,
         tool.errorCode,
         tool.durationMs,
+        tool.truncated,
         presentation,
         failed,
     ) {
@@ -1852,12 +1858,27 @@ fun ToolExecutionCard(
                                 )
                             }
                             if (!fileLines.isNullOrEmpty()) {
+                                val fileDiff = fileLines.orEmpty()
+                                val visibleFileLines = remember(fileDiff) {
+                                    fileDiff.take(EXPANDED_LINE_CAP)
+                                }
                                 CompositionLocalProvider(LocalDiffLanguage provides file.path) {
                                     DiffLinesView(
-                                        lines = fileLines,
+                                        lines = visibleFileLines,
                                         foldContext = !tool.running,
                                         softWrap = wrap,
                                         lineNumbers = fileLineNumbers,
+                                    )
+                                }
+                                if (fileDiff.size > EXPANDED_LINE_CAP) {
+                                    TruncatedFooter(
+                                        label = stringResource(
+                                            R.string.tool_truncated_more_lines,
+                                            fileDiff.size - EXPANDED_LINE_CAP,
+                                            EXPANDED_LINE_CAP,
+                                            fileDiff.size,
+                                        ),
+                                        onOpen = { multiDiffPath = file.path },
                                     )
                                 }
                             }
@@ -1875,9 +1896,12 @@ fun ToolExecutionCard(
                         )
                     }
                     val diffLines = presentation.diffLines.orEmpty()
+                    val visibleDiffLines = remember(diffLines) {
+                        diffLines.take(EXPANDED_LINE_CAP)
+                    }
                     CompositionLocalProvider(LocalDiffLanguage provides singleEditPath) {
                         DiffLinesView(
-                            lines = diffLines,
+                            lines = visibleDiffLines,
                             foldContext = !tool.running,
                             gapExpanded = diffGapExpanded,
                             onGapExpanded = { index ->
@@ -1886,6 +1910,17 @@ fun ToolExecutionCard(
                             },
                             softWrap = wrap,
                             lineNumbers = overallLineNumbers,
+                        )
+                    }
+                    if (diffLines.size > EXPANDED_LINE_CAP) {
+                        TruncatedFooter(
+                            label = stringResource(
+                                R.string.tool_truncated_more_lines,
+                                diffLines.size - EXPANDED_LINE_CAP,
+                                EXPANDED_LINE_CAP,
+                                diffLines.size,
+                            ),
+                            onOpen = { diffDialogPath = singleEditPath },
                         )
                     }
                 }
@@ -1997,9 +2032,12 @@ fun ToolExecutionCard(
                         code = readBodyText,
                         language = readFirstTarget.orEmpty(),
                     )
+                    val visibleReadLines = remember(readLines) {
+                        readLines.take(EXPANDED_LINE_CAP)
+                    }
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (readBodyText.isNotBlank()) {
-                            readLines.forEachIndexed { lineIndex, line ->
+                            visibleReadLines.forEachIndexed { lineIndex, line ->
                                 ToolGutterLine(
                                     number = (startLine + lineIndex).toString(),
                                     text = line,
@@ -2020,6 +2058,20 @@ fun ToolExecutionCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = spacing.xs),
+                            )
+                        }
+                        if (readLines.size > EXPANDED_LINE_CAP) {
+                            TruncatedFooter(
+                                label = stringResource(
+                                    R.string.tool_truncated_more_lines,
+                                    readLines.size - EXPANDED_LINE_CAP,
+                                    EXPANDED_LINE_CAP,
+                                    readLines.size,
+                                ),
+                                onOpen = {
+                                    readFullTab = 0
+                                    showReadFull = true
+                                },
                             )
                         }
                     }
@@ -2074,7 +2126,10 @@ fun ToolExecutionCard(
                             val writeHighlighted = key(fileIndex) {
                                 rememberHighlightedLines(code = file.content, language = file.path)
                             }
-                            writeLines.forEachIndexed { index, line ->
+                            val visibleWriteLines = remember(writeLines) {
+                                writeLines.take(EXPANDED_LINE_CAP)
+                            }
+                            visibleWriteLines.forEachIndexed { index, line ->
                                 ToolGutterLine(
                                     number = (index + 1).toString(),
                                     text = line,
@@ -2082,6 +2137,17 @@ fun ToolExecutionCard(
                                     wrap = wrap,
                                     color = syntax.output,
                                     highlighted = writeHighlighted.getOrNull(index),
+                                )
+                            }
+                            if (writeLines.size > EXPANDED_LINE_CAP) {
+                                TruncatedFooter(
+                                    label = stringResource(
+                                        R.string.tool_truncated_more_lines,
+                                        writeLines.size - EXPANDED_LINE_CAP,
+                                        EXPANDED_LINE_CAP,
+                                        writeLines.size,
+                                    ),
+                                    onOpen = { writeFullPath = file.path },
                                 )
                             }
                         }
@@ -2095,8 +2161,11 @@ fun ToolExecutionCard(
                         code = content,
                         language = singleWritePath.orEmpty(),
                     )
+                    val visibleWriteLines = remember(writeLines) {
+                        writeLines.take(EXPANDED_LINE_CAP)
+                    }
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        writeLines.forEachIndexed { index, line ->
+                        visibleWriteLines.forEachIndexed { index, line ->
                             ToolGutterLine(
                                 number = (index + 1).toString(),
                                 text = line,
@@ -2104,6 +2173,17 @@ fun ToolExecutionCard(
                                 wrap = wrap,
                                 color = syntax.output,
                                 highlighted = writeHighlighted.getOrNull(index),
+                            )
+                        }
+                        if (writeLines.size > EXPANDED_LINE_CAP) {
+                            TruncatedFooter(
+                                label = stringResource(
+                                    R.string.tool_truncated_more_lines,
+                                    writeLines.size - EXPANDED_LINE_CAP,
+                                    EXPANDED_LINE_CAP,
+                                    writeLines.size,
+                                ),
+                                onOpen = { writeFullContent = content },
                             )
                         }
                     }
@@ -2280,23 +2360,36 @@ fun ToolExecutionCard(
     }
     // Wrap only for long-line text outputs (never 1-line errors,
     // empty, Glob, or multi-file Read).
-    val showOutputWrapButton = toolOutputWrapButtonVisible(
-        hasOutput = hasOutput,
-        hasLongLine = outputHasLongLine(
-            if (failed || denied) errorText else presentation.outputText,
-        ),
-        isSingleLineError = (failed || denied) &&
-            errorExcerptLines(errorText.ifBlank { tool.output }, maxLines = 2).size <= 1,
-        excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
-            (canonicalToolName == "read" && presentation.readTargets.size > 1),
-    )
-    // `:outline` reads: compact input bottom padding.
-    val isOutlineRead = isRead && (
-        readTargetLines.any(::isOutlineReadTarget) ||
-            presentation.primaryText.lineSequence()
-                .firstOrNull { it.isNotBlank() }
-                ?.let(::readLineCarriesOwnRange) == true
+    val showOutputWrapButton = remember(
+        hasOutput,
+        failed,
+        denied,
+        errorText,
+        tool.output,
+        canonicalToolName,
+        presentation.outputText,
+        presentation.readTargets.size,
+    ) {
+        toolOutputWrapButtonVisible(
+            hasOutput = hasOutput,
+            hasLongLine = outputHasLongLine(
+                if (failed || denied) errorText else presentation.outputText,
+            ),
+            isSingleLineError = (failed || denied) &&
+                errorExcerptLines(errorText.ifBlank { tool.output }, maxLines = 2).size <= 1,
+            excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
+                (canonicalToolName == "read" && presentation.readTargets.size > 1),
         )
+    }
+    // `:outline` reads: compact input bottom padding.
+    val isOutlineRead = remember(isRead, readTargetLines, presentation.primaryText) {
+        isRead && (
+            readTargetLines.any(::isOutlineReadTarget) ||
+                presentation.primaryText.lineSequence()
+                    .firstOrNull { it.isNotBlank() }
+                    ?.let(::readLineCarriesOwnRange) == true
+            )
+    }
     // Over-cap Glob reports overflow for the expanded-card arrow.
     val globOutputCapped = remember(canonicalToolName, presentation.primaryText) {
         canonicalToolName == "glob" && globVisiblePaths(
@@ -2305,7 +2398,9 @@ fun ToolExecutionCard(
                 .filter { it.isNotEmpty() && it != "No files found matching pattern" },
         ).hiddenCount > 0
     }
-    val drillChildId = if (canonicalToolName == "task") tool.childSessionId() else null
+    val drillChildId = remember(canonicalToolName, tool.detailsJson) {
+        if (canonicalToolName == "task") tool.childSessionId() else null
+    }
     val inspectOnToggle = LocalToolInspectOnToggle.current
     val onCardToggle: () -> Unit = {
         runToolExpandToggle(

@@ -586,4 +586,55 @@ class TimelineProjectorTest {
         assertNotSame(streaming.turns[0], idle.turns[0])
         assertEquals(buildTimelineRows(timeline, running = false), idle.rows)
     }
+
+    @Test
+    fun mapTimelineItemsReplacesRepeatedToolInPlace() {
+        val result = projector.mapTimelineItems(
+            items = listOf(
+                TimelineItem.Tool(
+                    seq = 1, ts = 10, turnId = "t", callId = "c1", name = "bash",
+                    ok = true, finished = true, content = "first",
+                ),
+                TimelineItem.Message(seq = 2, ts = 11, turnId = "t", role = "user", text = "mid"),
+                TimelineItem.Tool(
+                    seq = 3, ts = 12, turnId = "t", callId = "c1", name = "bash",
+                    ok = true, finished = true, content = "second",
+                ),
+                TimelineItem.Tool(
+                    seq = 4, ts = 13, turnId = "t", callId = "c2", name = "read",
+                    ok = true, finished = true, content = "other",
+                ),
+            ),
+            interruptedTurns = emptyList(),
+        )
+        assertEquals(3, result.timeline.size)
+        val replaced = (result.timeline[0] as ChatTimelineItem.Tool).tool
+        assertEquals("c1", replaced.id)
+        assertEquals("second", replaced.output)
+        assertEquals("user", (result.timeline[1] as ChatTimelineItem.Message).message.role)
+        assertEquals("c2", (result.timeline[2] as ChatTimelineItem.Tool).tool.id)
+    }
+
+    @Test
+    fun mergedThinkingSumsGenerationMs() {
+        val segments = mergeConsecutiveThinking(
+            listOf(
+                ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "th1", role = "assistant", text = "", thinking = "one",
+                        generationMs = 120L,
+                    ),
+                ),
+                ChatTimelineItem.Message(
+                    ChatMessage(
+                        id = "th2", role = "assistant", text = "", thinking = "two",
+                        generationMs = 80L,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(1, segments.size)
+        val message = (segments.single().entry as ChatTimelineItem.Message).message
+        assertEquals(200L, message.generationMs)
+    }
 }

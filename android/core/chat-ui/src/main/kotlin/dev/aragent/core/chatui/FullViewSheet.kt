@@ -1,17 +1,13 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -359,13 +355,27 @@ private fun rememberFullViewNowrapWidth(
         if (wrap) {
             0.dp
         } else {
-            val candidates = lines
-                .distinct()
-                .sortedByDescending { line ->
-                    line.sumOf { ch -> if (ch.code < FULLVIEW_ASCII_LIMIT) 1 else FULLVIEW_WIDE_GLYPH_WEIGHT }
+            val candidates = ArrayList<Pair<String, Int>>(FULLVIEW_MEASURE_CANDIDATES)
+            for (line in lines) {
+                if (candidates.any { it.first == line }) continue
+                val weight = line.sumOf { ch ->
+                    if (ch.code < FULLVIEW_ASCII_LIMIT) 1 else FULLVIEW_WIDE_GLYPH_WEIGHT
                 }
-                .take(FULLVIEW_MEASURE_CANDIDATES)
-            val measured = candidates.maxOfOrNull { line ->
+                if (candidates.size < FULLVIEW_MEASURE_CANDIDATES) {
+                    candidates.add(line to weight)
+                } else {
+                    var lightestIndex = 0
+                    for (index in 1 until candidates.size) {
+                        if (candidates[index].second < candidates[lightestIndex].second) {
+                            lightestIndex = index
+                        }
+                    }
+                    if (weight > candidates[lightestIndex].second) {
+                        candidates[lightestIndex] = line to weight
+                    }
+                }
+            }
+            val measured = candidates.maxOfOrNull { (line, _) ->
                 with(density) {
                     measurer.measure(
                         text = AnnotatedString(line.ifEmpty { " " }),
@@ -456,10 +466,17 @@ private fun FullViewLineRow(
         line.startsWith("-") -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min),
+            .drawBehind {
+                drawRect(
+                    color = dividerColor,
+                    topLeft = Offset(gutterWidth.toPx() + spacing.sm.toPx(), 0f),
+                    size = Size(spacing.hairline.toPx(), size.height),
+                )
+            },
         verticalAlignment = Alignment.Top,
     ) {
         Text(
@@ -471,14 +488,7 @@ private fun FullViewLineRow(
             modifier = Modifier.width(gutterWidth),
         )
         Spacer(modifier = Modifier.width(spacing.sm))
-        Box(
-            modifier = Modifier
-                .width(spacing.hairline)
-                .fillMaxHeight()
-                .background(
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
-                ),
-        )
+        Spacer(modifier = Modifier.width(spacing.hairline))
         Spacer(modifier = Modifier.width(spacing.sm))
         Text(
             text = if (text.isNotEmpty()) text else AnnotatedString(" "),

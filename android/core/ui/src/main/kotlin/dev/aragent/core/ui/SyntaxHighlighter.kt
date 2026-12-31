@@ -157,9 +157,9 @@ object SyntaxHighlighter {
         val supported = resolved != SyntaxLanguage.PlainText || effectiveDiff
         if (!eligible || !supported) return emptyList()
         val key = SyntaxCacheKey(resolved, code.hashCode(), code.length, effectiveDiff)
-        return tokenCache.get(key) ?: run {
+        return tokenCache.get(key, code) ?: run {
             val spans = tokenizeResolved(code, resolved, effectiveDiff)
-            tokenCache.put(key, spans)
+            tokenCache.put(key, code, spans)
             spans
         }
     }
@@ -216,22 +216,27 @@ private fun AnnotatedString.sliceLine(start: Int, end: Int): AnnotatedString {
 }
 
 internal class SyntaxTokenCache(private val maxEntries: Int) {
-    private val entries = object : LinkedHashMap<SyntaxCacheKey, List<SyntaxSpan>>(
+    private data class Entry(val code: String, val spans: List<SyntaxSpan>)
+
+    private val entries = object : LinkedHashMap<SyntaxCacheKey, Entry>(
         CACHE_INITIAL_CAPACITY,
         CACHE_LOAD_FACTOR,
         true,
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<SyntaxCacheKey, List<SyntaxSpan>>?,
+            eldest: MutableMap.MutableEntry<SyntaxCacheKey, Entry>?,
         ): Boolean = size > maxEntries
     }
 
     @Synchronized
-    fun get(key: SyntaxCacheKey): List<SyntaxSpan>? = entries[key]
+    fun get(key: SyntaxCacheKey, code: String): List<SyntaxSpan>? {
+        val entry = entries[key] ?: return null
+        return if (entry.code == code) entry.spans else null
+    }
 
     @Synchronized
-    fun put(key: SyntaxCacheKey, spans: List<SyntaxSpan>) {
-        entries[key] = spans
+    fun put(key: SyntaxCacheKey, code: String, spans: List<SyntaxSpan>) {
+        entries[key] = Entry(code, spans)
     }
 }
 
@@ -291,7 +296,47 @@ private const val MAX_UTF8_BYTES_PER_UTF16_UNIT = 3
 private fun exceedsByteLimit(code: String): Boolean =
     code.length > SyntaxHighlighter.MAX_BYTES ||
         (code.length * MAX_UTF8_BYTES_PER_UTF16_UNIT > SyntaxHighlighter.MAX_BYTES &&
-            code.toByteArray(Charsets.UTF_8).size > SyntaxHighlighter.MAX_BYTES)
+            utf8ByteCountExceeds(code, SyntaxHighlighter.MAX_BYTES))
+
+/** Allocation-free equivalent of `code.toByteArray(Charsets.UTF_8).size > limit`,
+ *  including the one-byte `?` replacement for unpaired surrogates. */
+private fun utf8ByteCountExceeds(code: String, limit: Int): Boolean {
+    var bytes = 0
+    var index = 0
+    val length = code.length
+    while (index < length) {
+        val ch = code[index]
+        val unit = ch.code
+        val step: Int
+        val add: Int
+        when {
+            unit < 0x80 -> {
+                step = 1
+                add = 1
+            }
+            unit < 0x800 -> {
+                step = 1
+                add = 2
+            }
+            ch.isHighSurrogate() && index + 1 < length && code[index + 1].isLowSurrogate() -> {
+                step = 2
+                add = 4
+            }
+            unit in 0xD800..0xDFFF -> {
+                step = 1
+                add = 1
+            }
+            else -> {
+                step = 1
+                add = 3
+            }
+        }
+        bytes += add
+        if (bytes > limit) return true
+        index += step
+    }
+    return false
+}
 
 private fun lineCount(code: String): Int {
     val newlines = code.count { it == '\n' }

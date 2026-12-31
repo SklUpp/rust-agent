@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -340,6 +341,19 @@ class SyntaxHighlighterTest {
         val evicted = SyntaxHighlighter.tokensFor(entries[1], "kotlin")
         assertNotSame(cached[1], evicted)
         assertSame(evicted, SyntaxHighlighter.tokensFor(entries[1], "kotlin"))
+    }
+
+    @Test
+    fun tokenCacheRejectsHashCollisionsAcrossDifferentSource() {
+        val cache = SyntaxTokenCache(4)
+        val key = SyntaxCacheKey(SyntaxLanguage.Kotlin, "1234".hashCode(), 4, false)
+        val firstSpans = listOf(SyntaxSpan(0, 4, SyntaxTokenKind.Number))
+        val secondSpans = listOf(SyntaxSpan(0, 4, SyntaxTokenKind.Keyword))
+        cache.put(key, "1234", firstSpans)
+        assertSame(firstSpans, cache.get(key, "1234"))
+        assertNull(cache.get(key, "5678"))
+        cache.put(key, "5678", secondSpans)
+        assertSame(secondSpans, cache.get(key, "5678"))
     }
 
     @Test
