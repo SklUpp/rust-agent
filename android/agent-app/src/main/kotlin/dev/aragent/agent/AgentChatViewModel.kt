@@ -2539,14 +2539,6 @@ class AgentChatViewModel(
         }
     }
 
-    /** Abort-drop reconciliation (OMP `clearQueue({forInterrupt})`
-     * restores the dropped user messages to the editor, agent-session.ts:
-     * 6834-6848): the cancel path drops the engine queue server-side, so
-     * after a cancelled `turn.finished` the `queue.list` snapshot is the
-     * source of truth — chips it no longer lists were dropped and their
-     * texts return to the draft. Two passes: `turn.finished` is journaled
-     * just before the actor drops the queue, so an immediate list can
-     * race the drop; the second pass after a beat settles it. */
     /** Staged attachments the cancel reconcile's cap will drop:
      *  vanished known chips' attachments plus the autocomplete
      *  pending list, past the per-message cap. Pure over [state]. */
@@ -2563,6 +2555,14 @@ class AgentChatViewModel(
             state.pendingAttachments).drop(AttachmentLimitState.maxAttachments)
     }
 
+    /** Abort-drop reconciliation (OMP `clearQueue({forInterrupt})`
+     * restores the dropped user messages to the editor, agent-session.ts:
+     * 6834-6848): the cancel path drops the engine queue server-side, so
+     * after a cancelled `turn.finished` the `queue.list` snapshot is the
+     * source of truth — chips it no longer lists were dropped and their
+     * texts return to the draft. Two passes: `turn.finished` is journaled
+     * just before the actor drops the queue, so an immediate list can
+     * race the drop; the second pass after a beat settles it. */
     private fun reconcileQueuedPromptsAfterCancel() {
         if (_state.value.queuedPrompts.isEmpty()) return
         val sessionId = _state.value.sessionId ?: return
