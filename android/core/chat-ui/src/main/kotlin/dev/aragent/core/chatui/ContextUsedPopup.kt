@@ -381,28 +381,24 @@ private fun ContextTreemapCells(
         // Tonal cells, 1dp frame, in-cell labels by area.
         val cellShape = MaterialTheme.shapes.small
         val cellBorder = MaterialTheme.colorScheme.outlineVariant
+        val totalTokens = slices.sumOf { it.tokens }
+        val scheme = MaterialTheme.colorScheme
+        val cellColors = mapOf(
+            ContextUsedCategory.System to scheme.surfaceContainerHighest,
+            ContextUsedCategory.Tools to scheme.secondaryContainer,
+            ContextUsedCategory.Conversation to scheme.primaryContainer,
+            ContextUsedCategory.ToolResults to scheme.tertiaryContainer,
+            ContextUsedCategory.Summary to scheme.surfaceVariant,
+        )
         for (cell in cells) {
-            val color = when (cell.category) {
-                ContextUsedCategory.System -> MaterialTheme.colorScheme.surfaceContainerHighest
-                ContextUsedCategory.Tools -> MaterialTheme.colorScheme.secondaryContainer
-                ContextUsedCategory.Conversation -> MaterialTheme.colorScheme.primaryContainer
-                ContextUsedCategory.ToolResults -> MaterialTheme.colorScheme.tertiaryContainer
-                ContextUsedCategory.Summary -> MaterialTheme.colorScheme.surfaceVariant
-            }
+            val color = cellColors[cell.category] ?: scheme.surfaceVariant
             val showLabel = cell.width >= CONTEXT_USED_CELL_LABEL_MIN_WIDTH &&
                 cell.height >= CONTEXT_USED_CELL_LABEL_MIN_HEIGHT
             val showPercent = !showLabel &&
                 cell.width >= CONTEXT_USED_CELL_PERCENT_MIN_WIDTH &&
                 cell.height >= CONTEXT_USED_CELL_PERCENT_MIN_HEIGHT
-            Box(
-                modifier = Modifier
-                    .offset(x = cell.left.dp, y = cell.top.dp)
-                    .size(width = cell.width.dp, height = cell.height.dp)
-                    .clip(cellShape)
-                    .background(color, cellShape)
-                    .border(1.dp, cellBorder, cellShape)
-                    .padding(spacing.dense),
-            ) {
+            @Composable
+            fun CellContent() {
                 if (showLabel) {
                     Column {
                         Text(
@@ -423,23 +419,37 @@ private fun ContextTreemapCells(
                         }
                     }
                 } else if (showPercent) {
-                    // Tiny cells carry only their share percent,
-                    // centered; counts would overflow the frame.
-                    val totalTokens = slices.sumOf { it.tokens }
+                    // Tiny cells: percent only, centered; counts
+                    // would overflow the cell frame.
                     val percent = if (totalTokens > 0L) {
                         (cell.tokens * CONTEXT_USED_PERCENT_MAX / totalTokens).toInt()
                     } else {
                         0
                     }
-                    Text(
-                        text = formatContextPercent(percent, cell.tokens),
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        softWrap = false,
-                        maxLines = 1,
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = formatContextPercent(percent, cell.tokens),
+                            style = MaterialTheme.typography.labelSmall.tnum,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = false,
+                            maxLines = 1,
+                        )
+                    }
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .offset(x = cell.left.dp, y = cell.top.dp)
+                    .size(width = cell.width.dp, height = cell.height.dp)
+                    .clip(cellShape)
+                    .background(color, cellShape)
+                    .border(1.dp, cellBorder, cellShape)
+                    .padding(spacing.dense),
+            ) {
+                CellContent()
             }
         }
     }

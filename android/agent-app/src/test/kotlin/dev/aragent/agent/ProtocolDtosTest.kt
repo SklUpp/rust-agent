@@ -121,7 +121,8 @@ class ProtocolDtosTest {
             ),
             Json.decodeFromJsonElement<SessionRewindPreviewResult>(
                 Json.parseToJsonElement(
-                    """{"session_id":"s1","seq":7,"diff":"diff --git a/a b/a\n","truncated":false,"skipped_nested_repos":["vendor/repo"]}""",
+                    """{"session_id":"s1","seq":7,"diff":"diff --git a/a b/a\n",""" +
+                        """"truncated":false,"skipped_nested_repos":["vendor/repo"]}""",
                 ),
             ),
         )

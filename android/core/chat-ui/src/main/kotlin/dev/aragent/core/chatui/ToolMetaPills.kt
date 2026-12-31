@@ -403,13 +403,12 @@ internal fun webFetchMetaPill(
 internal fun errorPillSegment(
     message: String,
     exitCode: Int? = null,
-    maxChars: Int = ERROR_PILL_MAX_CHARS,
 ): MetaPillSegment? {
     val trimmed = message.trim()
     val code = exitCode?.takeIf { it != 0 }
     // Carry the full word: ToolMetaPill truncates the display to
-    // [maxChars] and right-fades anything longer, so the fade gate
-    // (full length > cap) can actually fire.
+    // its char cap and right-fades anything longer, so the fade
+    // gate (full length > cap) can actually fire.
     val text = if (code != null) {
         code.toString()
     } else {

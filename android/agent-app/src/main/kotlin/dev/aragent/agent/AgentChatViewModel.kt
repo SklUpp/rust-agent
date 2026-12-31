@@ -2569,11 +2569,10 @@ class AgentChatViewModel(
                         // have finished before this ack lands — then the
                         // prompt journaled (seq path) or drops via
                         // queue-list reconciliation, never a phantom chip.
-                        if (state.sessionId != sessionId ||
-                            !state.running ||
-                            state.queuedPrompts.any { it.promptId == promptId } ||
+                        val stale = state.sessionId != sessionId || !state.running
+                        val duplicate = state.queuedPrompts.any { it.promptId == promptId } ||
                             messageSeqById.containsKey("user-$promptId")
-                        ) {
+                        if (stale || duplicate) {
                             state
                         } else {
                             state.copy(

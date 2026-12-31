@@ -597,20 +597,21 @@ internal class AndroidAgentRuntime(
         // once migrated/cleared, config.toml is the source of
         // truth — reading prefs alone would fabricate "yolo" on
         // every cold start and clobber the configured mode.
-        preferences.permissionModeStored()?.takeIf { it in AgentPreferences.PERMISSION_MODES }
-            ?.let {
-                return it
-            }
-        val effective = configEffective()
+        val stored = preferences.permissionModeStored()
+            ?.takeIf { it in AgentPreferences.PERMISSION_MODES }
+        val effective = if (stored == null) configEffective() else null
         // RPC failure must never fabricate "yolo": fail closed to
         // prompt (engine permissions_failure precedent) so a
         // transient failure cannot widen permissions. A present
         // effective config without the key is a fresh install and
         // keeps the yolo default.
-        if (effective == null) return "prompt"
-        return effective.get("config")?.jsonObject
-            ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
+        return stored ?: if (effective == null) {
+            "prompt"
+        } else {
+            effective.get("config")?.jsonObject
+                ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
+        }
     }
 
     override suspend fun setPermissionMode(mode: String): Boolean {

@@ -631,7 +631,7 @@ class ToolMetaPillsTest {
         // the display to ERROR_PILL_MAX_CHARS and right-fades.
         val pill = errorPillSegment("supercalifragilistic")
         assertEquals("supercalifragilistic", pill?.text)
-        assertEquals("abcdefghij", errorPillSegment("abcdefghij", maxChars = 5)?.text)
+        assertEquals("abcdefghij", errorPillSegment("abcdefghij")?.text)
     }
 
     // ---- dispatcher ----
