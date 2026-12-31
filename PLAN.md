@@ -1684,3 +1684,56 @@ Supplement 8 и коммиты `234b3d63`/`4aed3e61`.
 приоритет 1) → детальный план коммитов 1–4 (приоритет 2, при
 конфликтах побеждает свежий) → ATT-29 остаток (Device Smoke 5.6,
 hit-контроль) по мере гейтов владельца.
+
+## Supplement 12 (ATT-30): решения владельца + фактический статус Фаз 1–2 (2026-12-31)
+
+**Статус:** записаны решения владельца по открытым Q1–Q3 и сверка
+фактического состояния кода на HEAD `60d334b7` с планами Supplement
+9/10. Больше не переспрашивать; отклонения чинятся по этому списку.
+
+### Решения владельца (закрывают Q1–Q3)
+
+- **Q1 (icon-only):** текстовые кнопки в `ApprovalCard`/`AskSheet`
+  (`AgentSheets.kt`) — документированное исключение ради ясности
+  деструктивных действий. Норма «кнопки только иконками» остаётся
+  для остальных поверхностей; исключение не расширять без записи
+  здесь.
+- **Q2 (Hooks/TTSR):** вне плана Фаз 1–2 (Supplement 9 §0.3).
+  Фаза 4: единая система agent + project hooks с SHA-256 ask
+  trust; TTSR — отдельным решением Фазы 4.
+- **Q3 (checkpoint GC):** Shadow Git вне плана, кроме минимального
+  страхующего `<ref>.lock` + удаление на `session.delete`
+  (Фаза 2.3, Supplement 9 §0.1/§0.3). Полная GC-политика — Фаза 4
+  (Shadow Git вне `.git`).
+
+### Сверка Фаз 1–2 с кодом (HEAD `60d334b7`, перед ATT-30)
+
+| Пункт | Факт |
+|---|---|
+| Фаза 1 (4 коммита Supplement 9) | ✅ приземлена (`482d04cd` и др.) |
+| 2.1 Rust AppConfig (C1–C4) | ✅ в HEAD, CI зелёный `52848178445` |
+| 2.1 JNI/`total_mem_mb` | ✅ удалён полностью; сигнатуры Rust↔Kotlin совпадают (4 строки) |
+| 2.1 `config.*` RPC | ⚠️ bridge есть, Kotlin-обёртки не было → добавлена в ATT-30 |
+| 2.1 миграция prefs `permission_mode` | ⚠️ prefs затеняли config → одноразовая миграция добавлена в ATT-30 |
+| 2.1 CLI `--untrusted/--no-memory/--no-web/--config`, `config init/show` | ✅ в HEAD (`aragent-cli`) |
+| 2.2 Go router (env fail-open, `sync.Once`, host-тесты) | ✅ `77ba4cfe`; 128 MiB/GOGC=75 не были в коде → добавлены в ATT-30 |
+| 2.3 артефакты (LRU/orphan sweep, Blob CAS, `<ref>.lock`+delete, `sleep 60 >&2 &`, head+tail, multi-select retry, нет `packages/coding-agent/`) | ✅ `fb852449`; insuring lock на delete отсутствовал → добавлен в ATT-30 |
+| 2.3 memory (`IMMEDIATE UPDATE` в recall удалён, `memory_embeddings` не тронута) | ✅ `fb852449` (`recall_does_not_write_access_stats`) |
+| 2.4 `generation_ms` + stall-cap 2500 + `ChatTurnFooter.kt` | ✅ `94e4e4f6` |
+| CI paths-filter пропускает Kotlin/Android jobs при Rust-only диффах | ⚠️ факт: зелёный CI без Kotlin не доказывает Kotlin-часть; при Kotlin-диффах jobs запускаются (проверено ATT-30 push) |
+
+### Найденные ATT-30 пробелы (исправлены отдельными коммитами)
+
+1. `config.patch` перезаписывал global `config.toml` только
+   текстом патча (терялись секции/ключи/комментарии) → слияние
+   по секциям, нетронутые verbatim.
+2. Deny-matcher пропускал `rm -fr /`, `rm -f -r /`,
+   `/sbin/mkfs.btrfs`, `rm -rf /*`, `rm -rf /tmp/..` в Yolo →
+   развёртка/канонизация флагов, basename-матч, root-resolving.
+3. `<ref>.lock` на `delete_checkpoints` отсутствовал → пропуск
+   залоченных ref'ов.
+4. Go router без 128 MiB/GOGC=75 в коде → `init()` в `cabi.go`.
+5. Kotlin: нет обёртки `config.*` и миграции prefs → добавлены.
+
+**Остаётся за владельцем:** Device Smoke (билд APK + явное «го»),
+5.6 E.3 при восстановлении квоты `api.orcarouter.ai`, Фаза 3+.
