@@ -240,3 +240,91 @@
 | `aragent-host` / `aragent-daemon` (UDS) | CLI работает поверх `aragent-android` через rlib; второго клиента нет | Второй клиент (TUI/IDE) поверх одного процесса |
 | `aragent-ssh` / `aragent-codegraph` / `Hash-Todo` / `PR 4.7b` | Нет подтверждённой боли; `PR 4.7b` (пишущий `Worker`) опасен до стабильного E.3 | Результаты E.3 и конкретный сценарий |
 | `memory.allow_from_external_content` / доп. `android-grammars` / UI-троттлинг 1000+ tok/s | Нет taint-трекинга и реальных замеров боли | Замеры на Device Smoke / Фазах 3–4 |
+
+---
+
+## ATT-33 — стабилизационный проход перед Фазой 3 (2026-12-31)
+
+Двойная перепроверка аудита: снято как оверхед — derivedStateOf для
+canScrollForward/Backward (Foundation 1.4+ уже хранит их в mutableStateOf),
+переименование проекта семантики Total в ContextUsedPopup (кумулятивная
+сумма Added — намеренно), миграция на TextFieldState и чистка baseline
+god-классов. Подтверждено: App Freezer даёт ложные ANR (elapsedRealtime
+скачет после разморозки), DstOut без graphicsLayer Offscreen — чёрная дыра
+(дешевле SrcOver Transparent→container), SideEffect-мутация fieldValue —
+1-кадровый рассинхрон. toml_edit в Cargo.lock отсутствует — section-merge
+остаётся, чиним построчный парсер.
+
+### Блок 0 — проверка на месте до правок
+- AndroidAgentRuntime.kt: permissionMode() не должен читать очищённый
+  AgentPreferences ("yolo" после clearPermissionMode) и пушиться в движок
+  на каждом старте — читать config.get(permissions.mode).
+- ChatTimelineComponents.kt: UnifiedBlockCard используется ThinkingBlock —
+  удалять только мёртвые ветки (showInputFull, diffGapExpanded).
+- ChatStateReducer.kt: reconciledQueueAfterCancel при гонке с 500ms-retry.
+- Репозиторий: sleep 60 тест есть (crates/pi-shell/tests/), packages/
+  coding-agent/ и crates/aragent/.graphtrail/ отсутствуют, toml_edit нет.
+
+### Блок P0 — блокеры сборки, безопасности, инвариантов
+Android: ToolContainer импорты/композаблы (Icons.Outlined.Close,
+minimumInteractiveComponentSize, clickable); FileTypeIcons '1' наравне с
+'#', геометрия AragentIcons Language/GitBranch/HelpOutline/WrapText;
+восстановление гейтов Approval/Ask в setForeground(true) через
+probeSessionStatus+reconcileFromStatus; AskCoordinator per-requestId
+поколения + reconcileTimedOutApproval; без зомби UiAsk(cancelled=true);
+RichContent conflated-пайплайн вместо перезапускаемого LaunchedEffect.
+Rust: bound_output pin:false + lease открытых акторов в FsArtifactStore;
+policy.rs glob_matches (перебор длины для */?), пустой protected_paths = []
+отличать от незаданного, относительные паттерны; config.rs fail-closed
+не в Yolo; default_deny_commands fork-bomb (:(){) единым токеном и dd
+of=/dev/ в любой позиции; pi-vcs delete_checkpoints skipped_locked без
+remove_dir_all под писателем; app_host open_session синхронизация live_turn.
+
+### Блок P1 — AppConfig, CLI, гонки состояния
+Rust: config_store merge многострочных массивов, Some(None)-сброс, "" для
+context.append_system_prompt, write_atomic через atomic_write_sync;
+tools.git_bin в bundle или честный NextSession; live-читаемость
+web.search_fallback_ddg/fetch_allow_local/subagents.* либо NextSession;
+compaction.max_output_tokens в ModelRequest (не хардкод 4096);
+memory.recall_limit и context.memory_index_bytes без хардкодов 20/4096;
+memory.enabled=false применять на compaction без сброса KV; policy.set
+сохраняет tool_overrides + live_config; удалить preset_patch/ARAGENT_PRESET
+с неверной provenance. CLI: clap-подкоманды config init|show без чтения из
+--thinking и блокировки при --config; флаги Option поверх config.toml без
+дефолтов max_steps=100/mode=yolo; --preset подключить или удалить;
+--untrusted и discovery.skills=false перед scan_skills; лимит 4 в
+WorkspaceManager. Мелочи: Policy::denial_hint; BoundedText маркер обрезки;
+framing финальные фреймы с timings; system_tokens по append_system_prompt.
+Android: sessionBusy ownership (счётчик); durable_seq_gap не триггерить на
+не-водяных событиях; selectModel сброс customThinkingLevel=null при
+встроенном "high"; mergeThinkingMessages суммирует generationMs; staged
+файлы удалять только при deleteSession/лимите/ручном удалении.
+ProcessDiagnostics: watchdog пауза в фоне + сброс lastMainPongMs на
+foreground; pid в имени exit-файла; Json.parseToJsonElement вместо
+extractJson*; без target.delete() перед renameTo.
+
+### Блок P2 — Main thread и UX
+Perf: TimelineProjector ArrayList вместо entries+...; удалить мёртвый
+collapsedOutputOverflow; DigestToolRow без синхронного summarize на Main;
+metaPills с кэшем args/details + ключи durationMs/truncated; line caps в
+read/write/DiffLinesView; кэш latestTodoItems; loadLabel в remember;
+FullView без IntrinsicSize.Min и однопроходный top-3; SyntaxHighlighter
+UTF-8 длина без аллокации + strong-проверка в SyntaxTokenCache.
+UX: scroll fade перед alpha==0 выходом; ToolMetaPills SrcOver вместо
+DstOut, exitCode 0 без "0", glob sentinel не в счёт; AskCard: галочка через
+isAskQuestionAnswered, свайп вниз → onDismiss; Rewind: блок при
+rewindPreviewFailed и без повторного RPC на Both↔FilesOnly; Sidebar: клик
+по текущей сессии только закрывает шторку + verticalScroll; onSend без
+updateInput; баннеры matchParentSize; убрать SideEffect-мутацию fieldValue;
+единый rememberReduceMotion; RichContent клип ячеек таблицы вне зоны
+кнопки; TurnDigest контраст warning + tint параметром; SessionInfo
+failedTools ≡ TurnDigest; RouterLogSanitizer Basic + кавычки в scheme.
+
+### Инварианты и Verification Gate
+Бюджет схем тулов 13 531/13 600 байт не раздувать; attempt_emitted вето
+не обходить; apply_history_event без I/O; AtCompaction-граница не ломать.
+Rust: cargo test --workspace + тесты на LRU/pin/lease, glob_matches,
+fail-closed TOML, fork-bomb/dd, многострочный массив config_store,
+delete_checkpoints с .lock, CLI config/приоритет флагов. Android:
+gradlew assistDebug+unit tests всех модулей, detekt без новых baseline,
+тесты иконок/гейтов/зомби-ask/ANR-паузы/Rewind-блока.
