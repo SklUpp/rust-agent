@@ -260,7 +260,12 @@ pub async fn bound_output(
 		return (bound.inline, bound.truncated);
 	}
 	match store
-		.put(session_id, text.as_bytes(), &ArtifactMeta { pin: true, ..ArtifactMeta::text() }, cancel)
+		// Spill artifacts stay unpinned (pin: false via
+		// ArtifactMeta::text()): they are evictable LRU entries, and
+		// an evicted spill degrades to the inline elided text. Pinning
+		// every spill would exempt all tool output from eviction and
+		// exhaust the store budget permanently (ATT-33).
+		.put(session_id, text.as_bytes(), &ArtifactMeta::text(), cancel)
 		.await
 	{
 		Ok(artifact_ref) => {

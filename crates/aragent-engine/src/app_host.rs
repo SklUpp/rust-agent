@@ -1517,6 +1517,7 @@ impl AppHost {
 		};
 		let (tx, rx) = mpsc::channel(16);
 		let cancel_slot: CancelSlot = Arc::new(Mutex::new(None));
+		let lease_store = artifact_store.clone();
 		let session_ports = SessionPorts {
 			ask: self.ask.clone(),
 			web_search: self.web_search.clone(),
@@ -1579,8 +1580,20 @@ impl AppHost {
 			cancel_slot,
 			git,
 			rewind_tracker,
+			artifact_store: lease_store.clone(),
 		};
+		// Lease the freshly opened actor's session against artifact
+		// LRU eviction until it closes (ATT-33). A replaced previous
+		// active (callers normally close first) releases its lease.
+		let previous = self.active.lock().await.take();
 		*self.active.lock().await = Some(active);
+		if let Some(previous) = previous {
+			previous
+				.artifact_store
+				.session_closed(&previous.session_id)
+				.await;
+		}
+		lease_store.session_opened(session_id).await;
 		Ok(snapshot)
 	}
 }
@@ -2184,6 +2197,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		),
 		session_ports,
 	);
+	ports.artifact_store.session_opened(&child_id).await;
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));
 	let (reply_tx, reply_rx) = oneshot::channel();
@@ -2261,6 +2275,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 			let _ = session_log.delete(&child_id).await;
 		}
 	}
+	ports.artifact_store.session_closed(&child_id).await;
 	ports.artifact_store.dispose_session(&child_id).await;
 	drop(permit);
 	converted

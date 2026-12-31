@@ -56,7 +56,7 @@ impl Drop for ActivePut<'_> {
 	fn drop(&mut self) {
 		let mut active = self
 			.inner
-			.active_puts
+			.active_sessions
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
 		if let Some(count) = active.get_mut(&self.session) {
@@ -78,16 +78,16 @@ const MAX_ARTIFACT_PUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ARTIFACT_STORE_BYTES: u64 = 256 * 1024 * 1024;
 
 struct Inner {
-	sessions_dir: PathBuf,
+	sessions_dir:    PathBuf,
 	/// Next candidate id per session; protected across concurrent puts.
-	next_ids:     Mutex<HashMap<String, u64>>,
-	budget_bytes: u64,
+	next_ids:        Mutex<HashMap<String, u64>>,
+	budget_bytes:    u64,
 	/// Tracked total bytes of stored `.log` files; updated atomically on
 	/// put/dispose/eviction instead of rescanning the store per put.
-	size_bytes:   AtomicU64,
+	size_bytes:      AtomicU64,
 	/// Sessions with an in-flight `put` (counted): LRU eviction never
 	/// touches any of them, not just the session issuing the put.
-	active_puts:  Mutex<HashMap<String, usize>>,
+	active_sessions: Mutex<HashMap<String, usize>>,
 }
 
 /// Marks a session active for the lifetime of one `put`; eviction skips it.
@@ -111,7 +111,7 @@ impl FsArtifactStore {
 				next_ids: Mutex::new(HashMap::new()),
 				budget_bytes: MAX_ARTIFACT_STORE_BYTES,
 				size_bytes: AtomicU64::new(0),
-				active_puts: Mutex::new(HashMap::new()),
+				active_sessions: Mutex::new(HashMap::new()),
 			}),
 		};
 		store.startup_sweep();
@@ -211,12 +211,39 @@ impl FsArtifactStore {
 	fn mark_active(&self, session_id: &str) -> ActivePut<'_> {
 		*self
 			.inner
-			.active_puts
+			.active_sessions
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.entry(session_id.to_string())
 			.or_insert(0) += 1;
 		ActivePut { inner: &self.inner, session: session_id.to_string() }
+	}
+
+	/// Lease an open actor's session against LRU eviction (counted;
+	/// pairs with [`Self::release_session_lease`]).
+	pub fn retain_session_lease(&self, session_id: &str) {
+		*self
+			.inner
+			.active_sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.entry(session_id.to_string())
+			.or_insert(0) += 1;
+	}
+
+	/// Release one open-actor lease; unknown leases are a no-op.
+	pub fn release_session_lease(&self, session_id: &str) {
+		let mut active = self
+			.inner
+			.active_sessions
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if let Some(count) = active.get_mut(session_id) {
+			*count = count.saturating_sub(1);
+			if *count == 0 {
+				active.remove(session_id);
+			}
+		}
 	}
 
 	fn release_bytes(&self, bytes: u64) {
@@ -270,7 +297,7 @@ impl FsArtifactStore {
 		};
 		let active: HashSet<String> = self
 			.inner
-			.active_puts
+			.active_sessions
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.keys()
@@ -332,7 +359,7 @@ impl FsArtifactStore {
 			// files of a session that is active now.
 			if self
 				.inner
-				.active_puts
+				.active_sessions
 				.lock()
 				.unwrap_or_else(std::sync::PoisonError::into_inner)
 				.contains_key(&sid)
@@ -357,7 +384,7 @@ impl FsArtifactStore {
 		}
 		if self
 			.inner
-			.active_puts
+			.active_sessions
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.contains_key(session_id)
@@ -937,6 +964,14 @@ impl ArtifactStore for FsArtifactStore {
 		}
 	}
 
+	async fn session_opened(&self, session_id: &str) {
+		self.retain_session_lease(session_id);
+	}
+
+	async fn session_closed(&self, session_id: &str) {
+		self.release_session_lease(session_id);
+	}
+
 	async fn list(&self, session_id: &str) -> Result<Vec<String>> {
 		let store = self.clone();
 		let session_id = session_id.to_string();
@@ -1246,6 +1281,47 @@ mod tests {
 			.expect("active put fits");
 		assert_eq!(active_put.id, "0");
 		assert_eq!(store.stored_bytes(), 10);
+		let _ = fs::remove_dir_all(&base);
+	}
+
+	#[test]
+	fn open_actor_lease_protects_session_from_eviction_until_released() {
+		// ATT-33: an open actor's session is leased against LRU
+		// eviction; once released, its artifacts evict normally.
+		let base = temp_base("lease");
+		let sessions = base.join("sessions");
+		fs::create_dir_all(&sessions).expect("sessions dir");
+		for sid in ["s-old", "s-new"] {
+			fs::write(sessions.join(format!("{sid}.jsonl")), b"").expect("journal");
+		}
+		let mut store = FsArtifactStore::new(sessions.clone());
+		Arc::get_mut(&mut store.inner)
+			.expect("unique inner")
+			.budget_bytes = 10;
+		let rt = runtime();
+		let (_tx, cancel) = cancel();
+
+		let old = rt
+			.block_on(store.put("s-old", b"aaaaaaaa", &ArtifactMeta::text(), cancel.clone()))
+			.expect("old put");
+		let aged = SystemTime::now() - std::time::Duration::from_secs(7200);
+		fs::OpenOptions::new()
+			.write(true)
+			.open(sessions.join(format!("artifacts/s-old/{}.log", old.id)))
+			.expect("open aged")
+			.set_modified(aged)
+			.expect("set mtime");
+		let old_path = sessions.join(format!("artifacts/s-old/{}.log", old.id));
+
+		store.retain_session_lease("s-old");
+		let blocked = rt.block_on(store.put("s-new", b"nnnn", &ArtifactMeta::text(), cancel.clone()));
+		assert!(blocked.is_err(), "leased session cannot make room: {blocked:?}");
+		assert!(old_path.exists(), "leased artifact survives eviction pressure");
+
+		store.release_session_lease("s-old");
+		rt.block_on(store.put("s-new", b"nnnn", &ArtifactMeta::text(), cancel.clone()))
+			.expect("released session evicts normally");
+		assert!(!old_path.exists(), "released artifact evicted");
 		let _ = fs::remove_dir_all(&base);
 	}
 

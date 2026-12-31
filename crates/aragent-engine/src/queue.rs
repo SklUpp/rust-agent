@@ -166,6 +166,9 @@ pub(crate) struct ActiveSession {
 	/// Shared rewind tracker handle (the actor's own), so preview
 	/// validation for the active session uses the live journal fold.
 	pub(crate) rewind_tracker: std::sync::Arc<std::sync::Mutex<RewindTracker>>,
+	/// The actor's artifact store: holds the session lease taken at
+	/// open, released by `close_active_session`.
+	pub(crate) artifact_store: std::sync::Arc<dyn crate::ports::ArtifactStore>,
 }
 
 /// Journal-seq tracking for rewind validation, behind a shared

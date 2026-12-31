@@ -629,6 +629,10 @@ pub(crate) async fn close_active_session(active: ActiveSession) {
 		let _ = reply_rx.await;
 	}
 	let _ = active.join.await;
+	active
+		.artifact_store
+		.session_closed(&active.session_id)
+		.await;
 }
 
 #[cfg(test)]

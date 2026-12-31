@@ -1958,6 +1958,15 @@ pub trait ArtifactStore: Send + Sync {
 	/// Drop state retained for `session_id`. Default: retain nothing.
 	async fn dispose_session(&self, _session_id: &str) {}
 
+	/// A live actor now owns `session_id` (session opened/created):
+	/// hosts lease the session against LRU eviction until the
+	/// matching [`session_closed`](Self::session_closed). Default:
+	/// no lease.
+	async fn session_opened(&self, _session_id: &str) {}
+
+	/// The actor owning `session_id` closed. Default: no lease.
+	async fn session_closed(&self, _session_id: &str) {}
+
 	/// List artifact ids retained for `session_id`, sorted. Default: empty
 	/// so hosts without listing keep compiling.
 	async fn list(&self, _session_id: &str) -> Result<Vec<String>> {
