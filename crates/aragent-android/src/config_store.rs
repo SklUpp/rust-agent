@@ -1018,6 +1018,14 @@ mod tests {
 			merged.contains("[tools]\nbash_timeout_secs = 30"),
 			"following section not swallowed: {merged}"
 		);
+		// Discriminating check: pre-fix the [tools] block was swallowed
+		// as a value continuation, so max_steps landed after it (or the
+		// section duplicated) instead of inside [execution].
+		let patched_at = merged.find("max_steps = 9").expect("patched key present");
+		let tools_at = merged.find("[tools]").expect("[tools] present");
+		assert!(patched_at < tools_at, "patched key stays in its section: {merged}");
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(parsed.patch.execution_max_steps, Some(9));
 	}
 
 	#[test]
