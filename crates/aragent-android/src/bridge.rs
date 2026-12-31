@@ -1513,7 +1513,7 @@ impl Bridge {
 			std::fs::canonicalize(&workspace_dir).unwrap_or_else(|_| PathBuf::from(&workspace_dir));
 		let hooks_loader: Arc<dyn aragent_engine::ProjectHooksLoader> =
 			Arc::new(crate::hooks::LocalProjectHooksLoader::new(&config_root));
-		host.set_hooks_loader(Some(hooks_loader));
+		host.set_hooks_loader(hooks_loader);
 		host.set_git(Some(Arc::new(AndroidGitPort::new_with_git_bin(
 			fallback_git_root,
 			app_config.tools_git_bin.clone().map(PathBuf::from),

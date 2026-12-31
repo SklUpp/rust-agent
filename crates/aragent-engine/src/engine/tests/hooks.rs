@@ -623,7 +623,7 @@ async fn live_hooks_edit_keeps_snapshot_and_marks_pending_next_session() {
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 	);
 	let hooks_loader: Arc<dyn crate::hooks::ProjectHooksLoader> = Arc::new(WorkspaceHooksLoader);
-	host.set_hooks_loader(Some(hooks_loader));
+	host.set_hooks_loader(hooks_loader);
 	let created = host
 		.execute("session.create", json!({}))
 		.await
@@ -749,7 +749,7 @@ async fn hooks_set_enabled_rpc_toggles_active_session_pipeline() {
 		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
 	);
 	let hooks_loader: Arc<dyn crate::hooks::ProjectHooksLoader> = Arc::new(WorkspaceHooksLoader);
-	host.set_hooks_loader(Some(hooks_loader));
+	host.set_hooks_loader(hooks_loader);
 	let created = host
 		.execute("session.create", json!({}))
 		.await
@@ -863,7 +863,7 @@ async fn untrusted_hooks_warn_visibly_and_inject_stays_blocked_in_yolo() {
 		},
 	);
 	let hooks_loader: Arc<dyn crate::hooks::ProjectHooksLoader> = Arc::new(WarningHooksLoader);
-	host.set_hooks_loader(Some(hooks_loader));
+	host.set_hooks_loader(hooks_loader);
 	let created = host
 		.execute("session.create", json!({}))
 		.await

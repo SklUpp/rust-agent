@@ -894,11 +894,13 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running:       false,
-					turn_id:       None,
-					active:        false,
-					matched:       false,
-					pending_gates: Vec::new(),
+					running:                   false,
+					turn_id:                   None,
+					active:                    false,
+					matched:                   false,
+					pending_gates:             Vec::new(),
+					hook_warnings:             Vec::new(),
+					hook_pending_next_session: None,
 				})
 				.expect("status no-active")
 			),
@@ -907,11 +909,13 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running:       false,
-					turn_id:       Some(None),
-					active:        true,
-					matched:       true,
-					pending_gates: Vec::new(),
+					running:                   false,
+					turn_id:                   Some(None),
+					active:                    true,
+					matched:                   true,
+					pending_gates:             Vec::new(),
+					hook_warnings:             Vec::new(),
+					hook_pending_next_session: None,
 				})
 				.expect("status idle")
 			),
@@ -920,11 +924,13 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running:       true,
-					turn_id:       Some(Some("t1".to_string())),
-					active:        true,
-					matched:       true,
-					pending_gates: Vec::new(),
+					running:                   true,
+					turn_id:                   Some(Some("t1".to_string())),
+					active:                    true,
+					matched:                   true,
+					pending_gates:             Vec::new(),
+					hook_warnings:             Vec::new(),
+					hook_pending_next_session: None,
 				})
 				.expect("status running")
 			),
@@ -933,11 +939,13 @@ mod tests {
 		assert_eq!(
 			encode(
 				result_value(SessionStatusResult {
-					running:       false,
-					turn_id:       None,
-					active:        false,
-					matched:       true,
-					pending_gates: Vec::new(),
+					running:                   false,
+					turn_id:                   None,
+					active:                    false,
+					matched:                   true,
+					pending_gates:             Vec::new(),
+					hook_warnings:             Vec::new(),
+					hook_pending_next_session: None,
 				})
 				.expect("status unanswered")
 			),
@@ -1032,11 +1040,13 @@ mod tests {
 		};
 		let encoded = serde_json::to_value(
 			result_value(SessionStatusResult {
-				running:       true,
-				turn_id:       Some(Some("t1".to_string())),
-				active:        true,
-				matched:       true,
-				pending_gates: vec![approval, ask],
+				running:                   true,
+				turn_id:                   Some(Some("t1".to_string())),
+				active:                    true,
+				matched:                   true,
+				pending_gates:             vec![approval, ask],
+				hook_warnings:             Vec::new(),
+				hook_pending_next_session: None,
 			})
 			.expect("status with gates"),
 		)

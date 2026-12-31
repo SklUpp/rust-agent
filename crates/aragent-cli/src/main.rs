@@ -405,7 +405,7 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 		host.set_memory(memory);
 	}
 	host.set_skills(skills);
-	host.set_hooks_loader(Some(hooks_loader));
+	host.set_hooks_loader(hooks_loader);
 	host.set_workspace_resolver(Some(manager));
 	let resume_id = if args.continue_session {
 		Some(latest_session_for_workspace(&search_store, &workspace).await?)
