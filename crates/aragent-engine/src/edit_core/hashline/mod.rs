@@ -52,6 +52,10 @@ const HEADTAIL_DRIFT_WARNING: &str =
 	"Applied the `PUT <1:`/`PUT >$:` edit despite a stale snapshot tag (file changed since your \
 	 read) — head/tail position is content-independent. Re-read if the drift was unexpected.";
 
+/// Default post-edit/stale-tag context window width
+/// (`edit.hashline_post_context_lines`).
+pub(crate) const DEFAULT_CONTEXT_LINES: u32 = 5;
+
 /// One parsed hashline section: donor `PatchSection` + parsed body,
 /// kept together so preparation runs the ported pipeline unchanged.
 #[derive(Debug, Clone)]
@@ -431,7 +435,17 @@ pub(crate) async fn prepare_hashline_sections(
 	cancel: &CancelSignal,
 	store: Option<&SnapshotStore>,
 ) -> std::result::Result<Vec<PreparedFile>, PrepareError> {
-	prepare_sections_inner(vw, sections, enforce_seen_lines, cancel, store, None, None).await
+	prepare_sections_inner(
+		vw,
+		sections,
+		enforce_seen_lines,
+		DEFAULT_CONTEXT_LINES,
+		cancel,
+		store,
+		None,
+		None,
+	)
+	.await
 }
 
 /// Like [`prepare_hashline_sections`], with the session clipboard
@@ -454,6 +468,34 @@ pub(crate) async fn prepare_hashline_sections_with_registers(
 		vw,
 		sections,
 		enforce_seen_lines,
+		DEFAULT_CONTEXT_LINES,
+		cancel,
+		store,
+		Some(session_registers),
+		Some(pending_named),
+	)
+	.await
+}
+
+/// [`prepare_hashline_sections_with_registers`] with an explicit
+/// context window width for stale-tag rejection messages (clamped at
+/// use to 40 lines/file).
+#[allow(clippy::too_many_arguments, reason = "workspace, store, register and context seam")]
+pub(crate) async fn prepare_hashline_sections_with_registers_and_context(
+	vw: &mut VirtualWorkspace<'_>,
+	sections: &[HashlineSection],
+	enforce_seen_lines: bool,
+	context_lines: u32,
+	cancel: &CancelSignal,
+	store: Option<&SnapshotStore>,
+	session_registers: &super::HashlineRegisters,
+	pending_named: &mut Option<BTreeMap<String, Vec<String>>>,
+) -> std::result::Result<Vec<PreparedFile>, PrepareError> {
+	prepare_sections_inner(
+		vw,
+		sections,
+		enforce_seen_lines,
+		context_lines,
 		cancel,
 		store,
 		Some(session_registers),
@@ -466,6 +508,7 @@ async fn prepare_sections_inner(
 	vw: &mut VirtualWorkspace<'_>,
 	sections: &[HashlineSection],
 	enforce_seen_lines: bool,
+	context_lines: u32,
 	cancel: &CancelSignal,
 	store: Option<&SnapshotStore>,
 	session_registers: Option<&super::HashlineRegisters>,
@@ -496,8 +539,17 @@ async fn prepare_sections_inner(
 		.map_err(|message| PrepareError { index: 0, error: invalid(message) })?;
 	let mut prepared: Vec<PreparedFile> = Vec::with_capacity(sections.len());
 	for (index, section) in sections.iter().enumerate() {
-		match prepare_section(vw, section, enforce_seen_lines, cancel, store, &mut batch, &mut budget)
-			.await
+		match prepare_section(
+			vw,
+			section,
+			enforce_seen_lines,
+			context_lines,
+			cancel,
+			store,
+			&mut batch,
+			&mut budget,
+		)
+		.await
 		{
 			Ok(entry) => prepared.push(entry),
 			Err(error) => return Err(PrepareError { index, error }),
@@ -537,24 +589,34 @@ fn stale_tag_error(
 	tag: &str,
 	live_tag: &str,
 	recognized: bool,
+	context_lines: u32,
 	edits: &[parser::Edit],
 	normalized: &str,
 ) -> ApiError {
 	let anchor_lines = parser::collect_anchor_lines(edits);
 	let line_vec: Vec<String> = normalized.split('\n').map(str::to_string).collect();
 	let line_refs: Vec<&str> = line_vec.iter().map(String::as_str).collect();
-	let donor =
-		mismatch::mismatch_message(path, tag, live_tag, recognized, &anchor_lines, &line_refs);
+	let donor = mismatch::mismatch_message_with(
+		path,
+		tag,
+		live_tag,
+		recognized,
+		&anchor_lines,
+		&line_refs,
+		context_lines,
+	);
 	ApiError::conflict(format!(
 		"{path}: stale hashline tag: expected {tag}, actual {live_tag}; re-read the file and retry \
 		 with the current [{path}#{live_tag}] header.\n\n{donor}"
 	))
 }
 
+#[allow(clippy::too_many_arguments, reason = "workspace, store, clipboard and context seam")]
 async fn prepare_section(
 	vw: &mut VirtualWorkspace<'_>,
 	section: &HashlineSection,
 	enforce_seen_lines: bool,
+	context_lines: u32,
 	cancel: &CancelSignal,
 	store: Option<&SnapshotStore>,
 	batch: &mut clipboard::Clipboard,
@@ -618,6 +680,7 @@ async fn prepare_section(
 				&tag,
 				&live_tag,
 				recognized,
+				context_lines,
 				&section.parsed.edits,
 				&normalized,
 			));
@@ -643,6 +706,7 @@ async fn prepare_section(
 				&tag,
 				&live_tag,
 				recognized,
+				context_lines,
 				&section.parsed.edits,
 				&normalized,
 			));
@@ -673,6 +737,7 @@ async fn prepare_section(
 						&tag,
 						&live_tag,
 						recognized,
+						context_lines,
 						&section.parsed.edits,
 						&normalized,
 					));
@@ -688,6 +753,7 @@ async fn prepare_section(
 				&tag,
 				&live_tag,
 				recognized,
+				context_lines,
 				&section.parsed.edits,
 				&normalized,
 			));

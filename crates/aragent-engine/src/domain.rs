@@ -230,6 +230,9 @@ pub struct RosterLatch {
 	/// Roster-shaping keys: a change in either rebuilds the latch
 	/// even within the same model (KV-cache integrity).
 	pub edit_mode:      crate::edit_core::EditMode,
+	/// The latched base mode this effective mode was resolved from;
+	/// a boundary change to the base re-resolves the override.
+	pub base_edit_mode: crate::edit_core::EditMode,
 	pub tools_disabled: Vec<String>,
 	pub tools:          Arc<[ToolDefinition]>,
 	pub fingerprint:    u64,

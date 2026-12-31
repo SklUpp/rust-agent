@@ -126,9 +126,14 @@ pub(crate) fn prepare_call_with(
 	if !arguments.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));
 	}
-	let tool = registry
-		.by_name(name)
-		.ok_or_else(|| ApiError::invalid_request(format!("unknown tool: {name}")))?;
+	let tool = registry.by_name(name).ok_or_else(|| {
+		let candidates: Vec<String> = registry
+			.definitions()
+			.into_iter()
+			.map(|definition| definition.name)
+			.collect();
+		crate::args::unknown_tool_error(name, &candidates)
+	})?;
 	let parsed = tool.prepare(arguments, limits.max_text_bytes)?;
 	Ok(ValidatedCall::new(tool, arguments.clone(), parsed, limits))
 }

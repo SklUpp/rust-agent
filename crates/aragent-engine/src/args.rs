@@ -448,6 +448,35 @@ mod ensure_only_keys_tests {
 			ensure_only_keys(&json!({"bogus": 1}), &["path"]).expect_err("unknown key must fail");
 		assert!(error.message.contains("bogus"), "{}", error.message);
 	}
+
+	#[test]
+	fn unknown_key_suggests_nearest_accepted_key_but_still_fails() {
+		let error = ensure_only_keys(&json!({"pathh": "a"}), &["path", "old", "new"])
+			.expect_err("typo key must still fail");
+		assert!(error.message.contains("unknown argument: pathh"), "{}", error.message);
+		assert!(error.message.contains("(did you mean `path`?)"), "{}", error.message);
+		let prefix = ensure_only_keys(&json!({"pat": "a"}), &["path", "old"])
+			.expect_err("prefix key must still fail");
+		assert!(prefix.message.contains("(did you mean `path`?)"), "{}", prefix.message);
+	}
+
+	#[test]
+	fn suggest_tool_names_matches_trailing_segment() {
+		let candidates: Vec<String> = ["read", "grep", "apply_patch"]
+			.iter()
+			.map(|name| (*name).to_string())
+			.collect();
+		assert_eq!(super::suggest_tool_names("mcp__read", &candidates), vec!["read".to_string()]);
+		assert_eq!(super::suggest_tool_names("server_grep", &candidates), vec!["grep".to_string()]);
+		assert!(super::suggest_tool_names("read", &candidates).is_empty());
+		assert!(super::suggest_tool_names("totally_unknown", &candidates).is_empty());
+		let error = super::unknown_tool_error("mcp__read", &candidates);
+		assert!(
+			error.message.starts_with("unknown tool: mcp__read") && error.message.contains("read"),
+			"{}",
+			error.message
+		);
+	}
 }
 
 pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
@@ -465,7 +494,8 @@ pub(crate) fn combine_output(output: &crate::ports::ShellOutput) -> String {
 }
 
 /// Reject any argument key outside `allowed`, naming the first
-/// offender and the accepted keys.
+/// offender, the accepted keys, and a nearest-key hint when it looks
+/// like a typo (strict `Err` is preserved; nothing is dropped).
 pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 	if !args.is_object() {
 		return Err(ApiError::invalid_request(format!(
@@ -476,14 +506,80 @@ pub(crate) fn ensure_only_keys(args: &Value, allowed: &[&str]) -> Result<()> {
 	if let Some(object) = args.as_object() {
 		for key in object.keys() {
 			if !allowed.contains(&key.as_str()) {
+				let candidates: Vec<String> = allowed.iter().map(|name| (*name).to_string()).collect();
+				let hint = crate::config::did_you_mean(key, &candidates)
+					.map(|nearest| format!(" (did you mean `{nearest}`?)"))
+					.unwrap_or_default();
 				return Err(ApiError::invalid_request(format!(
-					"unknown argument: {key} (accepted: {})",
+					"unknown argument: {key} (accepted: {}){hint}",
 					allowed.join(", ")
 				)));
 			}
 		}
 	}
 	Ok(())
+}
+
+/// Shortest suggestable trailing segment; below this the match is noise.
+const MIN_TOOL_NAME_SUGGESTION_SEGMENT: usize = 3;
+/// Cap on names listed for an ambiguous miss.
+const MAX_TOOL_NAME_SUGGESTIONS: usize = 3;
+
+/// Tool names sharing a trailing `_`-delimited segment with `name`
+/// (trailing-segment suggestion ported from oh-my-pi, MIT; see
+/// `THIRD-PARTY-NOTICES.txt`). Advisory only — never selects a tool.
+pub(crate) fn suggest_tool_names(name: &str, candidates: &[String]) -> Vec<String> {
+	if candidates.is_empty() {
+		return Vec::new();
+	}
+	let mut segments: Vec<&str> = Vec::new();
+	for boundary in ["__", "_"] {
+		if let Some(index) = name.rfind(boundary) {
+			let segment = &name[index + boundary.len()..];
+			if segment.len() >= MIN_TOOL_NAME_SUGGESTION_SEGMENT && !segments.contains(&segment) {
+				segments.push(segment);
+			}
+		}
+	}
+	if segments.is_empty() {
+		return Vec::new();
+	}
+	segments.sort_by_key(|segment| std::cmp::Reverse(segment.len()));
+	let mut matches: Vec<String> = Vec::new();
+	for segment in segments {
+		for candidate in candidates {
+			if candidate == name || matches.contains(candidate) {
+				continue;
+			}
+			if candidate == segment || candidate.ends_with(&format!("_{segment}")) {
+				matches.push(candidate.clone());
+				if matches.len() >= MAX_TOOL_NAME_SUGGESTIONS {
+					return matches;
+				}
+			}
+		}
+	}
+	matches
+}
+
+/// `unknown tool: {name}` plus an advisory trailing-segment suggestion
+/// when the registry holds a plausible intended target.
+pub(crate) fn unknown_tool_error(name: &str, candidates: &[String]) -> ApiError {
+	let suggestions = suggest_tool_names(name, candidates);
+	let message = match suggestions.len() {
+		0 => format!("unknown tool: {name}"),
+		1 => format!("unknown tool: {name} — did you mean {}?", suggestions[0]),
+		_ => format!(
+			"unknown tool: {name} — closest available: {}",
+			suggestions
+				.iter()
+				.take(MAX_TOOL_NAME_SUGGESTIONS)
+				.cloned()
+				.collect::<Vec<_>>()
+				.join(", ")
+		),
+	};
+	ApiError::invalid_request(message)
 }
 
 pub(crate) fn summarize_tool(name: &str, args: &Value) -> String {

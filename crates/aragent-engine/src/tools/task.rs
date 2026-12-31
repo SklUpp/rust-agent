@@ -120,33 +120,36 @@ pub struct SubagentPorts {
 /// Request handed to the host spawner for one isolated child turn.
 pub struct SubagentRequest {
 	/// Parent session id (diagnostics and parent-scoped ports).
-	pub parent_session_id: String,
+	pub parent_session_id:     String,
 	/// Parent turn's current model id (empty when unknown); roles inherit
 	/// it when they have no more specific configured model.
-	pub parent_model:      String,
+	pub parent_model:          String,
 	/// Effective `max_steps` of the invoking session, when known; the
 	/// spawner caps the child by it so nested spawns cannot exceed the
 	/// parent session's own step budget.
-	pub parent_max_steps:  Option<usize>,
-	pub role:              AgentRole,
-	pub prompt:            String,
-	pub context:           Option<String>,
+	pub parent_max_steps:      Option<usize>,
+	/// Thinking level of the parent's current turn (Reviewer children
+	/// inherit it when they run the same model).
+	pub parent_thinking_level: Option<String>,
+	pub role:                  AgentRole,
+	pub prompt:                String,
+	pub context:               Option<String>,
 	/// Nesting depth assigned to the child TaskTool (parent depth + 1).
-	pub spawn_depth:       u32,
+	pub spawn_depth:           u32,
 	/// Fail-closed tool subset names for the child registry.
-	pub allowed_tools:     Vec<String>,
+	pub allowed_tools:         Vec<String>,
 	/// `TaskTool` instance at `spawn_depth` when the subset includes
 	/// `task`; `None` at the depth limit.
-	pub child_task:        Option<Arc<dyn Tool>>,
-	pub cancel:            CancelSignal,
+	pub child_task:            Option<Arc<dyn Tool>>,
+	pub cancel:                CancelSignal,
 	/// Parent live-progress sink; child tool lines arrive prefixed
 	/// `[<child-id>] <tool>`.
-	pub progress:          ToolProgress,
+	pub progress:              ToolProgress,
 	/// Parent session ports/workspace bundle for the child actor.
-	pub ports:             SubagentPorts,
+	pub ports:                 SubagentPorts,
 	/// Concurrency slot acquired for this spawn; the spawner's detached
 	/// supervisor releases it only after child cleanup completes.
-	pub permit:            OwnedSemaphorePermit,
+	pub permit:                OwnedSemaphorePermit,
 }
 
 /// Result of one isolated child session turn returned by a spawner.
@@ -346,6 +349,7 @@ impl TaskTool {
 			parent_session_id: ctx.session_id.clone(),
 			parent_model: ctx.model.clone(),
 			parent_max_steps: ctx.session_max_steps,
+			parent_thinking_level: ctx.thinking_level.clone(),
 			role,
 			prompt,
 			context,

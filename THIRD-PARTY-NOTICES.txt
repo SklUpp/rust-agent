@@ -9887,3 +9887,26 @@ Secret-shape redaction heuristics (MIT, attribution retained):
   gitleaks (github.com/gitleaks/gitleaks, MIT) and the in-tree
   donor scanners (aragent memory_store/log); implemented
   clean-room as hand-rolled byte scanners, no gitleaks code copied.
+
+----------------------------------------------------------------------
+Adapted tool-name suggestions (MIT, attribution retained):
+- crates/aragent-engine/src/args.rs — `suggest_tool_names`
+  trailing-`_`/`__` segment matching (`MIN_TOOL_NAME_SUGGESTION_SEGMENT`,
+  `MAX_TOOL_NAME_SUGGESTIONS`) ported from oh-my-pi (OMP TS, MIT)
+  packages/agent/src/agent-loop.ts @ ~/omp-ts-latest
+  (`suggestToolNames`/`formatToolNotFoundMessage`; donor license: MIT,
+  Copyright (c) 2025 Mario Zechner / (c) 2025-2026 Can Bölük /
+  (c) 2026 Stencil Labs, Inc.). No omp-* crate is linked; the helper is
+  advisory only and never selects a tool.
+
+----------------------------------------------------------------------
+Section-label preservation in shortened output (MIT, attribution
+retained):
+- crates/aragent-engine/src/output_sink.rs — streaming section-heading
+  retention while eliding head/tail output, informed by oh-my-pi
+  (OMP TS, MIT) packages/coding-agent/src/spotlight/shape/window.ts
+  (`labelsOf`/keep heading and commit-header labels, donor license:
+  MIT, Copyright (c) 2025 Mario Zechner / (c) 2025-2026 Can Bölük /
+  (c) 2026 Stencil Labs, Inc.). Reimplemented clean-room as an O(1)
+  per-line state scan over the engine's bounded text, no regex and no
+  omp-* crate linked.

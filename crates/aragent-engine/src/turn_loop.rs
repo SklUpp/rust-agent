@@ -37,6 +37,12 @@ use crate::{
 /// attached to the tail of `request.messages` before the hard stop.
 const SUBAGENT_REMINDER_LEAD_STEPS: usize = 2;
 
+/// Ephemeral tail notice for the parent max_steps wrap-up request
+/// (tools disabled, never journaled).
+pub(crate) const WRAP_UP_NOTICE: &str =
+	"<system-reminder>Step limit reached (max_steps). Tools are disabled for this final step; \
+	 provide a concise summary of progress, remaining work, and blockers now.</system-reminder>";
+
 /// Builds the model-facing tool roster from the registry and edit mode.
 /// Shared by the per-turn roster latch and the session-open context
 /// breakdown estimate so both see the same schema transforms.
@@ -210,35 +216,39 @@ struct PendingLoopWarning {
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps:                  usize,
-	max_steps:              usize,
-	empty_stops:            usize,
-	pending_usage:          Option<ModelUsage>,
-	pending_reasoning:      String,
+	steps:                     usize,
+	max_steps:                 usize,
+	pub(crate) empty_stops:    usize,
+	pending_usage:             Option<ModelUsage>,
+	pending_reasoning:         String,
 	/// 1-based LLM-request ordinal within the current turn (0 before the
 	/// first request; increments per issued request including retries).
-	pub(crate) step_index:  u32,
+	pub(crate) step_index:     u32,
 	/// Consecutive identical tool-call detector (donor repetition guard);
 	/// lives with the turn so rewind/turn-end starts it fresh.
-	loop_guard:             LoopGuard,
+	loop_guard:                LoopGuard,
 	/// Mutation epoch last observed by [`Self::loop_guard`]; a change
 	/// resets the guard so a mutating tool result restarts detection.
-	loop_guard_epoch:       Option<u32>,
+	loop_guard_epoch:          Option<u32>,
 	/// Repeated calls awaiting their warning line in the next request.
-	pending_loop_warnings:  VecDeque<PendingLoopWarning>,
+	pending_loop_warnings:     VecDeque<PendingLoopWarning>,
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
-	step_exchanges:         Vec<NormalizedExchange>,
+	step_exchanges:            Vec<NormalizedExchange>,
 	/// Ephemeral tail reminder for the current step (subagent roles only):
 	/// consumed by `request_with_loop_warnings` and attached to a copied
 	/// request message list, never to journal state.
-	subagent_reminder:      Option<String>,
+	subagent_reminder:         Option<String>,
 	/// Resolved soft step cap for subagent sessions (spawner-set via
 	/// config); `None` keeps the legacy near-hard-cap reminder window.
-	pub(crate) soft_cap:    Option<usize>,
+	pub(crate) soft_cap:       Option<usize>,
 	/// Exact-cycle injection-retries already spent in this turn (cap
 	/// [`MAX_EXACT_CYCLE_INJECTIONS`]).
-	exact_cycle_injections: usize,
+	exact_cycle_injections:    usize,
+	/// Whether the single max_steps wrap-up request was already granted.
+	wrap_up_used:              bool,
+	/// True while the next/current request is that wrap-up step.
+	pub(crate) wrap_up_active: bool,
 }
 
 impl TurnState {
@@ -257,6 +267,8 @@ impl TurnState {
 			subagent_reminder: None,
 			soft_cap: None,
 			exact_cycle_injections: 0,
+			wrap_up_used: false,
+			wrap_up_active: false,
 		}
 	}
 
@@ -883,13 +895,29 @@ impl SessionActor {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
 		if state.steps >= state.max_steps {
-			return Ok(Some(
-				self
-					.finish_failed_pending(turn_id, model, state, None, Some("max_steps".to_string()))
-					.await,
-			));
+			let wrap_up_enabled = self
+				.config
+				.live_config
+				.read()
+				.map(|live| live.execution_wrap_up_enabled)
+				.unwrap_or(true);
+			if wrap_up_enabled
+				&& !state.wrap_up_used
+				&& !crate::app_host::is_subagent_session_id(&self.session_id)
+			{
+				state.wrap_up_used = true;
+				state.wrap_up_active = true;
+			} else {
+				return Ok(Some(
+					self
+						.finish_failed_pending(turn_id, model, state, None, Some("max_steps".to_string()))
+						.await,
+				));
+			}
+		} else {
+			state.steps += 1;
+			state.wrap_up_active = false;
 		}
-		state.steps += 1;
 		tracing::debug!(
 			ev = "turn.step",
 			turn_id = %turn_id,
@@ -901,7 +929,9 @@ impl SessionActor {
 		// fold queued steers in before this model call, after the
 		// previous tool batch. Cancel/max-steps above leave the queue
 		// intact for the follow-up drain at the actor loop top.
-		self.absorb_steers(turn_id, shared_records, cancel).await?;
+		self
+			.absorb_steers(turn_id, shared_records, cancel, state)
+			.await?;
 		if is_cancelled(cancel) {
 			return Ok(Some(self.finish_cancelled(turn_id, model, state).await));
 		}
@@ -1002,26 +1032,25 @@ impl SessionActor {
 			prepended_first_user(&messages, &self.workspace_name, self.session_created_at);
 		// Latched roster: rebuilt only when the model changes, so
 		// steps share one `Arc` instead of re-serializing schemas.
+		let edit_mode = self.effective_edit_mode(model);
 		let (tools, fingerprint) = match &self.roster_latch {
 			Some(latch)
 				if latch.model == model
-					&& latch.edit_mode == self.latched.edit_mode
+					&& latch.edit_mode == edit_mode
 					&& latch.tools_disabled == self.latched.tools_disabled =>
 			{
 				(Arc::clone(&latch.tools), latch.fingerprint)
 			},
 			_ => {
-				let definitions = roster_definitions_filtered(
-					&self.registry,
-					self.latched.edit_mode,
-					&self.latched.tools_disabled,
-				);
+				let definitions =
+					roster_definitions_filtered(&self.registry, edit_mode, &self.latched.tools_disabled);
 				let tools: Arc<[ToolDefinition]> = Arc::from(definitions);
 				let fingerprint = roster_fingerprint(&tools);
 				let tools_tokens = estimate_tools_tokens(&tools);
 				self.roster_latch = Some(RosterLatch {
 					model: model.to_string(),
-					edit_mode: self.latched.edit_mode,
+					edit_mode,
+					base_edit_mode: self.latched.edit_mode,
 					tools_disabled: self.latched.tools_disabled.clone(),
 					tools: Arc::clone(&tools),
 					fingerprint,
@@ -1521,6 +1550,11 @@ impl SessionActor {
 			synthetic:  false,
 			step_index: state.step_index,
 		};
+		if state.wrap_up_active {
+			// Tools were disabled for this final step; ignore any stray
+			// tool calls so the turn ends with the model's summary text.
+			assistant_data.tool_calls.clear();
+		}
 		// Actionable = visible text or tool calls (OMP TS
 		// `turn-recovery.ts:666-674`): reasoning alone is an empty
 		// stop (no signature-backed thinking exists on this wire),
@@ -1552,7 +1586,10 @@ impl SessionActor {
 			}
 			// Stop boundary: a queued steer forces another model call
 			// in this turn (OMP TS `agent-loop.ts:1455-1458,1478-1483`).
-			if self.absorb_steers(turn_id, shared_records, cancel).await? {
+			if self
+				.absorb_steers(turn_id, shared_records, cancel, state)
+				.await?
+			{
 				return Ok(AssistantOutcome::Continue);
 			}
 			if is_cancelled(cancel) {
@@ -1628,7 +1665,10 @@ impl SessionActor {
 			// steer the turn completes. A late steer landing after this
 			// check but before turn.finished is drained as a follow-up
 			// by the actor loop top.
-			if self.absorb_steers(turn_id, shared_records, cancel).await? {
+			if self
+				.absorb_steers(turn_id, shared_records, cancel, state)
+				.await?
+			{
 				return Ok(AssistantOutcome::Continue);
 			}
 			if is_cancelled(cancel) {
@@ -1658,7 +1698,7 @@ impl SessionActor {
 		truncated: bool,
 		state: &mut TurnState,
 	) -> Result<BatchOutcome> {
-		self.turn_model = model.to_string();
+		self.note_active_model(model);
 		if truncated {
 			// OMP parity: a length-truncated response may carry partial
 			// tool calls — never execute them; journal skipped results

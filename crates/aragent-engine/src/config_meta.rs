@@ -11,6 +11,12 @@ pub enum ApplyScope {
 	/// Applies to the next tool call / turn step without reopening
 	/// the session. Stored behind a shared lock and re-read per use.
 	Live,
+	/// Applies immediately when the user switches models (including
+	/// per-model `edit.model_overrides`): no UI pending badge.
+	OnModelSwitch,
+	/// Prefix-breaking change deferred until the nearest compaction
+	/// or rewind boundary; read from the latched snapshot until then.
+	AtCompaction,
 	/// Latched at session open (KV-cache sensitive): applies from
 	/// the next session only.
 	NextSession,
@@ -55,7 +61,7 @@ const fn key(
 	ConfigKeyMeta { key, section, scope, project_policy, hint_what, hint_recommendation }
 }
 
-use ApplyScope::{Live, NextSession};
+use ApplyScope::{AtCompaction, Live, NextSession, OnModelSwitch};
 use ProjectPolicy::{AddOnly, Allow, Forbid};
 
 /// Every `AppConfig` key, grouped by section. Order matters only
@@ -96,7 +102,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"tools.disabled",
 		"tools",
-		NextSession,
+		AtCompaction,
 		AddOnly,
 		"Tool names removed from the model roster at session start.",
 		"Saves prefix tokens and stops useless calls; unknown names warn with a suggestion.",
@@ -173,6 +179,14 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		Allow,
 		"Reserved gate for preserve-and-continue after a malformed-function cutoff.",
 		"false until a malformed-function continuation branch exists; cap is 3 per prompt.",
+	),
+	key(
+		"execution.wrap_up_enabled",
+		"execution",
+		Live,
+		Allow,
+		"Give the model one final tools-disabled wrap-up step at max_steps.",
+		"true salvages a meaningful summary instead of an abrupt step-limit failure.",
 	),
 	key(
 		"execution.thinking_level",
@@ -257,10 +271,34 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"edit.mode",
 		"edit",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Edit payload style: replace, apply_patch, or hashline.",
 		"replace is the safe default; hashline needs seen-line tracking.",
+	),
+	key(
+		"edit.model_overrides",
+		"edit",
+		OnModelSwitch,
+		Allow,
+		"Per-model edit mode overrides keyed by exact model ID (table model = mode).",
+		"Applied when the user switches to that model; exact IDs only, never inferred.",
+	),
+	key(
+		"edit.hashline_post_context_lines",
+		"edit",
+		Live,
+		Allow,
+		"Lines of post-edit context shown around new hashline tags and stale-tag misses.",
+		"5 gives enough anchoring context; capped at 40 lines per file.",
+	),
+	key(
+		"edit.hashline_fallback_after",
+		"edit",
+		Live,
+		Allow,
+		"Consecutive hashline failures before a one-time apply_patch hint.",
+		"3 keeps noisy retries quiet while still suggesting the fallback format.",
 	),
 	key(
 		"edit.enforce_seen_lines",
@@ -281,7 +319,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.context_files",
 		"context",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Load project context files (AGENTS.md et al.) into the prompt.",
 		"Disable only for benchmark runs; files carry project rules.",
@@ -289,7 +327,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.max_file_bytes",
 		"context",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Per-file byte cap for loaded context files.",
 		"16384 keeps one huge file from eating the prompt.",
@@ -297,7 +335,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.max_total_bytes",
 		"context",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Total byte cap across all loaded context files.",
 		"65536 bounds the whole context-files block.",
@@ -305,7 +343,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.skills_index_bytes",
 		"context",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Byte cap for the available-skills index in the prompt.",
 		"4096 fits ~40 skill names; raise with large skill libraries.",
@@ -313,7 +351,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.memory_index_bytes",
 		"context",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Byte cap for the passive memory index in the prompt.",
 		"4096 keeps recalled-memory headers compact.",
@@ -321,7 +359,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"context.append_system_prompt",
 		"context",
-		NextSession,
+		AtCompaction,
 		Forbid,
 		"Extra system prompt text appended after the built-in prompt.",
 		"Global only: a repository must not inject system-level instructions.",
@@ -337,7 +375,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"memory.enabled",
 		"memory",
-		Live,
+		AtCompaction,
 		Allow,
 		"Passive memory index injection and memory tools.",
 		"False also removes the memory index from the prompt.",
@@ -401,7 +439,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"discovery.skills",
 		"discovery",
-		NextSession,
+		AtCompaction,
 		Allow,
 		"Skill discovery: index skills and resolve skill:// reads.",
 		"False removes both the index and skill:// URL reads.",

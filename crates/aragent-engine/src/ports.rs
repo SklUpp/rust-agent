@@ -974,11 +974,17 @@ pub struct ToolContext<'a> {
 	/// `PUT … @name` across calls; actor-owned like `staging_store`,
 	/// cleared on `session.rewind` alongside it).
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
+	/// Consecutive hashline failure counter shared with the actor;
+	/// reset on success, model switch, and file-restoring rewind.
+	pub hashline_failures:  Arc<std::sync::atomic::AtomicUsize>,
 	pub edit_settings:      crate::edit_core::EditSettings,
 	pub session_id:         String,
 	/// Model id of the turn that built this context (empty when
 	/// unknown); `task` passes it to subagents as their fallback model.
 	pub model:              String,
+	/// Thinking level of the current parent turn/step (inherited by
+	/// Reviewer subagents at the same model).
+	pub thinking_level:     Option<String>,
 	/// Effective `max_steps` of the owning session (invalid/unknown
 	/// sessions leave `None`); `task` forwards it as the parent cap so
 	/// nested spawns never exceed the invoking session's own budget.
@@ -1022,9 +1028,11 @@ impl<'a> ToolContext<'a> {
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			staging_store: Arc::new(crate::tools::StagingStore::new()),
 			hashline_registers: Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new())),
+			hashline_failures: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
 			edit_settings: crate::edit_core::EditSettings::default(),
 			session_id: String::new(),
 			model: String::new(),
+			thinking_level: None,
 			session_max_steps: None,
 			workspace_name: String::new(),
 			call_id: None,
@@ -2761,11 +2769,17 @@ pub fn tool_definitions() -> &'static [crate::domain::ToolDefinition] {
 }
 
 /// Returns an error rather than guessing when a model requests an unknown tool.
+/// Trailing-segment suggestions from the shared registry stay advisory only.
 pub fn ensure_known_tool(name: &str) -> Result<()> {
 	if crate::tools::shared_registry().by_name(name).is_some() {
 		Ok(())
 	} else {
-		Err(ApiError::invalid_request(format!("unknown tool: {name}")))
+		let names: Vec<String> = crate::tools::shared_registry()
+			.definitions()
+			.into_iter()
+			.map(|definition| definition.name)
+			.collect();
+		Err(crate::args::unknown_tool_error(name, &names))
 	}
 }
 

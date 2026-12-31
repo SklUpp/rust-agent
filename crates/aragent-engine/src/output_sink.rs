@@ -8,6 +8,8 @@
 //! and OMP TS `streaming-output.ts` 60/25 head/tail split (MIT; see
 //! `THIRD-PARTY-NOTICES.txt`).
 
+use std::sync::Arc;
+
 use crate::{
 	args::floor_char_boundary,
 	domain::Result,
@@ -174,40 +176,117 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		push_clamped_line(&mut inline, line, limits.max_line_bytes);
 		head_count += 1;
 	}
-	let mut tail: Vec<String> = Vec::new();
+	// Tail ring buffer with O(1) per-line section-label state: each kept
+	// line carries the latest heading label (`#`/`##`, `===`, `commit`,
+	// `@@`) without regex or a per-line Vec; the label line is re-emitted
+	// with the tail when it fell into the elided middle.
+	struct TailEntry {
+		line_index: usize,
+		cost:       usize,
+		label:      Option<(usize, Arc<str>)>,
+		text:       String,
+	}
+	let mut tail: std::collections::VecDeque<TailEntry> = std::collections::VecDeque::new();
 	let mut tail_bytes = 0usize;
-	for (rev_index, line) in text.lines().rev().enumerate() {
-		let index = total_lines.saturating_sub(rev_index + 1);
-		if index < head_count {
-			break;
+	let mut current_label: Option<(usize, Arc<str>)> = None;
+	for (index, line) in text.lines().enumerate().skip(head_count) {
+		if is_section_label(line) {
+			let mut clamped = String::with_capacity(line.len());
+			push_clamped_line(&mut clamped, line, limits.max_line_bytes);
+			current_label = Some((index, Arc::from(clamped)));
 		}
 		let (line_len, ..) = line_metrics(line, limits.max_line_bytes);
 		let cost = line_len + 1;
-		if tail_bytes + cost > tail_budget {
-			break;
-		}
-		tail_bytes += cost;
 		let mut clamped = String::with_capacity(line_len);
 		push_clamped_line(&mut clamped, line, limits.max_line_bytes);
-		tail.push(clamped);
+		tail.push_back(TailEntry {
+			line_index: index,
+			cost,
+			label: current_label.clone(),
+			text: clamped,
+		});
+		tail_bytes += cost;
+		while tail_bytes > tail_budget {
+			let Some(front) = tail.pop_front() else {
+				break;
+			};
+			tail_bytes = tail_bytes.saturating_sub(front.cost);
+		}
 	}
-	tail.reverse();
 	let kept_lines = head_count + tail.len();
 	let elided_lines = total_lines.saturating_sub(kept_lines);
 	let elided_bytes = clamped_len.saturating_sub(head_bytes + tail_bytes);
+	let prepend_label: Option<String> = tail.front().and_then(|front| {
+		let (label_index, label_text) = front.label.as_ref()?;
+		if *label_index < front.line_index
+			&& !tail.iter().any(|entry| entry.line_index == *label_index)
+		{
+			Some(label_text.to_string())
+		} else {
+			None
+		}
+	});
+	let marker = format!("... [{elided_bytes} bytes, {elided_lines} lines elided] ...");
+	let extra_cost = prepend_label.as_ref().map_or(0, |label| label.len() + 1);
+	if elided_lines > 0 && extra_cost > 0 {
+		// Displace the lowest-value head lines to hold the inline budget
+		// when a recovered section label is added.
+		let marker_cost = marker.len() + 1;
+		let target_head = limits
+			.inline_max_bytes
+			.saturating_sub(tail_bytes + marker_cost + extra_cost);
+		while !inline.is_empty() && inline.len() > target_head {
+			match inline.rfind('\n') {
+				Some(pos) => inline.truncate(pos),
+				None => {
+					inline.clear();
+					break;
+				},
+			}
+		}
+	}
 	if elided_lines > 0 {
 		if !inline.is_empty() {
 			inline.push('\n');
 		}
-		inline.push_str(&format!("... [{elided_bytes} bytes, {elided_lines} lines elided] ..."));
+		inline.push_str(&marker);
 	}
-	for line in &tail {
+	if elided_lines > 0
+		&& let Some(label) = prepend_label
+	{
+		inline.push('\n');
+		inline.push_str(&label);
+	}
+	for entry in &tail {
 		if !inline.is_empty() {
 			inline.push('\n');
 		}
-		inline.push_str(line);
+		inline.push_str(&entry.text);
 	}
 	BoundText { inline, needs_spill: spill_allowed, truncated: true, total_lines }
+}
+
+/// Streaming heading detector for shortened tool output: Markdown
+/// `#`/`##` headings, `=== section ===` banners, git `commit <hex>`
+/// headers, and unified-diff `@@ ` hunk headers. Allocation-free.
+fn is_section_label(line: &str) -> bool {
+	if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("@@ ") {
+		return true;
+	}
+	if let Some(rest) = line.strip_prefix("commit ") {
+		let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
+		if (7..=40).contains(&hex) && rest.as_bytes().get(hex).is_none_or(u8::is_ascii_whitespace) {
+			return true;
+		}
+	}
+	let trimmed = line.trim();
+	if trimmed.starts_with("===") && trimmed.ends_with("===") && trimmed.len() >= 7 {
+		let inner = &trimmed[3..trimmed.len() - 3];
+		if !inner.trim().is_empty() && inner.bytes().any(|byte| byte != b'=') {
+			return true;
+		}
+	}
+	false
 }
 
 /// Trims trailing lines of `inline` until `inline + suffix` fits the
@@ -515,6 +594,46 @@ mod tests {
 		assert_eq!(puts.len(), 1, "exactly one spill");
 		assert_eq!(puts[0].0, "sess-1");
 		assert_eq!(puts[0].1, text.as_bytes(), "artifact holds the full original text");
+	}
+
+	#[test]
+	fn elided_tail_keeps_section_label_from_elided_middle() {
+		let limits = OutputLimits {
+			inline_max_bytes:    160,
+			max_line_bytes:      512,
+			transport_max_bytes: 384 * 1024,
+		};
+		let mut text = String::from("## intro\n");
+		text.push_str(&"filler line\n".repeat(30));
+		text.push_str("## tests\n");
+		text.push_str(&"test ok\n".repeat(8));
+		let bound = bound_output_text(&text, &limits, true);
+		assert!(bound.truncated, "output is elided");
+		let lines: Vec<&str> = bound.inline.lines().collect();
+		let tail_marker = lines
+			.iter()
+			.position(|line| line.contains("lines elided"))
+			.expect("elision marker present");
+		let tail_after = &lines[tail_marker + 1..];
+		assert!(
+			tail_after.first() == Some(&"## tests"),
+			"tail carries its section label: {:?}",
+			tail_after
+		);
+		assert!(tail_after.iter().any(|line| *line == "test ok"));
+		assert!(bound.inline.len() <= limits.inline_max_bytes + 8, "{}", bound.inline.len());
+	}
+
+	#[test]
+	fn section_label_detection_covers_known_shapes() {
+		assert!(is_section_label("# title"));
+		assert!(is_section_label("## file.rs"));
+		assert!(is_section_label("=== suite ==="));
+		assert!(is_section_label("commit deadbeef1234"));
+		assert!(is_section_label("@@ -1,2 +1,2 @@"));
+		assert!(!is_section_label("plain body line"));
+		assert!(!is_section_label("### deeper heading"));
+		assert!(!is_section_label("commit nonhex"));
 	}
 
 	#[tokio::test]

@@ -243,6 +243,12 @@ pub(crate) struct SessionActor {
 	/// captures persist across calls; cleared on rewind with
 	/// `staging_store`).
 	pub(crate) hashline_registers: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
+	/// Consecutive hashline failure counter shared with tool contexts;
+	/// reset on success, model switch, and file-restoring rewind.
+	pub(crate) hashline_failures: Arc<std::sync::atomic::AtomicUsize>,
+	/// Thinking level of the current turn/step (threaded into tool
+	/// contexts so Reviewer children inherit it at the same model).
+	pub(crate) turn_thinking_level: Option<String>,
 	pub(crate) sink: Arc<dyn EventSink>,
 	pub(crate) config: EngineConfig,
 	/// Class-K snapshot latched at open (next-session keys only).
@@ -260,7 +266,7 @@ pub(crate) struct SessionActor {
 	/// turn future borrows `self`.
 	pub(crate) rewind_tracker: Arc<Mutex<RewindTracker>>,
 	pub(crate) cancel_slot: CancelSlot,
-	pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
+	pub(crate) pending_followups: Arc<std::sync::Mutex<std::collections::VecDeque<QueuedPrompt>>>,
 	/// Rename requested mid-turn (last wins); answered immediately,
 	/// journaled at the loop top after the turn finishes.
 	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
@@ -372,6 +378,8 @@ impl SessionActor {
 			session_search: Arc::new(UnavailableSessionSearchPort),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+			hashline_failures: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+			turn_thinking_level: None,
 			sink,
 			latched: LatchedConfig::from_app_config(&config.app_config),
 			config,
@@ -397,6 +405,47 @@ impl SessionActor {
 	/// [`Self::mutation_epoch`]).
 	pub(crate) fn mutation_epoch(&self) -> u32 {
 		self.mutation_epoch
+	}
+
+	/// Effective edit mode for `model` consistent with the current roster
+	/// latch: an existing latch for the same model keeps its resolved
+	/// override (OnModelSwitch — map edits wait for a model switch unless
+	/// the latched base mode changed at an AtCompaction boundary).
+	pub(crate) fn effective_edit_mode(&self, model: &str) -> crate::edit_core::EditMode {
+		if let Some(latch) = &self.roster_latch
+			&& latch.model == model
+			&& latch.base_edit_mode == self.latched.edit_mode
+		{
+			return latch.edit_mode;
+		}
+		self.edit_mode_for(model)
+	}
+
+	/// Effective edit mode for `model`: a per-model `edit.model_overrides`
+	/// entry (resolved live on model switch) wins over the latched base.
+	pub(crate) fn edit_mode_for(&self, model: &str) -> crate::edit_core::EditMode {
+		let base = self.latched.edit_mode;
+		if model.is_empty() {
+			return base;
+		}
+		self
+			.config
+			.live_config
+			.read()
+			.ok()
+			.and_then(|live| live.edit_model_overrides.get(model).copied())
+			.unwrap_or(base)
+	}
+
+	/// Records the active turn/tool-batch model and resets the hashline
+	/// failure streak on a model switch.
+	pub(crate) fn note_active_model(&mut self, model: &str) {
+		if self.turn_model != model {
+			self.turn_model = model.to_string();
+			self
+				.hashline_failures
+				.store(0, std::sync::atomic::Ordering::SeqCst);
+		}
 	}
 
 	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
@@ -696,9 +745,6 @@ impl SessionActor {
 				.store(false, std::sync::atomic::Ordering::SeqCst);
 			self.hooks.reset_session(&self.session_id);
 			self.compaction_cooldown_until = None;
-			// Rewind is a Dynamic-band boundary: re-read the memory index
-			// without touching the latched Frozen/Stable bands.
-			self.refresh_latched_dynamic().await;
 			Some(rewound.text)
 		} else {
 			self
@@ -708,6 +754,12 @@ impl SessionActor {
 				.validate(seq)?;
 			None
 		};
+		// Rewind is an AtCompaction boundary: apply pending latched config
+		// changes and drop the latched bands so the next turn rebuilds them
+		// from the refreshed snapshot.
+		let live = self.config.live_app_config();
+		self.latched.refresh_at_compaction(&live);
+		self.latched_bands = None;
 		// Staging is conversational state tied to the journal tail: a
 		// staged batch from the discarded tail must not stay resolvable
 		// after chat_only truncation any more than after a file restore.
@@ -719,6 +771,9 @@ impl SessionActor {
 				.unwrap_or_else(std::sync::PoisonError::into_inner)
 				.clear();
 			self.snapshots.clear();
+			self
+				.hashline_failures
+				.store(0, std::sync::atomic::Ordering::SeqCst);
 			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
 			self.exec_since_tree = false;
 			Self::restore_rewind_checkpoint(&*self.git, &self.session_id, seq).await;
@@ -1238,10 +1293,11 @@ impl SessionActor {
 		if breakdown.tools == 0 {
 			// Roster latch builds only on the first turn; estimate the
 			// roster directly so the snapshot tools segment is not zero.
+			let edit_mode = self.effective_edit_mode(model);
 			breakdown.tools =
 				crate::domain::estimate_tools_tokens(&crate::turn_loop::roster_definitions_filtered(
 					&self.registry,
-					self.latched.edit_mode,
+					edit_mode,
 					&self.latched.tools_disabled,
 				));
 		}
@@ -1281,11 +1337,14 @@ impl SessionActor {
 		context_usage: Option<ModelUsage>,
 	) -> Result<JournalEvent> {
 		self.apply_history(&event);
-		if matches!(&event.kind, EventKind::ContextCompacted { .. }) {
-			// Compaction is a Dynamic-band boundary: refresh only the
-			// memory section, keeping Frozen/Stable latched.
+		if let EventKind::ContextCompacted { model, .. } = &event.kind {
+			// Compaction is both a Dynamic-band and an AtCompaction config
+			// boundary: apply pending latched config and rebuild the bands.
 			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-			self.refresh_latched_dynamic().await;
+			let model = model.clone();
+			self
+				.refresh_config_at_compaction_boundary(model.as_deref())
+				.await;
 		}
 		self.record_turn_accounting(&event);
 		let context = match &event.kind {
@@ -1550,6 +1609,7 @@ impl SessionActor {
 		turn_id: &str,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 		cancel: &CancelSignal,
+		state: &mut TurnState,
 	) -> Result<bool> {
 		if is_cancelled(cancel) {
 			return Ok(false);
@@ -1625,6 +1685,11 @@ impl SessionActor {
 					return Err(error);
 				},
 			}
+		}
+		if absorbed {
+			// A real user steer begins a fresh empty-stop budget (donor
+			// `agent-loop.ts:1455-1458,1478-1483`).
+			state.empty_stops = 0;
 		}
 		Ok(absorbed)
 	}
@@ -1723,9 +1788,8 @@ impl SessionActor {
 	/// Frozen/Stable; only Dynamic (compaction/rewind boundary) and the
 	/// per-turn Volatile model line move.
 	async fn turn_context_blocks(&mut self, model: &str, cancel: &CancelSignal) -> Vec<String> {
-		let live = self.config.live_app_config();
 		if self.latched_bands.is_none() {
-			let skills_index = if !live.discovery_skills || !self.latched.discovery_skills {
+			let skills_index = if !self.latched.discovery_skills {
 				String::new()
 			} else {
 				self.skills.read().map_or_else(
@@ -1737,7 +1801,7 @@ impl SessionActor {
 			};
 			// Reviewer F3: bounded memory index (empty when no store/fails).
 			let memory_root = self.workspace.root().map(std::path::Path::to_path_buf);
-			let memory_index = if live.memory_enabled {
+			let memory_index = if self.latched.memory_enabled {
 				self
 					.memory
 					.index(memory_root.as_deref(), cancel.clone())
@@ -1771,9 +1835,7 @@ impl SessionActor {
 			self.latched_bands = Some(Arc::new(LatchedBands::new(bands)));
 		} else if let Some(latched) = self.latched_bands.as_mut() {
 			let latched = Arc::make_mut(latched);
-			if !live.memory_enabled {
-				// Mid-session disable: drop the latched memory index
-				// on the next ordinary turn, not only at boundaries.
+			if !self.latched.memory_enabled {
 				latched.set.dynamic.clear();
 				latched.dynamic_hash = crate::context_build::BandHash([0; 32]);
 			}
@@ -1789,13 +1851,37 @@ impl SessionActor {
 			.map_or_else(Vec::new, |latched| latched.set.clone().into_blocks())
 	}
 
+	/// Applies pending `AtCompaction` config and rebuilds the latched
+	/// bands at a compaction boundary. A bounded timeout keeps a wedged
+	/// port from stalling the append; a skipped rebuild leaves
+	/// `latched_bands` empty so the next turn builds them.
+	async fn refresh_config_at_compaction_boundary(&mut self, model_hint: Option<&str>) {
+		let live = self.config.live_app_config();
+		self.latched.refresh_at_compaction(&live);
+		let model = model_hint
+			.filter(|m| !m.is_empty())
+			.map(str::to_string)
+			.unwrap_or_else(|| self.turn_model.clone());
+		if model.is_empty() {
+			self.refresh_latched_dynamic().await;
+			return;
+		}
+		self.latched_bands = None;
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let _ = tokio::time::timeout(
+			std::time::Duration::from_secs(2),
+			self.turn_context_blocks(&model, &cancel),
+		)
+		.await;
+	}
+
 	/// Refreshes only the Dynamic band after a compaction/rewind
 	/// boundary; Frozen/Stable stay latched for the session.
 	async fn refresh_latched_dynamic(&mut self) {
 		if self.latched_bands.is_none() {
 			return;
 		}
-		if !self.config.live_app_config().memory_enabled {
+		if !self.latched.memory_enabled {
 			// Disabled mid-session: clear the latched band so the
 			// memory index leaves the prompt on the next compaction/
 			// rewind refresh.
@@ -1835,6 +1921,7 @@ impl SessionActor {
 		cancel: CancelSignal,
 		shared_records: &Arc<std::sync::Mutex<HashMap<String, PromptRecord>>>,
 	) -> Result<()> {
+		self.note_active_model(&input.model);
 		let live = self.config.live_app_config();
 		// Effective session budget: the live ceiling, further
 		// capped by the session's own `EngineConfig.max_steps`
@@ -1890,10 +1977,14 @@ impl SessionActor {
 			{
 				return result;
 			}
-			// A compaction at the boundary refreshes the latched Dynamic
-			// band (memory index); re-derive the rendered blocks without
-			// rebuilding Frozen/Stable.
-			context_blocks = self.latched_context_blocks();
+			// A compaction at the boundary applies pending AtCompaction
+			// config and refreshes the latched bands; if the bounded
+			// rebuild timed out, rebuild them here before this request.
+			context_blocks = if self.latched_bands.is_none() {
+				self.turn_context_blocks(&input.model, &cancel).await
+			} else {
+				self.latched_context_blocks()
+			};
 			system_tokens = estimate_context_blocks_tokens(&context_blocks);
 			// Sanitize-once gate (see `build_model_request`): re-sanitize
 			// in place only after a dirtying append, before this step's
@@ -1906,12 +1997,22 @@ impl SessionActor {
 				.thinking_level
 				.as_deref()
 				.or_else(|| live.execution_thinking_level.as_deref());
+			self.turn_thinking_level = thinking.map(str::to_string);
 			let mut request = self.build_model_request(
 				&input.model,
 				&context_blocks,
 				thinking,
 				input.max_output_tokens,
 			);
+			if state.wrap_up_active {
+				// Tools-disabled final wrap-up step: tails an ephemeral user
+				// notice on a copied request and empties the roster for this
+				// request only (journal and latched roster untouched).
+				request.tools = Arc::from(Vec::<crate::domain::ToolDefinition>::new());
+				request.roster_fingerprint = 0;
+				let messages = Arc::make_mut(&mut request.messages);
+				messages.push(Message::user(crate::turn_loop::WRAP_UP_NOTICE));
+			}
 			self.hooks.before_model_call(&mut BeforeModelCall {
 				session_id: &self.session_id,
 				turn_id,

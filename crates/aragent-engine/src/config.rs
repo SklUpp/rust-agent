@@ -118,6 +118,7 @@ pub struct AppConfig {
 	pub execution_thinking_level: Option<String>,
 	pub execution_retry_on_thinking_only: bool,
 	pub execution_preserve_and_continue: bool,
+	pub execution_wrap_up_enabled: bool,
 	// [subagents]
 	pub subagents_max_depth: u32,
 	pub subagents_max_concurrent: usize,
@@ -131,8 +132,11 @@ pub struct AppConfig {
 	pub compaction_fast_model: Option<String>,
 	// [edit]
 	pub edit_mode: EditMode,
+	pub edit_model_overrides: BTreeMap<String, EditMode>,
 	pub edit_enforce_seen_lines: bool,
 	pub edit_syntax_check: bool,
+	pub edit_hashline_post_context_lines: usize,
+	pub edit_hashline_fallback_after: usize,
 	// [context]
 	pub context_context_files: bool,
 	pub context_max_file_bytes: usize,
@@ -176,6 +180,7 @@ impl Default for AppConfig {
 			execution_thinking_level: None,
 			execution_retry_on_thinking_only: true,
 			execution_preserve_and_continue: false,
+			execution_wrap_up_enabled: true,
 			subagents_max_depth: 2,
 			subagents_max_concurrent: 4,
 			subagents_explorer_steps: 40,
@@ -186,8 +191,11 @@ impl Default for AppConfig {
 			compaction_max_output_tokens: 4096,
 			compaction_fast_model: None,
 			edit_mode: EditMode::Replace,
+			edit_model_overrides: BTreeMap::new(),
 			edit_enforce_seen_lines: false,
 			edit_syntax_check: true,
+			edit_hashline_post_context_lines: 5,
+			edit_hashline_fallback_after: 3,
 			context_context_files: true,
 			context_max_file_bytes: 16_384,
 			context_max_total_bytes: 65_536,
@@ -231,6 +239,7 @@ pub struct AppConfigPatch {
 	pub execution_thinking_level: Option<Option<String>>,
 	pub execution_retry_on_thinking_only: Option<bool>,
 	pub execution_preserve_and_continue: Option<bool>,
+	pub execution_wrap_up_enabled: Option<bool>,
 	pub subagents_max_depth: Option<u32>,
 	pub subagents_max_concurrent: Option<usize>,
 	pub subagents_explorer_steps: Option<usize>,
@@ -241,8 +250,11 @@ pub struct AppConfigPatch {
 	pub compaction_max_output_tokens: Option<u64>,
 	pub compaction_fast_model: Option<Option<String>>,
 	pub edit_mode: Option<EditMode>,
+	pub edit_model_overrides: Option<BTreeMap<String, EditMode>>,
 	pub edit_enforce_seen_lines: Option<bool>,
 	pub edit_syntax_check: Option<bool>,
+	pub edit_hashline_post_context_lines: Option<usize>,
+	pub edit_hashline_fallback_after: Option<usize>,
 	pub context_context_files: Option<bool>,
 	pub context_max_file_bytes: Option<usize>,
 	pub context_max_total_bytes: Option<usize>,
@@ -310,6 +322,9 @@ impl AppConfig {
 		if let Some(v) = patch.execution_preserve_and_continue {
 			self.execution_preserve_and_continue = v;
 		}
+		if let Some(v) = patch.execution_wrap_up_enabled {
+			self.execution_wrap_up_enabled = v;
+		}
 		if let Some(v) = patch.subagents_max_depth {
 			self.subagents_max_depth = v;
 		}
@@ -340,11 +355,20 @@ impl AppConfig {
 		if let Some(v) = patch.edit_mode {
 			self.edit_mode = v;
 		}
+		if let Some(v) = &patch.edit_model_overrides {
+			self.edit_model_overrides.clone_from(v);
+		}
 		if let Some(v) = patch.edit_enforce_seen_lines {
 			self.edit_enforce_seen_lines = v;
 		}
 		if let Some(v) = patch.edit_syntax_check {
 			self.edit_syntax_check = v;
+		}
+		if let Some(v) = patch.edit_hashline_post_context_lines {
+			self.edit_hashline_post_context_lines = v;
+		}
+		if let Some(v) = patch.edit_hashline_fallback_after {
+			self.edit_hashline_fallback_after = v;
 		}
 		if let Some(v) = patch.context_context_files {
 			self.context_context_files = v;
@@ -426,6 +450,7 @@ impl AppConfig {
 		cmp!("execution.thinking_level", execution_thinking_level);
 		cmp!("execution.retry_on_thinking_only", execution_retry_on_thinking_only);
 		cmp!("execution.preserve_and_continue", execution_preserve_and_continue);
+		cmp!("execution.wrap_up_enabled", execution_wrap_up_enabled);
 		cmp!("subagents.max_depth", subagents_max_depth);
 		cmp!("subagents.max_concurrent", subagents_max_concurrent);
 		cmp!("subagents.explorer_steps", subagents_explorer_steps);
@@ -436,8 +461,11 @@ impl AppConfig {
 		cmp!("compaction.max_output_tokens", compaction_max_output_tokens);
 		cmp!("compaction.fast_model", compaction_fast_model);
 		cmp!("edit.mode", edit_mode);
+		cmp!("edit.model_overrides", edit_model_overrides);
 		cmp!("edit.enforce_seen_lines", edit_enforce_seen_lines);
 		cmp!("edit.syntax_check", edit_syntax_check);
+		cmp!("edit.hashline_post_context_lines", edit_hashline_post_context_lines);
+		cmp!("edit.hashline_fallback_after", edit_hashline_fallback_after);
 		cmp!("context.context_files", context_context_files);
 		cmp!("context.max_file_bytes", context_max_file_bytes);
 		cmp!("context.max_total_bytes", context_max_total_bytes);
@@ -460,31 +488,42 @@ impl AppConfig {
 }
 
 /// Key names whose values changed values between two configs,
-/// plus the split of which changes are live vs next-session.
+/// plus the split of which changes are ready now, on model switch,
+/// at compaction, or only in the next session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadReport {
-	pub changed_keys:      Vec<String>,
-	pub live_keys:         Vec<String>,
-	pub next_session_keys: Vec<String>,
+	pub changed_keys:         Vec<String>,
+	pub live_keys:            Vec<String>,
+	#[serde(default)]
+	pub on_model_switch_keys: Vec<String>,
+	#[serde(default)]
+	pub at_compaction_keys:   Vec<String>,
+	pub next_session_keys:    Vec<String>,
 	/// Keys present in the edited layers (file/env/cli) whose
 	/// effective values are in `changed_keys` (subset).
-	pub edited_keys:       Vec<String>,
+	pub edited_keys:          Vec<String>,
 }
 
 /// Compare `old` → `new`, classifying each changed key by scope.
 #[must_use]
 pub fn diff_configs(old: &AppConfig, new: &AppConfig) -> ConfigReloadReport {
 	let mut report = ConfigReloadReport {
-		changed_keys:      Vec::new(),
-		live_keys:         Vec::new(),
-		next_session_keys: Vec::new(),
-		edited_keys:       Vec::new(),
+		changed_keys:         Vec::new(),
+		live_keys:            Vec::new(),
+		on_model_switch_keys: Vec::new(),
+		at_compaction_keys:   Vec::new(),
+		next_session_keys:    Vec::new(),
+		edited_keys:          Vec::new(),
 	};
 	// filled by callers via `mark_edited` when they know the layer keys
 	for key in new.diff_keys(old) {
 		report.changed_keys.push(key.to_string());
 		match crate::config_meta::key_meta(key).map(|meta| meta.scope) {
 			Some(ApplyScope::NextSession) => report.next_session_keys.push(key.to_string()),
+			Some(ApplyScope::OnModelSwitch) => {
+				report.on_model_switch_keys.push(key.to_string());
+			},
+			Some(ApplyScope::AtCompaction) => report.at_compaction_keys.push(key.to_string()),
 			Some(ApplyScope::Live) => report.live_keys.push(key.to_string()),
 			None => report.live_keys.push(key.to_string()),
 		}
@@ -567,13 +606,24 @@ fn levenshtein(a: &str, b: &str) -> usize {
 	prev[b.len()]
 }
 
-/// Closest candidate within Levenshtein distance 2, if any.
+/// Closest candidate within Levenshtein distance 2 or a prefix match.
 pub fn did_you_mean(value: &str, candidates: &[String]) -> Option<String> {
+	if value.is_empty() {
+		return None;
+	}
 	let mut best: Option<(usize, &String)> = None;
 	for cand in candidates {
 		let dist = levenshtein(value, cand);
-		if dist <= 2 && best.is_none_or(|(d, _)| dist < d) {
-			best = Some((dist, cand));
+		let prefix = cand.starts_with(value) || value.starts_with(cand);
+		let score = if dist <= 2 {
+			dist
+		} else if prefix {
+			2
+		} else {
+			continue;
+		};
+		if best.is_none_or(|(d, _)| score < d) {
+			best = Some((score, cand));
 		}
 	}
 	best.map(|(_, cand)| cand.clone())
@@ -875,6 +925,10 @@ fn apply_field(
 			patch.execution_preserve_and_continue =
 				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
 		},
+		"execution.wrap_up_enabled" => {
+			patch.execution_wrap_up_enabled =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
 		"subagents.max_depth" => {
 			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
 			patch.subagents_max_depth = Some(u32::try_from(clamp(n, 0, 4)).unwrap_or(4));
@@ -923,6 +977,32 @@ fn apply_field(
 					meta.key
 				))
 			})?);
+		},
+		"edit.model_overrides" => {
+			let table = value
+				.as_table()
+				.ok_or_else(|| bad_type(meta.key, "a table of model = \"edit_mode\""))?;
+			let mut map = BTreeMap::new();
+			for (model, mode) in table {
+				let raw = mode
+					.as_str()
+					.ok_or_else(|| bad_type(meta.key, "a table of model = \"edit_mode\""))?;
+				let parsed = parse_edit_mode(raw).ok_or_else(|| {
+					FieldError::Salvage(format!(
+						"edit.model_overrides.{model} must be replace|apply_patch|hashline, got '{raw}'"
+					))
+				})?;
+				map.insert(model.clone(), parsed);
+			}
+			patch.edit_model_overrides = Some(map);
+		},
+		"edit.hashline_post_context_lines" => {
+			let n = as_usize(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.edit_hashline_post_context_lines = Some(clamp(n, 0, 40));
+		},
+		"edit.hashline_fallback_after" => {
+			let n = as_usize(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
+			patch.edit_hashline_fallback_after = Some(clamp(n, 0, 50));
 		},
 		"edit.enforce_seen_lines" => {
 			patch.edit_enforce_seen_lines =
@@ -1113,13 +1193,16 @@ pub fn render_commented_template() -> String {
 	let mut out = String::from(
 		"# aragent configuration. Uncomment and adjust.\n# Precedence: preset < this file < project \
 		 file (sanitized) < env < CLI flags.\n# Keys marked [NextSession] apply from the next \
-		 session; the rest apply live.\n",
+		 session; [AtCompaction] after compaction or rewind; [OnModelSwitch] on model switch; the \
+		 rest apply live.\n",
 	);
 	for section in crate::config_meta::known_sections() {
 		out.push_str(&format!("\n[{section}]\n"));
 		for meta in crate::config_meta::section_meta(section) {
 			let scope = match meta.scope {
 				ApplyScope::Live => "Live",
+				ApplyScope::OnModelSwitch => "OnModelSwitch",
+				ApplyScope::AtCompaction => "AtCompaction",
 				ApplyScope::NextSession => "NextSession",
 			};
 			let policy = match meta.project_policy {
@@ -1333,6 +1416,102 @@ mod tests {
 		assert!(!config.execution_retry_on_thinking_only);
 		assert!(config.execution_preserve_and_continue);
 	}
+
+	#[test]
+	fn edit_and_execution_keys_parse_with_expected_scopes() {
+		let parsed = parse_config_text(
+			"[edit]\nmode = \"hashline\"\nhashline_post_context_lines = 9\nhashline_fallback_after = \
+			 4\n[edit.model_overrides]\n\"claude-sonnet-4\" = \
+			 \"hashline\"\n\n[execution]\nwrap_up_enabled = false\n",
+		)
+		.expect("parse");
+		assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+		assert_eq!(parsed.patch.edit_mode, Some(EditMode::Hashline));
+		assert_eq!(parsed.patch.edit_hashline_post_context_lines, Some(9));
+		assert_eq!(parsed.patch.edit_hashline_fallback_after, Some(4));
+		assert_eq!(
+			parsed
+				.patch
+				.edit_model_overrides
+				.as_ref()
+				.and_then(|map| map.get("claude-sonnet-4").copied()),
+			Some(EditMode::Hashline)
+		);
+		assert_eq!(parsed.patch.execution_wrap_up_enabled, Some(false));
+
+		let mut config = AppConfig::default();
+		config.apply_patch(&parsed.patch);
+		assert_eq!(config.edit_model_overrides.get("claude-sonnet-4"), Some(&EditMode::Hashline));
+		assert!(!config.execution_wrap_up_enabled);
+		// The default window is 5 with a hard cap of 40 lines/file.
+		let clamped =
+			parse_config_text("[edit]\nhashline_post_context_lines = 100\n").expect("parse");
+		assert_eq!(clamped.patch.edit_hashline_post_context_lines, Some(40));
+
+		assert_eq!(
+			crate::config_meta::key_meta("edit.model_overrides").map(|meta| meta.scope),
+			Some(ApplyScope::OnModelSwitch)
+		);
+		for key in [
+			"edit.mode",
+			"tools.disabled",
+			"context.context_files",
+			"context.append_system_prompt",
+			"discovery.skills",
+			"memory.enabled",
+		] {
+			assert_eq!(
+				crate::config_meta::key_meta(key).map(|meta| meta.scope),
+				Some(ApplyScope::AtCompaction),
+				"{key}"
+			);
+		}
+		assert_eq!(
+			crate::config_meta::key_meta("edit.enforce_seen_lines").map(|meta| meta.scope),
+			Some(ApplyScope::NextSession)
+		);
+		assert_eq!(
+			crate::config_meta::key_meta("edit.hashline_post_context_lines").map(|meta| meta.scope),
+			Some(ApplyScope::Live)
+		);
+	}
+
+	#[test]
+	fn reload_report_splits_on_model_switch_and_at_compaction_keys() {
+		let before = AppConfig::default();
+		let mut after = before.clone();
+		after
+			.edit_model_overrides
+			.insert("m-2".to_string(), EditMode::Hashline);
+		after.edit_mode = EditMode::Hashline;
+		after.tools_disabled = vec!["eval".to_string()];
+		after.memory_enabled = false;
+		after.execution_retry_sleep_cap_secs = 12;
+		let report = diff_configs(&before, &after);
+		assert_eq!(report.on_model_switch_keys, vec!["edit.model_overrides".to_string()]);
+		for key in ["edit.mode", "tools.disabled", "memory.enabled"] {
+			assert!(report.at_compaction_keys.iter().any(|k| k == key), "{key}: {report:?}");
+		}
+		assert!(
+			report
+				.live_keys
+				.iter()
+				.any(|k| k == "execution.retry_sleep_cap_secs")
+		);
+	}
+
+	#[test]
+	fn did_you_mean_matches_typos_and_prefixes() {
+		let candidates = vec!["edit.model_overrides".to_string(), "edit.mode".to_string()];
+		assert_eq!(did_you_mean("edit.mod", &candidates).as_deref(), Some("edit.mode"));
+		let prefix_candidates =
+			vec!["edit.hashline_post_context_lines".to_string(), "edit.mode".to_string()];
+		assert_eq!(
+			did_you_mean("edit.hash", &prefix_candidates).as_deref(),
+			Some("edit.hashline_post_context_lines")
+		);
+		assert_eq!(did_you_mean("totally_other", &candidates), None);
+	}
 }
 
 fn toml_value_hint(config: &AppConfig, key: &str) -> String {
@@ -1352,6 +1531,7 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"execution.thinking_level" => "\"\" # unset".to_string(),
 		"execution.retry_on_thinking_only" => config.execution_retry_on_thinking_only.to_string(),
 		"execution.preserve_and_continue" => config.execution_preserve_and_continue.to_string(),
+		"execution.wrap_up_enabled" => config.execution_wrap_up_enabled.to_string(),
 		"subagents.max_depth" => config.subagents_max_depth.to_string(),
 		"subagents.max_concurrent" => config.subagents_max_concurrent.to_string(),
 		"subagents.explorer_steps" => config.subagents_explorer_steps.to_string(),
@@ -1362,8 +1542,11 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"compaction.max_output_tokens" => config.compaction_max_output_tokens.to_string(),
 		"compaction.fast_model" => "\"\" # unset".to_string(),
 		"edit.mode" => "\"replace\"".to_string(),
+		"edit.model_overrides" => "{}".to_string(),
 		"edit.enforce_seen_lines" => config.edit_enforce_seen_lines.to_string(),
 		"edit.syntax_check" => config.edit_syntax_check.to_string(),
+		"edit.hashline_post_context_lines" => config.edit_hashline_post_context_lines.to_string(),
+		"edit.hashline_fallback_after" => config.edit_hashline_fallback_after.to_string(),
 		"context.context_files" => config.context_context_files.to_string(),
 		"context.max_file_bytes" => config.context_max_file_bytes.to_string(),
 		"context.max_total_bytes" => config.context_max_total_bytes.to_string(),

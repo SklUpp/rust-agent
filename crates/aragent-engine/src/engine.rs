@@ -257,6 +257,7 @@ pub struct LatchedConfig {
 	pub context_memory_index_bytes:    usize,
 	pub context_append_system_prompt:  Option<String>,
 	pub discovery_skills:              bool,
+	pub memory_enabled:                bool,
 }
 
 impl LatchedConfig {
@@ -278,7 +279,26 @@ impl LatchedConfig {
 			context_memory_index_bytes:    app.context_memory_index_bytes,
 			context_append_system_prompt:  app.context_append_system_prompt.clone(),
 			discovery_skills:              app.discovery_skills,
+			memory_enabled:                app.memory_enabled,
 		}
+	}
+
+	/// Refresh only the `AtCompaction`-scoped fields at a compaction or
+	/// rewind boundary. `NextSession` fields (seen-lines enforcement,
+	/// structural caps) stay latched for the session lifetime.
+	pub fn refresh_at_compaction(&mut self, app: &crate::config::AppConfig) {
+		self.edit_mode = app.edit_mode;
+		self.tools_disabled.clone_from(&app.tools_disabled);
+		self.context_context_files = app.context_context_files;
+		self.context_max_file_bytes = app.context_max_file_bytes;
+		self.context_max_total_bytes = app.context_max_total_bytes;
+		self.context_skills_index_bytes = app.context_skills_index_bytes;
+		self.context_memory_index_bytes = app.context_memory_index_bytes;
+		self
+			.context_append_system_prompt
+			.clone_from(&app.context_append_system_prompt);
+		self.discovery_skills = app.discovery_skills;
+		self.memory_enabled = app.memory_enabled;
 	}
 }
 
@@ -509,7 +529,12 @@ pub(crate) fn prepare_depth0_call(
 	config: &EngineConfig,
 ) -> Result<ValidatedCall> {
 	if registry.by_name(name).is_none() {
-		return Err(ApiError::invalid_request(format!("unknown tool: {name}")));
+		let candidates: Vec<String> = registry
+			.definitions()
+			.into_iter()
+			.map(|definition| definition.name)
+			.collect();
+		return Err(crate::args::unknown_tool_error(name, &candidates));
 	}
 	if !args.is_object() {
 		return Err(ApiError::invalid_request("tool arguments must be an object"));

@@ -6,6 +6,8 @@ use super::hash::HASH_LENGTH;
 
 /// Lines of surrounding context on each side of an anchored line.
 pub const MISMATCH_CONTEXT: u32 = 2;
+/// Hard cap on context rows displayed per file (config window is capped).
+pub const MAX_CONTEXT_LINES: usize = 40;
 
 fn numbered(line: u32, text: &str) -> String {
 	format!("{line}:{text}")
@@ -14,14 +16,25 @@ fn numbered(line: u32, text: &str) -> String {
 /// Numbered `LINE:TEXT` rows around `anchor_lines` (±[`MISMATCH_CONTEXT`]),
 /// `*`-marking anchors, `...` between non-adjacent runs.
 pub fn format_anchored_context(anchor_lines: &[u32], file_lines: &[&str]) -> Vec<String> {
+	format_anchored_context_with(anchor_lines, file_lines, MISMATCH_CONTEXT)
+}
+
+/// [`format_anchored_context`] with an explicit window width, clamped to
+/// [`MAX_CONTEXT_LINES`] total rows per file (`...` marks any truncation).
+pub fn format_anchored_context_with(
+	anchor_lines: &[u32],
+	file_lines: &[&str],
+	context: u32,
+) -> Vec<String> {
+	let context = context.min(MAX_CONTEXT_LINES as u32);
 	let count = file_lines.len() as u32;
 	let mut display = std::collections::BTreeSet::new();
 	for line in anchor_lines {
 		if *line < 1 || *line > count {
 			continue;
 		}
-		let lo = (*line).saturating_sub(MISMATCH_CONTEXT).max(1);
-		let hi = (*line + MISMATCH_CONTEXT).min(count);
+		let lo = (*line).saturating_sub(context).max(1);
+		let hi = (*line + context).min(count);
 		for line_num in lo..=hi {
 			display.insert(line_num);
 		}
@@ -30,6 +43,10 @@ pub fn format_anchored_context(anchor_lines: &[u32], file_lines: &[&str]) -> Vec
 	let mut rows = Vec::new();
 	let mut previous: Option<u32> = None;
 	for line_num in display {
+		if rows.len() >= MAX_CONTEXT_LINES {
+			rows.push("...".to_string());
+			break;
+		}
 		if previous.is_some_and(|previous| line_num > previous + 1) {
 			rows.push("...".to_string());
 		}
@@ -57,6 +74,27 @@ pub fn mismatch_message(
 	anchor_lines: &[u32],
 	file_lines: &[&str],
 ) -> String {
+	mismatch_message_with(
+		path,
+		expected,
+		actual,
+		hash_recognized,
+		anchor_lines,
+		file_lines,
+		MISMATCH_CONTEXT,
+	)
+}
+
+/// [`mismatch_message`] with an explicit context window width.
+pub fn mismatch_message_with(
+	path: &str,
+	expected: &str,
+	actual: &str,
+	hash_recognized: bool,
+	anchor_lines: &[u32],
+	file_lines: &[&str],
+	context: u32,
+) -> String {
 	let header: Vec<String> = if hash_recognized {
 		vec![
 			format!("Edit rejected for {path}: file changed between read and edit."),
@@ -76,7 +114,7 @@ pub fn mismatch_message(
 			),
 		]
 	};
-	let context = format_anchored_context(anchor_lines, file_lines);
+	let context = format_anchored_context_with(anchor_lines, file_lines, context);
 	let mut message = header.join("\n");
 	if !context.is_empty() {
 		message.push_str("\n\n");

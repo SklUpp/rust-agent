@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use crate::{
 	args::{ensure_only_keys, required_nonempty_str, required_present_str, required_str},
 	details::{EditBatchDetails, EditBatchEntry, EditHashlineDetails, PerFileDetails, to_value},
-	diff::{details_with_diff_warnings, edit_context, numbered_diff},
-	domain::{ApiError, Result},
+	diff::{DiffOp, details_with_diff_warnings, diff_ops, edit_context, numbered_diff},
+	domain::{ApiError, ErrorCode, Result},
 	edit_core::{
 		EditEngine, EditMode, PreparedFile, hashline::parse_hashline, publish_prepared_files,
 		publish_snapshot, rollback_note, r#virtual::CommitFailure,
@@ -495,10 +495,19 @@ async fn execute_hashline(
 	let mut engine = EditEngine::new(ctx.workspace.as_ref(), ctx.cancel.clone(), ctx.edit_settings);
 	engine.set_hashline_registers(ctx.hashline_registers.clone());
 	engine.set_snapshot_store(ctx.snapshots.clone());
-	let mut prepared = engine
-		.prepare_hashline(&sections)
-		.await
-		.map_err(|failure| failure.error)?;
+	let mut prepared = match engine.prepare_hashline(&sections).await {
+		Ok(prepared) => prepared,
+		Err(failure) if failure.error.code == ErrorCode::Conflict => {
+			let path = sections
+				.get(failure.index)
+				.or_else(|| sections.first())
+				.map(|section| section.path.clone())
+				.unwrap_or_default();
+			let hint = hashline_failure_hint(ctx);
+			return Ok(hashline_miss_execution(failure.error, path, hint));
+		},
+		Err(failure) => return Err(failure.error),
+	};
 	// Omission placeholders introduced by this edit warn like the
 	// other paths: only lines the edit added (vs the staged before),
 	// and never for brand-new files (write-create semantics).
@@ -538,10 +547,129 @@ async fn execute_hashline(
 	match engine.commit().await {
 		Ok(_report) => {
 			publish_prepared_files(ctx.snapshots.as_ref(), ctx.workspace.root(), &prepared);
-			Ok(hashline_success(&prepared))
+			ctx.hashline_failures
+				.store(0, std::sync::atomic::Ordering::SeqCst);
+			Ok(hashline_success(&prepared, ctx.edit_settings.hashline_post_context_lines.min(40)))
 		},
-		Err(commit_failure) => Ok(hashline_commit_failure(&prepared, &commit_failure)),
+		Err(commit_failure) => {
+			let mut execution = hashline_commit_failure(&prepared, &commit_failure);
+			append_hashline_hint(&mut execution, hashline_failure_hint(ctx));
+			Ok(execution)
+		},
 	}
+}
+
+/// Increments the consecutive-failure counter and returns the one-time
+/// `apply_patch` fallback hint when the configured threshold is hit
+/// and `apply_patch` is still on the roster.
+fn hashline_failure_hint(ctx: &ToolContext<'_>) -> Option<String> {
+	let failures = ctx
+		.hashline_failures
+		.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+		+ 1;
+	let threshold = ctx.edit_settings.hashline_fallback_after;
+	if threshold > 0 && failures == threshold && ctx.edit_settings.apply_patch_available {
+		Some(format!(
+			"Hashline has failed {threshold} times in a row this session — consider `apply_patch` \
+			 with a {{input}} V4A envelope for this edit (available in every edit mode), or re-read \
+			 the file and retry with a fresh tag."
+		))
+	} else {
+		None
+	}
+}
+
+fn append_hashline_hint(execution: &mut ToolExecution, hint: Option<String>) {
+	let Some(hint) = hint else {
+		return;
+	};
+	let mut content = execution.content.take().unwrap_or_default();
+	if !content.is_empty() {
+		content.push_str("\n\n");
+	}
+	content.push_str(&hint);
+	execution.content = Some(content);
+}
+
+/// Hash-miss prepare failure shaped as `ToolExecution::failed` with
+/// `EditHashlineDetails` (no auto-rescue, no turn abort).
+fn hashline_miss_execution(error: ApiError, path: String, hint: Option<String>) -> ToolExecution {
+	let message = error.message.clone();
+	let mut execution = ToolExecution::failed(error);
+	let mut content = message.clone();
+	if let Some(hint) = hint {
+		content.push_str("\n\n");
+		content.push_str(&hint);
+	}
+	execution.content = Some(content);
+	let per_file = PerFileDetails {
+		path:               Some(path.clone()),
+		diff:               Some(String::new()),
+		op:                 Some("hashline".to_string()),
+		is_error:           Some(true),
+		error_text:         Some(Some(message)),
+		first_changed_line: None,
+		warnings:           None,
+		warnings_truncated: None,
+	};
+	let details = EditHashlineDetails {
+		path:               Some(path.clone()),
+		diff:               Some(String::new()),
+		per_file_results:   Some(vec![per_file]),
+		applied:            Some(Vec::new()),
+		failed:             Some(vec![path]),
+		mode:               Some("hashline".to_string()),
+		warnings:           None,
+		warnings_truncated: None,
+		rolled_back:        None,
+		not_rolled_back:    None,
+	};
+	execution.details = Some(to_value(&details));
+	execution
+}
+
+/// Post-edit refresh window: numbered ` {n}|{text}` rows from the
+/// post-edit text around the changed range, ±`width` lines, capped at
+/// 40 lines per file.
+fn hashline_refresh_window(before: &str, after: &str, width: usize) -> String {
+	let width = width.min(40);
+	let lines: Vec<&str> = after.lines().collect();
+	if lines.is_empty() {
+		return String::new();
+	}
+	let mut changed: Vec<usize> = Vec::new();
+	for op in diff_ops(before, after) {
+		match op {
+			DiffOp::Delete { new_line, .. } => changed.push(new_line),
+			DiffOp::Insert { new_line, .. } => changed.push(new_line),
+			DiffOp::Context { .. } => {},
+		}
+	}
+	let Some(min_line) = changed.iter().copied().min() else {
+		return String::new();
+	};
+	let Some(max_line) = changed.iter().copied().max() else {
+		return String::new();
+	};
+	let line_count = lines.len();
+	let min_line = min_line.clamp(1, line_count);
+	let max_line = max_line.clamp(1, line_count);
+	let mut start = min_line.saturating_sub(width).max(1);
+	let mut end = max_line.saturating_add(width).min(line_count);
+	let span = end.saturating_sub(start) + 1;
+	if span > 40 {
+		let extra = span - 40;
+		let shrink_before = extra / 2;
+		let shrink_after = extra - shrink_before;
+		start = start.saturating_add(shrink_before);
+		end = end.saturating_sub(shrink_after);
+	}
+	let mut out = Vec::new();
+	for line_no in start..=end {
+		let text = lines.get(line_no - 1).copied().unwrap_or("");
+		out.push(format!(" {line_no}|{text}"));
+	}
+	out.join("\n")
 }
 
 fn hashline_per_file(f: &PreparedFile, error_text: Option<String>) -> PerFileDetails {
@@ -576,7 +704,7 @@ fn hashline_header(f: &PreparedFile) -> String {
 	}
 }
 
-fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
+fn hashline_success(prepared: &[PreparedFile], post_context_lines: usize) -> ToolExecution {
 	let mut segments: Vec<String> = Vec::new();
 	let mut aggregate_parts: Vec<String> = Vec::new();
 	let mut per_file: Vec<PerFileDetails> = Vec::new();
@@ -584,6 +712,12 @@ fn hashline_success(prepared: &[PreparedFile]) -> ToolExecution {
 	for f in prepared {
 		let (diff, _) = numbered_diff(&f.before, &f.after);
 		let header = hashline_header(f);
+		let window = hashline_refresh_window(&f.before, &f.after, post_context_lines);
+		let header = if window.is_empty() {
+			header
+		} else {
+			format!("{header}\n{window}")
+		};
 		let mut segment = if diff.is_empty() && f.kind == "move" {
 			format!("{header}\nmoved from {}", f.source_path)
 		} else if diff.is_empty() {
@@ -799,8 +933,12 @@ mod tests {
 
 	fn hashline_ctx<'a>(ctx: &'a ToolContext<'a>, enforce_seen_lines: bool) -> ToolContext<'a> {
 		let mut ctx = ctx.clone();
-		ctx.edit_settings =
-			EditSettings { mode: EditMode::Hashline, enforce_seen_lines, syntax_check: true };
+		ctx.edit_settings = EditSettings {
+			mode: EditMode::Hashline,
+			enforce_seen_lines,
+			syntax_check: true,
+			..EditSettings::default()
+		};
 		ctx
 	}
 
@@ -1376,16 +1514,116 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn hashline_stale_tag_rejected_at_tool_level() {
+	async fn hashline_stale_tag_is_failed_execution_with_details() {
 		let (ctx, workspace, _tx) = test_ctx(&[("a.txt", "one\n")]);
 		let ctx = hashline_ctx(&ctx, false);
-		let error = EditTool
+		let result = EditTool
 			.execute(&ctx, json!({"input": "[a.txt#0000]\nPUT 1.=1:\n+ONE\n"}))
 			.await
-			.expect_err("stale tag");
+			.expect("stale tag is a failed execution, not an Err");
+		assert!(!result.ok);
+		let error = result.error.expect("error");
 		assert_eq!(error.code, ErrorCode::Conflict);
 		assert!(error.message.contains("expected 0000"), "{}", error.message);
+		let content = result.content.expect("content");
+		assert!(content.contains("expected 0000"), "{}", content);
+		let details = result.details.expect("details");
+		assert_eq!(details["mode"], json!("hashline"));
+		assert_eq!(details["failed"], json!(["a.txt"]));
+		assert_eq!(details["perFileResults"][0]["isError"], json!(true));
+		assert!(
+			details["perFileResults"][0]["errorText"]
+				.as_str()
+				.is_some_and(|text| text.contains("expected 0000")),
+			"{details}"
+		);
 		assert_eq!(file_text(&workspace, "a.txt"), "one\n");
+	}
+
+	#[tokio::test]
+	async fn hashline_success_window_uses_config_width_and_cap() {
+		let before = (1..=60).map(|n| format!("l{n}\n")).collect::<String>();
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", &before)]);
+		let mut ctx = hashline_ctx(&base, false);
+		ctx.edit_settings.hashline_post_context_lines = 3;
+		let payload = format!("[a.txt#{}]\nPUT 10.=10:\n+ten\n", tag_of(&before));
+		let result = EditTool
+			.execute(&ctx, json!({"input": payload}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains(" 7|l7"), "width 3 shows line 7: {content}");
+		assert!(content.contains(" 13|l13"), "width 3 shows line 13: {content}");
+		assert!(!content.contains(" 6|l6"), "outside width 3: {content}");
+
+		let before = (1..=100).map(|n| format!("l{n}\n")).collect::<String>();
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", &before)]);
+		let mut ctx = hashline_ctx(&base, false);
+		ctx.edit_settings.hashline_post_context_lines = 500;
+		let payload = format!("[a.txt#{}]\nPUT 50.=50:\n+fifty\n", tag_of(&before));
+		let result = EditTool
+			.execute(&ctx, json!({"input": payload}))
+			.await
+			.expect("edit executes");
+		assert!(result.ok, "error: {:?}", result.error);
+		let content = result.content.expect("content");
+		assert!(content.contains(" 30|l30"), "clamped window starts at line 30: {content}");
+		assert!(content.contains(" 69|l69"), "clamped window ends at line 69: {content}");
+		assert!(!content.contains(" 29|l29"), "no lines past shrink before: {content}");
+		assert!(!content.contains(" 70|l70"), "no lines past shrink after: {content}");
+		let window_rows = content
+			.lines()
+			.filter(|line| line.starts_with(' ') && line.contains('|'))
+			.count();
+		assert!(window_rows >= 40, "refresh window present: {content}");
+	}
+
+	#[tokio::test]
+	async fn hashline_miss_context_uses_configured_width() {
+		let before = (1..=20).map(|n| format!("l{n}\n")).collect::<String>();
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", &before)]);
+		let mut ctx = hashline_ctx(&base, false);
+		ctx.edit_settings.hashline_post_context_lines = 4;
+		let result = EditTool
+			.execute(&ctx, json!({"input": "[a.txt#0000]\nPUT 9.=9:\n+nine\n"}))
+			.await
+			.expect("stale tag is failed execution");
+		let content = result.content.expect("content");
+		assert!(content.contains("*9:l9"), "{content}");
+		assert!(content.contains(" 5:l5"), "width 4 context: {content}");
+		assert!(content.contains(" 13:l13"), "width 4 context: {content}");
+		assert!(!content.contains(" 4:l4"), "outside width 4: {content}");
+	}
+
+	#[tokio::test]
+	async fn hashline_fallback_hint_is_one_time_and_respects_apply_patch_availability() {
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let mut ctx = hashline_ctx(&base, false);
+		ctx.edit_settings.hashline_fallback_after = 3;
+		for attempt in 1..=4 {
+			let result = EditTool
+				.execute(&ctx, json!({"input": "[a.txt#0000]\nPUT 1.=1:\n+ONE\n"}))
+				.await
+				.expect("failed execution");
+			let content = result.content.expect("content");
+			let hinted = content.contains("consider `apply_patch`");
+			assert_eq!(hinted, attempt == 3, "attempt {attempt}: {content}");
+		}
+
+		let (base, _workspace, _tx) = test_ctx(&[("a.txt", "one\ntwo\n")]);
+		let mut ctx = hashline_ctx(&base, false);
+		ctx.edit_settings.hashline_fallback_after = 1;
+		ctx.edit_settings.apply_patch_available = false;
+		let result = EditTool
+			.execute(&ctx, json!({"input": "[a.txt#0000]\nPUT 1.=1:\n+ONE\n"}))
+			.await
+			.expect("failed execution");
+		let content = result.content.expect("content");
+		assert!(
+			!content.contains("consider `apply_patch`"),
+			"suppressed when apply_patch is disabled: {content}"
+		);
 	}
 
 	#[tokio::test]

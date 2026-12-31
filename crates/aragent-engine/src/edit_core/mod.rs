@@ -25,7 +25,7 @@ use std::{
 };
 
 use self::{
-	hashline::{HashlineSection, SnapshotStore, prepare_hashline_sections_with_registers},
+	hashline::{HashlineSection, SnapshotStore},
 	patch::{PatchOp, prepare_patch},
 	replace::apply_replace_batch,
 	r#virtual::{CommitFailure, CommitReport, Probe, VirtualWorkspace},
@@ -65,18 +65,29 @@ impl EditMode {
 /// Edit settings carried on `ToolContext` from `EngineConfig`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditSettings {
-	pub mode:               EditMode,
+	pub mode: EditMode,
 	pub enforce_seen_lines: bool,
 	/// `edit.syntax_check`: run the post-edit syntax checker.
-	pub syntax_check:       bool,
+	pub syntax_check: bool,
+	/// `edit.hashline_post_context_lines`: window shown around refreshed
+	/// hashline tags and stale-tag misses (capped at 40 lines/file).
+	pub hashline_post_context_lines: usize,
+	/// `edit.hashline_fallback_after`: consecutive failures before the
+	/// one-time `apply_patch` hint.
+	pub hashline_fallback_after: usize,
+	/// Whether `apply_patch` is still on the roster (`tools.disabled`).
+	pub apply_patch_available: bool,
 }
 
 impl Default for EditSettings {
 	fn default() -> Self {
 		Self {
-			mode:               EditMode::Replace,
+			mode: EditMode::Replace,
 			enforce_seen_lines: false,
-			syntax_check:       true,
+			syntax_check: true,
+			hashline_post_context_lines: 5,
+			hashline_fallback_after: 3,
+			apply_patch_available: true,
 		}
 	}
 }
@@ -217,10 +228,11 @@ impl<'a> EditEngine<'a> {
 		&mut self,
 		sections: &[HashlineSection],
 	) -> std::result::Result<Vec<PreparedFile>, PrepareError> {
-		prepare_hashline_sections_with_registers(
+		hashline::prepare_hashline_sections_with_registers_and_context(
 			&mut self.vw,
 			sections,
 			self.settings.enforce_seen_lines,
+			self.settings.hashline_post_context_lines.min(40) as u32,
 			&self.cancel,
 			self.snapshot_store.as_deref(),
 			&self.hashline_registers,

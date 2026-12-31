@@ -857,6 +857,10 @@ impl AppHost {
 					.map_err(|error| ApiError::conflict(format!("policy.set rejected: {error}")))?;
 				self.policy.apply_permissions(&effective);
 				self.policy.clear_allow_always();
+				*self
+					.live_config
+					.write()
+					.unwrap_or_else(std::sync::PoisonError::into_inner) = effective;
 				result_value(PolicySetResult {
 					mode: serde_json::to_string(&mode)
 						.map_err(|_| ApiError::internal("policy mode serialize failed"))?
@@ -1415,10 +1419,16 @@ impl AppHost {
 					.map_or(0, estimate_text_tokens),
 			);
 			let registry = self.tool_registry_port();
+			let app = self.app_config();
+			let edit_mode = last_model
+				.as_deref()
+				.filter(|model| !model.is_empty())
+				.and_then(|model| app.edit_model_overrides.get(model).copied())
+				.unwrap_or(app.edit_mode);
 			let definitions = crate::turn_loop::roster_definitions_filtered(
 				&registry,
-				self.app_config().edit_mode,
-				&self.app_config().tools_disabled,
+				edit_mode,
+				&app.tools_disabled,
 			);
 			ctx.breakdown = Some(estimate_context_breakdown(
 				system_tokens,
@@ -1915,6 +1925,7 @@ impl SubagentSpawner for AppHostSpawner {
 			parent_session_id,
 			parent_model,
 			parent_max_steps,
+			parent_thinking_level,
 			role,
 			prompt,
 			context,
@@ -2006,12 +2017,19 @@ impl SubagentSpawner for AppHostSpawner {
 			},
 			_ => prompt,
 		};
+		// Reviewer inherits the parent's thinking level at the same model
+		// (role-profile rule); other roles keep the provider default.
+		let inherited_thinking = if role == AgentRole::Reviewer && model.as_str() == parent_model {
+			parent_thinking_level.filter(|level| !level.trim().is_empty())
+		} else {
+			None
+		};
 		let prompt = TurnPromptInput {
 			prompt_id: unique_id("p"),
 			text: prompt_text,
 			model,
 			attachments: Vec::new(),
-			thinking_level: None,
+			thinking_level: inherited_thinking,
 			max_output_tokens: None,
 		};
 		let (finish_tx, finish_rx) = oneshot::channel();
@@ -2146,12 +2164,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		session_search: Arc::clone(&ports.session_search),
 		hooks,
 	};
-	let finish_wait = Duration::from_secs(
-		config
-			.live_app_config()
-			.subagents_finish_timeout_secs
-			.max(1),
-	);
+	let finish_wait = Duration::from_secs(config.app_config.subagents_finish_timeout_secs.max(1));
 	let actor = open_session_actor(
 		SessionActor::new(
 			child_id.clone(),

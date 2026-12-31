@@ -1054,3 +1054,57 @@ async fn ephemeral_subagent_sessions_are_filtered_from_search_and_export() {
 		"exported s-visible"
 	);
 }
+
+#[tokio::test]
+async fn reviewer_inherits_parent_thinking_level_at_same_model() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "reviewer", "prompt": "review the change"}),
+		)),
+		subagent_step(text_response("review done")),
+		subagent_step(text_response("parent done")),
+	];
+	let config = subagent_config(4);
+	let (host, recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, config);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({
+				"session_id": session_id,
+				"prompt_id": "p1",
+				"text": "go",
+				"model": "m",
+				"thinking_level": "high"
+			}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 3, "parent task, child review, parent finish");
+	assert!(
+		recorded
+			.iter()
+			.all(|request| request.thinking_level.as_deref() == Some("high")),
+		"reviewer at the parent's model inherits thinking_level: {:?}",
+		recorded
+			.iter()
+			.map(|request| (&request.model, &request.thinking_level))
+			.collect::<Vec<_>>()
+	);
+	drop(recorded);
+	host.shutdown().await;
+}

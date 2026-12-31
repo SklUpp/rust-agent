@@ -187,6 +187,25 @@ impl SessionActor {
 				return Ok(ExecutedCall { execution: ToolExecution::failed(error), arguments });
 			},
 		};
+		if matches!(prepared.parsed(), ParsedArgs::EditHashline { .. }) {
+			let mode = if self.turn_model.is_empty() {
+				self.latched.edit_mode
+			} else {
+				self.effective_edit_mode(&self.turn_model)
+			};
+			if mode != crate::edit_core::EditMode::Hashline {
+				let message = format!(
+					"edit {{input}} (hashline) requires Hashline edit mode, current mode is {}; use \
+					 apply_patch for an atomic multi-file edit, or parallel edit calls with path+edits \
+					 for same-file batches",
+					mode.label()
+				);
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(ApiError::invalid_request(message)),
+					arguments,
+				});
+			}
+		}
 		let subjects =
 			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
 		let action = self.policy.evaluate_subjects_parsed_known(
@@ -482,19 +501,28 @@ impl SessionActor {
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);
+		ctx.hashline_failures = Arc::clone(&self.hashline_failures);
+		ctx.thinking_level = self.turn_thinking_level.clone();
+		let live = self.config.live_app_config();
+		let mode = if self.turn_model.is_empty() {
+			self.latched.edit_mode
+		} else {
+			self.effective_edit_mode(&self.turn_model)
+		};
 		ctx.edit_settings = EditSettings {
-			mode:               self.latched.edit_mode,
+			mode,
 			enforce_seen_lines: self.latched.enforce_seen_lines,
-			syntax_check:       self.config.live_app_config().edit_syntax_check,
+			syntax_check: live.edit_syntax_check,
+			hashline_post_context_lines: live.edit_hashline_post_context_lines.min(40),
+			hashline_fallback_after: live.edit_hashline_fallback_after,
+			apply_patch_available: !self
+				.latched
+				.tools_disabled
+				.iter()
+				.any(|name| name == "apply_patch"),
 		};
 		ctx.session_id = self.session_id.clone();
-		ctx.session_max_steps = Some(
-			self
-				.config
-				.max_steps
-				.min(self.config.live_app_config().execution_max_steps)
-				.max(1),
-		);
+		ctx.session_max_steps = Some(self.config.max_steps.min(live.execution_max_steps).max(1));
 		ctx.workspace_name = self.workspace_name.clone();
 		ctx.call_id = call_id.clone().filter(|id| !id.is_empty());
 		ctx.parent_call_id = ctx.call_id.clone();

@@ -1356,9 +1356,10 @@ mod tests {
 
 	fn hashline_ctx(mut ctx: ToolContext<'static>) -> ToolContext<'static> {
 		ctx.edit_settings = EditSettings {
-			mode:               EditMode::Hashline,
+			mode: EditMode::Hashline,
 			enforce_seen_lines: false,
-			syntax_check:       true,
+			syntax_check: true,
+			..EditSettings::default()
 		};
 		ctx
 	}
@@ -1942,9 +1943,10 @@ mod tests {
 			ToolLimits::new(64 * 1024, 1_048_576),
 		);
 		ctx.edit_settings = EditSettings {
-			mode:               EditMode::Hashline,
+			mode: EditMode::Hashline,
 			enforce_seen_lines: false,
-			syntax_check:       true,
+			syntax_check: true,
+			..EditSettings::default()
 		};
 		ctx
 	}

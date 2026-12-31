@@ -165,6 +165,7 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("execution.retry_sleep_cap_secs", execution_retry_sleep_cap_secs);
 	present!("execution.retry_on_thinking_only", execution_retry_on_thinking_only);
 	present!("execution.preserve_and_continue", execution_preserve_and_continue);
+	present!("execution.wrap_up_enabled", execution_wrap_up_enabled);
 	present!("execution.thinking_level", execution_thinking_level);
 	present!("subagents.max_depth", subagents_max_depth);
 	present!("subagents.max_concurrent", subagents_max_concurrent);
@@ -176,8 +177,11 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("compaction.max_output_tokens", compaction_max_output_tokens);
 	present!("compaction.fast_model", compaction_fast_model);
 	present!("edit.mode", edit_mode);
+	present!("edit.model_overrides", edit_model_overrides);
 	present!("edit.enforce_seen_lines", edit_enforce_seen_lines);
 	present!("edit.syntax_check", edit_syntax_check);
+	present!("edit.hashline_post_context_lines", edit_hashline_post_context_lines);
+	present!("edit.hashline_fallback_after", edit_hashline_fallback_after);
 	present!("context.context_files", context_context_files);
 	present!("context.max_file_bytes", context_max_file_bytes);
 	present!("context.max_total_bytes", context_max_total_bytes);
@@ -323,6 +327,9 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 		section(&mut root, "execution")
 			.insert("preserve_and_continue".into(), toml::Value::Boolean(v));
 	}
+	if let Some(v) = patch.execution_wrap_up_enabled {
+		section(&mut root, "execution").insert("wrap_up_enabled".into(), toml::Value::Boolean(v));
+	}
 	if let Some(level) = &patch.execution_thinking_level {
 		section(&mut root, "execution")
 			.insert("thinking_level".into(), toml::Value::String(level.clone().unwrap_or_default()));
@@ -359,11 +366,24 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 		section(&mut root, "edit")
 			.insert("mode".into(), toml::Value::String(edit_mode_name(mode).into()));
 	}
+	if let Some(map) = &patch.edit_model_overrides {
+		let mut table = toml::Table::new();
+		for (model, mode) in map {
+			table.insert(model.clone(), toml::Value::String(edit_mode_name(*mode).into()));
+		}
+		section(&mut root, "edit").insert("model_overrides".into(), toml::Value::Table(table));
+	}
 	if let Some(v) = patch.edit_enforce_seen_lines {
 		section(&mut root, "edit").insert("enforce_seen_lines".into(), toml::Value::Boolean(v));
 	}
 	if let Some(v) = patch.edit_syntax_check {
 		section(&mut root, "edit").insert("syntax_check".into(), toml::Value::Boolean(v));
+	}
+	if let Some(n) = patch.edit_hashline_post_context_lines {
+		section(&mut root, "edit").insert("hashline_post_context_lines".into(), int_usize(n));
+	}
+	if let Some(n) = patch.edit_hashline_fallback_after {
+		section(&mut root, "edit").insert("hashline_fallback_after".into(), int_usize(n));
 	}
 	if let Some(v) = patch.context_context_files {
 		section(&mut root, "context").insert("context_files".into(), toml::Value::Boolean(v));
@@ -852,6 +872,7 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 		"execution.preserve_and_continue",
 		serde_json::json!(config.execution_preserve_and_continue)
 	);
+	put!("execution.wrap_up_enabled", serde_json::json!(config.execution_wrap_up_enabled));
 	put!("execution.thinking_level", serde_json::json!(config.execution_thinking_level));
 	put!("subagents.max_depth", serde_json::json!(config.subagents_max_depth));
 	put!("subagents.max_concurrent", serde_json::json!(config.subagents_max_concurrent));
@@ -863,8 +884,19 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("compaction.max_output_tokens", serde_json::json!(config.compaction_max_output_tokens));
 	put!("compaction.fast_model", serde_json::json!(config.compaction_fast_model));
 	put!("edit.mode", serde_json::json!(edit_mode_name(config.edit_mode)));
+	let edit_overrides: BTreeMap<String, String> = config
+		.edit_model_overrides
+		.iter()
+		.map(|(model, mode)| (model.clone(), edit_mode_name(*mode).to_string()))
+		.collect();
+	put!("edit.model_overrides", serde_json::json!(edit_overrides));
 	put!("edit.enforce_seen_lines", serde_json::json!(config.edit_enforce_seen_lines));
 	put!("edit.syntax_check", serde_json::json!(config.edit_syntax_check));
+	put!(
+		"edit.hashline_post_context_lines",
+		serde_json::json!(config.edit_hashline_post_context_lines)
+	);
+	put!("edit.hashline_fallback_after", serde_json::json!(config.edit_hashline_fallback_after));
 	put!("context.context_files", serde_json::json!(config.context_context_files));
 	put!("context.max_file_bytes", serde_json::json!(config.context_max_file_bytes));
 	put!("context.max_total_bytes", serde_json::json!(config.context_max_total_bytes));

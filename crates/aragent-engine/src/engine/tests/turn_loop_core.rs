@@ -913,6 +913,176 @@ async fn retry_after_above_live_sleep_cap_fails_fast_without_waiting() {
 }
 
 #[tokio::test]
+async fn at_compaction_keys_defer_until_boundary_and_model_overrides_apply_on_switch() {
+	use crate::{config::AppConfig, edit_core::EditMode};
+	let mut actor = test_actor(&[]);
+	let live = Arc::clone(&actor.config.live_config);
+	let mut pending = AppConfig::default();
+	pending.edit_mode = EditMode::Hashline;
+	pending
+		.edit_model_overrides
+		.insert("m-override".to_string(), EditMode::ApplyPatch);
+	pending.tools_disabled = vec!["bash".to_string()];
+	pending.discovery_skills = false;
+	pending.context_append_system_prompt = Some("pending".to_string());
+	pending.memory_enabled = false;
+	pending.edit_enforce_seen_lines = true;
+	pending.compaction_threshold_percent = 50;
+	*live.write().expect("live") = pending;
+
+	// Before the boundary, AtCompaction/NextSession keys stay latched.
+	assert_eq!(actor.latched.edit_mode, EditMode::Replace);
+	assert!(actor.latched.tools_disabled.is_empty());
+	assert!(actor.latched.discovery_skills);
+	assert!(actor.latched.context_append_system_prompt.is_none());
+	assert!(actor.latched.memory_enabled);
+	assert!(!actor.latched.enforce_seen_lines);
+
+	// OnModelSwitch: roster recomputes immediately for the new model's override.
+	let _ = actor.build_model_request("m-override", &[], None, None);
+	let latch = actor.roster_latch.as_ref().expect("roster latched");
+	assert_eq!(latch.model, "m-override");
+	assert_eq!(latch.edit_mode, EditMode::ApplyPatch);
+	// Model switch resets the hashline failure streak.
+	actor.hashline_failures.store(4, Ordering::SeqCst);
+	actor.note_active_model("m-other");
+	assert_eq!(actor.hashline_failures.load(Ordering::SeqCst), 0);
+
+	// Compaction boundary applies AtCompaction keys, never NextSession ones.
+	actor
+		.append_event(EventKind::ContextCompacted {
+			summary:             "summary".to_string(),
+			compacted_until_seq: 0,
+			tokens_before:       10,
+			tokens_after:        5,
+			model:               Some("m".to_string()),
+			usage:               None,
+		})
+		.await
+		.expect("append compacted");
+	assert_eq!(actor.latched.edit_mode, EditMode::Hashline);
+	assert_eq!(actor.latched.tools_disabled, vec!["bash".to_string()]);
+	assert!(!actor.latched.discovery_skills);
+	assert_eq!(actor.latched.context_append_system_prompt.as_deref(), Some("pending"));
+	assert!(!actor.latched.memory_enabled);
+	assert!(!actor.latched.enforce_seen_lines, "NextSession key stays latched");
+	assert_eq!(
+		actor.latched.compaction_threshold_percent,
+		AppConfig::default().compaction_threshold_percent,
+		"NextSession structural cap stays latched"
+	);
+}
+
+#[tokio::test]
+async fn steer_absorption_resets_empty_stop_streak() {
+	use crate::queue::{QueuedPrompt, TurnPromptInput};
+	let mut actor = test_actor(&[]);
+	let mut state = TurnState::new(4);
+	state.empty_stops = 3;
+	let queued = QueuedPrompt {
+		input:   TurnPromptInput {
+			prompt_id:         "steer-1".to_string(),
+			text:              "pivot".to_string(),
+			model:             "m".to_string(),
+			attachments:       Vec::new(),
+			thinking_level:    None,
+			max_output_tokens: None,
+		},
+		turn_id: "t-followup".to_string(),
+	};
+	assert!(crate::queue::try_enqueue_followup(&actor.pending_followups, queued));
+	let shared = Arc::new(Mutex::new(HashMap::new()));
+	let (_tx, cancel) = tokio::sync::watch::channel(false);
+	let absorbed = actor
+		.absorb_steers("t-1", &shared, &cancel, &mut state)
+		.await
+		.expect("absorb steer");
+	assert!(absorbed);
+	assert_eq!(state.empty_stops, 0, "steer starts a fresh empty-stop budget");
+}
+
+#[tokio::test]
+async fn parent_max_steps_grants_one_tools_disabled_wrap_up_step() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::Deltas {
+			deltas:   Vec::new(),
+			response: ModelResponse {
+				text:          String::new(),
+				tool_calls:    vec![ToolCall {
+					id:                "c1".to_string(),
+					name:              "read".to_string(),
+					arguments:         json!({"path": "missing.txt"}),
+					thought_signature: None,
+				}],
+				reasoning:     String::new(),
+				usage:         None,
+				finish_reason: Some("tool_calls".to_string()),
+			},
+		},
+		ScriptStep::Deltas {
+			deltas:   Vec::new(),
+			response: scripted_response("final summary", None),
+		},
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new(
+		Arc::clone(&store),
+		model,
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), max_steps: 1, ..EngineConfig::default() },
+	);
+	let session_id = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create")["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "go", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	let recorded = recorded.lock().expect("recorded");
+	assert_eq!(recorded.len(), 2, "one wrap-up request after max_steps");
+	assert!(recorded[1].tool_names.is_empty(), "wrap-up disables tools");
+	assert!(
+		recorded[1]
+			.messages
+			.last()
+			.is_some_and(|message| message.role == MessageRole::User
+				&& message.text.contains("Step limit reached")),
+		"ephemeral wrap-up tail missing: {:?}",
+		recorded[1].messages.last()
+	);
+	let events = stored_events(&store, &session_id);
+	assert!(
+		events.iter().any(|event| matches!(
+			&event.kind,
+			EventKind::TurnFinished { data, .. } if data.status == TurnStatus::Completed
+		)),
+		"wrap-up salvages the turn: {events:?}"
+	);
+	assert!(
+		events.iter().all(|event| !serde_json::to_string(event)
+			.expect("serialize")
+			.contains("Step limit reached")),
+		"wrap-up notice is never journaled"
+	);
+	host.shutdown().await;
+}
+
+#[tokio::test]
 async fn cancel_during_retry_wait_cancels_turn_without_next_attempt() {
 	let mut error = ApiError::new(ErrorCode::RateLimited, "slow down");
 	error.retry_after_ms = Some(10_000);
