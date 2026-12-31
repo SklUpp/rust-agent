@@ -620,7 +620,7 @@ mod tests {
 			(r#"{"data":[{"index":0}]}"#, 1, None),
 			(r#"{"data":[{"index":0,"embedding":[]}]}"#, 1, None),
 			(r#"{"data":[{"index":0,"embedding":["x"]}]}"#, 1, None),
-			(r#"{"data":[{"index":0,"embedding":[1.0,2.0]}]}"#, 1, None),
+			(r#"{"data":[{"index":0,"embedding":[1.0,2.0]}]}"#, 1, Some(1)),
 			(r#"{"data":[{"index":0,"embedding":[1.0]}]}"#, 1, Some(2)),
 			(r#"{"data":[{"index":0,"embedding":[1.0,2.0]},{"index":1,"embedding":[3.0]}]}"#, 2, None),
 		];

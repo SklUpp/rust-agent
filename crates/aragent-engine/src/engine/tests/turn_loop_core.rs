@@ -1036,7 +1036,13 @@ async fn parent_max_steps_grants_one_tools_disabled_wrap_up_step() {
 		Arc::new(AllowPolicy),
 		Arc::new(AllowApproval),
 		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
-		EngineConfig { system_prompt: String::new(), max_steps: 1, ..EngineConfig::default() },
+		{
+			let mut config = EngineConfig::default();
+			config.system_prompt = String::new();
+			config.app_config.execution_max_steps = 1;
+			config.max_steps = 1;
+			config
+		},
 	);
 	let session_id = host
 		.execute("session.create", json!({}))

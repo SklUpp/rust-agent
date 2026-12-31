@@ -352,7 +352,19 @@ impl AppHost {
 		*self
 			.hooks
 			.lock()
-			.unwrap_or_else(|poison| poison.into_inner()) = hooks;
+			.unwrap_or_else(|poison| poison.into_inner()) = Arc::clone(&hooks);
+		// Rebase registered per-session pipelines onto the new base
+		// (preserving project composition/enabled/fired state) so
+		// subagents spawned afterwards inherit hooks installed
+		// after the parent session opened. Actors keep the Arc they
+		// were opened with (documented snapshot lifetime above).
+		let mut active = self
+			.active_hook_pipelines
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		for pipeline in active.values_mut() {
+			*pipeline = Arc::new(pipeline.reforked_on(&hooks));
+		}
 	}
 
 	fn hooks_snapshot(&self) -> Arc<HookPipeline> {
@@ -1899,8 +1911,6 @@ impl SessionSearchPort for FilteredSessionSearchPort {
 /// child `SessionActor` turn (persisted parent-linked journal, parent workspace
 /// bundle, registry subset, role system prompt, parent cancel cascade)
 /// and returns its outcome. Child events are not forwarded to the parent
-/// UI; only `[<child-id>] <tool>` progress lines reach the parent
-/// `ToolProgress`.
 impl AppHostSpawner {
 	fn hooks_snapshot(&self) -> Arc<HookPipeline> {
 		self
@@ -1908,6 +1918,24 @@ impl AppHostSpawner {
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone()
+	}
+}
+
+/// Removes a child session's registry entry on drop — including
+/// when the spawn future is cancelled mid-await (cleanup placed
+/// after the await would leak the entry and its retained pipeline).
+struct ChildHookRegistration {
+	registry: Arc<Mutex<HashMap<String, Arc<HookPipeline>>>>,
+	child_id: String,
+}
+
+impl Drop for ChildHookRegistration {
+	fn drop(&mut self) {
+		self
+			.registry
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.remove(&self.child_id);
 	}
 }
 
@@ -2249,6 +2277,10 @@ impl SubagentSpawner for AppHostSpawner {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.insert(child_id.clone(), Arc::clone(&hooks));
+		let _registration = ChildHookRegistration {
+			registry: Arc::clone(&self.active_hook_pipelines),
+			child_id: registry_child_id,
+		};
 		let supervisor = SubagentSupervisor {
 			child_id,
 			parent_session_id: parent_session_id.clone(),
@@ -2279,11 +2311,6 @@ impl SubagentSpawner for AppHostSpawner {
 		let outcome_result = outcome_rx
 			.await
 			.map_err(|_| ApiError::internal("subagent supervisor dropped outcome"));
-		self
-			.active_hook_pipelines
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner)
-			.remove(&registry_child_id);
 		outcome_result?
 	}
 }

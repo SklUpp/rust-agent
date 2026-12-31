@@ -972,7 +972,13 @@ impl SessionActor {
 						fixed_prompt_tokens,
 					);
 					conversation = if halved.len() > cap {
-						tail_suffix(&halved, cap).to_string()
+						// Degenerate cap (window below the output
+						// reserve): floor at half of `halved` so the
+						// retry never sends an empty conversation
+						// (summary-from-nothing). Halving still
+						// guarantees progress each retry.
+						let floor = halved.len() / 2;
+						tail_suffix(&halved, cap.max(floor)).to_string()
 					} else {
 						halved
 					};

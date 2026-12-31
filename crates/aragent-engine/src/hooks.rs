@@ -253,7 +253,7 @@ const MAX_STREAM_SESSIONS: usize = 64;
 /// Per-session L3 repeat state: completed-turn counter (advanced by
 /// `on_turn_end`) plus, per rule name, the counter value at its last
 /// fire.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct SessionStreamState {
 	turn_count: u64,
 	last_fired: HashMap<String, u64>,
@@ -272,7 +272,7 @@ impl SessionStreamState {
 /// Bounded L3 state: per-session repeat state plus the
 /// insertion-ordered session ids backing the cap, so the
 /// oldest-inserted session evicts first.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct FiredStreamRules {
 	order:    VecDeque<String>,
 	sessions: HashMap<String, SessionStreamState>,
@@ -394,6 +394,25 @@ impl HookPipeline {
 			enabled:            AtomicBool::new(self.is_enabled()),
 			project:            self.project.clone(),
 		}
+	}
+
+	/// Fork of `new_base` preserving this pipeline's per-session
+	/// state (composed project hooks, enabled kill-switch, fired
+	/// stream-rule state). Used when the host installs a new base
+	/// pipeline after sessions opened: children spawned afterwards
+	/// see the new base without losing the parent's composition.
+	pub fn reforked_on(&self, new_base: &HookPipeline) -> Self {
+		let mut fresh = new_base.forked_for_session();
+		fresh.project = self.project.clone();
+		fresh.enabled = AtomicBool::new(self.is_enabled());
+		fresh.fired_stream_rules = Mutex::new(
+			self
+				.fired_stream_rules
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clone(),
+		);
+		fresh
 	}
 
 	/// Registers a stream rule by name: re-registering the same name
