@@ -33,6 +33,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
@@ -105,14 +108,19 @@ private fun rememberMarkdownBlocks(text: String): List<MarkdownBlock>? {
     var lastBlocksText by remember { mutableStateOf<String?>(null) }
     val inherited = lastBlocks?.takeIf { lastBlocksText != null && text.startsWith(lastBlocksText!!) }
     val displayed = syncBlocks ?: inherited
-    LaunchedEffect(text, syncBlocks) {
-        if (syncBlocks == null) {
-            val parsed = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(text) }
-            lastBlocks = parsed
-            lastBlocksText = text
-        } else {
-            lastBlocks = syncBlocks
-            lastBlocksText = text
+    // Conflated parse pipeline (ATT-33): one effect for the row's
+    // lifetime; snapshotFlow + conflate drops intermediate streaming
+    // texts while a parse runs instead of cancelling and restarting
+    // a whole-text reparse per token. The sync path (syncBlocks)
+    // owns short texts; only over-threshold snapshots parse here.
+    val latestText by rememberUpdatedState(text)
+    LaunchedEffect(Unit) {
+        snapshotFlow { latestText }.conflate().collect { snapshot ->
+            if (snapshot.length > MAX_SYNC_MARKDOWN_CHARS) {
+                val parsed = withContext(Dispatchers.Default) { parseMarkdownBlocksCached(snapshot) }
+                lastBlocks = parsed
+                lastBlocksText = snapshot
+            }
         }
     }
     return displayed
