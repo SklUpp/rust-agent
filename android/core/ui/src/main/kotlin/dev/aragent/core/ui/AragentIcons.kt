@@ -717,24 +717,21 @@ object AragentIcons {
                     BRANCH_CURVE_DY,
                 )
                 horizontalLineToRelative(BRANCH_ARM_LEN_NEG)
-                moveTo(6.0f, 3.0f)
-                curveTo(7.0f, 3.0f, 7.8f, 3.8f, 7.8f, 4.8f)
-                curveTo(7.8f, 5.8f, 7.0f, 6.6f, 6.0f, 6.6f)
-                curveTo(5.0f, 6.6f, 4.2f, 5.8f, 4.2f, 4.8f)
-                curveTo(4.2f, 3.8f, 5.0f, 3.0f, 6.0f, 3.0f)
-                close()
-                moveTo(6.0f, 11.4f)
-                curveTo(7.0f, 11.4f, 7.8f, 12.2f, 7.8f, 13.2f)
-                curveTo(7.8f, 14.2f, 7.0f, 15.0f, 6.0f, 15.0f)
-                curveTo(5.0f, 15.0f, 4.2f, 14.2f, 4.2f, 13.2f)
-                curveTo(4.2f, 12.2f, 5.0f, 11.4f, 6.0f, 11.4f)
-                close()
-                moveTo(18.0f, 6.0f)
-                curveTo(19.0f, 6.0f, 19.8f, 6.8f, 19.8f, 7.8f)
-                curveTo(19.8f, 8.8f, 19.0f, 9.6f, 18.0f, 9.6f)
-                curveTo(17.0f, 9.6f, 16.2f, 8.8f, 16.2f, 7.8f)
-                curveTo(16.2f, 6.8f, 17.0f, 6.0f, 18.0f, 6.0f)
-                close()
+                // Node rings (r=BRANCH_NODE_RADIUS, kappa offset
+                // BRANCH_NODE_KAPPA): two on the left spine, one right.
+                fun branchNodeRing(centerX: Float, top: Float) {
+                    val radius = BRANCH_NODE_RADIUS
+                    val kappa = BRANCH_NODE_KAPPA
+                    moveTo(centerX, top)
+                    curveTo(centerX + kappa, top, centerX + radius, top + radius - kappa, centerX + radius, top + radius)
+                    curveTo(centerX + radius, top + radius + kappa, centerX + kappa, top + 2 * radius, centerX, top + 2 * radius)
+                    curveTo(centerX - kappa, top + 2 * radius, centerX - radius, top + radius + kappa, centerX - radius, top + radius)
+                    curveTo(centerX - radius, top + radius - kappa, centerX - kappa, top, centerX, top)
+                    close()
+                }
+                branchNodeRing(BRANCH_LEFT_X, EDGE)
+                branchNodeRing(BRANCH_LEFT_X, BRANCH_NODE_BOTTOM_TOP)
+                branchNodeRing(BRANCH_RIGHT_X, BRANCH_RIGHT_TOP)
             }
         }
 
