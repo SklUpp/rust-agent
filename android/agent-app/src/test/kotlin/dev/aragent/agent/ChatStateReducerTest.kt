@@ -368,6 +368,42 @@ class ChatStateReducerTest {
     }
 
     @Test
+    fun cancelledAskQueueMarksEveryAskAndPreservesOrder() {
+        val effective = listOf(
+            UiAsk(requestId = "q1"),
+            UiAsk(requestId = "q2", cancelled = true),
+            UiAsk(requestId = "q3"),
+        )
+        val cancelled = cancelledAskQueue(effective)
+        assertEquals(listOf("q1", "q2", "q3"), cancelled.map { it.requestId })
+        assertTrue(cancelled.all { it.cancelled })
+        assertTrue(cancelledAskQueue(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun rewindConfirmGatesBusyAndFailedPreview() {
+        fun gate(
+            busy: Boolean = false,
+            mode: RewindMode = RewindMode.Both,
+            loading: Boolean = false,
+            failed: Boolean = false,
+            present: Boolean = true,
+            blank: Boolean = false,
+        ) = rewindConfirmEnabled(busy, mode, loading, failed, present, blank)
+
+        assertTrue(gate())
+        assertFalse(gate(busy = true))
+        assertFalse(gate(loading = true))
+        assertFalse(gate(failed = true))
+        assertFalse(gate(present = false))
+        assertFalse(gate(blank = true))
+        assertTrue(gate(mode = RewindMode.FilesOnly))
+        // ChatOnly needs no file preview, even a failed one.
+        assertTrue(gate(mode = RewindMode.ChatOnly, failed = true, present = false, blank = true))
+        assertFalse(gate(mode = RewindMode.ChatOnly, busy = true))
+    }
+
+    @Test
     fun sessionBusyStaleReleaseAfterResetCannotClearNewOwner() {
         val owners = SessionBusyOwners()
         val stale = owners.acquire()

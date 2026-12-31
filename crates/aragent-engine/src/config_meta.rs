@@ -169,7 +169,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"subagents.max_depth",
 		"subagents",
-		Live,
+		NextSession,
 		Allow,
 		"How deep subagents may nest (0 = no task tool for children).",
 		"2 keeps recursion bounded; 0 disables delegation entirely.",
@@ -185,7 +185,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"subagents.explorer_steps",
 		"subagents",
-		Live,
+		NextSession,
 		Allow,
 		"Soft step budget for explorer subagents.",
 		"40 covers most read-only sweeps.",
@@ -193,7 +193,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"subagents.reviewer_steps",
 		"subagents",
-		Live,
+		NextSession,
 		Allow,
 		"Soft step budget for reviewer subagents.",
 		"50 leaves room for a full diff review pass.",
@@ -337,7 +337,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"web.search_fallback_ddg",
 		"web",
-		Live,
+		NextSession,
 		Allow,
 		"Fall back to DuckDuckGo when the primary search provider fails.",
 		"Keep true for resilience; disable for strict provider-only setups.",
@@ -345,7 +345,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"web.fetch_allow_local",
 		"web",
-		Live,
+		NextSession,
 		Forbid,
 		"Allow web_fetch to reach loopback/private addresses.",
 		"False blocks SSRF to a local router; projects must not enable it.",

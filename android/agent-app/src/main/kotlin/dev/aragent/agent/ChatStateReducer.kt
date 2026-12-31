@@ -145,6 +145,13 @@ internal fun restoredDraft(current: String, restoredTexts: List<String>): String
     }
 }
 
+/** Turn-cancelled ask queue: EVERY effective ask is marked
+ *  cancelled (head and queued alike) — the engine dropped those
+ *  gates with the turn, so none may surface later as a live-looking
+ *  zombie prompt. Order and identity preserved. */
+internal fun cancelledAskQueue(effective: List<UiAsk>): List<UiAsk> =
+    effective.map { it.copy(cancelled = true) }
+
 /** Abort-drop queue reconciliation transform: [serverQueue] (the
  *  `queue.list` snapshot) replaces the chips; texts/attachments of
  *  vanished chips return to the draft/composer staging, capped at

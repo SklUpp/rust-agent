@@ -3926,7 +3926,7 @@ class AgentChatViewModel(
                         finalized
                     }
                     val cancelledAsks = if (turnStatus == TurnStatus.Cancelled) {
-                        effectiveAsksOf(state).map { it.copy(cancelled = true) }
+                        cancelledAskQueue(effectiveAsksOf(state))
                     } else {
                         emptyList()
                     }

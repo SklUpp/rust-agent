@@ -1237,6 +1237,21 @@ private fun ToolScrollableContent(
             .fillMaxWidth()
             .drawWithContent {
                 drawContent()
+                // Bottom fade while forward-scrollable (draw-only);
+                // independent of the scrollbar fade alpha below.
+                if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
+                    val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
+                    val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, fadeColor),
+                            startY = fadeTop,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(0f, fadeTop),
+                        size = Size(size.width, size.height - fadeTop),
+                    )
+                }
                 val alpha = fade.value
                 if (alpha <= 0f) return@drawWithContent
                 val barPx = TOOL_SCROLLBAR_WIDTH.toPx()
@@ -1256,20 +1271,6 @@ private fun ToolScrollableContent(
                         topLeft = Offset(size.width - barPx - insetPx, top),
                         size = Size(barPx, thumb),
                         cornerRadius = radius,
-                    )
-                }
-                // Bottom fade while forward-scrollable (draw-only).
-                if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
-                    val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
-                    val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, fadeColor),
-                            startY = fadeTop,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(0f, fadeTop),
-                        size = Size(size.width, size.height - fadeTop),
                     )
                 }
                 val maxH = horizontalState.maxValue
