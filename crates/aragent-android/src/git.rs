@@ -439,7 +439,13 @@ impl AndroidGitPort {
 			)
 			.map_err(map_vcs_error)?;
 		let keep = self.inner.max_turns_per_session;
-		if checkpoint.turn_seq > keep as u64
+		// Gate on the session's actual ref count (turn_seq is a
+		// journal seq crossing the threshold within a few turns):
+		// pruning is a full mark-and-sweep and must not run inline
+		// on turns where no ref would be removed.
+		if shadow
+			.session_checkpoint_count(&checkpoint.session_id)
+			.is_ok_and(|count| count > keep)
 			&& let Err(error) = shadow.shadow_prune(keep)
 		{
 			tracing::warn!(ev = "git.shadow_prune_failed", error = %error);

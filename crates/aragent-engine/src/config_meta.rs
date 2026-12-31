@@ -410,7 +410,8 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		NextSession,
 		Allow,
 		"Maximum file size captured in a shadow checkpoint, in MiB (0 excludes non-empty files).",
-		"4 keeps snapshots small; tracked files above the cap are skipped and never truncated.",
+		"4 keeps snapshots small; tracked files above the cap are skipped and never truncated. \
+		 Applies after app restart.",
 	),
 	key(
 		"checkpoints.max_turns_per_session",
@@ -418,7 +419,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		NextSession,
 		Allow,
 		"Maximum shadow checkpoints retained per session before pruning.",
-		"50 bounds disk growth while keeping a deep rewind window.",
+		"50 bounds disk growth while keeping a deep rewind window. Applies after app restart.",
 	),
 	key(
 		"checkpoints.excludes",
@@ -426,7 +427,8 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		NextSession,
 		AddOnly,
 		"Extra gitignore-style paths excluded from shadow checkpoints.",
-		"Projects may only add entries on top of the hard exclusion floor.",
+		"Projects may only add entries on top of the hard exclusion floor. Applies after app \
+		 restart.",
 	),
 	key(
 		"memory.enabled",

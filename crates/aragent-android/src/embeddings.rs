@@ -142,6 +142,24 @@ impl HttpEmbeddingClient {
 				error
 			}
 		})?;
+		// Plaintext HTTP to a non-loopback host would expose memory
+		// text (and accept injected vectors): remote endpoints must
+		// use HTTPS. Loopback http stays allowed for local servers.
+		if allow_remote
+			&& let Ok(url) = reqwest::Url::parse(&base_url)
+			&& url.scheme() == "http"
+		{
+			let host = url.host_str().unwrap_or_default();
+			let loopback = host.eq_ignore_ascii_case("localhost")
+				|| host
+					.parse::<std::net::IpAddr>()
+					.is_ok_and(|ip| ip.is_loopback());
+			if !loopback {
+				return Err(ApiError::invalid_request(
+					"remote embeddings base URL must use https (http is loopback-only)",
+				));
+			}
+		}
 		let model = model.trim().to_string();
 		if model.is_empty() {
 			return Err(ApiError::invalid_request("embeddings model is required"));
@@ -534,6 +552,24 @@ mod tests {
 				.expect("local compat")
 				.endpoint(),
 			"http://127.0.0.1:11434/v1/embeddings"
+		);
+	}
+
+	#[test]
+	fn openai_compat_remote_http_refused() {
+		let remote = app_config("openai_compat", "http://api.example.com/v1", "m", true);
+		let error = HttpEmbeddingClient::new(&remote)
+			.err()
+			.expect("http remote refused");
+		assert_eq!(error.code, ErrorCode::InvalidRequest);
+		assert!(error.message.contains("https"), "{}", error.message);
+
+		let local = app_config("openai_compat", "http://localhost:11434", "m", true);
+		assert_eq!(
+			HttpEmbeddingClient::new(&local)
+				.expect("loopback http allowed")
+				.endpoint(),
+			"http://localhost:11434/v1/embeddings"
 		);
 	}
 

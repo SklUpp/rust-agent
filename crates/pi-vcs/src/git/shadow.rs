@@ -308,6 +308,12 @@ impl ShadowRepo {
 	) -> Result<ShadowPruneReport> {
 		let _lock = OpLock::acquire(&self.store)?;
 		let refs_removed = self.prune_checkpoint_refs(keep_per_session)?;
+		if refs_removed == 0 {
+			// Nothing became unreachable: skip the full tree walk +
+			// loose-object listing. Stale-object sweeping remains
+			// opportunistic on prunes that do remove refs.
+			return Ok(ShadowPruneReport { refs_removed, objects_removed: 0 });
+		}
 		let repo = self.open_shadow_gix()?;
 		let mut live = BTreeSet::new();
 		collect_ref_targets(&self.gitdir, &self.gitdir.join("refs"), &mut live);
@@ -330,6 +336,28 @@ impl ShadowRepo {
 				removed.saturating_add(self.delete_ref_dir(&self.gitdir.join(base).join(session))?);
 		}
 		Ok(removed)
+	}
+
+	/// Number of checkpoint ref files stored for `session` (0 when the
+	/// session cage does not exist yet). Callers gate retention
+	/// pruning on this so the full mark-and-sweep does not run on
+	/// turns where nothing would be removed.
+	pub fn session_checkpoint_count(&self, session: &str) -> Result<usize> {
+		mutate::validate_checkpoint_session(session)?;
+		let dir = self.gitdir.join(CHECKPOINT_REFS_DIR).join(session);
+		let entries = match std::fs::read_dir(&dir) {
+			Ok(entries) => entries,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+			Err(error) => return Err(Error::from(error)),
+		};
+		let mut count = 0usize;
+		for entry in entries {
+			let entry = entry?;
+			if entry.file_type()?.is_file() {
+				count += 1;
+			}
+		}
+		Ok(count)
 	}
 
 	/// Restore the workspace to `checkpoint` with diff-scoped delete of files
