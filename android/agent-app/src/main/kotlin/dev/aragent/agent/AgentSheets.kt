@@ -90,7 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.chatui.ChatTimelineItem
-import dev.aragent.core.chatui.isBenignSkip
+import dev.aragent.core.chatui.digestFailedToolCount
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
@@ -738,6 +738,7 @@ internal fun AskSheet(
                 error = error,
                 submitting = submitting,
                 onRespond = onRespond,
+                onDismiss = onDismiss,
                 modal = true,
             )
         }
@@ -768,6 +769,7 @@ internal fun AskCard(
     error: String?,
     submitting: Boolean,
     onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
+    onDismiss: () -> Unit = {},
     modal: Boolean = false,
 ) {
     var selections by rememberSaveable(
@@ -783,7 +785,6 @@ internal fun AskCard(
         stateSaver = askCustomSelectedSaver(),
     ) { mutableStateOf<Set<String>>(emptySet()) }
     var expanded by rememberSaveable(ask.requestId) { mutableStateOf(true) }
-    var minimized by rememberSaveable(ask.requestId) { mutableStateOf(false) }
     // Package 8 (owner): numbered question tabs (tap jumps to question).
     var activeQuestionIndex by rememberSaveable(ask.requestId) { mutableIntStateOf(0) }
     val questionListState = rememberScrollState()
@@ -858,15 +859,6 @@ internal fun AskCard(
         focusManager.clearFocus()
         hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
-    if (minimized && modal) {
-        CollapsedPromptStrip(
-            icon = AragentIcons.AutoMirrored.Outlined.Chat,
-            iconTint = if (ask.cancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-            title = compactTitle,
-            onExpand = { minimized = false },
-        )
-        return
-    }
     PromptCardShell(
         stripeColor = if (ask.cancelled) MaterialTheme.colorScheme.error else null,
     ) {
@@ -886,7 +878,7 @@ internal fun AskCard(
                     .clip(MaterialTheme.shapes.small)
                     .then(
                         if (modal) {
-                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { minimized = true }
+                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { onDismiss() }
                         } else {
                             Modifier.clickable { expanded = !expanded }
                         },
@@ -933,8 +925,12 @@ internal fun AskCard(
                 ) {
                     ask.questions.forEachIndexed { index, question ->
                         val tabLabel = (index + 1).toString()
-                        val answered = (question.id in selections && selections[question.id].orEmpty().isNotEmpty()) ||
-                            question.id in customSelectedIds
+                        val answered = isAskQuestionAnswered(
+                            question,
+                            selections[question.id].orEmpty(),
+                            question.id in customSelectedIds,
+                            customs[question.id].orEmpty(),
+                        )
                         Box(
                             modifier = Modifier
                                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
@@ -2338,7 +2334,6 @@ private data class TimelineCounts(
             var user = 0
             var assistant = 0
             var tools = 0
-            var failed = 0
             var truncated = 0
             timeline.forEach { entry ->
                 when (entry) {
@@ -2348,7 +2343,6 @@ private data class TimelineCounts(
                     }
                     is ChatTimelineItem.Tool -> {
                         tools++
-                        if (entry.tool.isError && !entry.tool.isBenignSkip()) failed++
                         if (entry.tool.truncated) truncated++
                     }
                     is ChatTimelineItem.BashResult -> Unit
@@ -2358,7 +2352,9 @@ private data class TimelineCounts(
                 userMessages = user,
                 assistantMessages = assistant,
                 tools = tools,
-                failedTools = failed,
+                failedTools = digestFailedToolCount(
+                    timeline.mapNotNull { (it as? ChatTimelineItem.Tool)?.tool },
+                ),
                 truncatedTools = truncated,
             )
         }

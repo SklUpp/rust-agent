@@ -308,6 +308,30 @@ class ToolMetaPillsTest {
         )
     }
 
+    @Test
+    fun globSentinelLineIsNotCountedAsPath() {
+        assertEquals(
+            listOf(MetaPillSegment("0", MetaPillIcon.Folder)),
+            pills(
+                tool(
+                    "glob",
+                    args = """{"pattern":"*.kt"}""",
+                    output = "No files found matching pattern",
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(MetaPillSegment("1", MetaPillIcon.Folder)),
+            pills(
+                tool(
+                    "glob",
+                    args = """{"pattern":"*.kt"}""",
+                    output = "src/a.kt\n",
+                ),
+            ),
+        )
+    }
+
     // ---- task ----
 
     @Test
@@ -574,6 +598,13 @@ class ToolMetaPillsTest {
         assertEquals("128", pill?.text)
         assertEquals(MetaPillTone.Error, pill?.tone)
         assertNull(pill?.icon)
+    }
+
+    @Test
+    fun errorPillIgnoresZeroExitCodeAndFallsBackToMessage() {
+        assertEquals("timeout", errorPillSegment("timeout", exitCode = 0)?.text)
+        assertEquals("failed", errorPillSegment("failed", exitCode = 0)?.text)
+        assertEquals("exit", errorPillSegment("exit 0", exitCode = 0)?.text)
     }
 
     @Test

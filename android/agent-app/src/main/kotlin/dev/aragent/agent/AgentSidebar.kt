@@ -3,12 +3,13 @@ package dev.aragent.agent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,90 +82,96 @@ internal fun AgentSidebar(
         ) {
             Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(
-                        horizontal = LocalAragentSpacingTokens.current.lg,
-                        vertical = LocalAragentSpacingTokens.current.sm,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                    .verticalScroll(rememberScrollState()),
             ) {
-                Text(
-                    text = stringResource(R.string.app_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = sessionContextLabel(state),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ActionRow(
-                    label = stringResource(R.string.menu_sessions),
-                    icon = AragentIcons.Outlined.History,
-                    enabled = canMutateSession,
-                    onClick = onSessions,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = onNewSession,
-                    enabled = canMutateSession,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                ) {
-                    Icon(
-                        imageVector = AragentIcons.Outlined.Plus,
-                        contentDescription = stringResource(R.string.menu_new_session),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
-                    )
-                }
-            }
-            if (recentSessions.isNotEmpty()) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = MaterialTheme.shapes.medium,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
                             horizontal = LocalAragentSpacingTokens.current.lg,
-                            vertical = LocalAragentSpacingTokens.current.xs,
-                        )
-                        .clip(MaterialTheme.shapes.medium),
+                            vertical = LocalAragentSpacingTokens.current.sm,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                 ) {
-                    Column {
-                        recentSessions.forEach { session ->
-                            RecentSessionRow(
-                                session = session,
-                                isCurrent = session.id == state.sessionId,
-                                enabled = session.id == state.sessionId || canMutateSession,
-                                onClick = { onOpenRecentSession(session) },
-                                onInfo = { onOpenSessionInfo(session) },
+                    Text(
+                        text = stringResource(R.string.app_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment()),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = sessionContextLabel(state),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ActionRow(
+                        label = stringResource(R.string.menu_sessions),
+                        icon = AragentIcons.Outlined.History,
+                        enabled = canMutateSession,
+                        onClick = onSessions,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onNewSession,
+                        enabled = canMutateSession,
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                    ) {
+                        Icon(
+                            imageVector = AragentIcons.Outlined.Plus,
+                            contentDescription = stringResource(R.string.menu_new_session),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconButton),
+                        )
+                    }
+                }
+                if (recentSessions.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = LocalAragentSpacingTokens.current.lg,
+                                vertical = LocalAragentSpacingTokens.current.xs,
                             )
+                            .clip(MaterialTheme.shapes.medium),
+                    ) {
+                        Column {
+                            recentSessions.forEach { session ->
+                                RecentSessionRow(
+                                    session = session,
+                                    isCurrent = session.id == state.sessionId,
+                                    enabled = session.id == state.sessionId || canMutateSession,
+                                    onClick = { onOpenRecentSession(session) },
+                                    onInfo = { onOpenSessionInfo(session) },
+                                )
+                            }
                         }
                     }
                 }
+                ActionRow(
+                    label = stringResource(R.string.providers_title),
+                    icon = AragentIcons.Outlined.Router,
+                    enabled = canMutateSession,
+                    onClick = onProviders,
+                )
+                ActionRow(
+                    label = stringResource(R.string.diagnostics_title),
+                    icon = AragentIcons.Outlined.Diagnostics,
+                    enabled = true,
+                    onClick = onDiagnostics,
+                )
             }
-            ActionRow(
-                label = stringResource(R.string.providers_title),
-                icon = AragentIcons.Outlined.Router,
-                enabled = canMutateSession,
-                onClick = onProviders,
-            )
-            ActionRow(
-                label = stringResource(R.string.diagnostics_title),
-                icon = AragentIcons.Outlined.Diagnostics,
-                enabled = true,
-                onClick = onDiagnostics,
-            )
-            Spacer(modifier = Modifier.weight(1f))
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = LocalAragentSpacingTokens.current.sm),
                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha60),

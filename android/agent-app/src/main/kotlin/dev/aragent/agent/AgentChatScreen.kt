@@ -354,16 +354,12 @@ fun AgentChatScreen(
     var rewindPreview by remember { mutableStateOf<RewindPreviewData?>(null) }
     var rewindPreviewLoading by remember { mutableStateOf(false) }
     var rewindPreviewFailed by remember { mutableStateOf(false) }
-    LaunchedEffect(rewindTarget, rewindMode) {
+    // Preview depends only on the target, not on the files-mode choice:
+    // Both and FilesOnly share the same file diff, so toggling between
+    // them reuses the loaded preview instead of re-issuing the RPC.
+    LaunchedEffect(rewindTarget) {
         val target = rewindTarget
         if (target == null) return@LaunchedEffect
-        if (rewindMode == RewindMode.ChatOnly) {
-            // Keep any loaded preview: a blank diff forces ChatOnly and
-            // still must keep Both/FilesOnly disabled.
-            rewindPreviewLoading = false
-            rewindPreviewFailed = false
-            return@LaunchedEffect
-        }
         rewindPreviewLoading = true
         rewindPreviewFailed = false
         val preview = runCatching { viewModel.rewindPreviewFromMessage(target) }
@@ -537,7 +533,13 @@ fun AgentChatScreen(
             confirmButton = {
                 IconButton(
                     enabled = !state.sessionBusy &&
-                        !(rewindMode != RewindMode.ChatOnly && (rewindPreviewLoading || rewindDiffBlank)),
+                        !(
+                            rewindMode != RewindMode.ChatOnly &&
+                                (
+                                    rewindPreviewLoading || rewindPreviewFailed ||
+                                        rewindPreview == null || rewindDiffBlank
+                                    )
+                            ),
                     onClick = {
                         val mode = rewindMode
                         rewindTarget = null
@@ -622,7 +624,9 @@ fun AgentChatScreen(
                 onOpenRecentSession = { session ->
                     scope.launch {
                         drawerState.close()
-                        viewModel.openSession(session.id)
+                        if (session.id != state.sessionId) {
+                            viewModel.openSession(session.id)
+                        }
                     }
                 },
                 onOpenSessionInfo = { session ->
@@ -1417,9 +1421,12 @@ private fun ChatContent(
                 ),
             )
         }
+        val appLabel = remember(context) {
+            context.applicationInfo.loadLabel(context.packageManager).toString()
+        }
         val topBarTitle = topBarTitleText(
             sessionTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title,
-            appLabel = context.applicationInfo.loadLabel(context.packageManager).toString(),
+            appLabel = appLabel,
         )
         val contextUsedBreakdown = remember(state.contextBreakdown) {
             state.contextBreakdown?.let {
@@ -2085,10 +2092,13 @@ private fun ChatContent(
                 }
             }
             }
-        }
-        }
-        val hasActiveTodo = todoItems.any {
-            it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
+            Box(
+                modifier = Modifier.matchParentSize(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val hasActiveTodo = todoItems.any {
+                                it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
         }
         val allTodoDone = todoItems.isNotEmpty() && todoItems.all {
             it.status == "completed" || it.status == "abandoned" || it.status == "skipped"
@@ -2326,6 +2336,10 @@ private fun ChatContent(
                 }
             }
         }
+                }
+            }
+        }
+        }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
         val ask = state.ask
@@ -2445,10 +2459,8 @@ private fun ChatContent(
                     // Own-message send pins explicitly, but only once the
                     // send is accepted: a rejected send (disconnected,
                     // busy, corrupt, empty) must not yank the viewport
-                    // away from the user's reading position. The composer
-                    // cleared the draft optimistically, so restore the
-                    // text into VM state first: sendMessage() reads
-                    // state.input.
+                    // away from the user's reading position. state.input
+                    // already holds the draft that sendMessage() reads.
                     val sendable = state.connected && state.sessionId != null && state.model.isNotBlank()
                     val notBlocked = !state.sessionInfo.corrupt && !state.sessionBusy
                     val hasContent = text.isNotBlank() || state.pendingAttachments.isNotEmpty()
@@ -2458,7 +2470,6 @@ private fun ChatContent(
                         if (pinned != followState) logFollowTransition(followState, pinned, "send")
                         followState = pinned
                         followDetachedFromBottom = false
-                        viewModel.updateInput(text)
                         viewModel.sendMessage()
                     }
                     accepted

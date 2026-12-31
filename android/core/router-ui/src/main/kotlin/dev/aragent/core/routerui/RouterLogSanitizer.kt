@@ -12,8 +12,14 @@ object RouterLogSanitizer {
     private val CONTROL_CHARS = Regex("""[\x00-\x1F\x7F]""")
     private val SCHEME_PREFIX = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):""")
     private val URL_PATTERN = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+""")
-    private val SENSITIVE_SCHEME_PATTERN = Regex("""(?i)\b(data|blob):[^\s"']+""")
+    private val SENSITIVE_SCHEME_PATTERN = Regex("""(?i)\b(data|blob):[^\s]+""")
     private val BEARER_PATTERN = Regex("""(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+""")
+    private val BASIC_AUTH_PATTERN = Regex(
+        """\b((?i:basic|digest))\s+(?=[A-Za-z0-9+/=]{8,})(?:(?=[a-z0-9+/=]*[A-Z])|(?=[A-Za-z0-9+/=]*[0-9+/=]))[A-Za-z0-9+/=]+""",
+    )
+    private val AUTH_SCHEME_VALUE_PATTERN = Regex(
+        """(?i)\b((?:x-)?management[-_]?key|authorization|(?:set-)?cookie|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|session_id|sessionid|session|csrf|xsrf|jwt|token)\b\s*[:=]\s*(?:basic|bearer|digest|token)\s+[^\s,;"]+""",
+    )
     private val HEADER_PATTERN = Regex(
         """(?i)\b((?:x-)?management[-_]?key|authorization|(?:set-)?cookie)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:basic|bearer|digest)\s+[^\s,;]+|[A-Za-z0-9_.-]+=[^;,\s]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^;,\s]+)*|[^\s,;]+)""",
     )
@@ -86,12 +92,26 @@ object RouterLogSanitizer {
         // come from the shared diagnostics redactor; the router patterns
         // below stay unioned for cookies/session/management keys.
         val noSchemes = SENSITIVE_SCHEME_PATTERN.replace(collapsed) { match ->
-            "${match.groupValues[1].lowercase(Locale.ROOT)}:[redacted]"
+            val start = match.range.first
+            val quote = collapsed.getOrNull(start - 1)
+            val suffix = if (
+                (quote == '"' || quote == '\'') &&
+                match.value.endsWith(quote)
+            ) {
+                quote.toString()
+            } else {
+                ""
+            }
+            "${match.groupValues[1].lowercase(Locale.ROOT)}:[redacted]$suffix"
         }
-        val sharedRedacted = LogRedactor.redact(noSchemes)
+        val noAuthSchemes = AUTH_SCHEME_VALUE_PATTERN.replace(noSchemes) { match ->
+            "${match.groupValues[1]}=[redacted]"
+        }
+        val sharedRedacted = LogRedactor.redact(noAuthSchemes)
         val noSecrets = JSON_SECRET_PATTERN.replace(sharedRedacted) { match ->
             "\"${match.groupValues[1]}\":\"[redacted]\""
         }.let { BEARER_PATTERN.replace(it) { match -> "${match.groupValues[1]} [redacted]" } }
+            .let { BASIC_AUTH_PATTERN.replace(it) { match -> "${match.groupValues[1]} [redacted]" } }
             .let { HEADER_PATTERN.replace(it) { match -> "${match.groupValues[1]}=[redacted]" } }
             .let { GENERIC_SECRET_PATTERN.replace(it) { match -> "${match.groupValues[1]}=[redacted]" } }
         val noUrls = URL_PATTERN.replace(noSecrets) { match ->

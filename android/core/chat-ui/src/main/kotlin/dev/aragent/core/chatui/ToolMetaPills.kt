@@ -19,7 +19,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,6 +91,9 @@ private val META_READ_RANGE_REGEX = Regex("""^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$"""
 
 private const val HTTP_SUCCESS_MIN = 200
 private const val HTTP_SUCCESS_MAX_EXCLUSIVE = 300
+
+/** Engine status line emitted by glob when no path matched (not a path). */
+private const val GLOB_NO_FILES_SENTINEL = "No files found matching pattern"
 
 private val MEMORY_TOOL_NAMES: Set<String> =
     setOf("memory", "retain", "recall", "reflect", "memory_edit")
@@ -398,8 +400,9 @@ internal fun errorPillSegment(
     maxChars: Int = ERROR_PILL_MAX_CHARS,
 ): MetaPillSegment? {
     val trimmed = message.trim()
-    val text = if (exitCode != null) {
-        metaPillTruncate(exitCode.toString(), maxChars)
+    val code = exitCode?.takeIf { it != 0 }
+    val text = if (code != null) {
+        metaPillTruncate(code.toString(), maxChars)
     } else {
         val raw = exitCodeTextOf(trimmed)
             ?: trimmed.split(WHITESPACE_RUN_REGEX).firstOrNull { it.isNotEmpty() }
@@ -420,7 +423,7 @@ private fun exitCodeTextOf(message: String): String? {
             parts.getOrNull(2)
         else -> parts.getOrNull(1)
     }?.trimEnd(':', ';', ',', '.')
-    return number?.takeIf { it.all(Char::isDigit) }?.let { "exit $it" }
+    return number?.takeIf { it.all(Char::isDigit) && it.toIntOrNull() != 0 }?.let { "exit $it" }
 }
 
 /**
@@ -488,7 +491,8 @@ internal fun toolMetaPills(
         }
         "glob", "find" -> {
             val count = detailsRoot?.longFieldOf("count")?.toInt()
-                ?: splitVerbatimLines(presentation.outputText).count { it.isNotBlank() }
+                ?: splitVerbatimLines(presentation.outputText)
+                    .count { it.isNotBlank() && it.trim() != GLOB_NO_FILES_SENTINEL }
             listOfNotNull(globMetaPill(count, maxChars))
         }
         "task" -> listOfNotNull(
@@ -580,8 +584,13 @@ internal fun metaPillIconVector(icon: MetaPillIcon): ImageVector? = when (icon) 
     MetaPillIcon.Ask -> AragentIcons.Outlined.HelpOutline
 }
 
-/** Soft right-edge fade for over-cap error pill text. */
-private fun Modifier.errorRightFade(enabled: Boolean): Modifier = if (!enabled) {
+/** Soft right-edge fade for over-cap error pill text: paints the pill
+ *  container colour over the tail (SrcOver) instead of punching through
+ *  with a destination-out blend that would require an offscreen layer. */
+private fun Modifier.errorRightFade(
+    enabled: Boolean,
+    containerColor: Color,
+): Modifier = if (!enabled) {
     this
 } else {
     drawWithContent {
@@ -589,13 +598,12 @@ private fun Modifier.errorRightFade(enabled: Boolean): Modifier = if (!enabled) 
         val fadeStart = size.width * ERROR_PILL_FADE_START_FRACTION
         drawRect(
             brush = Brush.horizontalGradient(
-                colors = listOf(Color.Transparent, Color.Black),
+                colors = listOf(Color.Transparent, containerColor),
                 startX = fadeStart,
                 endX = size.width,
             ),
             topLeft = Offset(fadeStart, 0f),
             size = Size(size.width - fadeStart, size.height),
-            blendMode = BlendMode.DstOut,
         )
     }
 }
@@ -662,7 +670,7 @@ internal fun ToolMetaPill(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.errorRightFade(errorFade),
+                modifier = Modifier.errorRightFade(errorFade, container),
             )
         }
     }

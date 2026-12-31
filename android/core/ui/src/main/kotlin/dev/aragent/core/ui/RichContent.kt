@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -319,13 +320,12 @@ private fun TableBlock(
     var showFullView by remember(table) { mutableStateOf(false) }
     val expandLabel = stringResource(R.string.table_expand_details)
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shape = RoundedCornerShape(6.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        // Contour expand icon overlay (outside the selection container).
-        Box {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column {
                 MaybeSelectableContainer(selectable = selectable) {
                 Column(
@@ -357,23 +357,25 @@ private fun TableBlock(
                     }
                 }
             }
-            IconButton(
-                onClick = { showFullView = true },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(48.dp)
-                    .background(
-                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                        androidx.compose.foundation.shape.CircleShape,
-                    ),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                    contentDescription = expandLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+        }
+        // Contour expand icon sits outside the table's shape clip so
+        // its 48dp overlay zone is never clipped by the cell bounds.
+        IconButton(
+            onClick = { showFullView = true },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(48.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                    androidx.compose.foundation.shape.CircleShape,
+                ),
+        ) {
+            Icon(
+                imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                contentDescription = expandLabel,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
         }
     }
     if (showFullView) {
@@ -447,6 +449,7 @@ private fun MarkdownTableRow(
             Box(
                 modifier = Modifier
                     .width(widths.getOrElse(index) { 120.dp })
+                    .clipToBounds()
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
             ) {
                 val cellStyle = if (isHeader) {

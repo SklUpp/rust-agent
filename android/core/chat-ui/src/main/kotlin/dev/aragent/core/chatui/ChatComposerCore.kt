@@ -1,7 +1,5 @@
 package dev.aragent.core.chatui
 
-import android.content.Context
-import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -42,7 +40,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
@@ -69,7 +66,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -89,6 +85,7 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.rememberReduceMotion
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
 private const val SEND_STOP_ANIM_MS = 120
@@ -158,14 +155,6 @@ internal fun composerSendUsesPrimaryContainer(
     action: ComposerAction,
 ): Boolean = streaming && action == ComposerAction.Send
 
-/** Reduce Motion: system animator scale 0 disables all durations (§4). */
-private fun isAnimatorDurationScaleZero(context: Context): Boolean = runCatching {
-    Settings.Global.getFloat(
-        context.contentResolver,
-        Settings.Global.ANIMATOR_DURATION_SCALE,
-        1f,
-    ) == 0f
-}.getOrDefault(false)
 @Composable
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
 fun ChatComposerCore(
@@ -193,20 +182,16 @@ fun ChatComposerCore(
 ) {
     val canSend = composerCanSend(enabled, sendEnabled, draft, hasAttachments)
     val cancellingDescription = stringResource(R.string.cancelling_turn)
-    val context = LocalContext.current
-    val reduceMotion = remember(context) { isAnimatorDurationScaleZero(context) }
+    val reduceMotion = rememberReduceMotion()
     val hapticFeedback = LocalHapticFeedback.current
     val submitDraft: () -> Unit = {
         if (canSend) {
             val text = draft
-            // Optimistic send: clear the field in the same frame. onSend
-            // is synchronous on the main thread, so on a false return the
-            // field is still empty and the captured text can be restored.
-            onDraftChange("")
+            // VM draft stays the single source of truth: onSend owns the
+            // clear on acceptance, so a rejected send never flashes an
+            // intermediate empty draft.
             if (onSend(text)) {
                 hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-            } else {
-                onDraftChange(text)
             }
         }
     }
@@ -222,12 +207,17 @@ fun ChatComposerCore(
     // field identity is keyed by sessionId so a session switch starts at
     // the end of the restored draft; external draft changes sync only when
     // the text actually differs, never resetting active IME composition.
-    var fieldValue by remember(sessionId) {
+    var rawFieldValue by remember(sessionId) {
         mutableStateOf(initialComposerFieldValue(draft))
     }
-    SideEffect {
-        if (draft != fieldValue.text) {
-            fieldValue = syncComposerFieldValue(fieldValue, draft)
+    // External draft truth is folded in during composition; user edits
+    // write rawFieldValue directly, so no post-composition state mutation
+    // (SideEffect) is needed and no extra frame is shown.
+    val fieldValue = remember(rawFieldValue, draft) {
+        if (rawFieldValue.text == draft) {
+            rawFieldValue
+        } else {
+            syncComposerFieldValue(rawFieldValue, draft)
         }
     }
     // IME-hide edge only: park selection at end + clear focus.
@@ -238,7 +228,7 @@ fun ChatComposerCore(
         var wasVisible = false
         snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { visible ->
             if (imeDismissEdge(wasVisible, visible)) {
-                fieldValue = fieldValue.copy(
+                rawFieldValue = fieldValue.copy(
                     selection = TextRange(fieldValue.text.length),
                     composition = null,
                 )
@@ -332,7 +322,7 @@ fun ChatComposerCore(
                         val token = atToken(fieldValue.text) ?: atTok
                         if (token != null) {
                             val updated = replaceAtTokenEdit(fieldValue, token.first, path)
-                            fieldValue = updated
+                            rawFieldValue = updated
                             if (updated.text != draft) onDraftChange(updated.text)
                         }
                     },
@@ -358,7 +348,7 @@ fun ChatComposerCore(
                     BasicTextField(
                         value = fieldValue,
                         onValueChange = { updated ->
-                            fieldValue = updated
+                            rawFieldValue = updated
                             if (updated.text != draft) onDraftChange(updated.text)
                         },
                         enabled = enabled,

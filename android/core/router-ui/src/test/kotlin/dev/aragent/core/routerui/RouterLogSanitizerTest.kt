@@ -53,6 +53,21 @@ class RouterLogSanitizerTest {
     }
 
     @Test
+    fun redactMessageRedactsBasicAuthAndQuotedSchemeValues() {
+        val basic = RouterLogSanitizer.redactMessage(
+            "token=Basic dXNlcjpwYXNz and standalone Basic dXNlcjpwYXNz",
+        )
+        assertFalse(basic.contains("dXNlcjpwYXNz"))
+        val quoted = RouterLogSanitizer.redactMessage(
+            """url="data:text/html,<script>alert("x")</script>" tail""",
+        )
+        assertFalse(quoted.contains("<script>"))
+        assertFalse(quoted.contains("alert"))
+        assertTrue(quoted.contains("\"data:[redacted]\" tail"))
+        assertTrue(RouterLogSanitizer.redactMessage("Basic authentication failed").contains("authentication"))
+    }
+
+    @Test
     fun redactMessageRedactsBareProviderTokensFromWebViewConsole() {
         val message = "WebView console: sk-proj-1234567890abcdef ghp_1234567890abcdef"
         val redacted = RouterLogSanitizer.redactMessage(message)

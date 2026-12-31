@@ -435,9 +435,7 @@ internal fun summarizeTurnDigestWithPresentations(
                     identity.xdDevice?.let { xdDeviceDisplayName(it) } ?: toolDisplayName(tool.name)
                 }.orEmpty(),
             groupOps = groupOps,
-            failedCount = tools.count {
-                toolStatusKind(it) == ToolStatusKind.Failed && !it.isBenignSkip()
-            },
+            failedCount = digestFailedToolCount(tools),
             warningCount = warningCount,
             skippedCount = skippedCount,
         ),
@@ -470,11 +468,17 @@ private fun accumulateFailureFix(
     }
 }
 
+/** Single source of the failed-tool count shared by the digest badge
+ *  and session info. Policy denials and benign/cancelled skips are not
+ *  failures. */
+fun digestFailedToolCount(tools: List<ToolRun>): Int =
+    tools.count { toolStatusKind(it) == ToolStatusKind.Failed && !it.isBenignSkip() }
+
 /** Failed-tool count label for the digest header (`×N`), null when no
  *  tool in the group failed (§8). Policy denials and benign/cancelled
  *  skips are not failures and never enter the error badge count. */
 internal fun digestFailedCountLabel(tools: List<ToolRun>): String? =
-    tools.count { toolStatusKind(it) == ToolStatusKind.Failed && !it.isBenignSkip() }
+    digestFailedToolCount(tools)
         .takeIf { it > 0 }
         ?.let { "×$it" }
 
@@ -677,8 +681,8 @@ fun TurnDigestHeaderRow(
                 DigestCountBadge(
                     symbol = "⚠",
                     count = digest.warningCount,
-                    textColor = statusColors.warning,
-                    containerColor = statusColors.warning.copy(alpha = AragentAlpha.alpha45),
+                    textColor = statusColors.onWarningContainer,
+                    containerColor = statusColors.warningContainer,
                     description = warningBadgeDescription,
                 )
             }
