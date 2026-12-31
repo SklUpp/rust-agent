@@ -717,64 +717,23 @@ object AragentIcons {
                     BRANCH_CURVE_DY,
                 )
                 horizontalLineToRelative(BRANCH_ARM_LEN_NEG)
-                moveTo(BRANCH_LEFT_X, EDGE)
-                curveToRelative(
-                    0.0f,
-                    BRANCH_NODE_DY_NEG,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY_NEG,
-                    BRANCH_NODE_DX,
-                    0.0f,
-                )
-                curveToRelative(
-                    BRANCH_NODE_DX,
-                    0.0f,
-                    BRANCH_NODE_DX2,
-                    BRANCH_NODE_DY,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY2,
-                )
-                curveToRelative(
-                    0.0f,
-                    BRANCH_NODE_DY,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY2,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY2,
-                )
-                curveTo(
-                    BRANCH_LEFT_X,
-                    BRANCH_NODE_Y,
-                    BRANCH_NODE_X,
-                    BRANCH_NODE_Y2,
-                    BRANCH_NODE_X,
-                    BRANCH_NODE_Y2,
-                )
-                moveTo(BRANCH_RIGHT_X, BRANCH_RIGHT_TOP)
-                curveToRelative(
-                    0.0f,
-                    BRANCH_NODE_DY_NEG,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY_NEG,
-                    BRANCH_NODE_DX,
-                    0.0f,
-                )
-                curveToRelative(
-                    BRANCH_NODE_DX,
-                    0.0f,
-                    BRANCH_NODE_DX2,
-                    BRANCH_NODE_DY,
-                    BRANCH_NODE_DX,
-                    BRANCH_NODE_DY2,
-                )
-                curveTo(
-                    BRANCH_RIGHT_X,
-                    BRANCH_NODE_Y,
-                    BRANCH_NODE_X_R,
-                    BRANCH_NODE_Y2,
-                    BRANCH_NODE_X_R,
-                    BRANCH_NODE_Y2,
-                )
+                moveTo(6.0f, 3.0f)
+                curveTo(7.0f, 3.0f, 7.8f, 3.8f, 7.8f, 4.8f)
+                curveTo(7.8f, 5.8f, 7.0f, 6.6f, 6.0f, 6.6f)
+                curveTo(5.0f, 6.6f, 4.2f, 5.8f, 4.2f, 4.8f)
+                curveTo(4.2f, 3.8f, 5.0f, 3.0f, 6.0f, 3.0f)
+                close()
+                moveTo(6.0f, 11.4f)
+                curveTo(7.0f, 11.4f, 7.8f, 12.2f, 7.8f, 13.2f)
+                curveTo(7.8f, 14.2f, 7.0f, 15.0f, 6.0f, 15.0f)
+                curveTo(5.0f, 15.0f, 4.2f, 14.2f, 4.2f, 13.2f)
+                curveTo(4.2f, 12.2f, 5.0f, 11.4f, 6.0f, 11.4f)
+                close()
+                moveTo(18.0f, 6.0f)
+                curveTo(19.0f, 6.0f, 19.8f, 6.8f, 19.8f, 7.8f)
+                curveTo(19.8f, 8.8f, 19.0f, 9.6f, 18.0f, 9.6f)
+                curveTo(17.0f, 9.6f, 16.2f, 8.8f, 16.2f, 7.8f)
+                curveTo(16.2f, 6.8f, 17.0f, 6.0f, 18.0f, 6.0f)
                 close()
             }
         }
@@ -805,8 +764,8 @@ object AragentIcons {
         }
 
         /** Globe outline for web-search headers (mockup): outer ring,
-         *  equator, and the meridian bulging [GLOBE_MERIDIAN_OFFSET]
-         *  sideways from the center line. */
+         *  equator, and a meridian lens bulging right of the
+         *  center line. */
         val Language: ImageVector by lazy {
             aragentStrokeIcon("Outlined.Language") {
                 moveTo(CENTER, EDGE)
@@ -818,30 +777,8 @@ object AragentIcons {
                 moveTo(EDGE, CENTER)
                 horizontalLineToRelative(VIEWPORT_SPAN)
                 moveTo(CENTER, EDGE)
-                curveToRelative(
-                    GLOBE_MERIDIAN_OFFSET,
-                    GLOBE_MERIDIAN_STEP,
-                    GLOBE_MERIDIAN_OFFSET,
-                    GLOBE_MERIDIAN_TOP,
-                    GLOBE_MERIDIAN_OFFSET,
-                    GLOBE_MERIDIAN_STEP,
-                )
-                curveToRelative(
-                    GLOBE_MERIDIAN_STEP_NEG,
-                    GLOBE_MERIDIAN_TOP,
-                    GLOBE_MERIDIAN_OFFSET_NEG,
-                    GLOBE_MERIDIAN_STEP_NEG,
-                    GLOBE_MERIDIAN_OFFSET_NEG,
-                    GLOBE_MERIDIAN_STEP_NEG,
-                )
-                curveToRelative(
-                    GLOBE_MERIDIAN_OFFSET_NEG,
-                    GLOBE_MERIDIAN_STEP,
-                    GLOBE_MERIDIAN_OFFSET_NEG,
-                    GLOBE_MERIDIAN_TOP,
-                    GLOBE_MERIDIAN_OFFSET_NEG,
-                    GLOBE_MERIDIAN_STEP_NEG,
-                )
+                curveToRelative(4.5f, 4.5f, 4.5f, 13.5f, 0.0f, 18.0f)
+                curveToRelative(-4.5f, 4.5f, -4.5f, -13.5f, 0.0f, -18.0f)
                 close()
             }
         }
@@ -1670,8 +1607,8 @@ object AragentIcons {
                 curveToRelative(0.0f, 2.5f, 2.0f, 4.5f, 4.5f, 4.5f)
                 horizontalLineToRelative(2.5f)
                 lineToRelative(0.5f, 3.0f)
-                lineToRelative(3.0f, 3.0f)
-                lineToRelative(3.0f, -3.0f)
+                lineToRelative(2.5f, 2.5f)
+                lineToRelative(2.5f, -2.5f)
                 moveTo(3.0f, 14.0f)
                 horizontalLineToRelative(13.0f)
                 moveTo(3.0f, 20.0f)
@@ -2187,21 +2124,6 @@ private const val RING_KAPPA_EDGE_FAR = 7.03f
 /** Full width span of the 24-unit viewport icon (21 - 3). */
 private const val VIEWPORT_SPAN = 18.0f
 
-/** Horizontal bulge of the globe meridian from the center line. */
-private const val GLOBE_MERIDIAN_OFFSET = 2.34f
-
-/** Negative meridian bulge. */
-private const val GLOBE_MERIDIAN_OFFSET_NEG = -2.34f
-
-/** Vertical step of the meridian bezier control points. */
-private const val GLOBE_MERIDIAN_STEP = 2.68f
-
-/** Negative meridian step. */
-private const val GLOBE_MERIDIAN_STEP_NEG = -2.68f
-
-/** Vertical extent of the meridian control points. */
-private const val GLOBE_MERIDIAN_TOP = 5.86f
-
 /** X start of the help hook arc. */
 private const val HELP_HOOK_START_X = 9.09f
 
@@ -2258,30 +2180,3 @@ private const val BRANCH_CURVE_DX_NEG = -2.24f
 
 /** Negative arm run of the branch fork. */
 private const val BRANCH_ARM_LEN_NEG = -7.0f
-
-/** Node arc negative vertical control. */
-private const val BRANCH_NODE_DY_NEG = -1.1f
-
-/** Node arc horizontal control. */
-private const val BRANCH_NODE_DX = 0.9f
-
-/** Node arc second horizontal control. */
-private const val BRANCH_NODE_DX2 = 1.1f
-
-/** Node arc vertical control. */
-private const val BRANCH_NODE_DY = 0.9f
-
-/** Node arc second vertical extent. */
-private const val BRANCH_NODE_DY2 = 2.0f
-
-/** Node bottom y of the branch glyph. */
-private const val BRANCH_NODE_Y = 7.1f
-
-/** Node x/ey of the left node arc end. */
-private const val BRANCH_NODE_X = 6.9f
-
-/** Node x of the right node arc end. */
-private const val BRANCH_NODE_X_R = 18.9f
-
-/** Node end y of the branch glyph. */
-private const val BRANCH_NODE_Y2 = 8.0f

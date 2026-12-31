@@ -1,6 +1,7 @@
 package dev.aragent.core.ui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileTypeIconsTest {
@@ -37,5 +38,22 @@ class FileTypeIconsTest {
         assertEquals(FileTypeIcons.Txt, fileTypeIcon("notes.xyz"))
         assertEquals(FileTypeIcons.Txt, fileTypeIcon("plainnotes"))
         assertEquals(FileTypeIcons.Txt, fileTypeIcon(""))
+    }
+
+    @Test
+    fun monogramIconsCarryFilledGlyphPaths() {
+        // ATT-33 P0: PIXEL_FONT glyphs use '1' cells; the pattern
+        // drawer must fill them (it once only drew '#', leaving every
+        // monogram blank). A two-letter monogram adds dozens of
+        // segments over the sheet outline alone.
+        fun segmentCount(node: androidx.compose.ui.graphics.vector.VectorNode): Int =
+            when (node) {
+                is androidx.compose.ui.graphics.vector.VectorPath -> node.pathData.size
+                is androidx.compose.ui.graphics.vector.VectorGroup ->
+                    node.children.sumOf { segmentCount(it) }
+                else -> 0
+            }
+        val segments = segmentCount(FileTypeIcons.Kotlin.root)
+        assertTrue("monogram segments: $segments", segments > 50)
     }
 }
