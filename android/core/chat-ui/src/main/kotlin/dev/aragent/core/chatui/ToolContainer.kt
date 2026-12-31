@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -179,10 +180,19 @@ private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
 /** Length of the ` in ` joiner (space + word + space) in header input. */
 private const val TOOL_HEADER_IN_JOINER_LEN = 4
 
-/** Alpha tints that round the syntax palette out to four monochrome
- *  theme-derived shades (keyword/string stay full-strength roles). */
-private const val SYNTAX_NUMBER_ALPHA = 0.55f
-private const val SYNTAX_COMMENT_ALPHA = 0.72f
+/** Alpha tints for the four monochrome syntax shades (wave 1.2):
+ *  keyword full-strength onSurface, string/number at 72%, comment at
+ *  48% — identifiers keep the 88% output role (ToolSyntaxColors). */
+private const val SYNTAX_STRING_ALPHA = 0.72f
+private const val SYNTAX_NUMBER_ALPHA = 0.72f
+private const val SYNTAX_COMMENT_ALPHA = 0.48f
+
+/** Bottom gradient fade height on clipped scrollable bodies (wave 1.2). */
+private val TOOL_SCROLL_BOTTOM_FADE_HEIGHT: Dp = 20.dp
+
+/** Compact bottom padding of the input compartment for `:outline`
+ *  reads (wave 1.2): 6dp instead of the usual 8dp. */
+private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
 
 /**
  * Host hook invoked immediately BEFORE a manual tool-card expand/collapse
@@ -411,6 +421,41 @@ internal fun toolReadStartLine(range: String?): Int {
     return head.toIntOrNull()?.takeIf { it > 0 } ?: 1
 }
 
+/** True when [target] selects the declaration outline (`path:outline`). */
+internal fun isOutlineReadTarget(target: String): Boolean {
+    val trimmed = target.trim()
+    val colon = trimmed.lastIndexOf(':')
+    return colon > 0 && trimmed.substring(colon + 1).equals("outline", ignoreCase = true)
+}
+
+/** True when one read body line already carries its own range header
+ *  (`[lines 10-55] signature`, the `:outline` output shape). */
+internal fun readLineCarriesOwnRange(line: String): Boolean =
+    line.trimStart().startsWith("[lines ")
+
+/** True when the first non-blank body line carries its own range, so a
+ *  synthetic gutter would double-number the outline (wave 1.2). */
+internal fun readLinesCarryOwnRanges(lines: List<String>): Boolean =
+    lines.firstOrNull { it.isNotBlank() }?.let(::readLineCarriesOwnRange) == true
+
+/** Whether the single-read gutter must be hidden: `:outline` targets
+ *  and bodies that already carry `[lines a-b]` ranges hide it. */
+internal fun readShouldHideGutter(target: String?, lines: List<String>): Boolean =
+    isOutlineReadTarget(target.orEmpty()) || readLinesCarryOwnRanges(lines)
+
+/** Collapsed multi-file Read header (wave 1.2): the first path plus
+ *  `+<N-1>`; a single path renders unchanged; empty yields null. */
+internal fun collapsedReadHeader(paths: List<String>): String? = when {
+    paths.isEmpty() -> null
+    paths.size == 1 -> paths[0].takeIf { it.isNotBlank() }
+    else -> "${paths[0]} +${paths.size - 1}"
+}
+
+/** Bottom-fade predicate for clipped scrollable bodies (wave 1.2):
+ *  shown strictly while the body can still scroll forward. */
+internal fun scrollCanShowBottomFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
+    scrollMaxValue > 0 && scrollValue < scrollMaxValue
+
 /**
  * Tab index seam for the multi-file Read full view: the index of the
  * titled section/tab that corresponds to tapped [target], or 0 when
@@ -486,6 +531,7 @@ internal fun ToolContainer(
     outputContent: @Composable (Boolean) -> Unit = { _ -> },
     initialOutputWrap: Boolean = true,
     showOutputWrapButton: Boolean = false,
+    compactInputBottom: Boolean = false,
     onOutputOverflowChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -549,7 +595,7 @@ internal fun ToolContainer(
             if (expanded) {
                 val relocated = layout.decision.relocateInputToCompartment
                 if (relocated) {
-                    ToolInputCompartment {
+                    ToolInputCompartment(compactBottom = compactInputBottom) {
                         if (inputContent != null) {
                             inputContent()
                         } else if (headerInputText != null) {
@@ -1063,6 +1109,7 @@ private fun rememberThrottledTaskTool(
 
 @Composable
 private fun ToolInputCompartment(
+    compactBottom: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -1070,8 +1117,10 @@ private fun ToolInputCompartment(
         maxHeight = TOOL_INPUT_MAX_HEIGHT,
         wrap = true,
         contentPadding = PaddingValues(
-            horizontal = spacing.md,
-            vertical = spacing.sm,
+            start = spacing.md,
+            end = spacing.md,
+            top = spacing.sm,
+            bottom = if (compactBottom) TOOL_OUTLINE_INPUT_BOTTOM_PADDING else spacing.sm,
         ),
         content = content,
     )
@@ -1095,6 +1144,7 @@ private fun ToolOutputCompartment(
         ToolScrollableContent(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,
             wrap = wrap,
+            bottomFadeColor = MaterialTheme.colorScheme.surfaceContainerLow,
             // Right reserve keeps wrapped text clear of the floating
             // Wrap chip (wave 1.1) instead of sliding underneath it.
             contentPadding = PaddingValues(
@@ -1180,6 +1230,7 @@ private fun ToolScrollableContent(
     maxHeight: Dp,
     wrap: Boolean,
     modifier: Modifier = Modifier,
+    bottomFadeColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onOverflowChange: ((Boolean) -> Unit)? = null,
     overlay: @Composable BoxScope.(Boolean) -> Unit = {},
@@ -1194,6 +1245,7 @@ private fun ToolScrollableContent(
         onOverflowChange?.invoke(verticalState.maxValue > 0 || horizontalState.maxValue > 0)
     }
     val scrolling = verticalState.isScrollInProgress || horizontalState.isScrollInProgress
+    val fadeColor = bottomFadeColor ?: MaterialTheme.colorScheme.background
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -1218,6 +1270,22 @@ private fun ToolScrollableContent(
                         topLeft = Offset(size.width - barPx - insetPx, top),
                         size = Size(barPx, thumb),
                         cornerRadius = radius,
+                    )
+                }
+                // Wave 1.2: bottom gradient fade (~20dp, draw-only, never
+                // intercepts touches) strictly while the body can still
+                // scroll forward.
+                if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
+                    val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
+                    val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, fadeColor),
+                            startY = fadeTop,
+                            endY = size.height,
+                        ),
+                        topLeft = Offset(0f, fadeTop),
+                        size = Size(size.width, size.height - fadeTop),
                     )
                 }
                 val maxH = horizontalState.maxValue
@@ -1340,7 +1408,7 @@ internal fun rememberSyntaxPalette(): SyntaxPalette {
     return remember(colorScheme, stripeColors) {
         SyntaxPalette(
             keyword = colorScheme.onSurface,
-            string = colorScheme.onSurfaceVariant,
+            string = colorScheme.onSurfaceVariant.copy(alpha = SYNTAX_STRING_ALPHA),
             comment = colorScheme.onSurfaceVariant.copy(alpha = SYNTAX_COMMENT_ALPHA),
             number = colorScheme.onSurface.copy(alpha = SYNTAX_NUMBER_ALPHA),
             diffAdded = stripeColors.diffAdded,
@@ -1380,19 +1448,22 @@ internal fun ToolGutterLine(
     color: Color,
     modifier: Modifier = Modifier,
     highlighted: AnnotatedString? = null,
+    showGutter: Boolean = true,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val syntax = LocalToolSyntaxColors.current
     Row(modifier = modifier) {
-        Text(
-            text = number,
-            style = AragentMono.label,
-            color = syntax.gutter,
-            softWrap = false,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(gutterWidth),
-        )
-        Spacer(modifier = Modifier.width(spacing.dense))
+        if (showGutter) {
+            Text(
+                text = number,
+                style = AragentMono.label,
+                color = syntax.gutter,
+                softWrap = false,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(gutterWidth),
+            )
+            Spacer(modifier = Modifier.width(spacing.dense))
+        }
         Text(
             text = highlighted?.takeIf { it.isNotEmpty() }
                 ?: AnnotatedString(text.ifEmpty { " " }),

@@ -27,6 +27,9 @@ data class ToolSyntaxColors(
     val error: Color,
 ) {
     companion object {
+        /** Alpha of the plain-output (identifier) role (wave 1.2). */
+        private const val OUTPUT_IDENTIFIER_ALPHA = 0.88f
+
         /** Derives the palette from the active Material scheme + status colors. */
         fun from(
             colorScheme: ColorScheme,
@@ -39,7 +42,10 @@ data class ToolSyntaxColors(
                 value = colorScheme.onSurface,
                 dim = dim,
                 meta = dim,
-                output = colorScheme.onSurfaceVariant,
+                // Wave 1.2: plain output (identifiers) at 88% of the
+                // onSurfaceVariant role, keeping the keyword/string/
+                // number/comment hierarchy readable in both themes.
+                output = colorScheme.onSurfaceVariant.copy(alpha = OUTPUT_IDENTIFIER_ALPHA),
                 label = colorScheme.onSurface,
                 gutter = dim,
                 success = statusColors.success,

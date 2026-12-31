@@ -1162,8 +1162,9 @@ private const val LIGHT_BACKGROUND_LUMINANCE_THRESHOLD = 0.5f
 
 /** Alpha tints matching the tool-body syntax palette so code fences also
  *  render four monochrome theme-derived shades. */
-private const val CODE_SYNTAX_NUMBER_ALPHA = 0.55f
-private const val CODE_SYNTAX_COMMENT_ALPHA = 0.72f
+private const val CODE_SYNTAX_STRING_ALPHA = 0.72f
+private const val CODE_SYNTAX_NUMBER_ALPHA = 0.72f
+private const val CODE_SYNTAX_COMMENT_ALPHA = 0.48f
 
 @Composable
 fun CodeBlockCard(
@@ -1183,7 +1184,7 @@ fun CodeBlockCard(
             // Package 9 (owner): chat code monochrome; diff colours mirror
             // DiffLinesView via LocalAragentStripeColors.
             keyword = colorScheme.onSurface,
-            string = colorScheme.onSurfaceVariant,
+            string = colorScheme.onSurfaceVariant.copy(alpha = CODE_SYNTAX_STRING_ALPHA),
             comment = colorScheme.onSurfaceVariant.copy(alpha = CODE_SYNTAX_COMMENT_ALPHA),
             number = colorScheme.onSurface.copy(alpha = CODE_SYNTAX_NUMBER_ALPHA),
             diffAdded = stripeColors.diffAdded,

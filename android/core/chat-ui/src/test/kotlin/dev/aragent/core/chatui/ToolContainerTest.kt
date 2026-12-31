@@ -273,6 +273,56 @@ class ToolContainerTest {
         )
     }
 
+    // ---- multi-file Read header / outline gutter / Glob cap (wave 1.2) ----
+
+    @Test
+    fun collapsedMultiReadHeaderShowsFirstPlusRest() {
+        assertEquals("a.kt +2", collapsedReadHeader(listOf("a.kt", "b.kt", "c.kt")))
+        assertEquals("a.kt +1", collapsedReadHeader(listOf("a.kt", "b.kt")))
+        assertEquals("a.kt", collapsedReadHeader(listOf("a.kt")))
+        assertNull(collapsedReadHeader(emptyList()))
+        assertNull(collapsedReadHeader(listOf("")))
+    }
+
+    @Test
+    fun outlineReadsHideSyntheticGutter() {
+        assertTrue(isOutlineReadTarget("src/App.kt:outline"))
+        assertTrue(isOutlineReadTarget("src/App.kt:OUTLINE"))
+        assertFalse(isOutlineReadTarget("src/App.kt:10-55"))
+        assertFalse(isOutlineReadTarget("src/App.kt"))
+        // Bodies already carrying `[lines a-b]` ranges hide the gutter
+        // even without an `:outline` selector.
+        val outlineBody = listOf("[lines 1-2] fun a() {", "[lines 3-3] fun b() }")
+        assertTrue(readLinesCarryOwnRanges(outlineBody))
+        assertTrue(readShouldHideGutter("src/App.kt:outline", outlineBody))
+        assertTrue(readShouldHideGutter("src/App.kt", outlineBody))
+        // Ordinary ranged reads keep the synthetic gutter.
+        assertFalse(readShouldHideGutter("src/App.kt:10-55", listOf("val x = 1", "val y = 2")))
+        assertFalse(readShouldHideGutter(null, emptyList()))
+    }
+
+    @Test
+    fun globVisiblePathsCapsCompositionAtSixty() {
+        val many = (1..300).map { "dir/file$it.kt" }
+        val capped = globVisiblePaths(many)
+        assertEquals(GLOB_COMPOSED_PATH_LIMIT, capped.paths.size)
+        assertEquals("dir/file1.kt", capped.paths.first())
+        assertEquals("dir/file60.kt", capped.paths.last())
+        assertEquals(240, capped.hiddenCount)
+        val few = globVisiblePaths(listOf("a.kt", "b.kt"))
+        assertEquals(listOf("a.kt", "b.kt"), few.paths)
+        assertEquals(0, few.hiddenCount)
+        assertEquals(0, globVisiblePaths(many, limit = 300).hiddenCount)
+    }
+
+    @Test
+    fun scrollBottomFadeOnlyWhileForwardScrollable() {
+        assertTrue(scrollCanShowBottomFade(scrollValue = 0, scrollMaxValue = 100))
+        assertTrue(scrollCanShowBottomFade(scrollValue = 99, scrollMaxValue = 100))
+        assertFalse(scrollCanShowBottomFade(scrollValue = 100, scrollMaxValue = 100))
+        assertFalse(scrollCanShowBottomFade(scrollValue = 0, scrollMaxValue = 0))
+    }
+
     // ---- nested scroll consume/yield decision ----
 
     @Test

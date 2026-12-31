@@ -360,6 +360,31 @@ internal fun errorExcerptLines(
 }
 
 
+/** Maximum number of Glob paths composed in the inline flow
+ *  (wave 1.2): the rest collapse behind a trailing `+N` marker so a
+ *  300+ path listing never floods composition. */
+internal const val GLOB_COMPOSED_PATH_LIMIT = 60
+
+/** Visible-prefix + hidden-count split for the bounded Glob flow. */
+internal data class GlobVisiblePaths(
+    val paths: List<String>,
+    val hiddenCount: Int,
+)
+
+/** Caps [paths] to the first [limit] entries; the remainder is counted
+ *  in [GlobVisiblePaths.hiddenCount] (0 when everything fits). */
+internal fun globVisiblePaths(
+    paths: List<String>,
+    limit: Int = GLOB_COMPOSED_PATH_LIMIT,
+): GlobVisiblePaths {
+    if (limit < 0) return GlobVisiblePaths(emptyList(), paths.size)
+    return if (paths.size <= limit) {
+        GlobVisiblePaths(paths, 0)
+    } else {
+        GlobVisiblePaths(paths.subList(0, limit), paths.size - limit)
+    }
+}
+
 /** Alpha for folded content synced to the fold tween's [fraction]:
  *  invisible until the block is 55% open, fully opaque at 100%, so text
  *  never appears ahead of the height animation in either direction. */
@@ -1612,7 +1637,8 @@ fun ToolExecutionCard(
     val readHeaderPaths = readTargetLines.map(::toolReadTargetPath)
     val collapsedHeaderInput: String? = when {
         isAsk || isTodo -> null
-        isRead -> readHeaderPaths.joinToString(", ").takeIf { it.isNotBlank() }
+        // Wave 1.2: collapsed multi-file Read is `<first> +<N-1>`.
+        isRead -> collapsedReadHeader(readHeaderPaths)
         isEditFamily && !useMultiEdit -> singleEditPath
         isWriteCard && isSingleWrite -> singleWritePath
         isWriteMulti -> presentation.writeFiles.firstOrNull()?.path
@@ -1904,10 +1930,12 @@ fun ToolExecutionCard(
                             val rawPath = toolReadTargetPath(line)
                             val range = toolReadTargetRange(line)
                             val displayPath = rawPath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                            // Wave 1.2: 44-48dp rows, 18dp colour file
+                            // icons, bare `10-55` ranges, muted right `›`.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                    .heightIn(min = 44.dp)
                                     .clickable {
                                         readFullTab = readFullViewTabIndex(readSections, line)
                                         showReadFull = true
@@ -1920,7 +1948,7 @@ fun ToolExecutionCard(
                                     imageVector = fileTypeIcon(displayPath),
                                     contentDescription = null,
                                     tint = Color.Unspecified,
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                                    modifier = Modifier.size(18.dp),
                                 )
                                 StartTruncatingPathText(
                                     path = displayPath,
@@ -1928,7 +1956,7 @@ fun ToolExecutionCard(
                                 )
                                 if (range != null) {
                                     Text(
-                                        text = "($range)",
+                                        text = range,
                                         style = AragentMono.label.tnum,
                                         color = syntax.meta,
                                         softWrap = false,
@@ -1938,6 +1966,13 @@ fun ToolExecutionCard(
                                 if (length != null) {
                                     AragentPill(text = lineCountLabel(length))
                                 }
+                                Text(
+                                    text = "›",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = syntax.meta,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
                             }
                         }
                         readErrorLines.forEach { line ->
@@ -1962,6 +1997,9 @@ fun ToolExecutionCard(
                     }
                     val readGutterWidth =
                         rememberLineNumberGutterWidth(startLine + readLines.size - 1)
+                    // Wave 1.2: `:outline` bodies carry their own
+                    // `[lines a-b]` ranges — no synthetic gutter numbers.
+                    val hideReadGutter = readShouldHideGutter(readFirstTarget, readLines)
                     val readHighlighted = rememberHighlightedLines(
                         code = readBodyText,
                         language = readFirstTarget.orEmpty(),
@@ -1976,6 +2014,7 @@ fun ToolExecutionCard(
                                     wrap = wrap,
                                     color = syntax.output,
                                     highlighted = readHighlighted.getOrNull(lineIndex),
+                                    showGutter = !hideReadGutter,
                                 )
                             }
                         }
@@ -2124,17 +2163,29 @@ fun ToolExecutionCard(
                             .filter { it.isNotEmpty() }
                     }
                     val paths = lines.filter { it != "No files found matching pattern" }
+                    // Wave 1.2: bounded composition — first 60 paths plus
+                    // a trailing `+N` marker (the cap also feeds the
+                    // expanded-card overflow arrow via globOutputCapped).
+                    val visiblePaths = globVisiblePaths(paths)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(spacing.sm),
                             verticalArrangement = Arrangement.spacedBy(spacing.xxs),
                         ) {
-                            paths.forEach { path ->
+                            visiblePaths.paths.forEach { path ->
                                 Text(
                                     text = path,
                                     style = AragentMono.label,
                                     color = syntax.output,
+                                    softWrap = false,
+                                )
+                            }
+                            if (visiblePaths.hiddenCount > 0) {
+                                Text(
+                                    text = "+${visiblePaths.hiddenCount}",
+                                    style = AragentMono.label.tnum,
+                                    color = syntax.meta,
                                     softWrap = false,
                                 )
                             }
@@ -2249,6 +2300,22 @@ fun ToolExecutionCard(
         excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
             (canonicalToolName == "read" && presentation.readTargets.size > 1),
     )
+    // `:outline` reads (wave 1.2): compact input bottom padding.
+    val isOutlineRead = isRead && (
+        readTargetLines.any(::isOutlineReadTarget) ||
+            presentation.primaryText.lineSequence()
+                .firstOrNull { it.isNotBlank() }
+                ?.let(::readLineCarriesOwnRange) == true
+        )
+    // Bounded Glob composition (wave 1.2): over the cap the expanded
+    // card reports overflow so the FullView arrow can appear.
+    val globOutputCapped = remember(canonicalToolName, presentation.primaryText) {
+        canonicalToolName == "glob" && globVisiblePaths(
+            splitVerbatimLines(presentation.primaryText)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != "No files found matching pattern" },
+        ).hiddenCount > 0
+    }
     val drillChildId = if (canonicalToolName == "task") tool.childSessionId() else null
     val inspectOnToggle = LocalToolInspectOnToggle.current
     val onCardToggle: () -> Unit = {
@@ -2295,7 +2362,9 @@ fun ToolExecutionCard(
             },
             taskProgress = taskProgress,
             taskRunning = canonicalToolName == "task" && tool.running,
-            outputOverflows = if (expanded) outputOverflowMeasured else collapsedOutputOverflow,
+            outputOverflows = (if (expanded) outputOverflowMeasured else collapsedOutputOverflow) ||
+                globOutputCapped,
+            compactInputBottom = isOutlineRead,
             truncated = tool.truncated,
             outputTabCount = outputTabs,
             hasHeaderExpandAction = hasHeaderExpandAction,

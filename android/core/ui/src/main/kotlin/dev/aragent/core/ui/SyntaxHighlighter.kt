@@ -6,6 +6,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import kotlinx.coroutines.Dispatchers
@@ -592,7 +593,10 @@ private fun AnnotatedString.Builder.appendSpan(
     val valid = span.end > cursor && span.start < code.length && end > start
     if (valid) {
         if (start > cursor) append(code, cursor, start)
-        withStyle(SpanStyle(color = colorFor(span.kind, palette))) {
+        // Wave 1.2 contrast: keywords carry the full-strength role at
+        // SemiBold; every other shade is palette-alpha dimmed.
+        val weight = if (span.kind == SyntaxTokenKind.Keyword) FontWeight.SemiBold else null
+        withStyle(SpanStyle(color = colorFor(span.kind, palette), fontWeight = weight)) {
             append(code, start, end)
         }
     }

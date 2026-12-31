@@ -157,6 +157,23 @@ class SyntaxHighlighterTest {
     }
 
     @Test
+    fun keywordSpansAreSemiBold() {
+        // Wave 1.2 contrast: keywords at full strength + SemiBold.
+        val rendered = SyntaxHighlighter.highlightSync(
+            "val url = \"https://example.com\" // tail",
+            "kotlin",
+            palette,
+        )
+        val keywordStyles = rendered.spanStyles.filter { it.item.color == palette.keyword }
+        assertTrue(keywordStyles.isNotEmpty())
+        assertTrue(
+            keywordStyles.all {
+                it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.SemiBold
+            },
+        )
+    }
+
+    @Test
     fun rustLifetimesAreNotStrings() {
         val code = "fn f<'a>(x: &'a str) -> &'a str { x } // note"
         val tokens = SyntaxHighlighter.tokenize(code, "rust")
