@@ -1414,6 +1414,7 @@ async fn rewind_across_context_masked_restores_originals() {
 			masked_until_seq: 3,
 			masked_results:   vec![MaskedToolRef {
 				call_id:        "c1".to_string(),
+				tool_seq:       3,
 				artifact_ref:   "artifact://7".to_string(),
 				original_bytes: 8,
 			}],

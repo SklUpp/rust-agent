@@ -499,6 +499,9 @@ impl SessionActor {
 		}
 		if cleared > 0 {
 			self.history_messages_stale_from = 0;
+			// Fully-blanked reasoning-only rows must be dropped by
+			// the next sanitize, exactly as on reopen (new()).
+			self.history_clean = false;
 		}
 		cleared
 	}

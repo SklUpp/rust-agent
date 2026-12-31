@@ -182,6 +182,11 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaskedToolRef {
 	pub call_id:        String,
+	/// Journal seq of the masked tool-result entry. Duplicate call
+	/// ids across turns are sanitize-renamed live (`c1#2`) but stay
+	/// journal-true on reopen, so folds match on seq when set.
+	#[serde(default)]
+	pub tool_seq:       u64,
 	pub artifact_ref:   String,
 	pub original_bytes: u64,
 }

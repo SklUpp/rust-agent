@@ -70,6 +70,9 @@ const COMPACTION_SHAKE_MIN_SAVINGS_PERCENT: u64 = 10;
 struct MaskCandidate {
 	index:           usize,
 	call_id:         String,
+	/// Journal seq of the tool-result entry (stable across the
+	/// sanitize-rename of duplicate call ids; folds match on it).
+	tool_seq:        u64,
 	original_bytes:  u64,
 	original_tokens: u64,
 	saved_tokens:    u64,
@@ -171,26 +174,33 @@ fn plan_mask_candidates(
 	cut_idx: usize,
 	min_tokens: u64,
 ) -> Vec<MaskCandidate> {
-	let mut calls: HashMap<&str, &crate::domain::ToolCall> = HashMap::new();
-	for entry in &history[..cut_idx] {
-		for call in &entry.message.tool_calls {
-			calls.insert(call.id.as_str(), call);
-		}
-	}
+	// Pair results with calls sanitize-style: pending calls come
+	// from the most recent assistant row and are consumed in order,
+	// so duplicate call ids across turns pair with their own call
+	// (a global id map would apply ask/todo/skill skips wrongly).
+	let mut pending: Vec<&crate::domain::ToolCall> = Vec::new();
 	let mut planned = Vec::new();
 	for (index, entry) in history[..cut_idx].iter().enumerate() {
 		let message = &entry.message;
+		if message.role == MessageRole::Assistant {
+			pending = message.tool_calls.iter().collect();
+			continue;
+		}
 		if message.role != MessageRole::Tool || message.text.starts_with(MASKED_TOOL_STUB_PREFIX) {
 			continue;
 		}
 		let Some(call_id) = message.tool_call_id.as_deref() else {
 			continue;
 		};
+		let paired = pending
+			.iter()
+			.position(|call| call.id == call_id)
+			.map(|pos| pending.remove(pos));
 		let original_tokens = estimate_message_tokens(message);
 		if original_tokens <= min_tokens {
 			continue;
 		}
-		if let Some(call) = calls.get(call_id)
+		if let Some(call) = paired
 			&& (matches!(call.name.as_str(), "ask" | "todo" | "skill")
 				|| call.arguments.to_string().contains("skill://"))
 		{
@@ -205,6 +215,7 @@ fn plan_mask_candidates(
 		planned.push(MaskCandidate {
 			index,
 			call_id: call_id.to_string(),
+			tool_seq: entry.seq,
 			original_bytes: u64::try_from(message.text.len()).unwrap_or(u64::MAX),
 			original_tokens,
 			saved_tokens,
@@ -702,6 +713,7 @@ impl SessionActor {
 									.saturating_add(candidate.original_tokens.saturating_sub(stub_tokens));
 								masked_results.push(MaskedToolRef {
 									call_id: candidate.call_id.clone(),
+									tool_seq: candidate.tool_seq,
 									artifact_ref,
 									original_bytes: candidate.original_bytes,
 								});
@@ -716,8 +728,17 @@ impl SessionActor {
 							},
 						}
 					}
-					if !masked_results.is_empty() {
-						let tokens_after_mask = original_tokens_before.saturating_sub(actual_savings);
+					// Re-check the economy gate on actual (post-spill)
+					// savings: partial spill failures must not journal
+					// a mask that saves <10% while staying above the
+					// trigger (that would break the KV prefix twice).
+					let actual_after = original_tokens_before.saturating_sub(actual_savings);
+					let actual_below = !bypass_threshold
+						&& below_compaction_trigger(actual_after, window, threshold_percent, usable_cap);
+					if !masked_results.is_empty()
+						&& (actual_below || mask_economy_sufficient(original_tokens_before, actual_after))
+					{
+						let tokens_after_mask = actual_after;
 						match self
 							.append_event(EventKind::ContextMasked {
 								masked_until_seq: compacted_until_seq,
@@ -1144,7 +1165,8 @@ mod tests {
 	fn mask_economy_requires_ten_percent_savings() {
 		assert!(mask_economy_sufficient(1000, 900));
 		assert!(!mask_economy_sufficient(1000, 901));
-		assert!(mask_economy_sufficient(0, 1));
+		assert!(mask_economy_sufficient(1, 0));
+		assert!(!mask_economy_sufficient(0, 1));
 		assert!(!mask_economy_sufficient(0, 0));
 	}
 

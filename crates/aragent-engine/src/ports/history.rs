@@ -287,8 +287,16 @@ pub fn apply_history_event(
 			for entry in entries.iter_mut() {
 				if entry.message.role == MessageRole::Tool
 					&& let Some(call_id) = entry.message.tool_call_id.as_deref()
-					&& let Some(masked) = masked_results.iter().find(|item| item.call_id == call_id)
-				{
+					&& let Some(masked) = masked_results.iter().find(|item| {
+						// Seq match is sanitize-proof (live ids may be
+						// renamed duplicates); call_id fallback keeps
+						// pre-tool_seq journal events working.
+						if item.tool_seq != 0 {
+							item.tool_seq == entry.seq
+						} else {
+							item.call_id == call_id
+						}
+					}) {
 					entry.message.text = masked_tool_stub(&masked.artifact_ref, masked.original_bytes);
 				}
 				if entry.message.role == MessageRole::Assistant && entry.seq <= event.seq {
@@ -450,6 +458,7 @@ mod tests {
 				masked_until_seq: 3,
 				masked_results:   vec![MaskedToolRef {
 					call_id:        "c1".to_string(),
+					tool_seq:       3,
 					artifact_ref:   "7".to_string(),
 					original_bytes: 22,
 				}],

@@ -489,7 +489,14 @@ fn fold_session(
 				});
 				last_compaction = Some((event.seq, *tokens_after, model.clone()));
 			},
-			EventKind::ContextMasked { .. } => {},
+			EventKind::ContextMasked { tokens_after, model, .. } => {
+				// Mirror live after_append: the reopened actor takes
+				// its context size from last_compaction, so a
+				// mask-only compaction must restore tokens_after
+				// here or the first post-reopen turn re-triggers
+				// compaction straight into a summary call.
+				last_compaction = Some((event.seq, *tokens_after, model.clone()));
+			},
 			EventKind::SessionRenamed { .. } => {},
 			EventKind::TtsrInjection { turn_id, injection, .. } => {
 				// `apply_history_event` above already materialized the
