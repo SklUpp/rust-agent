@@ -24,28 +24,51 @@ use aragent_android::{
 use aragent_engine::{
 	AgentEvent, ApiError, AppHost, ApprovalDecision, ApprovalPort, ApprovalPrompt, AskAnswer,
 	AskOutcome, AskPort, AskPrompt, AskQuestion, CancelSignal, EngineConfig, ErrorCode, EventSink,
-	FileSearch, MemoryPort, ModelGateway, ModelUsage, Policy, PolicyConfig, SessionLog, Shell,
-	SubagentSemaphorePolicy, ToolPolicy, TurnStatus, UnavailableWebSearchPort, WebFetchPort,
+	FileSearch, MemoryPort, ModelGateway, ModelUsage, PermissionMode, Policy, PolicyConfig,
+	SessionLog, Shell, ToolPolicy, TurnStatus, UnavailableWebSearchPort, WebFetchPort,
 	WebSearchPort, Workspace, unique_id, wait_cancelled,
 };
 use async_trait::async_trait;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+
+/// Fixed host workspace-cache budget, matching the Android bridge
+/// (`HOST_MAX_CACHED_WORKSPACES`).
+const MAX_CACHED_WORKSPACES: usize = 4;
+
+/// CLI subcommands.
+#[derive(Debug, Clone, Copy, Subcommand)]
+enum Command {
+	/// Initialize or inspect layered configuration.
+	Config {
+		#[command(subcommand)]
+		action: ConfigAction,
+	},
+}
+
+/// `config` subcommands.
+#[derive(Debug, Clone, Copy, Subcommand)]
+enum ConfigAction {
+	/// Write a commented default `config.toml`.
+	Init,
+	/// Print the effective config with per-layer provenance.
+	Show,
+}
 
 /// Minimal self-hosting agent CLI.
 #[derive(Debug, Parser)]
 #[command(name = "aragent-cli", version, about)]
 struct Args {
 	/// Workspace directory the session is rooted at.
-	#[arg(long)]
-	workspace:                PathBuf,
+	#[arg(long, global = true)]
+	workspace:                Option<PathBuf>,
 	/// Model id sent with `turn.prompt` (required to run a turn).
 	#[arg(long)]
 	model:                    Option<String>,
-	/// Maximum engine steps per turn.
-	#[arg(long, default_value_t = 100)]
-	max_steps:                usize,
+	/// Maximum engine steps per turn (overrides `execution.max_steps`).
+	#[arg(long)]
+	max_steps:                Option<usize>,
 	/// Maximum subagent spawn nesting depth.
 	#[arg(long)]
 	max_spawn_depth:          Option<u32>,
@@ -61,9 +84,10 @@ struct Args {
 	/// Hard step cap multiplier over the resolved soft cap (>= 1.0).
 	#[arg(long)]
 	subagent_hard_multiplier: Option<f32>,
-	/// Permission mode: yolo, accept, prompt or readonly.
-	#[arg(long, default_value = "yolo")]
-	permission_mode:          String,
+	/// Permission mode: yolo, accept, prompt or readonly (overrides
+	/// `permissions.mode`).
+	#[arg(long)]
+	permission_mode:          Option<String>,
 	/// Bare http(s) origin of the router / direct API.
 	#[arg(long, default_value = "http://127.0.0.1:8299")]
 	api_url:                  String,
@@ -85,7 +109,7 @@ struct Args {
 	#[arg(long = "continue", conflicts_with = "resume")]
 	continue_session:         bool,
 	/// Ignore `<workspace>/.aragent/config.toml` entirely.
-	#[arg(long)]
+	#[arg(long, global = true)]
 	untrusted:                bool,
 	/// Disable memory (no memory port, no passive index).
 	#[arg(long = "no-memory")]
@@ -94,15 +118,12 @@ struct Args {
 	#[arg(long = "no-web")]
 	no_web:                   bool,
 	/// Explicit config file path (overrides the default global file).
-	#[arg(long)]
+	#[arg(long, global = true)]
 	config:                   Option<PathBuf>,
-	/// Preset layer name: economy | balanced | unrestricted.
-	#[arg(long)]
-	preset:                   Option<String>,
 	/// `config show` already prints per-layer provenance; this
 	/// flag is accepted as an explicit no-op alias so scripts
 	/// written against the documented spelling keep working.
-	#[arg(long)]
+	#[arg(long, global = true)]
 	provenance:               bool,
 	/// Output format: text (human) or json (JSONL events on stdout).
 	#[arg(long, default_value = "text")]
@@ -111,6 +132,8 @@ struct Args {
 	/// without prompting.
 	#[arg(long)]
 	compact:                  bool,
+	#[command(subcommand)]
+	command:                  Option<Command>,
 	/// Prompt text; omitted or `-` reads the prompt from stdin.
 	prompt:                   Option<String>,
 }
@@ -130,35 +153,17 @@ async fn main() {
 	std::process::exit(code);
 }
 
-/// `aragent config init|show` subcommands ride on the `config`
-/// free positional + `show` flag combination (clap subcommands
-/// would restructure every existing invocation).
-fn config_subcommand(args: &Args) -> Option<String> {
-	match args.prompt.as_deref() {
-		Some("config") if args.config.is_none() && args.model.is_none() => {
-			if args.thinking.as_deref() == Some("show") {
-				Some("show".to_string())
-			} else if args.thinking.as_deref() == Some("init") {
-				Some("init".to_string())
-			} else {
-				None
-			}
-		},
-		_ => None,
-	}
-}
-
 async fn config_command(
 	config_root: &Path,
 	args: &Args,
-	command: String,
+	action: ConfigAction,
 ) -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	let path = args
 		.config
 		.clone()
 		.unwrap_or_else(|| config_root.join("config.toml"));
-	match command.as_str() {
-		"init" => {
+	match action {
+		ConfigAction::Init => {
 			if path.exists() {
 				return Err(format!("config already exists at {}", path.display()).into());
 			}
@@ -170,13 +175,14 @@ async fn config_command(
 			println!("wrote {}", path.display());
 			Ok(TurnStatus::Completed)
 		},
-		"show" => {
+		ConfigAction::Show => {
 			let paths = aragent_android::config_store::ConfigPaths { global: path.clone() };
+			let cli_patch = cli_flags_patch(args)?;
 			let effective = aragent_android::config_store::load_effective(
 				&paths,
-				Some(&args.workspace),
+				args.workspace.as_deref(),
 				args.untrusted,
-				cli_flags_patch(args).as_ref(),
+				cli_patch.as_ref(),
 			)?;
 			for layer in &effective.layers {
 				println!("[{}] {}", layer.provenance.label(), layer.keys.join(", "));
@@ -192,13 +198,22 @@ async fn config_command(
 			);
 			Ok(TurnStatus::Completed)
 		},
-		_ => Err(format!("unknown config command {command}").into()),
 	}
 }
 
-fn cli_flags_patch(args: &Args) -> Option<aragent_engine::AppConfigPatch> {
+fn cli_flags_patch(args: &Args) -> Result<Option<aragent_engine::AppConfigPatch>, String> {
 	let mut patch = aragent_engine::AppConfigPatch::default();
 	let mut any = false;
+	if let Some(steps) = args.max_steps {
+		patch.execution_max_steps = Some(steps);
+		any = true;
+	}
+	if let Some(mode) = args.permission_mode.as_deref() {
+		let parsed: PermissionMode = serde_json::from_value(Value::String(mode.to_string()))
+			.map_err(|_| format!("unknown permission mode: {mode}"))?;
+		patch.permissions_mode = Some(parsed);
+		any = true;
+	}
 	if args.no_memory {
 		patch.memory_enabled = Some(false);
 		any = true;
@@ -240,7 +255,7 @@ fn cli_flags_patch(args: &Args) -> Option<aragent_engine::AppConfigPatch> {
 		patch.execution_thinking_level = Some(Some(level));
 		any = true;
 	}
-	any.then_some(patch)
+	Ok(any.then_some(patch))
 }
 
 impl Args {
@@ -254,20 +269,28 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	if !matches!(args.format.as_str(), "text" | "json") {
 		return Err("--format must be text or json".into());
 	}
-	let config_root = std::env::var_os("HOME")
-		.map_or_else(|| args.workspace.clone(), PathBuf::from)
-		.join(".aragent");
+	let config_root = if let Some(home) = std::env::var_os("HOME") {
+		PathBuf::from(home).join(".aragent")
+	} else if let Some(workspace) = &args.workspace {
+		workspace.join(".aragent")
+	} else {
+		return Err("HOME is not set and --workspace was not provided".into());
+	};
 	let sessions_dir = config_root.join("sessions");
-	if let Some(command) = config_subcommand(&args) {
-		return config_command(&config_root, &args, command).await;
+	if let Some(Command::Config { action }) = args.command {
+		return config_command(&config_root, &args, action).await;
 	}
 	if args.resume.as_deref() == Some("") {
 		return list_sessions(&sessions_dir, args.format == "json").await;
 	}
 	let prompt = initial_prompt(args.compact, args.prompt.as_deref()).await?;
 	let api_key = resolve_api_key(args.api_key.as_deref());
-	let workspace = std::fs::canonicalize(&args.workspace)
-		.map_err(|error| format!("workspace {}: {error}", args.workspace.display()))?;
+	let workspace_arg = args
+		.workspace
+		.as_ref()
+		.ok_or("--workspace is required to run a session")?;
+	let workspace = std::fs::canonicalize(workspace_arg)
+		.map_err(|error| format!("workspace {}: {error}", workspace_arg.display()))?;
 	let api_url = args.api_url.trim().trim_end_matches('/');
 	let loopback = is_loopback_url(api_url);
 	if !loopback && api_key.trim().is_empty() {
@@ -289,8 +312,7 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 			.clone()
 			.unwrap_or_else(|| config_root.join("config.toml")),
 	};
-	let cli_patch = cli_flags_patch(&args);
-	let preset_name = args.preset.clone();
+	let cli_patch = cli_flags_patch(&args)?;
 	let effective = aragent_android::config_store::load_effective(
 		&config_paths,
 		Some(&workspace),
@@ -299,9 +321,13 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 	)
 	.unwrap_or_else(|error| {
 		eprintln!("warning: config load failed, using defaults: {error}");
+		let mut config = aragent_engine::AppConfig::default();
+		if let Some(patch) = &cli_patch {
+			config.apply_patch(patch);
+		}
 		aragent_android::config_store::EffectiveConfig {
-			config:   aragent_engine::AppConfig::default(),
-			layers:   Vec::new(),
+			config,
+			layers: Vec::new(),
 			warnings: Vec::new(),
 		}
 	});
@@ -309,42 +335,27 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error>> {
 		eprintln!("warning: {}: {}", warning.key, warning.message);
 	}
 	let app_config = effective.config.clone();
-	let _ = &preset_name;
 	let mut config = EngineConfig::default();
 	config.apply_app_config(&app_config);
 	config.app_config.clone_from(&app_config);
-	config.max_steps = args.max_steps;
-	config.fast_model = args
-		.fast_model
-		.clone()
-		.filter(|model| !model.trim().is_empty());
-	config.subagents.semaphore_policy = SubagentSemaphorePolicy::Queue;
-	if let Some(depth) = args.max_spawn_depth {
-		config.subagents.max_spawn_depth = depth;
-	}
-	if let Some(steps) = args.subagent_soft_steps {
-		config.subagents.soft_steps = steps;
-	}
-	if let Some(steps) = args.explorer_soft_steps {
-		config.subagents.roles.explorer.soft_steps = Some(steps);
-	}
-	if let Some(steps) = args.reviewer_soft_steps {
-		config.subagents.roles.reviewer.soft_steps = Some(steps);
-	}
 	if let Some(multiplier) = args.subagent_hard_multiplier {
 		config.subagents.hard_step_multiplier = multiplier;
 	}
 	let search_store = Arc::new(JsonlSessionStore::new(sessions_dir.clone())?);
 	let store: Arc<dyn SessionLog> = search_store.clone();
 	let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(config_root.clone()));
-	let skills =
-		Arc::new(std::sync::RwLock::new(scan_skills(&workspace, Some(config_root.as_path()))));
+	let skills = Arc::new(std::sync::RwLock::new(scan_skills_for(
+		&workspace,
+		config_root.as_path(),
+		args.untrusted,
+		app_config.discovery_skills,
+	)));
 	let manager = Arc::new(WorkspaceManager::new(
 		workspace.clone(),
 		sessions_dir,
 		Some(config_root),
 		config.max_output_bytes,
-		2,
+		MAX_CACHED_WORKSPACES,
 	)?);
 	let initial = manager.initial_bundle()?;
 	let workspace_port: Arc<dyn Workspace> = initial.workspace.clone();
@@ -411,9 +422,6 @@ async fn drive(
 	prompt: &str,
 	turn_done: oneshot::Receiver<TurnStatus>,
 ) -> Result<TurnStatus, Box<dyn std::error::Error>> {
-	host
-		.execute("policy.set", json!({ "mode": args.permission_mode }))
-		.await?;
 	let session = match resume_id {
 		Some(session_id) => {
 			host
@@ -960,6 +968,19 @@ fn collect_answers(questions: &[AskQuestion]) -> Option<Vec<AskAnswer>> {
 	Some(answers)
 }
 
+fn scan_skills_for(
+	workspace: &Path,
+	config_root: &Path,
+	untrusted: bool,
+	discovery_skills: bool,
+) -> aragent_engine::SkillSnapshot {
+	if untrusted || !discovery_skills {
+		aragent_engine::SkillSnapshot::default()
+	} else {
+		scan_skills(workspace, Some(config_root))
+	}
+}
+
 async fn list_sessions(
 	sessions_dir: &Path,
 	json: bool,
@@ -1122,6 +1143,127 @@ mod tests {
 		let preview = approval_preview(&prompt);
 		assert!(preview.iter().any(|line| line == "-let x = 1;"), "{preview:?}");
 		assert!(preview.iter().any(|line| line == "+let x = 2;"), "{preview:?}");
+	}
+
+	#[test]
+	fn config_subcommands_are_real_and_accept_config_flag() {
+		let show = Args::try_parse_from([
+			"aragent-cli",
+			"config",
+			"show",
+			"--config",
+			"/tmp/custom.toml",
+			"--workspace",
+			"/tmp/ws",
+			"--untrusted",
+		])
+		.expect("config show parses");
+		assert!(matches!(show.command, Some(Command::Config { action: ConfigAction::Show })));
+		assert_eq!(show.config.as_deref(), Some(Path::new("/tmp/custom.toml")));
+		assert_eq!(show.workspace.as_deref(), Some(Path::new("/tmp/ws")));
+		assert!(show.untrusted);
+		assert!(show.thinking.is_none());
+
+		let init =
+			Args::try_parse_from(["aragent-cli", "config", "init", "--config", "/tmp/new.toml"])
+				.expect("config init parses");
+		assert!(matches!(init.command, Some(Command::Config { action: ConfigAction::Init })));
+		assert_eq!(init.config.as_deref(), Some(Path::new("/tmp/new.toml")));
+		assert!(init.workspace.is_none());
+
+		let run = Args::try_parse_from([
+			"aragent-cli",
+			"--workspace",
+			"/tmp/ws",
+			"--model",
+			"m",
+			"Reply with exactly: OK",
+		])
+		.expect("prompt invocation parses");
+		assert!(run.command.is_none());
+		assert_eq!(run.prompt.as_deref(), Some("Reply with exactly: OK"));
+		assert!(run.max_steps.is_none());
+		assert!(run.permission_mode.is_none());
+	}
+
+	#[test]
+	fn cli_flags_patch_is_absent_without_flags_and_maps_overrides() {
+		let absent = Args::try_parse_from(["aragent-cli"]).expect("parse");
+		assert!(cli_flags_patch(&absent).expect("patch").is_none());
+
+		let args =
+			Args::try_parse_from(["aragent-cli", "--max-steps", "7", "--permission-mode", "readonly"])
+				.expect("parse");
+		let patch = cli_flags_patch(&args).expect("patch").expect("some");
+		assert_eq!(patch.execution_max_steps, Some(7));
+		assert_eq!(patch.permissions_mode, Some(PermissionMode::ReadOnly));
+
+		let bad = Args::try_parse_from(["aragent-cli", "--permission-mode", "bogus"]).expect("parse");
+		assert!(cli_flags_patch(&bad).is_err());
+	}
+
+	#[test]
+	fn config_file_values_win_when_flags_are_absent() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-cli-config-{}", aragent_engine::unique_id("t")));
+		std::fs::create_dir_all(&dir).expect("dir");
+		let paths = aragent_android::config_store::ConfigPaths::new(&dir);
+		std::fs::write(
+			&paths.global,
+			"[execution]\nmax_steps = 42\n[permissions]\nmode = \"readonly\"\n",
+		)
+		.expect("write");
+
+		let absent = Args::try_parse_from(["aragent-cli"]).expect("parse");
+		let absent_patch = cli_flags_patch(&absent).expect("patch");
+		let effective =
+			aragent_android::config_store::load_effective(&paths, None, true, absent_patch.as_ref())
+				.expect("load");
+		assert_eq!(effective.config.execution_max_steps, 42);
+		assert_eq!(effective.config.permissions_mode, PermissionMode::ReadOnly);
+
+		let args =
+			Args::try_parse_from(["aragent-cli", "--max-steps", "7", "--permission-mode", "accept"])
+				.expect("parse");
+		let patch = cli_flags_patch(&args).expect("patch");
+		let effective =
+			aragent_android::config_store::load_effective(&paths, None, true, patch.as_ref())
+				.expect("load");
+		assert_eq!(effective.config.execution_max_steps, 7);
+		assert_eq!(effective.config.permissions_mode, PermissionMode::Accept);
+
+		let _ = std::fs::remove_file(&paths.global);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn untrusted_and_disabled_discovery_skip_skill_scan() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-cli-skills-{}", aragent_engine::unique_id("t")));
+		let workspace = dir.join("workspace");
+		let config = dir.join("config");
+		let skill_dir = workspace.join(".omp").join("skills").join("demo");
+		std::fs::create_dir_all(&skill_dir).expect("skill dir");
+		std::fs::create_dir_all(&config).expect("config dir");
+		std::fs::write(
+			skill_dir.join("SKILL.md"),
+			"---\nname: demo\ndescription: Demo\n---\nDemo body.\n",
+		)
+		.expect("skill");
+
+		assert!(
+			scan_skills_for(&workspace, &config, true, true).is_empty(),
+			"untrusted must skip scanning"
+		);
+		assert!(
+			scan_skills_for(&workspace, &config, false, false).is_empty(),
+			"discovery.skills=false must skip scanning"
+		);
+		assert!(
+			!scan_skills_for(&workspace, &config, false, true).is_empty(),
+			"trusted discovery finds the skill"
+		);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }
 
