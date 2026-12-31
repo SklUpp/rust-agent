@@ -539,6 +539,10 @@ data class UiRetryWait(
 data class ConfigPendingBadges(
     val atCompaction: List<String> = emptyList(),
     val nextSession: List<String> = emptyList(),
+    /** Turn footer the badge block anchors under (chat order); null
+     *  = accepted before any footer existed, renders after the first
+     *  footer that appears. */
+    val anchorTurnId: String? = null,
 ) {
     val isEmpty: Boolean
         get() = atCompaction.isEmpty() && nextSession.isEmpty()
@@ -577,13 +581,21 @@ internal fun configPendingBadgesFromReport(report: JsonObject?): ConfigPendingBa
 internal fun mergeConfigPendingBadges(
     current: ConfigPendingBadges,
     report: JsonObject?,
+    anchorTurnId: String? = null,
 ): ConfigPendingBadges {
     val incoming = configPendingBadgesFromReport(report)
     if (incoming.isEmpty) return current
     val atCompaction = (current.atCompaction + incoming.atCompaction).distinct()
     val nextSession = (current.nextSession + incoming.nextSession).distinct()
     if (atCompaction == current.atCompaction && nextSession == current.nextSession) return current
-    return ConfigPendingBadges(atCompaction = atCompaction, nextSession = nextSession)
+    // NOTE (follow-up): the host report is a per-patch delta (keys
+    // only), so reverting a key to its latched value keeps its badge
+    // until the boundary; full reconciliation needs host values.
+    return ConfigPendingBadges(
+        atCompaction = atCompaction,
+        nextSession = nextSession,
+        anchorTurnId = anchorTurnId ?: current.anchorTurnId,
+    )
 }
 
 /** Applies one apply-boundary transition to the pending badge state. */
@@ -906,6 +918,12 @@ class AgentChatViewModel(
 
 
     init {
+        // Route every runtime config.patch result into the pending
+        // badge state (badges render only for AtCompaction/
+        // NextSession pending keys; Live patches leave them-empty).
+        (runtime as? AndroidAgentRuntime)?.onConfigReloadReport = { result ->
+            acceptConfigReloadReport(result)
+        }
         viewModelScope.launch {
             runtime.routerStartSettled.collect {
                 refreshRouterStatus()
@@ -1703,7 +1721,10 @@ class AgentChatViewModel(
      */
     fun acceptConfigReloadReport(result: JsonObject?) {
         _state.update { state ->
-            val pending = mergeConfigPendingBadges(state.configPending, result)
+            val anchorTurnId = state.timeline.asReversed()
+                .firstOrNull { it is TimelineRow.TurnFooter }
+                ?.let { (it as TimelineRow.TurnFooter).summary.turnId }
+            val pending = mergeConfigPendingBadges(state.configPending, result, anchorTurnId)
             if (pending == state.configPending) state else state.copy(configPending = pending)
         }
     }
@@ -2874,10 +2895,6 @@ class AgentChatViewModel(
                 contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
-                configPending = configPendingAfterBoundary(
-                    it.configPending,
-                    ConfigReloadBoundary.SessionReopen,
-                ),
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()

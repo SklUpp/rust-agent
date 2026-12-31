@@ -667,8 +667,15 @@ internal class AndroidAgentRuntime(
     override suspend fun configEffective(): JsonObject? =
         configRpc("config.get", buildJsonObject {})
 
-    override suspend fun configPatch(toml: String): JsonObject? =
-        configRpc("config.patch", buildJsonObject { put("toml", toml) })
+    /** Receives every `config.patch` result (null on RPC failure);
+     *  the VM consumes it for transient pending-config badges. */
+    var onConfigReloadReport: ((JsonObject?) -> Unit)? = null
+
+    override suspend fun configPatch(toml: String): JsonObject? {
+        val result = configRpc("config.patch", buildJsonObject { put("toml", toml) })
+        onConfigReloadReport?.invoke(result)
+        return result
+    }
 
     override suspend fun configSetRaw(text: String): JsonObject? =
         configRpc("config.set_raw", buildJsonObject { put("text", text) })

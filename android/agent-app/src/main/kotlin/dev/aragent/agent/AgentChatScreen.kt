@@ -1184,6 +1184,11 @@ private fun ChatContent(
         turnRows.visibleDigestRows(expandedDigestKeys)
     }
     val displayedRows = visibleRows
+    // Pending-config badges anchor under their originating turn
+    // footer in chat order (stored anchor, else the first footer).
+    val badgeAnchorTurnId = state.configPending.anchorTurnId
+        ?: displayedRows.firstOrNull { it is TimelineRow.TurnFooter }
+            ?.let { (it as TimelineRow.TurnFooter).summary.turnId }
     // Group lookup for the single continuous digest stripe:
     // per-run tools (active color + last segment) by turnKey.
     val digestHeadByKey = remember(turnRows) {
@@ -2087,12 +2092,24 @@ private fun ChatContent(
                                 }
                             },
                         )
-                        is TimelineRow.TurnFooter -> ChatTurnFooter(summary = row.summary)
+                        is TimelineRow.TurnFooter -> {
+                            Column {
+                                ChatTurnFooter(summary = row.summary)
+                                if (row.summary.turnId == badgeAnchorTurnId &&
+                                    !state.configPending.isEmpty
+                                ) {
+                                    ConfigPendingBadgesBlock(badges = state.configPending)
+                                }
+                            }
+                        }
                         is TimelineRow.ModelDivider -> ModelChangeDivider(model = row.model)
                     }
                     }
                 }
-                if (!state.configPending.isEmpty) {
+                // Fallback only while no footer row exists yet to
+                // anchor under; once one appears the badge moves
+                // under that footer in chat order.
+                if (!state.configPending.isEmpty && badgeAnchorTurnId == null) {
                     item(key = "config-pending-badges", contentType = "config-pending") {
                         ConfigPendingBadgesBlock(badges = state.configPending)
                     }

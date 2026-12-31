@@ -166,4 +166,19 @@ class ConfigPendingBadgesTest {
         assertEquals(ConfigPendingBadges(atCompaction = listOf("edit.mode")), configPendingBadgesFromReport(report))
         assertTrue(configPendingBadgesFromReport(null).isEmpty)
     }
+
+    @Test
+    fun mergeCapturesAnchorTurnAndBoundaryPreservesIt() {
+        val merged = mergeConfigPendingBadges(
+            ConfigPendingBadges(),
+            report(atCompaction = listOf("edit.mode"), nextSession = listOf("edit.enforce_seen_lines")),
+            anchorTurnId = "t7",
+        )
+        assertEquals("t7", merged.anchorTurnId)
+        val afterCompaction = configPendingAfterBoundary(merged, ConfigReloadBoundary.Compaction)
+        assertTrue(afterCompaction.atCompaction.isEmpty())
+        assertEquals(listOf("edit.enforce_seen_lines"), afterCompaction.nextSession)
+        assertEquals("t7", afterCompaction.anchorTurnId)
+        assertEquals(ConfigPendingBadges(), configPendingAfterBoundary(merged, ConfigReloadBoundary.SessionReopen))
+    }
 }
