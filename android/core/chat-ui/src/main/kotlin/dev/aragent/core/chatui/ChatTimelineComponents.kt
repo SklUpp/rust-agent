@@ -88,14 +88,27 @@ fun decodeChatAttachmentBitmap(dataBase64: String, maxPx: Int = 512): androidx.c
 }
 
 @Composable
-internal fun ChatAttachmentThumbnails(attachments: List<ChatAttachment>) {
+internal fun ChatAttachmentThumbnails(
+    attachments: List<ChatAttachment>,
+    stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
+) {
     if (attachments.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         attachments.forEachIndexed { index, attachment ->
             if (attachment.kind == "image") {
-                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, index, attachment.dataBase64.length, attachment.dataBase64.hashCode()) {
+                val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+                    null,
+                    index,
+                    attachment.dataBase64.length,
+                    attachment.dataBase64.hashCode(),
+                    attachment.stagedPath,
+                ) {
                     value = withContext(Dispatchers.Default) {
-                        decodeChatAttachmentBitmap(attachment.dataBase64)
+                        if (attachment.dataBase64.isNotBlank()) {
+                            decodeChatAttachmentBitmap(attachment.dataBase64)
+                        } else {
+                            stagedThumbnailDecoder?.invoke(attachment.stagedPath)
+                        }
                     }
                 }
                 val bmp = bitmap
@@ -137,6 +150,7 @@ fun UserMessageBubble(
     onContextRequest: (ChatMessage) -> Unit = {},
     menuActions: MessageMenuActions? = null,
     isActionTargeted: Boolean = false,
+    stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)? = null,
 ) {
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
@@ -182,7 +196,10 @@ fun UserMessageBubble(
             Column(
                 verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
             ) {
-                ChatAttachmentThumbnails(message.attachments)
+                ChatAttachmentThumbnails(
+                    attachments = message.attachments,
+                    stagedThumbnailDecoder = stagedThumbnailDecoder,
+                )
                 if (message.text.isNotEmpty()) {
                     if (compact) {
                         Text(

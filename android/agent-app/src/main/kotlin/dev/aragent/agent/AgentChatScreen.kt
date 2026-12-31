@@ -196,6 +196,11 @@ private val JUMP_TO_LATEST_FAB_ELEVATION = 4.dp
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
 
+/** Bottom dock cap (ATT-44 4.2): the priority banner plus the Todo strip
+ *  never take the whole feed height, so an open IME cannot squeeze the
+ *  feed to 0.dp. */
+private val BOTTOM_DOCK_MAX_HEIGHT = 200.dp
+
 private data class RewindModeChoice(val mode: RewindMode, val labelRes: Int)
 
 /** Preview fetch state feeding [rewindConfirmEnabled]. */
@@ -1197,11 +1202,11 @@ private fun ChatContent(
     }
     val displayedRows = visibleRows
     // Pending-config badges anchor under their originating turn
-    // footer in chat order (stored anchor, else the first footer).
+    // footer in chat order (stored anchor, else the last footer).
     // Blank ids (legacy local summaries) never anchor: resolved
     // anchor is always null or a real turn id.
     val badgeAnchorTurnId = state.configPending.anchorTurnId?.takeIf { it.isNotBlank() }
-        ?: displayedRows.firstOrNull {
+        ?: displayedRows.lastOrNull {
             it is TimelineRow.TurnFooter && it.summary.turnId.isNotBlank()
         }?.let { (it as TimelineRow.TurnFooter).summary.turnId }
     // Group lookup for the single continuous digest stripe:
@@ -2232,17 +2237,56 @@ private fun ChatContent(
                 }
             }
             }
-            Box(
-                modifier = Modifier.matchParentSize(),
-                contentAlignment = Alignment.BottomCenter,
+            }
+            // Bottom dock (ATT-44 4.2): banners sit in layout flow
+            // under the feed (was a full-size overlay Box), capped by
+            // BOTTOM_DOCK_MAX_HEIGHT; the Jump FAB above stays an
+            // overlay inside the feed Box.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = BOTTOM_DOCK_MAX_HEIGHT),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
                     val hasActiveTodo = todoItems.any {
                                 it.status == "in_progress" || it.status == "pending" || it.status == "blocked"
         }
         val allTodoDone = todoItems.isNotEmpty() && todoItems.all {
             it.status == "completed" || it.status == "abandoned" || it.status == "skipped"
         }
+        // Bottom-dock priority (ATT-44 4.2): at most one priority
+        // banner renders at a time (error > corrupt > rate limit >
+        // interrupted > hook warnings > context warning > compaction
+        // feedback); the Todo strip stays independent of the priority.
+        val errorBannerVisible = (state.connected || state.connecting) && error != null
+        val corruptBannerVisible = state.sessionInfo.corrupt && !errorBannerVisible
+        val rateLimitBannerVisible = state.rateLimitDeadlineMs != null &&
+            !errorBannerVisible && !corruptBannerVisible
+        var interruptedDismissed by remember(
+            state.sessionId,
+            state.sessionInfo.interruptedCalls,
+            state.sessionInfo.interruptedTurns,
+        ) { mutableStateOf(false) }
+        val interruptedBannerVisible =
+            (state.sessionInfo.interruptedCalls > 0 || state.sessionInfo.interruptedTurns > 0) &&
+                !interruptedDismissed && !errorBannerVisible && !corruptBannerVisible &&
+                !rateLimitBannerVisible
+        val hookBannerVisible =
+            (state.hookWarnings.isNotEmpty() || state.hookPendingNextSession) &&
+                !errorBannerVisible && !corruptBannerVisible && !rateLimitBannerVisible &&
+                !interruptedBannerVisible
+        val contextWarnBannerVisible =
+            state.contextPercent?.let { percent ->
+                shouldShowCompactionBanner(percent) &&
+                    dismissedCompactionWarnKey != "warn:$percent"
+            } == true &&
+                !errorBannerVisible && !corruptBannerVisible && !rateLimitBannerVisible &&
+                !interruptedBannerVisible && !hookBannerVisible
+        val compactionFeedbackBannerVisible =
+            state.compactionFeedback?.let { feedback ->
+                dismissedCompactionFeedbackKey != "${feedback.tokensBefore}:${feedback.tokensAfter}"
+            } == true &&
+                !errorBannerVisible && !corruptBannerVisible && !rateLimitBannerVisible &&
+                !interruptedBannerVisible && !hookBannerVisible && !contextWarnBannerVisible
         if (state.running && hasActiveTodo && !allTodoDone) {
             TodoFloatingBar(
                 items = todoItems,
@@ -2255,7 +2299,7 @@ private fun ChatContent(
                     ),
             )
         }
-        if ((state.connected || state.connecting) && error != null) {
+        if (error != null && errorBannerVisible) {
             ErrorBannerCard(
                 errorText = error,
                 onDismiss = viewModel::dismissError,
@@ -2265,8 +2309,23 @@ private fun ChatContent(
                 ),
             )
         }
-        InterruptedBanner(state)
-        CorruptBanner(state)
+        if (interruptedBannerVisible) {
+            InterruptedBanner(
+                state = state,
+                onDismiss = { interruptedDismissed = true },
+            )
+        }
+        if (corruptBannerVisible) {
+            CorruptBanner(state)
+        }
+        if (hookBannerVisible) {
+            HookWarningsBanner(
+                warnings = state.hookWarnings,
+                pendingNextSession = state.hookPendingNextSession,
+                onDismiss = viewModel::dismissHookWarnings,
+                onDisableHooks = { viewModel.setHooksEnabled(false) },
+            )
+        }
         val contextPercent = state.contextPercent
         val compactionWarnKey = contextPercent?.let { "warn:$it" }
         LaunchedEffect(state.sessionId, compactionWarnKey) {
@@ -2277,7 +2336,8 @@ private fun ChatContent(
         if (
             contextPercent != null &&
             shouldShowCompactionBanner(contextPercent) &&
-            dismissedCompactionWarnKey != compactionWarnKey
+            dismissedCompactionWarnKey != compactionWarnKey &&
+            contextWarnBannerVisible
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2361,7 +2421,11 @@ private fun ChatContent(
         LaunchedEffect(state.sessionId, compactionFeedbackKey) {
             if (compactionFeedbackKey == null) dismissedCompactionFeedbackKey = null
         }
-        if (compactionFeedback != null && dismissedCompactionFeedbackKey != compactionFeedbackKey) {
+        if (
+            compactionFeedback != null &&
+            dismissedCompactionFeedbackKey != compactionFeedbackKey &&
+            compactionFeedbackBannerVisible
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -2409,7 +2473,7 @@ private fun ChatContent(
             }
         }
         val rateLimitDeadline = state.rateLimitDeadlineMs
-        if (rateLimitDeadline != null) {
+        if (rateLimitDeadline != null && rateLimitBannerVisible) {
             var secondsLeft by remember(rateLimitDeadline) {
                 mutableStateOf(
                     ((rateLimitDeadline - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L),
@@ -2476,9 +2540,7 @@ private fun ChatContent(
                 }
             }
         }
-                }
             }
-        }
         }
         val approval = state.approval
         val approvalReceipt = state.approvalReceipt
@@ -2835,12 +2897,16 @@ private fun TimelineMessage(
     thinkingParts: List<String> = emptyList(),
     isActionTargeted: Boolean = false,
 ) {
+    val context = LocalContext.current
     when (message.role) {
         "user" -> UserMessageBubble(
             message = message,
             onContextRequest = onLongPress,
             menuActions = menuActions,
             isActionTargeted = isActionTargeted,
+            stagedThumbnailDecoder = { stagedPath ->
+                decodeStagedThumbnail(context, stagedPath)
+            },
         )
         "assistant" -> AssistantMessageCard(
             message = message,
@@ -2973,11 +3039,13 @@ private fun TimelineNotice(message: ChatMessage) {
 
 
 @Composable
-private fun InterruptedBanner(state: AgentChatUiState) {
+private fun InterruptedBanner(
+    state: AgentChatUiState,
+    onDismiss: () -> Unit,
+) {
     val calls = state.sessionInfo.interruptedCalls
     val turns = state.sessionInfo.interruptedTurns
-    var dismissed by remember(state.sessionId, calls, turns) { mutableStateOf(false) }
-    if ((calls > 0 || turns > 0) && !dismissed) {
+    if (calls > 0 || turns > 0) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shape = MaterialTheme.shapes.small,
@@ -2993,7 +3061,7 @@ private fun InterruptedBanner(state: AgentChatUiState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { dismissed = true }) {
+                IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = stringResource(R.string.chat_interrupted_dismiss),
@@ -3025,6 +3093,71 @@ private fun CorruptBanner(state: AgentChatUiState) {
                 modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
             )
         }
+        }
+    }
+}
+
+/** Compact hook-warnings dock banner (ATT-44 4.5): warning messages,
+ *  the next-session note while the change is pending, and Dismiss /
+ *  Disable hooks actions wired to the ViewModel contract. */
+@Composable
+private fun HookWarningsBanner(
+    warnings: List<HookWarningUi>,
+    pendingNextSession: Boolean,
+    onDismiss: () -> Unit,
+    onDisableHooks: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = stripeAwareShape(active = true),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = LocalAragentSpacingTokens.current.sm,
+                vertical = LocalAragentSpacingTokens.current.xs,
+            ),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)) {
+            LeftStripe(
+                color = LocalStatusColors.current.warning,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            Column(
+                modifier = Modifier.padding(
+                    horizontal = LocalAragentSpacingTokens.current.md,
+                    vertical = LocalAragentSpacingTokens.current.sm,
+                ),
+                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+            ) {
+                warnings.forEach { warning ->
+                    Text(
+                        text = warning.message.ifBlank { warning.code },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (pendingNextSession) {
+                    Text(
+                        text = stringResource(R.string.config_pending_next_session),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(text = stringResource(R.string.chat_interrupted_dismiss))
+                    }
+                    TextButton(onClick = onDisableHooks) {
+                        Text(text = "Disable hooks")
+                    }
+                }
+            }
         }
     }
 }
@@ -3075,7 +3208,9 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 248.dp)
+                        // Dock-capped (ATT-44 4.2): the expanded list
+                        // stays inside the bottom-dock height budget.
+                        .heightIn(max = 120.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(bottom = LocalAragentSpacingTokens.current.sm),
                 ) {

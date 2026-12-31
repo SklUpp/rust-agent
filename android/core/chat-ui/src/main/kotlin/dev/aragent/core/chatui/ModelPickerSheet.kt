@@ -430,6 +430,9 @@ fun ModelPickerSheet(
                                 ModelPickerRow(
                                     model = model,
                                     selected = model.modelId == currentModel || model.label == currentModel,
+                                    thinkingLevel = thinkingLevel,
+                                    customThinkingLevel = customThinkingLevel,
+                                    onThinkingLevelChange = onThinkingLevelChange,
                                     favorite = modelPickerKey(model) in favorites,
                                     onSelect = { handleSelect(model) },
                                     onToggleFavorite = { handleToggleFavorite(model) },
