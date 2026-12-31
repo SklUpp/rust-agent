@@ -16,3 +16,30 @@
 }
 -dontwarn org.jetbrains.annotations.**
 -dontnote kotlinx.serialization.**
+
+# kotlinx.serialization: generated serializers and @Serializable DTOs are
+# reached reflectively by name (serializer(), Companion) and must survive
+# shrinking/obfuscation. Standard keeps from the kotlinx-serialization
+# README, scoped to the app's own packages.
+-keep,includedescriptorclasses class dev.aragent.**$$serializer { *; }
+-keepclassmembers class dev.aragent.** {
+    *** Companion;
+}
+-keepclasseswithmembernames class dev.aragent.** {
+    @kotlinx.serialization.Serializable <fields>;
+}
+-keepclassmembers,allowobfuscation class * {
+    @kotlinx.serialization.Transient <fields>;
+}
+-keepclassmembers class * {
+    @kotlinx.serialization.internal.NamedThreadLocal <fields>;
+}
+-if class * extends kotlinx.serialization.Serializer {
+    static kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers class <1> {
+    static kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers class ** {
+    kotlinx.serialization.Serializer serializer(...);
+}

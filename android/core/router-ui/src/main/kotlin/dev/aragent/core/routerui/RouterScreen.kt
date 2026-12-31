@@ -986,6 +986,8 @@ private fun WebSettings.configurePanelWebView() {
     domStorageEnabled = true
     allowFileAccess = false
     allowContentAccess = false
+    allowUniversalAccessFromFileURLs = false
+    allowFileAccessFromFileURLs = false
     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         forceDark = WebSettings.FORCE_DARK_OFF

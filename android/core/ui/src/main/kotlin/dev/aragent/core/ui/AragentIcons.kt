@@ -814,7 +814,7 @@ object AragentIcons {
                 horizontalLineToRelative(VIEWPORT_SPAN)
                 moveTo(CENTER, EDGE)
                 curveToRelative(4.5f, 4.5f, 4.5f, 13.5f, 0.0f, 18.0f)
-                curveToRelative(-4.5f, 4.5f, -4.5f, -13.5f, 0.0f, -18.0f)
+                curveToRelative(-4.5f, -4.5f, -4.5f, -13.5f, 0.0f, -18.0f)
                 close()
             }
         }
