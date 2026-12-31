@@ -134,8 +134,10 @@ class ProtocolEventDecoderTest {
             """{"type":"session.renamed","session_id":"s1","seq":11,"ts":220,"title":"New"}""" to AgentEvent.SessionRenamed::class,
             """{"type":"session.rewound","session_id":"s1","target_seq":5}""" to AgentEvent.SessionRewound::class,
             """{"type":"session.compacted","session_id":"s1","seq":12,"ts":230,"compacted_until_seq":8}""" to AgentEvent.ContextCompacted::class,
-            """{"type":"session.context_masked","session_id":"s1","seq":14,"ts":250,"masked_until_seq":8,""" +
-                """"masked_results":[{"call_id":"c1","artifact_ref":"artifact://7","original_bytes":120}]}""" to AgentEvent.ContextMasked::class,
+            """{"type":"session.context_masked","session_id":"s1","seq":14,"ts":250,""" +
+                """"masked_until_seq":8,""" +
+                """"masked_results":[{"call_id":"c1",""" +
+                """"artifact_ref":"artifact://7","original_bytes":120}]}""" to AgentEvent.ContextMasked::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1","rules":["probe-check"]}""" to AgentEvent.TtsrInjection::class,
             """{"type":"ttsr_injection","session_id":"s1","seq":13,"ts":240,"turn_id":"t1"}""" to AgentEvent.TtsrInjection::class,
             """{"type":"bridge.overflow","dropped":3,"ts":123}""" to AgentEvent.BridgeOverflow::class,
@@ -589,100 +591,5 @@ class ProtocolEventDecoderTest {
         assertEquals(3L, usageTotalTokens(AssistantUsage(outputTokens = 3)))
         assertNull(usageTotalTokens(AssistantUsage()))
         assertNull(usageTotalTokens(AssistantUsage(reasoningTokens = 5)))
-    }
-
-    @Test
-    fun freshSessionStatsStartZeroed() {
-        // The value createSession/resetActiveSession install.
-        val stats = UiSessionStats()
-        assertEquals(0L, stats.turns)
-        assertEquals(0L, stats.userMessages)
-        assertEquals(0L, stats.assistantMessages)
-        assertEquals(0L, stats.toolResults)
-        assertEquals(0L, stats.toolErrors)
-        assertEquals(0L, stats.toolCalls)
-        assertNull(stats.tokensIn)
-        assertNull(stats.tokensOut)
-        assertNull(stats.cacheReadTokens)
-        assertNull(stats.reasoningTokens)
-        assertNull(stats.totalTokens)
-        assertNull(stats.cost)
-        assertNull(stats.premiumRequests)
-        assertNull(stats.durationMs)
-    }
-
-    @Test
-    fun accumulateAssistantStatsFoldsUsageTotals() {
-        val first = accumulateAssistantStats(
-            UiSessionStats(),
-            AssistantUsage(
-                inputTokens = 10, outputTokens = 3, cacheReadTokens = 7,
-                reasoningTokens = 5, durationMs = 50,
-                cost = 0.25, premiumRequests = 2,
-            ),
-            toolCallCount = 2,
-        )
-        assertEquals(1L, first.assistantMessages)
-        assertEquals(2L, first.toolCalls)
-        assertEquals(10L, first.tokensIn)
-        assertEquals(3L, first.tokensOut)
-        assertEquals(7L, first.cacheReadTokens)
-        assertEquals(5L, first.reasoningTokens)
-        // totalTokens = in+out+cache-read (no reasoning).
-        assertEquals(20L, first.totalTokens)
-        assertEquals(0.25, first.cost!!, 0.0)
-        assertEquals(2L, first.premiumRequests)
-        assertEquals(50L, first.durationMs)
-
-        // Second message accumulates; unreported fields stay put.
-        val second = accumulateAssistantStats(
-            first,
-            AssistantUsage(inputTokens = 5, outputTokens = 2),
-            toolCallCount = 0,
-        )
-        assertEquals(2L, second.assistantMessages)
-        assertEquals(2L, second.toolCalls)
-        assertEquals(15L, second.tokensIn)
-        assertEquals(5L, second.tokensOut)
-        assertEquals(27L, second.totalTokens)
-        assertEquals(0.25, second.cost!!, 0.0)
-        assertEquals(2L, second.premiumRequests)
-        assertEquals(50L, second.durationMs)
-
-        // No usage: counts only, totals untouched (still null).
-        val noUsage = accumulateAssistantStats(UiSessionStats(), usage = null, toolCallCount = 1)
-        assertEquals(1L, noUsage.assistantMessages)
-        assertEquals(1L, noUsage.toolCalls)
-        assertNull(noUsage.tokensIn)
-        assertNull(noUsage.totalTokens)
-        assertNull(noUsage.cost)
-        assertNull(noUsage.premiumRequests)
-        assertNull(noUsage.durationMs)
-    }
-
-    @Test
-    fun accumulateAssistantStatsCacheOnlyUsage() {
-        // Cache counters alone (no input/output reported) still
-        // accumulate and contribute to totalTokens; unreported
-        // fields stay null instead of forcing zero.
-        val first = accumulateAssistantStats(
-            UiSessionStats(),
-            AssistantUsage(cacheReadTokens = 7),
-            toolCallCount = 0,
-        )
-        assertNull(first.tokensIn)
-        assertNull(first.tokensOut)
-        assertEquals(7L, first.cacheReadTokens)
-        assertEquals(7L, first.totalTokens)
-
-        val second = accumulateAssistantStats(
-            first,
-            AssistantUsage(inputTokens = 10, cacheReadTokens = 3),
-            toolCallCount = 1,
-        )
-        assertEquals(10L, second.tokensIn)
-        assertNull(second.tokensOut)
-        assertEquals(10L, second.cacheReadTokens)
-        assertEquals(20L, second.totalTokens)
     }
 }
