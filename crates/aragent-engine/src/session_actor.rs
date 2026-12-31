@@ -969,6 +969,9 @@ impl SessionActor {
 		let records = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.prompt_records)));
 		let followups = Arc::clone(&self.pending_followups);
 		let pending_rename = Arc::clone(&self.pending_rename);
+		// Extracted like the other shared state: the turn future
+		// holds `&mut self`, so command arms must go through locals.
+		let hooks_pipeline = Arc::clone(&self.hooks);
 		let max_text_bytes = self.config.max_text_bytes;
 		let cancel_slot = self.cancel_slot.clone();
 		let rewind_tracker = Arc::clone(&self.rewind_tracker);
@@ -1086,8 +1089,8 @@ impl SessionActor {
 							)));
 						},
 						Some(ActorCommand::SetHooksEnabled { enabled, reply }) => {
-							self.hooks.set_enabled(enabled);
-							let _ = reply.send(self.hooks.is_enabled());
+							hooks_pipeline.set_enabled(enabled);
+							let _ = reply.send(hooks_pipeline.is_enabled());
 						},
 						Some(ActorCommand::Rewind { seq, mode, reply }) => {
 							// Validate first: an invalid seq must not

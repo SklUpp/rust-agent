@@ -140,7 +140,7 @@ pub struct AppHost {
 	hooks_snapshots:       Mutex<HashMap<String, (Arc<dyn Workspace>, String)>>,
 	/// Live per-session hook pipelines (kill-switch fan-out on
 	/// config reload + parent lookup for subagent spawns).
-	active_hook_pipelines: Mutex<HashMap<String, Arc<HookPipeline>>>,
+	active_hook_pipelines: Arc<Mutex<HashMap<String, Arc<HookPipeline>>>>,
 }
 
 impl AppHost {
@@ -229,7 +229,7 @@ impl AppHost {
 			hooks_loader: Mutex::new(None),
 			hook_warnings: Mutex::new(HashMap::new()),
 			hooks_snapshots: Mutex::new(HashMap::new()),
-			active_hook_pipelines: Mutex::new(HashMap::new()),
+			active_hook_pipelines: Arc::new(Mutex::new(HashMap::new())),
 		})
 	}
 
@@ -452,16 +452,17 @@ impl AppHost {
 		);
 		let spawner = Arc::clone(self.subagent_spawner.get_or_init(|| {
 			Arc::new(AppHostSpawner {
-				live_config:   Arc::clone(&self.live_config),
-				model:         Arc::clone(&self.model),
-				policy:        Arc::clone(&self.policy),
-				approval:      Arc::clone(&self.approval),
-				skills:        self.skills_snapshot(),
-				hooks:         Arc::clone(&self.hooks),
-				config:        self.config.clone(),
-				model_windows: Arc::clone(&self.model_windows),
-				eval_kernel:   self.eval_kernel_port(),
-				session_log:   Arc::clone(&self.store),
+				live_config:           Arc::clone(&self.live_config),
+				model:                 Arc::clone(&self.model),
+				policy:                Arc::clone(&self.policy),
+				approval:              Arc::clone(&self.approval),
+				skills:                self.skills_snapshot(),
+				hooks:                 Arc::clone(&self.hooks),
+				active_hook_pipelines: Arc::clone(&self.active_hook_pipelines),
+				config:                self.config.clone(),
+				model_windows:         Arc::clone(&self.model_windows),
+				eval_kernel:           self.eval_kernel_port(),
+				session_log:           Arc::clone(&self.store),
 			}) as Arc<dyn SubagentSpawner>
 		}));
 		let task: Arc<dyn crate::ports::Tool> =
@@ -1900,19 +1901,32 @@ impl SessionSearchPort for FilteredSessionSearchPort {
 /// and returns its outcome. Child events are not forwarded to the parent
 /// UI; only `[<child-id>] <tool>` progress lines reach the parent
 /// `ToolProgress`.
+impl AppHostSpawner {
+	fn hooks_snapshot(&self) -> Arc<HookPipeline> {
+		self
+			.hooks
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+	}
+}
+
 struct AppHostSpawner {
-	live_config:   Arc<std::sync::RwLock<crate::config::AppConfig>>,
-	model:         Arc<dyn ModelGateway>,
-	policy:        Arc<dyn Policy>,
-	approval:      Arc<dyn ApprovalPort>,
-	session_log:   Arc<dyn SessionLog>,
-	skills:        Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
+	live_config:           Arc<std::sync::RwLock<crate::config::AppConfig>>,
+	model:                 Arc<dyn ModelGateway>,
+	policy:                Arc<dyn Policy>,
+	approval:              Arc<dyn ApprovalPort>,
+	session_log:           Arc<dyn SessionLog>,
+	skills:                Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
 	/// Shared with `AppHost::hooks` so `set_hooks` after the spawner was
 	/// created still applies to subsequent subagent spawns.
-	hooks:         Arc<Mutex<Arc<HookPipeline>>>,
-	config:        EngineConfig,
-	model_windows: Arc<std::sync::RwLock<HashMap<String, u64>>>,
-	eval_kernel:   Option<Arc<dyn EvalKernelPort>>,
+	hooks:                 Arc<Mutex<Arc<HookPipeline>>>,
+	/// Shared with AppHost: live per-session pipelines for parent
+	/// lookup + child registration during subagent spawns.
+	active_hook_pipelines: Arc<Mutex<HashMap<String, Arc<HookPipeline>>>>,
+	config:                EngineConfig,
+	model_windows:         Arc<std::sync::RwLock<HashMap<String, u64>>>,
+	eval_kernel:           Option<Arc<dyn EvalKernelPort>>,
 }
 
 struct SubagentBridgeState {
@@ -2270,7 +2284,7 @@ impl SubagentSpawner for AppHostSpawner {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.remove(&registry_child_id);
-		let outcome = outcome_result?;
+		outcome_result
 	}
 }
 

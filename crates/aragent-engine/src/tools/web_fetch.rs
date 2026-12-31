@@ -860,6 +860,7 @@ mod tests {
 		// document start (no ranking, no passages notes).
 		let body = (0..6)
 			.map(|index| long_paragraph(&format!("prose{index}"), "content words here"))
+			.collect::<Vec<_>>()
 			.join("\n\n");
 		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
 		let ctx = test_ctx(fetch);

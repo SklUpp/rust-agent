@@ -40,10 +40,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{
 	config::AppConfig,
-	domain::{
-		ApiError, ApprovalDecision, ApprovalPrompt, ApprovalTier, Message, ModelRequest, TurnStatus,
+	domain::{ApiError, ApprovalPrompt, ApprovalTier, Message, ModelRequest, TurnStatus},
+	ports::{
+		ApprovalDecision, ApprovalPort, CancelSignal, Shell, ShellOutput, ToolExecution, Workspace,
 	},
-	ports::{ApprovalPort, CancelSignal, Shell, ShellOutput, ToolExecution, Workspace},
 	secrets::redact_json_value,
 };
 
