@@ -654,6 +654,8 @@ class AgentChatViewModel(
     private val pendingPartialArgs = mutableMapOf<String, StringBuilder>()
     // Per-session composer drafts: see DraftStore.
     private val draftStore = DraftStore()
+    // Token-tracked owners of the session-busy fence.
+    private val sessionBusyOwners = SessionBusyOwners()
     // Approval/ask pending-state + respond round-trips: see AskCoordinator.
     private val askCoordinator = AskCoordinator(
         state = _state,
@@ -687,6 +689,19 @@ class AgentChatViewModel(
 
     private fun savedDraft(sessionId: String): Pair<String, List<UiAttachment>> =
         draftStore.saved(sessionId)
+
+    private fun deleteStagedAttachments(attachments: List<UiAttachment>) {
+        attachments.forEach { attachment ->
+            attachment.stagedPath.takeIf { it.isNotBlank() }?.let(runtime::deleteStagedAttachment)
+        }
+    }
+
+    /** Removing a session's draft also drops its staged files; session
+     *  switches keep them because draftStore owns cross-session drafts. */
+    private fun discardSessionDraft(sessionId: String) {
+        deleteStagedAttachments(draftStore.saved(sessionId).second)
+        draftStore.remove(sessionId)
+    }
     private var foreground = false
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
@@ -1276,17 +1291,22 @@ class AgentChatViewModel(
             dataBase64 = dataBase64,
             stagedPath = stagedPath.orEmpty(),
         )
+        var registered = false
         _state.update { state ->
             if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
                 state.copy(
                     error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
                 )
             } else {
+                registered = true
                 state.copy(
                     pendingAttachments = state.pendingAttachments + attachment,
                     error = null,
                 )
             }
+        }
+        if (!registered && stagedPath != null) {
+            runtime.deleteStagedAttachment(stagedPath)
         }
     }
 
@@ -1394,20 +1414,7 @@ class AgentChatViewModel(
     fun selectModel(model: String) {
         val selected = model.trim()
         if (selected.isEmpty()) return
-        _state.update { state ->
-            val option = state.modelOptions.firstOrNull {
-                it.modelId == selected || it.label == selected ||
-                    "${it.provider}/${it.modelId}" == selected
-            }
-            val levels = option?.effectiveThinkingLevels().orEmpty()
-            val custom = resolveCustomThinkingLevel(state.customThinkingLevel, levels)
-            val level = resolveCurrentThinkingLevel(
-                state.thinkingLevel,
-                custom,
-                levels,
-            )
-            state.copy(model = selected, thinkingLevel = level, customThinkingLevel = custom)
-        }
+        _state.update { state -> withSelectedModel(state, selected) }
         // Persist the reset so a mismatched custom level never
         // resurrects on the next cold start.
         val resolved = _state.value.customThinkingLevel
@@ -1559,15 +1566,34 @@ class AgentChatViewModel(
 		}
 	}
 
+    /** Acquires one owner token on the session-busy fence; release the
+     *  same token in finally. */
+    private fun acquireSessionBusy(clearDrillStack: Boolean = false): Long {
+        val token = sessionBusyOwners.acquire()
+        _state.update {
+            it.copy(
+                sessionBusy = true,
+                drillStack = if (clearDrillStack) emptyList() else it.drillStack,
+            )
+        }
+        return token
+    }
+
+    private fun releaseSessionBusy(token: Long) {
+        if (sessionBusyOwners.release(token)) {
+            _state.update { it.copy(sessionBusy = false) }
+        }
+    }
+
     fun newSession() {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
+        val busy = acquireSessionBusy(clearDrillStack = true)
         viewModelScope.launch {
             try {
                 createSession()
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1577,12 +1603,12 @@ class AgentChatViewModel(
         if (sessionId.isBlank() || trimmed.isEmpty()) return
         val snapshot = _state.value
         if (snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         viewModelScope.launch {
             try {
                 renameSessionInternal(sessionId, trimmed)
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1617,12 +1643,12 @@ class AgentChatViewModel(
     fun openSession(id: String) {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
+        val busy = acquireSessionBusy(clearDrillStack = true)
         viewModelScope.launch {
             try {
                 openSessionInternal(id)
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1657,7 +1683,7 @@ class AgentChatViewModel(
             return
         }
         val context = drillContext(snapshot.sessionId, childId, roleLabel) ?: return
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         viewModelScope.launch {
             try {
                 openSessionInternal(childId)
@@ -1671,7 +1697,7 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1681,7 +1707,7 @@ class AgentChatViewModel(
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
         val context = snapshot.drillStack.lastOrNull() ?: return
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         viewModelScope.launch {
             try {
                 openSessionInternal(context.parentId)
@@ -1696,7 +1722,7 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1828,12 +1854,12 @@ class AgentChatViewModel(
     fun deleteSession(id: String) {
         val snapshot = _state.value
         if (snapshot.running || snapshot.connecting || snapshot.sessionBusy) return
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         viewModelScope.launch {
             try {
                 deleteSessionInternal(id)
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1852,7 +1878,7 @@ class AgentChatViewModel(
                 } else {
                     fetchSessions()
                 }
-                draftStore.remove(id)
+                discardSessionDraft(id)
             }
             return
         }
@@ -1866,7 +1892,7 @@ class AgentChatViewModel(
         } else {
             fetchSessions()
         }
-        draftStore.remove(id)
+        discardSessionDraft(id)
     }
 
     /**
@@ -1887,7 +1913,7 @@ class AgentChatViewModel(
             onFailure()
             return
         }
-        _state.update { it.copy(sessionBusy = true, drillStack = emptyList()) }
+        val busy = acquireSessionBusy(clearDrillStack = true)
         viewModelScope.launch {
             try {
                 val response = sendRequest(
@@ -1906,7 +1932,7 @@ class AgentChatViewModel(
                 }
                 openSessionInternal(newSessionId)
             } finally {
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -1969,7 +1995,7 @@ class AgentChatViewModel(
         }
         val inputAtStart = snapshot.input
         val attachmentsAtStart = snapshot.pendingAttachments.toList()
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         rewindController.begin(sessionId)
         viewModelScope.launch {
             var rewound = false
@@ -2014,7 +2040,7 @@ class AgentChatViewModel(
                 if (!rewound) runCatching { openSessionInternal(sessionId) }
                 runCatching { rewindController.drain(runtime) }
                 rewindController.end(sessionId)
-                _state.update { it.copy(sessionBusy = false) }
+                releaseSessionBusy(busy)
             }
         }
     }
@@ -2341,6 +2367,7 @@ class AgentChatViewModel(
                 // bubble so no phantom message survives the failure.
                 // A queued steer leaves the running turn untouched.
                 val optimisticId = "user-$promptId"
+                var droppedAttachments: List<UiAttachment> = emptyList()
                 _state.update { state ->
                     val restoredInput = when {
                         state.input.isBlank() -> text
@@ -2354,9 +2381,11 @@ class AgentChatViewModel(
                             userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
                         )
                     }
-                    val restoredAttachments = (attachments + state.pendingAttachments)
+                    val combinedAttachments = attachments + state.pendingAttachments
+                    val restoredAttachments = combinedAttachments
                         .take(AttachmentLimitState.maxAttachments)
-                    val restoreError = if (attachments.size + state.pendingAttachments.size > AttachmentLimitState.maxAttachments) {
+                    droppedAttachments = combinedAttachments.drop(AttachmentLimitState.maxAttachments)
+                    val restoreError = if (combinedAttachments.size > AttachmentLimitState.maxAttachments) {
                         "${responseError(response)} (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"
                     } else {
                         responseError(response)
@@ -2383,6 +2412,7 @@ class AgentChatViewModel(
                         )
                     }
                 }
+                deleteStagedAttachments(droppedAttachments)
             }
         }
     }
@@ -2591,6 +2621,7 @@ class AgentChatViewModel(
         messageSeqById.clear()
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
+        sessionBusyOwners.reset()
         _state.update {
             it.copy(
                 connecting = true,
@@ -2819,7 +2850,7 @@ class AgentChatViewModel(
         sessionId: String,
         source: String,
     ): Boolean {
-        _state.update { it.copy(sessionBusy = true) }
+        val busy = acquireSessionBusy()
         return try {
             openSessionInternal(sessionId)
             true
@@ -2839,7 +2870,7 @@ class AgentChatViewModel(
             )
             false
         } finally {
-            _state.update { it.copy(sessionBusy = false) }
+            releaseSessionBusy(busy)
         }
     }
 
@@ -3072,13 +3103,13 @@ class AgentChatViewModel(
                     // NEVER reset the live stream to idle. An inconclusive
                     // probe keeps the mark for a later quiet window.
                     lastOverflowProbeMs = nowMs()
-                    _state.update { it.copy(sessionBusy = true) }
+                    val busy = acquireSessionBusy()
                     try {
                         if (pendingOverflowDeadlineProbe(pendingOverflowSessionId)) {
                             clearPendingOverflow()
                         }
                     } finally {
-                        _state.update { it.copy(sessionBusy = false) }
+                        releaseSessionBusy(busy)
                     }
                 } else if (
                     pendingOverflowSessionId != null &&
@@ -3113,7 +3144,7 @@ class AgentChatViewModel(
                     // pending/session/connected/RPC state is
                     // rechecked after the probe suspends.
                     lastOverflowProbeMs = nowMs()
-                    _state.update { it.copy(sessionBusy = true) }
+                    val busy = acquireSessionBusy()
                     try {
                         val staleConfirmed =
                             try {
@@ -3149,7 +3180,7 @@ class AgentChatViewModel(
                             }
                         }
                     } finally {
-                        _state.update { it.copy(sessionBusy = false) }
+                        releaseSessionBusy(busy)
                     }
                 }
                 if (runtime.disconnected.value) {
@@ -3253,21 +3284,17 @@ class AgentChatViewModel(
         val sessionId = state.sessionId
         val seq = event.durableSeqOrNull()
         if (sessionId != null && state.connected && lastReplayedSessionId == sessionId) {
-            if (durableSeqIgnored(seq, lastReplayedSeq)) return false
-            // A durable seq jump (gap) means events were
-            // lost in transport (popped then dropped). Queue a resync
-            // instead of silently jumping the watermark.
-            if (durableSeqGap(seq, lastReplayedSeq)) {
-                markPendingOverflow(sessionId)
+            val step = durableWatermarkStep(seq, lastReplayedSeq)
+            if (step.ignored) return false
+            if (step.jumped) {
                 DiagLog.w(
                     "viewmodel",
                     "durable_seq_gap",
-                    "poll: durable seq gap wm=$lastReplayedSeq seq=$seq; queueing resync",
+                    "poll: durable seq jump wm=$lastReplayedSeq seq=$seq; " +
+                        "non-watermark journal rows also occupy seqs, not resyncing",
                 )
             }
-            if (seq != null) {
-                lastReplayedSeq = seq
-            }
+            lastReplayedSeq = step.watermark
         }
         if (sessionId != null && seq != null) {
             _state.update { current ->
@@ -4131,6 +4158,28 @@ internal const val OVERFLOW_DEADLINE_MS = 120_000L
 
 internal fun overflowDeadlineReached(nowMs: Long, pendingOverflowSinceMs: Long?): Boolean =
     pendingOverflowSinceMs != null && nowMs - pendingOverflowSinceMs >= OVERFLOW_DEADLINE_MS
+
+/** Effect of one live event on the replay watermark. Only watermarked
+ *  (durable) seqs participate: non-durable events carry no seq and are
+ *  neither ignored nor advanced. A jump is diagnostic only — the journal
+ *  seq space also contains rows that never emit live durable events
+ *  (synthetic usage, session.renamed, ttsr_injection), so a jump alone
+ *  is not evidence of transport loss. */
+internal data class DurableWatermarkStep(
+    val ignored: Boolean,
+    val watermark: Long,
+    val jumped: Boolean,
+)
+
+internal fun durableWatermarkStep(seq: Long?, lastReplayedSeq: Long): DurableWatermarkStep = when {
+    seq == null -> DurableWatermarkStep(ignored = false, watermark = lastReplayedSeq, jumped = false)
+    seq <= lastReplayedSeq -> DurableWatermarkStep(ignored = true, watermark = lastReplayedSeq, jumped = false)
+    else -> DurableWatermarkStep(
+        ignored = false,
+        watermark = seq,
+        jumped = lastReplayedSeq >= 0L && seq > lastReplayedSeq + 1L,
+    )
+}
 
 /**
  * Natural (numeric-aware) model-id ordering for the picker: digit runs

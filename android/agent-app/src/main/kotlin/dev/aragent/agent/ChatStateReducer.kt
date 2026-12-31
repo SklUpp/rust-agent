@@ -4,6 +4,8 @@ import dev.aragent.core.chatui.ChatMessage
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ToolRun
+import dev.aragent.core.chatui.effectiveThinkingLevels
+import dev.aragent.core.chatui.normalizeCustomThinkingLevel
 import java.util.UUID
 
 /*
@@ -205,4 +207,72 @@ internal fun withModelOptions(
             else -> state.error
         },
     )
+}
+
+/** Applies a model-picker selection: resolves the option, drops a
+ *  stale custom thinking level for the landed ladder, and picks the
+ *  selection from the model's built-in levels (preferring "high" when
+ *  a stale custom level is dropped, else the first level). A custom
+ *  value equal to built-in "high" is cleared and selected as the
+ *  built-in level instead of shadowing it. */
+internal fun withSelectedModel(
+    state: AgentChatUiState,
+    selected: String,
+): AgentChatUiState {
+    val option = state.modelOptions.firstOrNull {
+        it.modelId == selected || it.label == selected ||
+            "${it.provider}/${it.modelId}" == selected
+    }
+    val levels = option?.effectiveThinkingLevels().orEmpty()
+    val normalizedCustom = normalizeCustomThinkingLevel(state.customThinkingLevel)
+    val customKept = when {
+        normalizedCustom == null -> null
+        levels.isEmpty() -> normalizedCustom
+        normalizedCustom !in levels -> null
+        normalizedCustom == "high" -> null
+        else -> normalizedCustom
+    }
+    val customStale = normalizedCustom != null &&
+        levels.isNotEmpty() &&
+        normalizedCustom !in levels
+    val fallbackHigh = if ("high" in levels) "high" else levels.firstOrNull()
+    val current = state.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
+    val level = when {
+        current != null && current in levels -> current
+        customKept != null -> customKept
+        levels.isEmpty() -> normalizedCustom
+        customStale -> fallbackHigh
+        normalizedCustom == "high" && "high" in levels -> "high"
+        else -> levels.firstOrNull()
+    }
+    return state.copy(
+        model = selected,
+        thinkingLevel = level,
+        customThinkingLevel = customKept,
+    )
+}
+
+/** Token-tracked owners of the ViewModel's session-busy fence: the fence
+ *  clears only when the last owner releases, so an overlapping or nested
+ *  operation cannot flip the flag off under another in-flight operation. */
+internal class SessionBusyOwners {
+    private val active = mutableSetOf<Long>()
+    private var nextToken = 0L
+
+    fun acquire(): Long {
+        val token = ++nextToken
+        active += token
+        return token
+    }
+
+    /** Releases [token]; returns true when no owner remains. Unknown or
+     *  duplicate tokens are ignored so they cannot clear another owner. */
+    fun release(token: Long): Boolean {
+        if (!active.remove(token)) return false
+        return active.isEmpty()
+    }
+
+    fun reset() {
+        active.clear()
+    }
 }

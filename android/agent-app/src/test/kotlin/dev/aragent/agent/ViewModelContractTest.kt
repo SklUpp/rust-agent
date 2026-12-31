@@ -641,6 +641,35 @@ class ViewModelContractTest {
     }
 
     @Test
+    fun durableWatermarkStepIgnoresNonDurableAndFlagsJumpWithoutIgnoringIt() {
+        val nonDurable = durableWatermarkStep(null, lastReplayedSeq = 5L)
+        assertFalse(nonDurable.ignored)
+        assertEquals(5L, nonDurable.watermark)
+        assertFalse(nonDurable.jumped)
+
+        val contiguous = durableWatermarkStep(6L, lastReplayedSeq = 5L)
+        assertFalse(contiguous.ignored)
+        assertEquals(6L, contiguous.watermark)
+        assertFalse(contiguous.jumped)
+
+        // A jump is diagnostic only: non-watermark journal rows occupy
+        // seqs without emitting durable events, so the event still applies.
+        val jump = durableWatermarkStep(8L, lastReplayedSeq = 5L)
+        assertFalse(jump.ignored)
+        assertEquals(8L, jump.watermark)
+        assertTrue(jump.jumped)
+
+        val duplicate = durableWatermarkStep(5L, lastReplayedSeq = 5L)
+        assertTrue(duplicate.ignored)
+        assertEquals(5L, duplicate.watermark)
+        assertFalse(duplicate.jumped)
+
+        val first = durableWatermarkStep(1L, lastReplayedSeq = -1L)
+        assertEquals(1L, first.watermark)
+        assertFalse(first.jumped)
+    }
+
+    @Test
     fun typedEventMetadataMapsSessionAndDurableWatermark() {
         val assistant = AgentEvent.AssistantMessage(
             sessionId = "s1", seq = 7, ts = 100, turnId = "t1", text = "hi",
@@ -653,6 +682,9 @@ class ViewModelContractTest {
         val renamed = AgentEvent.SessionRenamed(sessionId = "s1", seq = 11, ts = 220, title = "New")
         assertEquals("s1", renamed.sessionIdOrNull())
         assertNull(renamed.durableSeqOrNull())
+        val ttsr = AgentEvent.TtsrInjection(sessionId = "s1", seq = 13, ts = 240, turnId = "t1")
+        assertEquals("s1", ttsr.sessionIdOrNull())
+        assertNull(ttsr.durableSeqOrNull())
         val rewound = AgentEvent.SessionRewound(sessionId = "s1", targetSeq = 5)
         assertEquals("s1", rewound.sessionIdOrNull())
         assertNull(rewound.durableSeqOrNull())

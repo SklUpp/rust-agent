@@ -7,6 +7,7 @@ import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.isBenignSkip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -240,5 +241,99 @@ class ChatStateReducerTest {
         )
         assertEquals(listOf(fresh), next.queuedPrompts)
         assertEquals("old\n\ndraft", next.input)
+    }
+
+    private fun model(id: String, levels: List<String> = emptyList()) = ChatModelOption(
+        provider = "p",
+        modelId = id,
+        reasoning = if (levels.isEmpty()) null else true,
+        thinkingLevels = levels,
+    )
+
+    @Test
+    fun withSelectedModelResetsStaleCustomToBuiltinHigh() {
+        val state = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("low", "medium", "high"))),
+            model = "old",
+            thinkingLevel = "turbo",
+            customThinkingLevel = "turbo",
+        )
+
+        val next = withSelectedModel(state, "m")
+
+        assertEquals("m", next.model)
+        assertEquals("high", next.thinkingLevel)
+        assertNull(next.customThinkingLevel)
+    }
+
+    @Test
+    fun withSelectedModelKeepsDeclaredSelectionAndDropsStaleCustom() {
+        val state = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("low", "medium", "high"))),
+            model = "old",
+            thinkingLevel = "low",
+            customThinkingLevel = "turbo",
+        )
+
+        val next = withSelectedModel(state, "m")
+
+        assertEquals("low", next.thinkingLevel)
+        assertNull(next.customThinkingLevel)
+    }
+
+    @Test
+    fun withSelectedModelFallsBackToFirstLevelWhenNoHighBuiltin() {
+        val state = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("low", "medium"))),
+            model = "old",
+            thinkingLevel = "turbo",
+            customThinkingLevel = "turbo",
+        )
+
+        val next = withSelectedModel(state, "m")
+
+        assertEquals("low", next.thinkingLevel)
+        assertNull(next.customThinkingLevel)
+    }
+
+    @Test
+    fun withSelectedModelKeepsDeclaredCustomAndClearsBuiltinHigh() {
+        val declared = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("turbo", "high"))),
+            model = "old",
+            thinkingLevel = "turbo",
+            customThinkingLevel = "turbo",
+        )
+        val declaredNext = withSelectedModel(declared, "m")
+        assertEquals("turbo", declaredNext.thinkingLevel)
+        assertEquals("turbo", declaredNext.customThinkingLevel)
+
+        val builtinHigh = AgentChatUiState(
+            modelOptions = listOf(model("m", listOf("low", "high"))),
+            model = "old",
+            thinkingLevel = "low",
+            customThinkingLevel = "high",
+        )
+        val builtinNext = withSelectedModel(builtinHigh, "m")
+        assertEquals("low", builtinNext.thinkingLevel)
+        assertNull(builtinNext.customThinkingLevel)
+    }
+
+    @Test
+    fun sessionBusyOwnersStayBusyUntilLastOwnerReleases() {
+        val owners = SessionBusyOwners()
+        val outer = owners.acquire()
+        val inner = owners.acquire()
+        val third = owners.acquire()
+
+        assertFalse(owners.release(inner))
+        assertFalse(owners.release(inner))
+        assertFalse(owners.release(outer))
+        assertTrue(owners.release(third))
+        assertFalse(owners.release(third))
+
+        val stale = owners.acquire()
+        owners.reset()
+        assertFalse(owners.release(stale))
     }
 }
