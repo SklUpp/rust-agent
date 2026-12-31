@@ -648,6 +648,7 @@ internal class AndroidAgentRuntime(
         configRpc("config.set_raw", buildJsonObject { put("text", text) })
 
     override suspend fun migrateLegacyPermissionMode() {
+        migrateLegacyThinkingLevel()
         val stored = preferences.permissionModeStored() ?: return
         if (stored !in AgentPreferences.PERMISSION_MODES) return
         // Bridge parses before writing; a rejected patch (e.g.
@@ -656,6 +657,21 @@ internal class AndroidAgentRuntime(
         val patched = configPatch("[permissions]\nmode = \"$stored\"\n")
         if (patched != null) {
             preferences.clearPermissionMode()
+        }
+    }
+
+    /** One-time `custom_thinking_level` prefs → `execution.
+     *  thinking_level` migration (same pattern as permission
+     *  mode): a stored level is patched into config.toml and
+     *  the prefs key cleared only on success; a rejected patch
+     *  keeps the legacy value applying on the next send. */
+    private suspend fun migrateLegacyThinkingLevel() {
+        val level = preferences.customThinkingLevel()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return
+        val escaped = level.replace("\\", "\\\\").replace("\"", "\\\"")
+        val patched = configPatch("[execution]\nthinking_level = \"$escaped\"\n")
+        if (patched != null) {
+            preferences.setCustomThinkingLevel(null)
         }
     }
 
