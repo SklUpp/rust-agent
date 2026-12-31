@@ -776,3 +776,217 @@ async fn exact_cycle_recovery_never_intercepts_user_cancel() {
 	);
 	host.shutdown().await;
 }
+
+fn retry_wait_events(events: &Arc<Mutex<Vec<AgentEvent>>>) -> Vec<(u32, u64, String)> {
+	events
+		.lock()
+		.expect("events")
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::RetryWait { attempt, delay_ms, reason, .. } => {
+				Some((*attempt, *delay_ms, reason.clone()))
+			},
+			_ => None,
+		})
+		.collect()
+}
+
+#[tokio::test]
+async fn thinking_only_cutoffs_retry_at_most_once_then_fail_terminal() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailAfter {
+			deltas: vec![ModelDelta::Reasoning("t1".to_string())],
+			error:  ApiError::new(ErrorCode::RateLimited, "slow down"),
+		},
+		ScriptStep::FailAfter {
+			deltas: vec![ModelDelta::Reasoning("t2".to_string())],
+			error:  ApiError::new(ErrorCode::RateLimited, "slow down"),
+		},
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		2,
+		"second consecutive thinking-only cutoff is terminal, not retried"
+	);
+	let waits = retry_wait_events(&sink_events);
+	assert_eq!(waits.len(), 1, "one retry wait event: {waits:?}");
+	assert_eq!(waits[0].0, 1);
+	assert!(waits[0].1 >= 500, "backoff delay measured in ms: {}", waits[0].1);
+	assert_eq!(waits[0].2, "RateLimited");
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn retried_attempt_discards_uncommitted_reasoning() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailAfter {
+			deltas: vec![ModelDelta::Reasoning("stale".to_string())],
+			error:  ApiError::new(ErrorCode::Timeout, "stream cut off"),
+		},
+		ScriptStep::FailBefore(ApiError::new(ErrorCode::AuthRejected, "denied")),
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(recorded.lock().expect("recorded").len(), 2, "thinking-only timeout retried once");
+	let events = stored_events(&store, &session_id);
+	let assistant_reasoning: Vec<&str> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } => Some(data.reasoning.as_str()),
+			_ => None,
+		})
+		.collect();
+	assert!(
+		assistant_reasoning
+			.iter()
+			.all(|reasoning| !reasoning.contains("stale")),
+		"failed attempt reasoning must not be journaled after retry: {assistant_reasoning:?}"
+	);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::AuthRejected);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn retry_after_above_live_sleep_cap_fails_fast_without_waiting() {
+	let mut error = ApiError::new(ErrorCode::RateLimited, "slow down");
+	error.retry_after_ms = Some(30_000);
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailBefore(error),
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	// Lower the live cap after session create: consume_attempt must read
+	// the per-attempt live config, not a session latched value.
+	let mut live = host.app_config();
+	live.execution_retry_sleep_cap_secs = 5;
+	host.reload_config(live);
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"Retry-After above cap fails fast instead of sleeping/retrying"
+	);
+	assert!(retry_wait_events(&sink_events).is_empty(), "no retry wait surfaced");
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	let error = finished.error.as_ref().expect("error");
+	assert_eq!(error.code, ErrorCode::RateLimited);
+	assert_eq!(error.retry_after_ms, Some(30_000));
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancel_during_retry_wait_cancels_turn_without_next_attempt() {
+	let mut error = ApiError::new(ErrorCode::RateLimited, "slow down");
+	error.retry_after_ms = Some(10_000);
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailBefore(error),
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	scripted_prompt(&host, &session_id).await;
+	for _ in 0..600 {
+		if !retry_wait_events(&sink_events).is_empty() {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	let waits = retry_wait_events(&sink_events);
+	assert_eq!(waits.len(), 1, "retry wait surfaced before cancel: {waits:?}");
+	assert_eq!(waits[0].1, 10_000, "Retry-After delay surfaced to UI");
+	host
+		.execute("turn.cancel", json!({"session_id": session_id}))
+		.await
+		.expect("cancel");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"cancel during wait aborts before another provider request"
+	);
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Cancelled);
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn retry_on_thinking_only_false_fails_fast_on_first_cutoff() {
+	let model = Arc::new(ScriptedModel::with_script(vec![
+		ScriptStep::FailAfter {
+			deltas: vec![ModelDelta::Reasoning("t1".to_string())],
+			error:  ApiError::new(ErrorCode::RateLimited, "slow down"),
+		},
+		ScriptStep::Deltas { deltas: Vec::new(), response: scripted_response("late", None) },
+	]));
+	let recorded = Arc::clone(&model.recorded);
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let (host, store, session_id) = scripted_session(model, Arc::clone(&sink_events)).await;
+	let mut live = host.app_config();
+	live.execution_retry_on_thinking_only = false;
+	host.reload_config(live);
+	scripted_prompt(&host, &session_id).await;
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(
+		recorded.lock().expect("recorded").len(),
+		1,
+		"disabled thinking-only retry fails on the first cutoff"
+	);
+	assert!(retry_wait_events(&sink_events).is_empty(), "no retry wait surfaced");
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed);
+	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
+	host.shutdown().await;
+}

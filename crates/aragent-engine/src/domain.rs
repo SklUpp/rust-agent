@@ -1902,6 +1902,21 @@ pub enum AgentEvent {
 		name:            String,
 		arguments_delta: String,
 	},
+	/// Ephemeral (never journaled): the retry loop is about to sleep
+	/// `delay_ms` before retrying the step after a transient provider
+	/// failure. Cancellable like any live work (`turn.cancel` aborts the
+	/// wait); superseded by the next delta/terminal event. `reason` is
+	/// the triggering `ErrorCode` wire name (`RateLimited`, `Timeout`, …).
+	#[serde(rename = "turn.retry_wait")]
+	RetryWait {
+		session_id: String,
+		turn_id:    String,
+		/// 1-based retry ordinal (first retry after the initial attempt).
+		attempt:    u32,
+		/// Planned sleep before the next attempt, in milliseconds.
+		delay_ms:   u64,
+		reason:     String,
+	},
 	#[serde(rename = "tool.result")]
 	ToolResult {
 		session_id:          String,

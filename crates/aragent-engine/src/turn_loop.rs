@@ -105,6 +105,10 @@ const MAX_RETRY_SLEEP: Duration = Duration::from_secs(60);
 /// Bounded exact-cycle injection-retry budget per turn.
 const MAX_EXACT_CYCLE_INJECTIONS: usize = 2;
 
+/// Max retries allowed after consecutive thinking-only stream cutoffs
+/// (reasoning deltas emitted, then a retryable stream error) per step.
+const MAX_THINKING_ONLY_RETRIES: u32 = 1;
+
 /// Why a successful provider completion carried no usable public answer
 /// (donor `EmptyCompletionKind`, classification precedence preserved).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -206,38 +210,35 @@ struct PendingLoopWarning {
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps: usize,
-	max_steps: usize,
-	empty_stops: usize,
-	pending_usage: Option<ModelUsage>,
-	pending_reasoning: String,
+	steps:                  usize,
+	max_steps:              usize,
+	empty_stops:            usize,
+	pending_usage:          Option<ModelUsage>,
+	pending_reasoning:      String,
 	/// 1-based LLM-request ordinal within the current turn (0 before the
 	/// first request; increments per issued request including retries).
-	pub(crate) step_index: u32,
+	pub(crate) step_index:  u32,
 	/// Consecutive identical tool-call detector (donor repetition guard);
 	/// lives with the turn so rewind/turn-end starts it fresh.
-	loop_guard: LoopGuard,
+	loop_guard:             LoopGuard,
 	/// Mutation epoch last observed by [`Self::loop_guard`]; a change
 	/// resets the guard so a mutating tool result restarts detection.
-	loop_guard_epoch: Option<u32>,
+	loop_guard_epoch:       Option<u32>,
 	/// Repeated calls awaiting their warning line in the next request.
-	pending_loop_warnings: VecDeque<PendingLoopWarning>,
+	pending_loop_warnings:  VecDeque<PendingLoopWarning>,
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
-	step_exchanges: Vec<NormalizedExchange>,
+	step_exchanges:         Vec<NormalizedExchange>,
 	/// Ephemeral tail reminder for the current step (subagent roles only):
 	/// consumed by `request_with_loop_warnings` and attached to a copied
 	/// request message list, never to journal state.
-	subagent_reminder: Option<String>,
+	subagent_reminder:      Option<String>,
 	/// Resolved soft step cap for subagent sessions (spawner-set via
 	/// config); `None` keeps the legacy near-hard-cap reminder window.
-	pub(crate) soft_cap: Option<usize>,
+	pub(crate) soft_cap:    Option<usize>,
 	/// Exact-cycle injection-retries already spent in this turn (cap
 	/// [`MAX_EXACT_CYCLE_INJECTIONS`]).
 	exact_cycle_injections: usize,
-	/// Live `execution.retry_sleep_cap_secs` snapshot for this turn
-	/// (turn-scoped so `consume_attempt` stays `&self`-free).
-	pub(crate) retry_sleep_cap_secs: u64,
 }
 
 impl TurnState {
@@ -256,7 +257,6 @@ impl TurnState {
 			subagent_reminder: None,
 			soft_cap: None,
 			exact_cycle_injections: 0,
-			retry_sleep_cap_secs: 60,
 		}
 	}
 
@@ -369,6 +369,8 @@ struct DeltaCollector {
 	exact_fired:       Arc<AtomicBool>,
 	child_cancel:      Arc<watch::Sender<bool>>,
 	stream_attempt:    Arc<AtomicU32>,
+	/// Substantive emission (non-whitespace text or any tool-argument
+	/// delta): the only irreversible output that vetoes a retry.
 	attempt_emitted:   Arc<AtomicBool>,
 	first_delta_at:    Arc<Mutex<Option<Instant>>>,
 	decode:            Arc<Mutex<DecodeSpan>>,
@@ -621,7 +623,9 @@ impl DeltaCollector {
 							let _ = child_cancel.send(true);
 							return;
 						}
-						attempt_emitted.store(true, Ordering::Relaxed);
+						if !text.trim().is_empty() {
+							attempt_emitted.store(true, Ordering::Relaxed);
+						}
 						sink.emit(AgentEvent::AssistantDelta {
 							session_id: Arc::clone(&session_id),
 							turn_id: Arc::clone(&turn_id),
@@ -642,7 +646,6 @@ impl DeltaCollector {
 						if fired {
 							return;
 						}
-						attempt_emitted.store(true, Ordering::Relaxed);
 						sink.emit(AgentEvent::AssistantReasoningDelta {
 							session_id: Arc::clone(&session_id),
 							turn_id: Arc::clone(&turn_id),
@@ -723,6 +726,9 @@ impl DeltaCollector {
 			.decode
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner) = DecodeSpan::default();
+		// Retry reset: reasoning/text/tool buffers, decode span, TTFT
+		// stamp, substantive-emission flag and saw_block all restart so
+		// an uncommitted failed attempt never leaks into the next one.
 		self.attempt_emitted.store(false, Ordering::Relaxed);
 		self.saw_block.store(false, Ordering::Relaxed);
 		self
@@ -797,8 +803,17 @@ impl DeltaCollector {
 			.finish()
 	}
 
+	/// Whether this attempt produced substantive output (non-whitespace
+	/// text or tool-argument deltas). Reasoning and whitespace-only text
+	/// deltas never set it, so they do not veto a retry.
 	fn emitted(&self) -> bool {
 		self.attempt_emitted.load(Ordering::Relaxed)
+	}
+
+	/// Whether this attempt produced reasoning but no substantive
+	/// output: a thinking-only cutoff, retryable at most once.
+	fn thinking_only(&self) -> bool {
+		!self.reasoning_snapshot().trim().is_empty() && !self.emitted()
 	}
 
 	fn note_retry(&self, attempt: u32) {
@@ -1029,16 +1044,21 @@ impl SessionActor {
 
 	/// Consumes one step's stream with the retry policy: transient
 	/// errors retry with exponential backoff (`Retry-After` floor),
-	/// vetoed after any live delta was emitted; cancelled and terminal
-	/// outcomes return for the caller to journal and finish. Billed
-	/// usage/reasoning from failed attempts folds into `state`.
+	/// vetoed only after substantive output (non-whitespace text or
+	/// tool-argument deltas); thinking-only cutoffs retry at most once
+	/// and whitespace-only text never vetoes. `Retry-After` above
+	/// `execution.retry_sleep_cap_secs` fails fast without sleeping.
+	/// Retry keys are re-read from the live config per attempt. Billed
+	/// usage from failed attempts folds into `state`; uncommitted
+	/// reasoning from a retried attempt is discarded. Cancelled and
+	/// terminal outcomes return for the caller to journal and finish.
 	pub(crate) async fn consume_attempt(
 		model: Arc<dyn ModelGateway>,
 		sink: Arc<dyn EventSink>,
 		hooks: Arc<HookPipeline>,
 		registry: Arc<ToolRegistry>,
 		session_id: &str,
-		stream_retries: u32,
+		live_config: Arc<std::sync::RwLock<crate::config::AppConfig>>,
 		turn_id: &str,
 		cancel: &CancelSignal,
 		request: &ModelRequest,
@@ -1056,8 +1076,21 @@ impl SessionActor {
 		let base_request = loop_request.as_ref().unwrap_or(request);
 		let mut cycle_guidance: Option<String> = None;
 		let mut attempt = 0u32;
+		let mut thinking_only_retries = 0u32;
 		let mut attempt_started_at = Instant::now();
 		loop {
+			// Live retry keys are re-read per attempt so a config reload
+			// reaches the next retry without reopening the session.
+			let (stream_retries, retry_sleep_cap, retry_on_thinking_only) = {
+				let live = live_config
+					.read()
+					.unwrap_or_else(std::sync::PoisonError::into_inner);
+				(
+					live.execution_stream_retries,
+					Duration::from_secs(live.execution_retry_sleep_cap_secs),
+					live.execution_retry_on_thinking_only,
+				)
+			};
 			state.begin_request();
 			attempt_started_at = collector.begin_attempt();
 			// Per-attempt child cancel: the gateway sees this signal,
@@ -1215,6 +1248,9 @@ impl SessionActor {
 								injection = injection,
 								max_injections = MAX_EXACT_CYCLE_INJECTIONS,
 							);
+							// Retry: the aborted attempt's reasoning is
+							// uncommitted and must not leak forward.
+							state.pending_reasoning.clear();
 							cycle_guidance =
 								Some(exact_cycle_guidance(injection, MAX_EXACT_CYCLE_INJECTIONS));
 							continue;
@@ -1259,8 +1295,21 @@ impl SessionActor {
 					);
 					let retry_after =
 						std::time::Duration::from_millis(error.retry_after_ms.unwrap_or(0));
+					// `Retry-After` above the configured cap: the
+					// provider is asking us to wait longer than the
+					// turn may be parked; fail fast instead of sleeping.
+					let retry_after_over_cap = retry_after > retry_sleep_cap;
 					let emitted = collector.emitted();
-					if emitted || !retryable || attempt >= stream_retries {
+					let thinking_only = collector.thinking_only();
+					let thinking_only_blocked = thinking_only
+						&& (!retry_on_thinking_only
+							|| thinking_only_retries >= MAX_THINKING_ONLY_RETRIES);
+					if emitted
+						|| !retryable
+						|| attempt >= stream_retries
+						|| retry_after_over_cap
+						|| thinking_only_blocked
+					{
 						// Billed usage from earlier empty attempts and
 						// this failed attempt belongs in the journal.
 						tracing::warn!(
@@ -1270,11 +1319,22 @@ impl SessionActor {
 							error_code = ?error.code,
 							emitted = emitted,
 							retryable = retryable,
+							retry_after_over_cap = retry_after_over_cap,
+							thinking_only = thinking_only,
+							thinking_only_blocked = thinking_only_blocked,
 						);
 						return AttemptOutcome::Terminal { error, emitted };
 					}
 					attempt += 1;
+					if thinking_only {
+						thinking_only_retries = thinking_only_retries.saturating_add(1);
+					}
 					collector.note_retry(attempt);
+					// The failed attempt is not committed: its uncommitted
+					// reasoning must not leak into the next attempt/journal
+					// (billed usage stays folded above; begin_attempt also
+					// clears the collector's per-attempt reasoning/decode).
+					state.pending_reasoning.clear();
 					// Exponential backoff plus up-to-250ms jitter (from
 					// wall-clock nanos; no extra dependency) so concurrent
 					// retries de-synchronize. `retry_after` stays a floor.
@@ -1285,20 +1345,26 @@ impl SessionActor {
 							.unwrap_or(0),
 					)
 					.unwrap_or(0);
-					let backoff = retry_sleep(
-						attempt,
-						retry_after,
-						jitter_ms,
-						Duration::from_secs(state.retry_sleep_cap_secs),
-					);
+					let backoff = retry_sleep(attempt, retry_after, jitter_ms, retry_sleep_cap);
+					let delay_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX);
 					tracing::warn!(
 						ev = "model.retry",
 						turn_id = %turn_id,
 						attempt = attempt,
-						backoff_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
+						backoff_ms = delay_ms,
 						error_code = ?error.code,
 						stream_retries = stream_retries,
+						thinking_only = thinking_only,
 					);
+					// Surface the wait so the UI can show a cancellable
+					// retry status; the select below aborts on cancel.
+					sink.emit(AgentEvent::RetryWait {
+						session_id: session_id.to_string(),
+						turn_id: turn_id.to_string(),
+						attempt,
+						delay_ms,
+						reason: error.code.as_str().to_string(),
+					});
 					let mut cancel_wait = cancel.clone();
 					tokio::select! {
 						_ = tokio::time::sleep(backoff) => {},
@@ -2344,5 +2410,60 @@ mod tests {
 			"the shared history snapshot must stay untouched"
 		);
 		assert!(state.pending_loop_warnings.is_empty());
+	}
+
+	#[test]
+	fn thinking_and_whitespace_deltas_do_not_mark_attempt_emitted() {
+		let collector = DeltaCollector::new(
+			Arc::new(NullSink),
+			Arc::new(HookPipeline::new()),
+			Arc::from("s"),
+			Arc::from("t"),
+			Arc::new(ToolRegistry::new(vec![])),
+		);
+		let on_delta = collector.callback();
+		on_delta(ModelDelta::Reasoning("plan".to_string()));
+		assert!(!collector.emitted(), "reasoning delta is not substantive");
+		assert!(collector.thinking_only(), "reasoning without text/tools is thinking-only");
+		on_delta(ModelDelta::Text(" \n\t".to_string()));
+		assert!(!collector.emitted(), "whitespace-only text is not substantive");
+		assert!(collector.thinking_only(), "thinking plus whitespace stays thinking-only");
+		on_delta(ModelDelta::Text("answer".to_string()));
+		assert!(collector.emitted(), "non-whitespace text is substantive");
+		assert!(!collector.thinking_only(), "visible text ends thinking-only");
+
+		let _ = collector.begin_attempt();
+		assert!(collector.reasoning_snapshot().is_empty(), "reasoning reset");
+		assert!(collector.text_snapshot().is_empty(), "text reset");
+		assert!(!collector.emitted(), "emitted flag reset");
+		assert!(!collector.thinking_only(), "thinking-only reset");
+		{
+			let mut decode = collector
+				.decode
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			let base = Instant::now();
+			decode.observe(base);
+			decode.observe(base + Duration::from_millis(250));
+		}
+		assert_eq!(collector.decode_ms(), Some(250), "two instants measure a span");
+		let _ = collector.begin_attempt();
+		assert!(collector.decode_ms().is_none(), "begin_attempt clears decode_ms");
+
+		let tool = DeltaCollector::new(
+			Arc::new(NullSink),
+			Arc::new(HookPipeline::new()),
+			Arc::from("s"),
+			Arc::from("t"),
+			Arc::new(ToolRegistry::new(vec![])),
+		);
+		let on_delta = tool.callback();
+		on_delta(ModelDelta::ToolArguments {
+			slot:            0,
+			id:              Some("c1".to_string()),
+			name:            None,
+			arguments_delta: String::new(),
+		});
+		assert!(tool.emitted(), "tool-argument identity delta is substantive");
 	}
 }

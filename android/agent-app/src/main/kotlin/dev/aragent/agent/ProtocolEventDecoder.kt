@@ -98,6 +98,7 @@ internal fun AgentEvent.sessionIdOrNull(): String? = when (this) {
     is AgentEvent.SessionRewound -> sessionId
     is AgentEvent.ContextCompacted -> sessionId
     is AgentEvent.TtsrInjection -> sessionId
+    is AgentEvent.RetryWait -> sessionId
     is AgentEvent.BridgeOverflow -> null
 }
 

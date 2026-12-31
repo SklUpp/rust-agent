@@ -4159,6 +4159,10 @@ class AgentChatViewModel(
                 // seq is not a watermark, so no timeline row or state
                 // change here (no invented UI).
             }
+            is AgentEvent.RetryWait -> {
+                // Retry-wait event: no UI rendering or state change in
+                // this slice (the retry UI is a separate slice).
+            }
             is AgentEvent.BridgeOverflow -> return false
         }
         return true

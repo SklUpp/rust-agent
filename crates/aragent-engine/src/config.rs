@@ -116,6 +116,8 @@ pub struct AppConfig {
 	pub execution_read_only_window: usize,
 	pub execution_retry_sleep_cap_secs: u64,
 	pub execution_thinking_level: Option<String>,
+	pub execution_retry_on_thinking_only: bool,
+	pub execution_preserve_and_continue: bool,
 	// [subagents]
 	pub subagents_max_depth: u32,
 	pub subagents_max_concurrent: usize,
@@ -167,6 +169,8 @@ impl Default for AppConfig {
 			execution_read_only_window: 4,
 			execution_retry_sleep_cap_secs: 60,
 			execution_thinking_level: None,
+			execution_retry_on_thinking_only: true,
+			execution_preserve_and_continue: false,
 			subagents_max_depth: 2,
 			subagents_max_concurrent: 4,
 			subagents_explorer_steps: 40,
@@ -216,6 +220,8 @@ pub struct AppConfigPatch {
 	pub execution_read_only_window: Option<usize>,
 	pub execution_retry_sleep_cap_secs: Option<u64>,
 	pub execution_thinking_level: Option<Option<String>>,
+	pub execution_retry_on_thinking_only: Option<bool>,
+	pub execution_preserve_and_continue: Option<bool>,
 	pub subagents_max_depth: Option<u32>,
 	pub subagents_max_concurrent: Option<usize>,
 	pub subagents_explorer_steps: Option<usize>,
@@ -284,6 +290,12 @@ impl AppConfig {
 		}
 		if let Some(v) = &patch.execution_thinking_level {
 			self.execution_thinking_level.clone_from(v);
+		}
+		if let Some(v) = patch.execution_retry_on_thinking_only {
+			self.execution_retry_on_thinking_only = v;
+		}
+		if let Some(v) = patch.execution_preserve_and_continue {
+			self.execution_preserve_and_continue = v;
 		}
 		if let Some(v) = patch.subagents_max_depth {
 			self.subagents_max_depth = v;
@@ -387,6 +399,8 @@ impl AppConfig {
 		cmp!("execution.read_only_window", execution_read_only_window);
 		cmp!("execution.retry_sleep_cap_secs", execution_retry_sleep_cap_secs);
 		cmp!("execution.thinking_level", execution_thinking_level);
+		cmp!("execution.retry_on_thinking_only", execution_retry_on_thinking_only);
+		cmp!("execution.preserve_and_continue", execution_preserve_and_continue);
 		cmp!("subagents.max_depth", subagents_max_depth);
 		cmp!("subagents.max_concurrent", subagents_max_concurrent);
 		cmp!("subagents.explorer_steps", subagents_explorer_steps);
@@ -824,6 +838,14 @@ fn apply_field(
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
 		},
+		"execution.retry_on_thinking_only" => {
+			patch.execution_retry_on_thinking_only =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
+		"execution.preserve_and_continue" => {
+			patch.execution_preserve_and_continue =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
 		"subagents.max_depth" => {
 			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
 			patch.subagents_max_depth = Some(u32::try_from(clamp(n, 0, 4)).unwrap_or(4));
@@ -1066,9 +1088,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 38 keys: the META registry must cover every AppConfig
+		// 40 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 38);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 40);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1224,6 +1246,30 @@ mod tests {
 		assert!(parsed.permissions_failure.is_some());
 		assert_eq!(parsed.patch.permissions_mode, Some(crate::policy::PermissionMode::Prompt));
 	}
+
+	#[test]
+	fn retry_keys_default_live_and_parse() {
+		let defaults = AppConfig::default();
+		assert!(defaults.execution_retry_on_thinking_only);
+		assert!(!defaults.execution_preserve_and_continue);
+		for key in ["execution.retry_on_thinking_only", "execution.preserve_and_continue"] {
+			assert_eq!(
+				crate::config_meta::key_meta(key).map(|meta| meta.scope),
+				Some(ApplyScope::Live),
+				"{key} must be Live (read per attempt)"
+			);
+		}
+		let parsed = parse_config_text(
+			"[execution]\nretry_on_thinking_only = false\npreserve_and_continue = true\n",
+		)
+		.expect("parse");
+		assert_eq!(parsed.patch.execution_retry_on_thinking_only, Some(false));
+		assert_eq!(parsed.patch.execution_preserve_and_continue, Some(true));
+		let mut config = defaults;
+		config.apply_patch(&parsed.patch);
+		assert!(!config.execution_retry_on_thinking_only);
+		assert!(config.execution_preserve_and_continue);
+	}
 }
 
 fn toml_value_hint(config: &AppConfig, key: &str) -> String {
@@ -1241,6 +1287,8 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"execution.read_only_window" => config.execution_read_only_window.to_string(),
 		"execution.retry_sleep_cap_secs" => config.execution_retry_sleep_cap_secs.to_string(),
 		"execution.thinking_level" => "\"\" # unset".to_string(),
+		"execution.retry_on_thinking_only" => config.execution_retry_on_thinking_only.to_string(),
+		"execution.preserve_and_continue" => config.execution_preserve_and_continue.to_string(),
 		"subagents.max_depth" => config.subagents_max_depth.to_string(),
 		"subagents.max_concurrent" => config.subagents_max_concurrent.to_string(),
 		"subagents.explorer_steps" => config.subagents_explorer_steps.to_string(),

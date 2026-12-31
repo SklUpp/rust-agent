@@ -504,6 +504,72 @@ async fn reactive_context_overflow_does_not_retry_after_emitted_delta() {
 	);
 }
 
+#[tokio::test]
+async fn reactive_context_overflow_after_thinking_only_delta_bypasses_retry_and_compacts() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let requests = Arc::new(Mutex::new(Vec::new()));
+	let model = Arc::new(ScriptedModel {
+		responses: Mutex::new(std::collections::VecDeque::new()),
+		requests:  Arc::clone(&requests),
+		recorded:  Arc::new(Mutex::new(Vec::new())),
+		script:    Mutex::new(std::collections::VecDeque::from([
+			ScriptStep::FailAfter {
+				deltas: vec![ModelDelta::Reasoning("plan".to_string())],
+				error:  ApiError::new(ErrorCode::ContextOverflow, "maximum context length exceeded"),
+			},
+			ScriptStep::Deltas {
+				deltas:   Vec::new(),
+				response: ModelResponse {
+					text:          "## Goals\nreactive summary".to_string(),
+					tool_calls:    Vec::new(),
+					reasoning:     String::new(),
+					usage:         None,
+					finish_reason: None,
+				},
+			},
+			ScriptStep::FailBefore(ApiError::new(ErrorCode::ContextOverflow, "still too large")),
+		])),
+	});
+	let mut actor = reactive_overflow_actor(model, Arc::clone(&writer_events));
+	let (_tx, cancel) = watch::channel(false);
+	let records: Arc<Mutex<HashMap<String, PromptRecord>>> = Arc::new(Mutex::new(HashMap::new()));
+	let input = TurnPromptInput {
+		prompt_id:         "p1".to_string(),
+		text:              "continue".to_string(),
+		model:             "m1".to_string(),
+		attachments:       Vec::new(),
+		thinking_level:    None,
+		max_output_tokens: None,
+	};
+	actor
+		.run_turn(&input, "t-overflow-thinking", 1, cancel, &records)
+		.await
+		.expect("failed turn is journaled, not returned as an error");
+	assert_eq!(
+		requests.lock().expect("requests").len(),
+		3,
+		"overflow bypasses stream retries: reject + summarizer + retried step"
+	);
+	let journaled = writer_events.lock().expect("writer");
+	assert!(
+		journaled.iter().any(|event| matches!(
+			&event.kind,
+			EventKind::ContextCompacted { summary, .. } if summary.contains("reactive summary")
+		)),
+		"compaction journaled after thinking-only overflow: {journaled:?}"
+	);
+	let stale: Vec<&str> = journaled
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if data.reasoning.contains("plan") => {
+				Some(data.reasoning.as_str())
+			},
+			_ => None,
+		})
+		.collect();
+	assert!(stale.is_empty(), "overflow attempt's uncommitted reasoning must be cleared: {stale:?}");
+}
+
 fn manual_compact_test_actor(
 	writer_events: Arc<Mutex<Vec<JournalEvent>>>,
 	context: Option<ContextUsage>,

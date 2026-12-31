@@ -1844,7 +1844,6 @@ impl SessionActor {
 		let session_cap = self.config.max_steps.min(live.execution_max_steps).max(1);
 		let mut state = TurnState::new(session_cap);
 		state.soft_cap = self.config.subagents.soft_cap;
-		state.retry_sleep_cap_secs = live.execution_retry_sleep_cap_secs;
 		self.last_turn_id = Some(turn_id.to_string());
 		self.begin_turn_accounting(turn_id, user_seq);
 		tracing::info!(
@@ -1934,7 +1933,7 @@ impl SessionActor {
 				Arc::clone(&self.hooks),
 				Arc::clone(&self.registry),
 				&self.session_id,
-				live.execution_stream_retries,
+				Arc::clone(&self.config.live_config),
 				turn_id,
 				&cancel,
 				&request,
@@ -1961,6 +1960,9 @@ impl SessionActor {
 							.force_compact_history(&effective_model, turn_id, &cancel, system_tokens)
 							.await
 						{
+							// The overflow attempt is retried after compaction:
+							// its uncommitted reasoning must not leak forward.
+							state.pending_reasoning.clear();
 							state.refund_step();
 							continue;
 						}

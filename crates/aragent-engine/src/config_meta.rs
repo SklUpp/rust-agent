@@ -159,6 +159,22 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Keep near 60 so a wedged provider cannot stall a turn for minutes.",
 	),
 	key(
+		"execution.retry_on_thinking_only",
+		"execution",
+		Live,
+		Allow,
+		"Allow one retry after a stream cutoff that emitted only thinking deltas.",
+		"true saves transient thinking-only cutoffs once; false fails fast on the first.",
+	),
+	key(
+		"execution.preserve_and_continue",
+		"execution",
+		Live,
+		Allow,
+		"Reserved gate for preserve-and-continue after a malformed-function cutoff.",
+		"false until a malformed-function continuation branch exists; cap is 3 per prompt.",
+	),
+	key(
 		"execution.thinking_level",
 		"execution",
 		Live,

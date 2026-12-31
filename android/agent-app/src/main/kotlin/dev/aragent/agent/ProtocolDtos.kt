@@ -460,6 +460,16 @@ sealed class AgentEvent {
     ) : AgentEvent()
 
     @Serializable
+    @SerialName("turn.retry_wait")
+    data class RetryWait(
+        @SerialName("session_id") val sessionId: String,
+        @SerialName("turn_id") val turnId: String,
+        val attempt: Int,
+        @SerialName("delay_ms") val delayMs: Long,
+        val reason: String
+    ) : AgentEvent()
+
+    @Serializable
     @SerialName("tool.result")
     data class ToolResult(
         @SerialName("session_id") val sessionId: String,
