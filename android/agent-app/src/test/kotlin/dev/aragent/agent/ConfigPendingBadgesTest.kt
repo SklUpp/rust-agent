@@ -119,6 +119,13 @@ class ConfigPendingBadgesTest {
         val rewound = configPendingAfterEvent(pending, AgentEvent.SessionRewound("s1", targetSeq = 5))
         assertTrue(rewound.atCompaction.isEmpty())
         assertEquals(pending.nextSession, rewound.nextSession)
+
+        val masked = configPendingAfterEvent(
+            pending,
+            AgentEvent.ContextMasked("s1", 14, 250, maskedUntilSeq = 8),
+        )
+        assertTrue(masked.atCompaction.isEmpty())
+        assertEquals(pending.nextSession, masked.nextSession)
     }
 
     @Test

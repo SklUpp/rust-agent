@@ -132,12 +132,6 @@ internal fun settleRunningTools(timeline: List<ChatTimelineItem>): List<ChatTime
         }
     }
 
-/** Turn-cancelled ask queue: EVERY effective ask is marked
- *  cancelled (head and queued alike) — the engine dropped those
- *  gates with the turn, so none may surface later as a live-looking
- *  zombie prompt. Order and identity preserved. */
-internal fun cancelledAskQueue(effective: List<UiAsk>): List<UiAsk> =
-    effective.map { it.copy(cancelled = true) }
 
 /** Custom level surviving a model switch: dropped when the landed
  *  ladder declares levels it is not part of, or when it merely
@@ -175,9 +169,143 @@ internal fun resolvedThinkingLevel(
 }
 
 
-/** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
-private fun effectiveAsksOf(state: AgentChatUiState): List<UiAsk> =
-    state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
+
+/** Failed `turn.prompt` restore (pure): session-guarded draft/stats
+ *  restore plus optimistic-bubble removal for a non-queued send. A
+ *  session switch while the RPC was in flight leaves state
+ *  untouched instead of restoring into the new session's composer. */
+internal fun stateAfterSendFailure(
+    state: AgentChatUiState,
+    sessionId: String,
+    queuedWhileRunning: Boolean,
+    text: String,
+    attachments: List<UiAttachment>,
+    optimisticId: String,
+    errorText: String,
+): AgentChatUiState {
+    if (state.sessionId != sessionId) return state
+    val restoredInput = when {
+        state.input.isBlank() -> text
+        state.input.trim() == text -> state.input
+        else -> "$text\n\n${state.input}"
+    }
+    val restoredStats = if (queuedWhileRunning) {
+        state.sessionStats
+    } else {
+        state.sessionStats?.copy(
+            userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
+        )
+    }
+    val combinedAttachments = attachments + state.pendingAttachments
+    val restoredAttachments = combinedAttachments.take(AttachmentLimitState.maxAttachments)
+    val restoreError = if (combinedAttachments.size > AttachmentLimitState.maxAttachments) {
+        "$errorText (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"
+    } else {
+        errorText
+    }
+    return if (queuedWhileRunning) {
+        state.copy(
+            input = restoredInput,
+            error = restoreError,
+            pendingAttachments = restoredAttachments,
+            sessionStats = restoredStats,
+        )
+    } else {
+        state.copy(
+            input = restoredInput,
+            running = false,
+            cancelling = false,
+            retryWait = null,
+            phase = UiPhase.Ready,
+            error = restoreError,
+            pendingAttachments = restoredAttachments,
+            sessionStats = restoredStats,
+            timeline = state.timeline.filterNot {
+                it is ChatTimelineItem.Message && it.message.id == optimisticId
+            },
+        )
+    }
+}
+
+/** Staged files orphaned by a queued-prompt drop (pure): with
+ *  `restoreToDraft=false` every chip attachment is orphaned; with
+ *  restore, only the attachments past the per-message cap (trimmed
+ *  from the restored composer list) are. Files still kept in the
+ *  composer are never reported. */
+internal fun orphanedStagedAttachmentsAfterDrop(
+    chipAttachments: List<UiAttachment>,
+    pendingBefore: List<UiAttachment>,
+    keptPending: List<UiAttachment>,
+    restoreToDraft: Boolean,
+): List<UiAttachment> {
+    val keptPaths = keptPending
+        .mapNotNull { it.stagedPath.takeIf { path -> path.isNotBlank() } }
+        .toSet()
+    val candidates = if (restoreToDraft) {
+        (chipAttachments + pendingBefore).drop(AttachmentLimitState.maxAttachments)
+    } else {
+        chipAttachments
+    }
+    return candidates.filter {
+        it.stagedPath.isNotBlank() && it.stagedPath !in keptPaths
+    }
+}
+
+/** Merges journaled live attachments with the VM's local copies
+ *  (optimistic bubble / queued chip, which hold the staged
+ *  references): an empty `dataBase64` — the staged case, where the
+ *  local copy only carries `stagedPath` and the host deletes the
+ *  staging file after acceptance — is filled from the matching
+ *  counterpart, in either direction, so large attachments stay
+ *  previewable in the live session. Matching is by staged path,
+ *  then index (kind/mime compatible), then name+kind+mime; local
+ *  attachments the journal did not list are kept. Pure. */
+internal fun mergedUserMessageAttachments(
+    existing: List<ChatAttachment>,
+    live: List<Attachment>,
+): List<ChatAttachment> {
+    val liveChat = live.mapNotNull { att ->
+        if (att.kind.isBlank() || att.mime.isBlank()) {
+            null
+        } else {
+            ChatAttachment(
+                kind = att.kind,
+                mime = att.mime,
+                name = att.name.orEmpty(),
+                dataBase64 = if (att.dataBase64 == ELIDED_ATTACHMENT_DATA) "" else att.dataBase64,
+                stagedPath = att.stagedPath.orEmpty(),
+            )
+        }
+    }
+    if (existing.isEmpty()) return liveChat
+    if (liveChat.isEmpty()) return existing
+    val used = mutableSetOf<Int>()
+    val merged = liveChat.mapIndexed { index, liveAtt ->
+        var matchIndex = existing.indices.firstOrNull { i ->
+            i !in used && liveAtt.stagedPath.isNotBlank() && existing[i].stagedPath == liveAtt.stagedPath
+        }
+        if (
+            matchIndex == null && index < existing.size && index !in used &&
+            existing[index].kind == liveAtt.kind && existing[index].mime == liveAtt.mime
+        ) {
+            matchIndex = index
+        }
+        if (matchIndex == null) {
+            matchIndex = existing.indices.firstOrNull { i ->
+                i !in used && existing[i].kind == liveAtt.kind &&
+                    existing[i].mime == liveAtt.mime && existing[i].name == liveAtt.name
+            }
+        }
+        val match = matchIndex?.let { used += it; existing[it] }
+        liveAtt.copy(
+            name = liveAtt.name.ifBlank { match?.name.orEmpty() },
+            dataBase64 = liveAtt.dataBase64.ifBlank { match?.dataBase64.orEmpty() },
+            stagedPath = liveAtt.stagedPath.ifBlank { match?.stagedPath.orEmpty() },
+        )
+    }
+    val extra = existing.filterIndexed { idx, _ -> idx !in used }
+    return merged + extra
+}
 
 /** Applies a `queue.drop` success for [promptId]: the chip always leaves
  *  the queue; `restoreToDraft=true` returns its text/attachments to the
@@ -522,7 +650,51 @@ data class AgentChatUiState(
     /** Pending apply-scope keys from the latest host `ConfigReloadReport`
      *  (`AtCompaction` / `NextSession`); runtime-derived, never persisted. */
     val configPending: ConfigPendingBadges = ConfigPendingBadges(),
+    /** Visible project-hook warnings from the latest applied
+     *  `session.status`; runtime-derived, never persisted. */
+    val hookWarnings: List<HookWarningUi> = emptyList(),
+    /** True when project hooks changed after this session snapshotted
+     *  them (NextSession pending badge from `session.status`). */
+    val hookPendingNextSession: Boolean = false,
 )
+
+/** One visible project-hook warning (`session.status` `hook_warnings`
+ *  entry: string `code` + `message`). */
+data class HookWarningUi(
+    val code: String,
+    val message: String,
+)
+
+/** Parses `hook_warnings` entries from a `session.status` result;
+ *  non-object entries and blank code+message pairs are skipped. */
+internal fun hookWarningsFromStatus(result: SessionStatusResult): List<HookWarningUi> =
+    result.hookWarnings.mapNotNull { element ->
+        val obj = element as? JsonObject ?: return@mapNotNull null
+        val code = (obj["code"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val message = (obj["message"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (code.isBlank() && message.isBlank()) {
+            null
+        } else {
+            HookWarningUi(code = code, message = message)
+        }
+    }
+
+/** Applies the hook-warning fields of an authoritatively answered
+ *  `session.status` (active + matched only; anything else leaves
+ *  state untouched). Pure. */
+internal fun withHookWarningsFromStatus(
+    state: AgentChatUiState,
+    result: SessionStatusResult,
+): AgentChatUiState {
+    if (!result.active || !result.matched) return state
+    val warnings = hookWarningsFromStatus(result)
+    val pending = result.hookPendingNextSession == true
+    return if (state.hookWarnings == warnings && state.hookPendingNextSession == pending) {
+        state
+    } else {
+        state.copy(hookWarnings = warnings, hookPendingNextSession = pending)
+    }
+}
 
 /** Ephemeral (`turn.retry_wait`) retry status; [deadlineMs] anchors the
  *  planned sleep to local receipt time so countdowns ignore clock skew. */
@@ -620,6 +792,7 @@ internal fun configPendingAfterEvent(
     event: AgentEvent,
 ): ConfigPendingBadges = when (event) {
     is AgentEvent.ContextCompacted -> configPendingAfterBoundary(current, ConfigReloadBoundary.Compaction)
+    is AgentEvent.ContextMasked -> configPendingAfterBoundary(current, ConfigReloadBoundary.Compaction)
     is AgentEvent.SessionRewound -> configPendingAfterBoundary(current, ConfigReloadBoundary.Rewind)
     else -> current
 }
@@ -975,6 +1148,23 @@ class AgentChatViewModel(
         }
     }
 
+    /** Deletes staged files of [candidates] that no longer appear in
+     *  the committed [kept] pending list (post-update derivation, so
+     *  no external var is mutated inside the CAS transform). */
+    private fun deleteStagedAttachmentsNotKept(
+        candidates: List<UiAttachment>,
+        kept: List<UiAttachment>,
+    ) {
+        val keptPaths = kept
+            .mapNotNull { it.stagedPath.takeIf { path -> path.isNotBlank() } }
+            .toSet()
+        deleteStagedAttachments(
+            candidates.filter {
+                it.stagedPath.isNotBlank() && it.stagedPath !in keptPaths
+            },
+        )
+    }
+
     /** Removing a session's draft also drops its staged files; session
      *  switches keep them because draftStore owns cross-session drafts. */
     private fun discardSessionDraft(sessionId: String) {
@@ -982,6 +1172,15 @@ class AgentChatViewModel(
         draftStore.remove(sessionId)
     }
     private var foreground = false
+
+    /** `running` snapshot taken when the app backgrounded: background
+     *  polls do not drain events, so a turn finishing in the
+     *  background still reads running locally on foreground. */
+    private var runningAtBackground = false
+
+    /** Latest-wins fence for permission-mode pushes: a stale
+     *  `policy.set` completion must not overwrite a newer selection. */
+    private var permissionModeGeneration = 0L
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
     private var lastReplayedSessionId: String? = null
@@ -1133,11 +1332,20 @@ class AgentChatViewModel(
         foreground = active
         if (active && !wasForeground) {
             pollWake.trySend(Unit)
+            val wasRunningAtBackground = runningAtBackground
+            runningAtBackground = false
+            // A pending bridge-overflow mark proves events were
+            // missed while backgrounded, so idle+synced cannot be
+            // claimed (see AskCoordinator.recoverGatesOnForeground).
+            val localSynced = pendingOverflowResyncSessionId == null
             // Backgrounding cleared the local Approval/Ask gates;
             // recover any gate the engine still holds before the
             // next poll tick would (ATT-33).
             viewModelScope.launch {
-                askCoordinator.recoverGatesOnForeground {
+                askCoordinator.recoverGatesOnForeground(
+                    wasRunningAtBackground = wasRunningAtBackground,
+                    localSynced = localSynced,
+                ) {
                     val snapshot = _state.value
                     val sid = snapshot.sessionId
                     if (sid != null && !snapshot.sessionBusy) {
@@ -1146,6 +1354,7 @@ class AgentChatViewModel(
                 }
             }
         } else if (!active) {
+            runningAtBackground = _state.value.running
             askCoordinator.invalidateAsk()
             _state.update {
                 it.copy(
@@ -1422,21 +1631,24 @@ class AgentChatViewModel(
             dataBase64 = "",
             stagedPath = stagedName,
         )
-        var registered = false
-        _state.update { state ->
+        // Pure CAS transform; registration is derived from the
+        // committed state (the pre-check above already handled the
+        // error surfacing, this only re-guards the cap race).
+        val updated = _state.updateAndGet { state ->
             if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
                 state.copy(
                     error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
                 )
             } else {
-                registered = true
                 state.copy(
                     pendingAttachments = state.pendingAttachments + attachment,
                     error = null,
                 )
             }
         }
-        if (!registered) runtime.deleteStagedAttachment(stagedName)
+        if (updated.pendingAttachments.none { it.stagedPath == stagedName }) {
+            runtime.deleteStagedAttachment(stagedName)
+        }
     }
 
     /** Stage one picked image (bytes already read by the caller on IO).
@@ -1664,6 +1876,45 @@ class AgentChatViewModel(
         _state.update { it.copy(compactionFeedback = null) }
     }
 
+    /** Dismisses the visible hook-warning surface (warnings + the
+     *  pending-next-session badge) until the next applied status. */
+    fun dismissHookWarnings() {
+        _state.update { state ->
+            if (state.hookWarnings.isEmpty() && !state.hookPendingNextSession) {
+                state
+            } else {
+                state.copy(hookWarnings = emptyList(), hookPendingNextSession = false)
+            }
+        }
+    }
+
+    /** Enables/disables project hooks for the active session via the
+     *  runtime `hooks.set_enabled` RPC (`session_id` + `enabled`
+     *  params); on success the hook-warning surface clears. The
+     *  Android runtime answers through its typed helper, other
+     *  runtimes through the generic request seam. */
+    fun setHooksEnabled(enabled: Boolean) {
+        val sessionId = _state.value.sessionId ?: return
+        viewModelScope.launch {
+            val androidRuntime = runtime as? AndroidAgentRuntime
+            val applied = if (androidRuntime != null) {
+                androidRuntime.setHooksEnabled(sessionId, enabled)
+            } else {
+                val response = sendRequest(
+                    "hooks.set_enabled",
+                    buildJsonObject {
+                        put("session_id", sessionId)
+                        put("enabled", enabled)
+                    },
+                )
+                response.boolOrNull("ok") == true
+            }
+            if (applied && _state.value.sessionId == sessionId) {
+                dismissHookWarnings()
+            }
+        }
+    }
+
     fun selectModel(model: String) {
         val selected = model.trim()
         if (selected.isEmpty()) return
@@ -1756,19 +2007,31 @@ class AgentChatViewModel(
      * Applies a permission mode only after the engine acknowledges
      * `policy.set`: state and persistence stay on the previous mode
      * when the push fails, and the failure surfaces as `error`.
-     * Unknown modes normalize to `yolo` host-side.
+     * Pushes are serialized latest-wins via [permissionModeGeneration]
+     * (a stale completion never overwrites a newer selection), and
+     * unknown mode strings fail closed with an error — never widened
+     * to `yolo` (the runtime additionally maps unknowns to `prompt`).
      */
     fun selectPermissionMode(mode: String) {
+        val requested = mode.trim()
+        if (requested !in AgentPreferences.PERMISSION_MODES) {
+            _state.update {
+                it.copy(error = "unknown permission mode '$mode'")
+            }
+            return
+        }
+        val generation = ++permissionModeGeneration
         val previous = _state.value.permissionMode
         viewModelScope.launch {
-            val applied = runtime.setPermissionMode(mode)
+            val applied = runtime.setPermissionMode(requested)
+            if (generation != permissionModeGeneration) return@launch
             if (applied) {
-                _state.update { it.copy(permissionMode = mode) }
+                _state.update { it.copy(permissionMode = requested) }
             } else {
                 _state.update {
                     it.copy(
                         permissionMode = previous,
-                        error = "permission mode '$mode' was not applied by the engine",
+                        error = "permission mode '$requested' was not applied by the engine",
                     )
                 }
             }
@@ -2064,14 +2327,21 @@ class AgentChatViewModel(
         // used/window when the engine snapshot carries no percent, so
         // a restored session does not stuck-null the status bar.
         val snapshotContext = contextUpdate(snapshot.context)
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            // Restored model goes through the same selection as a
+            // picker switch (ladder-resolved thinking level/custom
+            // slot) instead of copying the raw id over stale levels.
+            val base = if (restoredModel != null) {
+                withSelectedModel(current, restoredModel)
+            } else {
+                current
+            }
+            base.copy(
                 sessionId = header.sessionId,
-                model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
                 configPending = configPendingAfterBoundary(
-                    it.configPending,
+                    current.configPending,
                     ConfigReloadBoundary.SessionReopen,
                 ),
                 // Retention budget is applied once inside the load
@@ -2104,6 +2374,8 @@ class AgentChatViewModel(
                 contextBreakdown = snapshotContext?.breakdown,
                 compactionFeedback = null,
                 compactionInFlight = false,
+                hookWarnings = emptyList(),
+                hookPendingNextSession = false,
                 // Null stats must not wipe live counters;
                 // keep the previous stats (folds resume on them).
                 sessionStats = snapshot.stats?.let { stats ->
@@ -2123,7 +2395,7 @@ class AgentChatViewModel(
                         premiumRequests = stats.premiumRequests,
                         durationMs = stats.durationMs,
                     )
-                } ?: if (it.sessionId != id) UiSessionStats() else it.sessionStats,
+                } ?: if (current.sessionId != id) UiSessionStats() else current.sessionStats,
                 turnSummaries = snapshot.turns.map { it.toUiTurnSummary() },
                 phase = UiPhase.Ready,
             ).dismissSessionsDestination()
@@ -2312,14 +2584,16 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
-                // Stale live events from the cancelled turn may still
-                // sit in the bridge queue; suppression drops them in
-                // applyEvent while set. Drain-until-empty discards the
-                // buffered batch, then unsuppress. On failure the
-                // suppressed window may have dropped legit events, so
-                // resync from a fresh snapshot before unsuppressing.
-                if (!rewound) runCatching { openSessionInternal(sessionId) }
-                runCatching { rewindController.drain(runtime) }
+                // Success: stale live events from the cancelled turn
+                // may still sit in the bridge queue; suppression drops
+                // them in applyEvent while set, and drain-until-empty
+                // discards the buffered batch before unsuppressing.
+                // Failure (the engine rejected before cancelling any
+                // active turn): leave the ongoing turn untouched — no
+                // snapshot reopen (which would clear `running` and the
+                // streaming timeline) and no drain of its events; only
+                // unsuppress so the live stream resumes.
+                if (rewound) runCatching { rewindController.drain(runtime) }
                 rewindController.end(sessionId)
                 releaseSessionBusy(busy)
             }
@@ -2420,6 +2694,8 @@ class AgentChatViewModel(
                 contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
+                hookWarnings = emptyList(),
+                hookPendingNextSession = false,
                 sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
                 input = "",
@@ -2665,53 +2941,22 @@ class AgentChatViewModel(
                 // bubble so no phantom message survives the failure.
                 // A queued steer leaves the running turn untouched.
                 val optimisticId = "user-$promptId"
-                var droppedAttachments: List<UiAttachment> = emptyList()
-                _state.update { state ->
-                    val restoredInput = when {
-                        state.input.isBlank() -> text
-                        state.input.trim() == text -> state.input
-                        else -> "$text\n\n${state.input}"
-                    }
-                    val restoredStats = if (queuedWhileRunning) {
-                        state.sessionStats
-                    } else {
-                        state.sessionStats?.copy(
-                            userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
-                        )
-                    }
-                    val combinedAttachments = attachments + state.pendingAttachments
-                    val restoredAttachments = combinedAttachments
-                        .take(AttachmentLimitState.maxAttachments)
-                    droppedAttachments = combinedAttachments.drop(AttachmentLimitState.maxAttachments)
-                    val restoreError = if (combinedAttachments.size > AttachmentLimitState.maxAttachments) {
-                        "${responseError(response)} (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"
-                    } else {
-                        responseError(response)
-                    }
-                    if (queuedWhileRunning) {
-                        state.copy(
-                            input = restoredInput,
-                            error = restoreError,
-                            pendingAttachments = restoredAttachments,
-                            sessionStats = restoredStats,
-                        )
-                    } else {
-                        state.copy(
-                            input = restoredInput,
-                            running = false,
-                            cancelling = false,
-                            retryWait = null,
-                            phase = UiPhase.Ready,
-                            error = restoreError,
-                            pendingAttachments = restoredAttachments,
-                            sessionStats = restoredStats,
-                            timeline = state.timeline.filterNot {
-                                it is ChatTimelineItem.Message && it.message.id == optimisticId
-                            },
-                        )
-                    }
+                val pendingBefore = _state.value.pendingAttachments
+                val updated = _state.updateAndGet { state ->
+                    stateAfterSendFailure(
+                        state = state,
+                        sessionId = sessionId,
+                        queuedWhileRunning = queuedWhileRunning,
+                        text = text,
+                        attachments = attachments,
+                        optimisticId = optimisticId,
+                        errorText = responseError(response),
+                    )
                 }
-                deleteStagedAttachments(droppedAttachments)
+                // Files past the restore cap (or left unrestored by
+                // the session guard) are orphans; derive them from
+                // the committed state, not inside the transform.
+                deleteStagedAttachmentsNotKept(attachments + pendingBefore, updated.pendingAttachments)
             }
         }
     }
@@ -2736,8 +2981,12 @@ class AgentChatViewModel(
                     inFlightTurnRpcs--
                 }
             if (response.boolOrNull("ok") != true) {
-                _state.update {
-                    it.copy(cancelling = false, error = responseError(response))
+                _state.update { state ->
+                    if (state.sessionId == sessionId) {
+                        state.copy(cancelling = false, error = responseError(response))
+                    } else {
+                        state
+                    }
                 }
             }
         }
@@ -2787,7 +3036,9 @@ class AgentChatViewModel(
             }
             if (response.boolOrNull("ok") == true) {
                 if (response.resultOrNull<QueueDropResult>()?.dropped == true) {
-                    _state.update { state ->
+                    val pendingBefore = _state.value.pendingAttachments
+                    val chipPresentBefore = _state.value.queuedPrompts.any { it.promptId == promptId }
+                    val updated = _state.updateAndGet { state ->
                         if (state.sessionId != sessionId ||
                             state.queuedPrompts.none { it.promptId == promptId }
                         ) {
@@ -2795,6 +3046,20 @@ class AgentChatViewModel(
                         } else {
                             stateAfterQueuedPromptDropped(state, promptId, restoreToDraft)
                         }
+                    }
+                    if (updated.sessionId == sessionId && chipPresentBefore) {
+                        // Restored-cap trims and the no-restore drop
+                        // both orphan staged files; delete them. (A
+                        // chip already journaled away keeps its files
+                        // for the live bubble preview.)
+                        deleteStagedAttachments(
+                            orphanedStagedAttachmentsAfterDrop(
+                                chipAttachments = chip.attachments,
+                                pendingBefore = pendingBefore,
+                                keptPending = updated.pendingAttachments,
+                                restoreToDraft = restoreToDraft,
+                            ),
+                        )
                     }
                 } else if (messageSeqById.containsKey("user-$promptId")) {
                     // Already journaled: the live user.message raced ahead of
@@ -2892,16 +3157,16 @@ class AgentChatViewModel(
                         )
                     }
                     .orEmpty()
-                var droppedAttachments: List<UiAttachment> = emptyList()
-                _state.update { state ->
+                val beforeState = _state.value
+                val droppedAttachments = if (beforeState.sessionId == sessionId) {
+                    cancelDroppedAttachments(beforeState, serverQueue, knownPromptIds)
+                } else {
+                    emptyList()
+                }
+                _state.updateAndGet { state ->
                     if (state.sessionId != sessionId) {
                         state
                     } else {
-                        droppedAttachments = cancelDroppedAttachments(
-                            state,
-                            serverQueue,
-                            knownPromptIds,
-                        )
                         reconciledQueueAfterCancel(state, serverQueue, knownPromptIds)
                     }
                 }
@@ -2973,6 +3238,8 @@ class AgentChatViewModel(
                 contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
+                hookWarnings = emptyList(),
+                hookPendingNextSession = false,
                 sessionStats = null,
                 turnSummaries = emptyList(),
             ).dismissSessionsDestination()
@@ -3144,6 +3411,8 @@ class AgentChatViewModel(
                 contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
+                hookWarnings = emptyList(),
+                hookPendingNextSession = false,
                 input = "",
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()
@@ -3165,7 +3434,9 @@ class AgentChatViewModel(
             !state.running &&
             inFlightTurnRpcs == 0 &&
             state.approval == null &&
+            state.pendingApprovals.isEmpty() &&
             state.ask == null &&
+            state.pendingAsks.isEmpty() &&
             state.connected
     }
 
@@ -3228,11 +3499,21 @@ class AgentChatViewModel(
                     buildJsonObject { put("session_id", sessionId) },
                 )
             }
-        return if (response == null || response.boolOrNull("ok") != true) {
+        val result = if (response == null || response.boolOrNull("ok") != true) {
             null
         } else {
             response.resultOrNull<SessionStatusResult>()
         }
+        if (result != null) {
+            _state.update { state ->
+                if (state.sessionId == sessionId) {
+                    withHookWarningsFromStatus(state, result)
+                } else {
+                    state
+                }
+            }
+        }
+        return result
     }
 
     private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean =
@@ -3257,6 +3538,10 @@ class AgentChatViewModel(
                 // Engine answers: the turn is still live and has no
                 // pending gate. Never reset the active stream to idle;
                 // the mark is reconciled, so stop re-probing it.
+                true
+            }
+            PendingGateProbeDecision.SKIP_IDLE_SYNCED -> {
+                // Proven idle+synced: nothing to resync, mark settles.
                 true
             }
             PendingGateProbeDecision.RESTORE_GATES -> {
@@ -3398,7 +3683,9 @@ class AgentChatViewModel(
                     !pollState.sessionBusy &&
                     !pollState.running &&
                     pollState.approval == null &&
+                    pollState.pendingApprovals.isEmpty() &&
                     pollState.ask == null &&
+                    pollState.pendingAsks.isEmpty() &&
                     pollState.connected
                 val overflowDeadlineReady = pendingOverflowSessionId != null &&
                     overflowDeadlineReached(nowMs(), pendingOverflowSinceMs)
@@ -3548,7 +3835,9 @@ class AgentChatViewModel(
         val state = _state.value
         val active = state.running ||
             state.approval != null ||
+            state.pendingApprovals.isNotEmpty() ||
             state.ask != null ||
+            state.pendingAsks.isNotEmpty() ||
             state.destination == AppDestination.Providers ||
             state.sessionBusy
         return if (active) POLL_INTERVAL_MS else POLL_INTERVAL_IDLE_MS
@@ -3758,9 +4047,7 @@ class AgentChatViewModel(
                 val turnId = event.turnId
                 val text = event.text
                 val createdAt = event.ts.takeIf { it > 0L }
-                val liveAttachments = event.attachments
-                    .toUiAttachments()
-                    .map { it.toChatAttachment() }
+
                 if (optimisticId != null) {
                     messageSeqById[optimisticId] = seq
                 }
@@ -3791,17 +4078,27 @@ class AgentChatViewModel(
                                     message = entry.message.copy(
                                         seq = seq,
                                         turnId = turnId.ifBlank { entry.message.turnId },
-                                        attachments = if (entry.message.attachments.isEmpty()) {
-                                            liveAttachments
-                                        } else {
-                                            entry.message.attachments
-                                        },
+                                        // Staged locals carry only a
+                                        // stagedPath (host deletes the
+                                        // file after acceptance); merge
+                                        // fills their empty dataBase64
+                                        // from the journaled payload.
+                                        attachments = mergedUserMessageAttachments(
+                                            entry.message.attachments,
+                                            event.attachments,
+                                        ),
                                     ),
                                 )
                             },
                         )
                     } else {
                         val messageId = optimisticId ?: fallbackId
+                        val chipAttachments = promptId?.let { pid ->
+                            state.queuedPrompts
+                                .firstOrNull { it.promptId == pid }
+                                ?.attachments
+                                ?.map { it.toChatAttachment() }
+                        }.orEmpty()
                         state.copy(
                             queuedPrompts = if (promptId == null) {
                                 state.queuedPrompts
@@ -3819,7 +4116,10 @@ class AgentChatViewModel(
                                     createdAt = createdAt,
                                     seq = seq,
                                     turnId = turnId,
-                                    attachments = liveAttachments,
+                                    attachments = mergedUserMessageAttachments(
+                                        chipAttachments,
+                                        event.attachments,
+                                    ),
                                 ),
                             ),
                         )
@@ -4280,11 +4580,11 @@ class AgentChatViewModel(
                     } else {
                         finalized
                     }
-                    val cancelledAsks = if (turnStatus == TurnStatus.Cancelled) {
-                        cancelledAskQueue(effectiveAsksOf(state))
-                    } else {
-                        emptyList()
-                    }
+                    // Every finish (cancelled included) drops the ask
+                    // queue: the engine dropped those gates with the
+                    // turn, so a surviving head would hang the UI in
+                    // Paused, block overflow resync, and pin the poll
+                    // to the fast cadence.
                     state.copy(
                         running = false,
                         cancelling = false,
@@ -4298,8 +4598,8 @@ class AgentChatViewModel(
                         pendingApprovals = emptyList(),
                         approvalReceipt = null,
                         approvalSubmitting = false,
-                        ask = cancelledAsks.firstOrNull(),
-                        pendingAsks = cancelledAsks,
+                        ask = null,
+                        pendingAsks = emptyList(),
                         askSubmitting = false,
                         timeline = nextTimeline,
                         turnSummaries = applyTurnFinishedSummary(
@@ -4448,7 +4748,12 @@ class AgentChatViewModel(
                 // Journaled soft-mask event: the engine already projects the
                 // masked stubs into history and clears old signatures. Not a
                 // watermark source (durableSeqOrNull is null); no timeline row
-                // or context change here, and no parse/render crash.
+                // or context change here, and no parse/render crash. It is
+                // an AtCompaction apply boundary for pending config keys.
+                _state.update { state ->
+                    val pending = configPendingAfterEvent(state.configPending, event)
+                    if (pending == state.configPending) state else state.copy(configPending = pending)
+                }
             }
             is AgentEvent.RetryWait -> {
                 // Ephemeral retry status was folded in above: not

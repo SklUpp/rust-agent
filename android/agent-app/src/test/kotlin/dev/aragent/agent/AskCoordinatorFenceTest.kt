@@ -316,4 +316,71 @@ class AskCoordinatorFenceTest {
         assertEquals("a1", state.value.approval?.requestId)
         assertEquals(listOf("a1"), state.value.pendingApprovals.map { it.requestId })
     }
+
+    @Test
+    fun pendingGateProbeDecisionForegroundResyncRules() {
+        val idle = SessionStatusResult(running = false, active = true, matched = true)
+        // Turn was running at background and finished there: resync,
+        // even if the local-idle proof would otherwise claim synced.
+        assertEquals(
+            PendingGateProbeDecision.RESYNC,
+            pendingGateProbeDecision(idle, wasRunningAtBackground = true, localIdleSynced = true),
+        )
+        // Proven idle+synced is the only idle skip.
+        assertEquals(
+            PendingGateProbeDecision.SKIP_IDLE_SYNCED,
+            pendingGateProbeDecision(idle, wasRunningAtBackground = false, localIdleSynced = true),
+        )
+        // Idle without the synced proof still resyncs.
+        assertEquals(
+            PendingGateProbeDecision.RESYNC,
+            pendingGateProbeDecision(idle, wasRunningAtBackground = false, localIdleSynced = false),
+        )
+        // Legacy one-arg mapping is unchanged (idle always resyncs).
+        assertEquals(PendingGateProbeDecision.RESYNC, pendingGateProbeDecision(idle))
+        // Live engine turn still restores gates / keeps the stream.
+        val liveWithGate = SessionStatusResult(
+            running = true,
+            active = true,
+            matched = true,
+            pendingGates = listOf(pendingApprovalGate("a1")),
+        )
+        assertEquals(
+            PendingGateProbeDecision.RESTORE_GATES,
+            pendingGateProbeDecision(liveWithGate, wasRunningAtBackground = true, localIdleSynced = true),
+        )
+    }
+
+    @Test
+    fun foregroundRecoveryResyncsTurnFinishedInBackgroundAndSkipsIdleSynced() = runTest {
+        fun coordinatorFor(state: MutableStateFlow<AgentChatUiState>) = AskCoordinator(
+            state = state,
+            scope = backgroundScope,
+            sendRequest = { method, _ ->
+                if (method == "session.status") statusResponse(running = false) else okResponse()
+            },
+            responseError = { "err" },
+            responseErrorCode = { null },
+            toolArgs = { "" },
+        )
+
+        // Local stream still reads running (background poll never
+        // drained the finish): recovery must resync.
+        val runningState = MutableStateFlow(AgentChatUiState(sessionId = "s1", running = true))
+        var resyncedRunning = false
+        coordinatorFor(runningState).recoverGatesOnForeground(
+            wasRunningAtBackground = true,
+            localSynced = true,
+        ) { resyncedRunning = true }
+        assertTrue(resyncedRunning)
+
+        // Proven idle + synced: skip the resync.
+        val idleState = MutableStateFlow(AgentChatUiState(sessionId = "s1"))
+        var resyncedIdle = false
+        coordinatorFor(idleState).recoverGatesOnForeground(
+            wasRunningAtBackground = false,
+            localSynced = true,
+        ) { resyncedIdle = true }
+        assertFalse(resyncedIdle)
+    }
 }
