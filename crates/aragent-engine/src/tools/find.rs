@@ -534,10 +534,20 @@ impl Tool for FindTool {
 				})
 				.collect();
 			let count = formatted.len();
+			let capped_warning = (candidates.len() > scan_count).then(|| {
+				format!(
+					"content scan capped at {scan_count}/{} files; use grep for exhaustive search",
+					candidates.len()
+				)
+			});
 			let body = if formatted.is_empty() {
 				format!("No matches for '{}'", parsed.query)
 			} else {
 				formatted.join("\n")
+			};
+			let body = match capped_warning {
+				Some(warning) => format!("{body}\n\n{}. {warning}", "note:"),
+				None => body,
 			};
 			let (content, truncated) = crate::output_sink::bound_output(
 				&body,

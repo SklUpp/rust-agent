@@ -175,15 +175,20 @@ pub(crate) async fn run(cwd: &Path, args: &[String], options: &RunOptions) -> Re
 	apply_env(&mut cmd);
 	let mut child = cmd.spawn().map_err(|err| spawn_error(cwd, err))?;
 
-	if let Some(stdin) = &options.stdin
-		&& let Some(mut pipe) = child.stdin.take()
-	{
-		use tokio::io::AsyncWriteExt;
-		// A child that exits early (e.g. usage error) closes the pipe;
-		// that is its answer, not ours to fail on.
-		let _ = pipe.write_all(stdin).await;
-		let _ = pipe.shutdown().await;
-	}
+	// Feed stdin concurrently with stdout/stderr draining: a child
+	// that answers on stdout before consuming a large stdin (or a
+	// child that exits early) must not deadlock the write.
+	let stdin_task = match (options.stdin.as_ref(), child.stdin.take()) {
+		(Some(stdin), Some(mut pipe)) => {
+			let stdin = stdin.clone();
+			Some(tokio::spawn(async move {
+				use tokio::io::AsyncWriteExt;
+				let _ = pipe.write_all(&stdin).await;
+				let _ = pipe.shutdown().await;
+			}))
+		},
+		_ => None,
+	};
 
 	let stdout = child.stdout.take().expect("stdout piped");
 	let stderr = child.stderr.take().expect("stderr piped");
@@ -199,6 +204,9 @@ pub(crate) async fn run(cwd: &Path, args: &[String], options: &RunOptions) -> Re
 				terminate(&mut child).await;
 				stdout_task.abort();
 				stderr_task.abort();
+				if let Some(task) = &stdin_task {
+					task.abort();
+				}
 				return Err(Error::CliTimeout { command: format!("git {}", argv.join(" ")) });
 			},
 		},
@@ -206,9 +214,15 @@ pub(crate) async fn run(cwd: &Path, args: &[String], options: &RunOptions) -> Re
 			terminate(&mut child).await;
 			stdout_task.abort();
 			stderr_task.abort();
+			if let Some(task) = &stdin_task {
+				task.abort();
+			}
 			return Err(Error::Canceled);
 		},
 	};
+	if let Some(task) = stdin_task {
+		task.abort();
+	}
 
 	let stdout = stdout_task
 		.await

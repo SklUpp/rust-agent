@@ -238,6 +238,16 @@ fn parse_fetch_target(raw: &str) -> Result<ParsedFetchTarget> {
 		if candidate.is_empty() || !is_http_url(remainder) {
 			break;
 		}
+		// Authority port (`https://example.com:8080`) is not a
+		// selector: with no path after the authority the trailing
+		// digits belong to the URL (same rule as internal_url.rs).
+		if candidate.bytes().all(|byte| byte.is_ascii_digit())
+			&& remainder
+				.split_once("://")
+				.is_some_and(|(_, rest)| !rest.contains('/'))
+		{
+			break;
+		}
 		let Some(token) = classify_selector_token(candidate)? else {
 			break;
 		};
@@ -692,6 +702,14 @@ mod tests {
 		// Authority port is not a selector when a path follows it.
 		let parsed = one("https://example.com:8080/a");
 		assert_eq!(parsed.url, "https://example.com:8080/a");
+		assert!(parsed.ranges.is_empty());
+
+		// ...nor when no path follows the authority at all.
+		let parsed = one("https://example.com:8080");
+		assert_eq!(parsed.url, "https://example.com:8080");
+		assert!(parsed.ranges.is_empty());
+		let parsed = one("https://[::1]:8080");
+		assert_eq!(parsed.url, "https://[::1]:8080");
 		assert!(parsed.ranges.is_empty());
 	}
 

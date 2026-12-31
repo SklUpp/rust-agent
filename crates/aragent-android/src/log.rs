@@ -27,7 +27,7 @@ use std::{
 		atomic::{AtomicBool, AtomicU64, Ordering},
 		mpsc::{self, Receiver, SyncSender, TrySendError},
 	},
-	time::{Instant, SystemTime, UNIX_EPOCH},
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use flate2::{Compression, write::GzEncoder};
@@ -604,12 +604,18 @@ fn writer_loop(
 }
 
 struct LogWriter {
-	logs_dir:     PathBuf,
-	current_path: PathBuf,
-	archive_dir:  PathBuf,
-	config:       WriterConfig,
-	file:         Option<File>,
-	len:          u64,
+	logs_dir:          PathBuf,
+	current_path:      PathBuf,
+	archive_dir:       PathBuf,
+	config:            WriterConfig,
+	file:              Option<File>,
+	len:               u64,
+	/// Backoff for reopening a failed/lost current file: `None`
+	/// while healthy; set after an I/O error so a dead volume is
+	/// retried with exponential backoff (200 ms .. 30 s) instead of
+	/// disabling logging until process restart.
+	reopen_at:         Option<Instant>,
+	reopen_backoff_ms: u64,
 }
 
 impl LogWriter {
@@ -640,23 +646,51 @@ impl LogWriter {
 			config,
 			file: Some(file),
 			len,
+			reopen_at: None,
+			reopen_backoff_ms: 0,
 		})
 	}
 
 	fn write_line(&mut self, line: &str) {
-		// External clear (clearLogs) may have unlinked the
-		// open current file; reopen append instead of writing to a
-		// deleted inode.
-		if self.file.is_some() && !self.current_path.exists() {
+		let unlinked = self.file.is_some() && !self.current_path.exists();
+		if unlinked {
+			// External clear (clearLogs) may have unlinked the
+			// open current file; reopen append instead of writing to
+			// a deleted inode.
 			self.file = None;
 			self.len = 0;
-			if let Ok(file) = OpenOptions::new()
+			self.reopen_at = None;
+			self.reopen_backoff_ms = 0;
+		}
+		if self.file.is_none() {
+			// A previous write failed (or the file vanished): retry
+			// with bounded exponential backoff so a transient I/O
+			// error does not disable logging until restart.
+			let now = Instant::now();
+			if self.reopen_at.is_some_and(|at| now < at) {
+				return;
+			}
+			match OpenOptions::new()
 				.create(true)
 				.write(true)
 				.append(true)
 				.open(&self.current_path)
 			{
-				self.file = Some(file);
+				Ok(file) => {
+					self.len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+					self.file = Some(file);
+					self.reopen_at = None;
+					self.reopen_backoff_ms = 0;
+				},
+				Err(_) => {
+					self.reopen_backoff_ms = self
+						.reopen_backoff_ms
+						.max(100)
+						.saturating_mul(2)
+						.min(30_000);
+					self.reopen_at = Some(now + Duration::from_millis(self.reopen_backoff_ms));
+					return;
+				},
 			}
 		}
 		let bytes = line.len() as u64 + 1;
@@ -675,6 +709,8 @@ impl LogWriter {
 			self.len = self.len.saturating_add(bytes);
 		} else {
 			self.file = None;
+			self.reopen_backoff_ms = 200;
+			self.reopen_at = Some(Instant::now() + Duration::from_millis(200));
 		}
 	}
 
