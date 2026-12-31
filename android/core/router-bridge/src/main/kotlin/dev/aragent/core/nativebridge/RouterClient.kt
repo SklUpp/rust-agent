@@ -111,9 +111,12 @@ class RouterClient(private val context: Context) {
     fun unbind() {
         closed = true
         NativeLog.i("RouterClient.unbind")
-        connection?.let { runCatching { context.unbindService(it) } }
+        // Null first: a callback racing unbind must not post to a
+        // dying messenger (agent-binder precedent).
+        val conn = connection
         connection = null
         messenger = null
+        if (conn != null) runCatching { context.unbindService(conn) }
         bindWaiter?.complete(false)
         failPending()
         replyThread.quitSafely()

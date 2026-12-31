@@ -2058,7 +2058,7 @@ class AgentChatViewModel(
                         premiumRequests = stats.premiumRequests,
                         durationMs = stats.durationMs,
                     )
-                } ?: it.sessionStats,
+                } ?: if (it.sessionId != id) UiSessionStats() else it.sessionStats,
                 turnSummaries = snapshot.turns.map { it.toUiTurnSummary() },
                 phase = UiPhase.Ready,
             ).dismissSessionsDestination()
@@ -2564,7 +2564,13 @@ class AgentChatViewModel(
                 if (queuedWhileRunning && promptResult?.seq == null) {
                     val queuedTurnId = promptResult?.turnId.orEmpty()
                     _state.update { state ->
+                        // Recheck liveness at chip-add time: the send
+                        // captured queuedWhileRunning, but the turn may
+                        // have finished before this ack lands — then the
+                        // prompt journaled (seq path) or drops via
+                        // queue-list reconciliation, never a phantom chip.
                         if (state.sessionId != sessionId ||
+                            !state.running ||
                             state.queuedPrompts.any { it.promptId == promptId } ||
                             messageSeqById.containsKey("user-$promptId")
                         ) {
@@ -3209,7 +3215,14 @@ class AgentChatViewModel(
                 }
                 val batchEpoch = rewindController.epoch
                 val batchSessionId = _state.value.sessionId
-                val drained = runtime.drainEvents()
+                // Background: no Binder drain tick — events resume
+                // via the foreground probe (setForeground) instead
+                // of waking the agent process every second.
+                val drained = if (foreground) {
+                    runtime.drainEvents()
+                } else {
+                    EventBatch(emptyList(), hasMore = false)
+                }
                 // Events arrive parsed (single envelope parse);
                 // malformed envelope surfaces as transportLost below.
                 val events = drained.events

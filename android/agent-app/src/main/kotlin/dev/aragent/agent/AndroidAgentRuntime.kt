@@ -601,16 +601,17 @@ internal class AndroidAgentRuntime(
             ?.let {
                 return it
             }
-        return configMode() ?: "yolo"
-    }
-
-    /** `permissions.mode` from the live effective config, or null
-     *  when unavailable/not a known mode. */
-    private suspend fun configMode(): String? =
-        configEffective()
-            ?.get("config")?.jsonObject
+        val effective = configEffective()
+        // RPC failure must never fabricate "yolo": fail closed to
+        // prompt (engine permissions_failure precedent) so a
+        // transient failure cannot widen permissions. A present
+        // effective config without the key is a fresh install and
+        // keeps the yolo default.
+        if (effective == null) return "prompt"
+        return effective.get("config")?.jsonObject
             ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it in AgentPreferences.PERMISSION_MODES }
+            ?.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
+    }
 
     override suspend fun setPermissionMode(mode: String): Boolean {
         val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
@@ -701,6 +702,16 @@ internal class AndroidAgentRuntime(
     private suspend fun migrateLegacyThinkingLevel() {
         val level = preferences.customThinkingLevel()?.trim()?.takeIf { it.isNotEmpty() }
             ?: return
+        // Never overwrite an explicit config value with the stale
+        // legacy prefs level; drop the legacy key instead.
+        val configured = configEffective()
+            ?.get("config")?.jsonObject
+            ?.get("execution.thinking_level")?.jsonPrimitive?.contentOrNull
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        if (configured != null) {
+            preferences.setCustomThinkingLevel(null)
+            return
+        }
         val escaped = level.replace("\\", "\\\\").replace("\"", "\\\"")
         val patched = configPatch("[execution]\nthinking_level = \"$escaped\"\n")
         if (patched != null) {
