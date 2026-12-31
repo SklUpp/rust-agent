@@ -622,12 +622,19 @@ pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool 
 /// bash command or eval code text: the pattern's whitespace tokens
 /// must appear contiguously as whole tokens (never inside a longer
 /// identifier, so `read("mkfs.rs")` cannot trip a `mkfs` pattern).
-/// Patterns match case-insensitively.
+/// Patterns match case-insensitively. The command is split into
+/// simple commands (`;`, `&&`, `||`, `|`, newline) and patterns
+/// never span two of them. `=` stays inside a token, so `of=/dev/`
+/// matches a token by prefix — prose like `size of /dev/null`
+/// (separate `of` and `/dev/null` tokens) never matches it — while
+/// a `dd of=`-style pattern requires the command name plus a later
+/// `of=`-prefixed argument in the same simple command.
 #[must_use]
 pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	fn tokens(text: &str) -> Vec<String> {
 		// Drop whitespace adjacent to '=' so `of = /dev/sda` and
-		// `of=/dev/sda` tokenize identically.
+		// `of=/dev/sda` tokenize identically (`=` itself is kept
+		// inside the token below, never a token separator).
 		let compact: Vec<char> = {
 			let chars: Vec<char> = text.chars().collect();
 			chars
@@ -646,7 +653,8 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		let compact = compact.into_iter().collect::<String>();
 		let mut out: Vec<String> = Vec::new();
 		for raw in compact.split(|c: char| {
-			!(c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}'))
+			!(c.is_alphanumeric()
+				|| matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}' | '='))
 		}) {
 			if raw.is_empty() {
 				continue;
@@ -713,38 +721,193 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		}
 		depth == 0
 	}
-	let haystack = tokens(command);
+	/// Split a command line into simple commands on `;`, `&&`, `||`,
+	/// `|`, and newlines. A pattern must match inside one simple
+	/// command, never across a separator.
+	fn simple_commands(command: &str) -> Vec<String> {
+		let mut simples = Vec::new();
+		let mut current = String::new();
+		let mut chars = command.chars().peekable();
+		while let Some(c) = chars.next() {
+			match c {
+				';' | '\n' => simples.push(std::mem::take(&mut current)),
+				'|' => {
+					if chars.peek() == Some(&'|') {
+						chars.next();
+					}
+					simples.push(std::mem::take(&mut current));
+				},
+				'&' if chars.peek() == Some(&'&') => {
+					chars.next();
+					simples.push(std::mem::take(&mut current));
+				},
+				_ => current.push(c),
+			}
+		}
+		simples.push(current);
+		simples
+	}
+	/// True for a leading `NAME=value` assignment token (already
+	/// lowercased by `tokens`).
+	fn is_assignment(token: &str) -> bool {
+		let Some((key, _)) = token.split_once('=') else {
+			return false;
+		};
+		!key.is_empty()
+			&& key
+				.chars()
+				.next()
+				.is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+			&& key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+	}
+	/// Indices that can be the command name of a simple command: the
+	/// first non-assignment token, plus the token after each wrapper
+	/// (`sudo`, `env`, …) that takes the real command as an argument.
+	/// Arguments of other commands (`echo dd …`) are not positions.
+	fn command_candidate_indices(tokens: &[String]) -> Vec<usize> {
+		const WRAPPERS: &[&str] = &[
+			"sudo", "env", "command", "exec", "nohup", "nice", "stdbuf", "timeout", "time", "xargs",
+			"doas",
+		];
+		let mut candidates = Vec::new();
+		let mut index = 0;
+		loop {
+			while index < tokens.len() && is_assignment(&tokens[index]) {
+				index += 1;
+			}
+			if index >= tokens.len() {
+				break;
+			}
+			candidates.push(index);
+			let wrapper = basename(&tokens[index]);
+			if !WRAPPERS.contains(&wrapper) {
+				break;
+			}
+			let is_timeout = wrapper == "timeout";
+			index += 1;
+			while index < tokens.len() {
+				if is_assignment(&tokens[index]) {
+					index += 1;
+					continue;
+				}
+				if tokens[index].starts_with('-') && tokens[index].len() > 1 {
+					let flag = tokens[index].clone();
+					index += 1;
+					// Long-standing wrapper flags taking a separate
+					// argument (`sudo -u user`, `nice -n 5`, `env -u NAME`).
+					if matches!(flag.as_str(), "-u" | "-g" | "-h" | "-p" | "-n") && index < tokens.len()
+					{
+						index += 1;
+					}
+					continue;
+				}
+				break;
+			}
+			// `timeout` takes a duration argument before the command.
+			if is_timeout && index < tokens.len() {
+				index += 1;
+			}
+		}
+		candidates
+	}
+	let simples: Vec<Vec<String>> = simple_commands(command)
+		.iter()
+		.map(|simple| tokens(simple))
+		.collect();
+	let token_eq =
+		|pattern_token: &str, token: &str| token == pattern_token || basename(token) == pattern_token;
 	for pattern in patterns {
 		let needle = tokens(pattern);
-		if needle.is_empty() || needle.len() > haystack.len() {
+		if needle.is_empty() {
 			continue;
 		}
-		// Tokens match contiguously: exactly, or by basename when
-		// the haystack token is a path. The final pattern token
-		// additionally prefix-matches path-prefix patterns longer
-		// than the bare root (`dev/` in `of=/dev/` covering
-		// `dev/sda`), and the bare `/` of `rm -rf /` also covers
+		// Patterns carrying `=` match by token prefix, never by
+		// splitting on `=`: a lone `of=/dev/` needs a token starting
+		// `of=/dev/`; `dd of=` needs the `dd` command token followed
+		// later in the same simple command by an `of=`-prefixed
+		// token (any other arguments may intervene). Plain tokens
+		// in such a pattern still match whole (or by basename).
+		if needle.iter().any(|token| token.contains('=')) {
+			if needle.len() == 1 {
+				let prefix = &needle[0];
+				if simples
+					.iter()
+					.flat_map(|simple| simple.iter())
+					.any(|token| token.starts_with(prefix.as_str()))
+				{
+					return true;
+				}
+				continue;
+			}
+			for simple in &simples {
+				for &candidate in &command_candidate_indices(simple) {
+					let head = &simple[candidate];
+					let head_hit = if needle[0].contains('=') {
+						head.starts_with(needle[0].as_str())
+					} else {
+						token_eq(&needle[0], head)
+					};
+					if !head_hit {
+						continue;
+					}
+					let mut pos = candidate + 1;
+					let mut matched = true;
+					for pattern_token in &needle[1..] {
+						let mut found = false;
+						while pos < simple.len() {
+							let token = &simple[pos];
+							pos += 1;
+							let hit = if pattern_token.contains('=') {
+								token.starts_with(pattern_token.as_str())
+							} else {
+								token_eq(pattern_token, token)
+							};
+							if hit {
+								found = true;
+								break;
+							}
+						}
+						if !found {
+							matched = false;
+							break;
+						}
+					}
+					if matched {
+						return true;
+					}
+				}
+			}
+			continue;
+		}
+		// Plain patterns match contiguously inside one simple
+		// command: exactly, or by basename when the haystack token
+		// is a path. The final pattern token additionally
+		// prefix-matches path-prefix patterns longer than the bare
+		// root (`dev/` in patterns like `cp -r src/ dst` covering
+		// `src/dir`), and the bare `/` of `rm -rf /` also covers
 		// root-resolving targets (`/*`, `/..`, `/tmp/..`). A plain
 		// final token never prefix-matches, so `mkfs` cannot trip
 		// on `mkfs.rs`, and `/` cannot trip on `/home/user`.
 		let last = &needle[needle.len() - 1];
 		let prefix_ok = last.len() > 1 && last.ends_with('/');
-		let token_eq = |pattern_token: &str, token: &str| {
-			token == pattern_token || basename(token) == pattern_token
-		};
 		let last_ok = |token: &str| {
 			token_eq(last, token)
 				|| (prefix_ok && token.starts_with(last.as_str()))
 				|| (last.as_str() == "/" && resolves_to_root(token))
 		};
-		if haystack.windows(needle.len()).any(|window| {
-			window[..needle.len() - 1]
-				.iter()
-				.zip(needle[..needle.len() - 1].iter())
-				.all(|(token, pattern_token)| token_eq(pattern_token, token))
-				&& last_ok(&window[needle.len() - 1])
-		}) {
-			return true;
+		for haystack in &simples {
+			if needle.len() > haystack.len() {
+				continue;
+			}
+			if haystack.windows(needle.len()).any(|window| {
+				window[..needle.len() - 1]
+					.iter()
+					.zip(needle[..needle.len() - 1].iter())
+					.all(|(token, pattern_token)| token_eq(pattern_token, token))
+					&& last_ok(&window[needle.len() - 1])
+			}) {
+				return true;
+			}
 		}
 	}
 	false
@@ -1954,5 +2117,24 @@ mod tests {
 		assert!(deny_command_matches("dd if=/dev/zero of = /dev/sda bs=4M", &defaults));
 		assert!(deny_command_matches("sudo dd of=/dev/mmcblk0 if=img bs=4M", &defaults));
 		assert!(!deny_command_matches("cat mkfs.rs", &defaults));
+	}
+
+	#[test]
+	fn deny_matches_dd_of_equals_argument_in_same_simple_command() {
+		let defaults = crate::config::default_deny_commands();
+		// `dd of=` matches by command + `of=` argument in one simple
+		// command, with other arguments before `of=` allowed.
+		assert!(deny_command_matches("dd if=img of=disk.img", &defaults));
+		assert!(deny_command_matches("cat img | dd of=disk.img", &defaults));
+		assert!(deny_command_matches("sudo dd if=img of=disk.img", &defaults));
+		assert!(deny_command_matches("dd if=/dev/zero of = disk.img", &defaults));
+		// `of=/dev/` needs one token with that prefix: the separate
+		// prose tokens `of` and `/dev/null` must not match.
+		assert!(!deny_command_matches("echo \"size of /dev/null\"", &defaults));
+		assert!(!deny_command_matches("echo of=disk.img", &defaults));
+		// `dd` and the `of=` argument in different simple commands
+		// must not combine into a match.
+		assert!(!deny_command_matches("dd if=img; echo of=disk.img", &defaults));
+		assert!(!deny_command_matches("dd if=img && echo of=disk.img", &defaults));
 	}
 }

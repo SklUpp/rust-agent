@@ -27,6 +27,8 @@ if "__omp_prelude_loaded__" not in globals():
         "_repr_latex_",
     )
 
+    MAX_POOL_WORKERS = 8
+
     def display(value):
         """Render a value. Falls back to a JSON+text/plain bundle for plain dict/list/tuple."""
         if any(hasattr(value, attr) for attr in _PRESENTABLE_REPRS):
@@ -218,7 +220,7 @@ if "__omp_prelude_loaded__" not in globals():
         items = list(items)
         if not items:
             return _AwaitableList()
-        workers = len(items)
+        workers = min(max(1, len(items)), MAX_POOL_WORKERS)
         results = _AwaitableList(None for _ in items)
         errors = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:

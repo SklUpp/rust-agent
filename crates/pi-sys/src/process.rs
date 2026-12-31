@@ -50,12 +50,64 @@ pub const fn kill_process_group(_pgid: i32, _signal: i32) -> bool {
 	false
 }
 
+/// Parent-death handler for a child spawned through the process-group
+/// helpers below: `PR_SET_PDEATHSIG(SIGKILL)` so a non-detached child
+/// cannot outlive its harness parent, plus the fork/`prctl` race check
+/// — if the parent already died before `prctl`, `getppid` has moved
+/// and the child kills itself instead of running orphaned.
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+fn parent_death_pre_exec(parent_pid: i32) -> impl FnMut() -> std::io::Result<()> {
+	move || {
+		// SAFETY: `prctl` takes integer arguments by value; `SIGKILL` is
+		// passed as the parent-death signal.
+		if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) } < 0
+		{
+			return Err(std::io::Error::last_os_error());
+		}
+		// SAFETY: `getppid`/`getpid`/`kill` take integer arguments and
+		// touch no caller memory.
+		if unsafe { libc::getppid() } != parent_pid {
+			unsafe {
+				libc::kill(libc::getpid(), libc::SIGKILL);
+			}
+		}
+		Ok(())
+	}
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+fn configure_parent_death_std(cmd: &mut std::process::Command) {
+	use std::os::unix::process::CommandExt as _;
+	let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
+	// SAFETY: the closure only calls integer syscalls in the child
+	// before exec and captures the parent pid by value.
+	unsafe {
+		cmd.pre_exec(parent_death_pre_exec(parent_pid));
+	}
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+fn configure_parent_death_tokio(cmd: &mut tokio::process::Command) {
+	let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
+	// SAFETY: the closure only calls integer syscalls in the child
+	// before exec and captures the parent pid by value.
+	unsafe {
+		cmd.pre_exec(parent_death_pre_exec(parent_pid));
+	}
+}
+
 /// Put a std child into its own process group, so a group signal reaches
-/// everything it spawns and never the harness.
+/// everything it spawns and never the harness. On Linux/Android the
+/// child also gets `PR_SET_PDEATHSIG(SIGKILL)`: these helpers serve
+/// non-detached spawns (detached/`detach_reparent` launches use their
+/// own spawn path and are unchanged), so the child dies with its
+/// parent instead of leaking as an orphan.
 #[cfg(unix)]
 pub fn configure_new_process_group_std(cmd: &mut std::process::Command) {
 	use std::os::unix::process::CommandExt as _;
 	cmd.process_group(0);
+	#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+	configure_parent_death_std(cmd);
 }
 
 /// No process groups on this platform.
@@ -66,6 +118,8 @@ pub const fn configure_new_process_group_std(_cmd: &mut std::process::Command) {
 #[cfg(unix)]
 pub fn configure_new_process_group_tokio(cmd: &mut tokio::process::Command) {
 	cmd.process_group(0);
+	#[cfg(all(unix, any(target_os = "linux", target_os = "android")))]
+	configure_parent_death_tokio(cmd);
 }
 
 /// No process groups on this platform.

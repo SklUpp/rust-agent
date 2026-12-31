@@ -339,6 +339,11 @@ impl Kernel {
 		}
 
 		let done = Arc::new(AtomicBool::new(false));
+		// RAII owner of the SIGKILL escalation task: dropping the guard
+		// (normal return or a dropped `execute` future) flags `done`
+		// and aborts the sleep, so a stale escalation can never fire
+		// at a PGID the kernel has since exited and the OS reused.
+		let mut _escalation: Option<EscalationGuard> = None;
 		let mut interrupt_sent = false;
 		let mut status = KernelStatus::Ok;
 		let mut error = None;
@@ -351,7 +356,8 @@ impl Kernel {
 				interrupt_sent = true;
 				cancelled = true;
 				self.interrupt();
-				spawn_escalation(self.pid, Arc::clone(&done), self.interrupt_escalation());
+				_escalation =
+					Some(spawn_escalation(self.pid, Arc::clone(&done), self.interrupt_escalation()));
 			}
 			let event = tokio::select! {
 				event = frames.recv() => event,
@@ -359,7 +365,11 @@ impl Kernel {
 					interrupt_sent = true;
 					cancelled = true;
 					self.interrupt();
-					spawn_escalation(self.pid, Arc::clone(&done), self.interrupt_escalation());
+					_escalation = Some(spawn_escalation(
+						self.pid,
+						Arc::clone(&done),
+						self.interrupt_escalation(),
+					));
 					continue;
 				},
 			};
@@ -692,14 +702,34 @@ fn combine(
 	(combined, task)
 }
 
-fn spawn_escalation(pid: Option<u32>, done: Arc<AtomicBool>, after: Duration) {
-	tokio::spawn(async move {
+/// RAII owner of one pending SIGKILL escalation: on drop it flags
+/// `done` (`Release`) and aborts the sleeping task via the nested
+/// [`AbortOnDrop`] (dropped after `Drop::drop` runs), so the
+/// escalation is cancelled the moment its `execute` future settles
+/// or is dropped — before the kernel's PGID can be reused.
+struct EscalationGuard {
+	task: AbortOnDrop,
+	done: Arc<AtomicBool>,
+}
+
+impl Drop for EscalationGuard {
+	fn drop(&mut self) {
+		self.done.store(true, Ordering::Release);
+		// Also aborts again when the field drops; `abort` is idempotent.
+		self.task.0.abort();
+	}
+}
+
+fn spawn_escalation(pid: Option<u32>, done: Arc<AtomicBool>, after: Duration) -> EscalationGuard {
+	let task_done = Arc::clone(&done);
+	let task = tokio::spawn(async move {
 		tokio::time::sleep(after).await;
-		if done.load(Ordering::SeqCst) {
+		if task_done.load(Ordering::SeqCst) {
 			return;
 		}
 		signal_group(pid, KILL_SIGNAL);
 	});
+	EscalationGuard { task: AbortOnDrop(task), done }
 }
 
 fn signal_group(pid: Option<u32>, signal: i32) {
@@ -1492,6 +1522,15 @@ done"#;
 		);
 		kernel.shutdown().await;
 		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn escalation_guard_drop_flags_done_and_cancels_pending_sigkill() {
+		let done = Arc::new(AtomicBool::new(false));
+		let guard = spawn_escalation(None, Arc::clone(&done), Duration::from_secs(60));
+		assert!(!done.load(Ordering::SeqCst));
+		drop(guard);
+		assert!(done.load(Ordering::SeqCst), "guard drop must flag done");
 	}
 
 	/// Signal-0 existence probe: after the reap the pid is gone.
