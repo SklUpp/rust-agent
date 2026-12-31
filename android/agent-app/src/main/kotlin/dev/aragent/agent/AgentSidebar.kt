@@ -182,6 +182,13 @@ internal fun AgentSidebar(
     }
 }
 
+/** Recent-row meta (wave 4): `workspace · time` so same-named
+ *  sessions stay distinguishable; either part drops out when blank. */
+internal fun recentSessionMeta(workspaceLabel: String, ageLabel: String): String =
+    listOf(workspaceLabel.trim(), ageLabel.trim())
+        .filter { it.isNotEmpty() }
+        .joinToString(" · ")
+
 /** Minimal recent-session row inside the sidebar container: title and
  *  age only, with the session-info action at the right end of the same
  *  row. Selection is the shared tone + stripe from [ListRowItem]. */
@@ -195,14 +202,20 @@ private fun RecentSessionRow(
     onInfo: () -> Unit,
 ) {
     val workspace = session.workspace.trim()
+    val workspaceLabel = workspaceDisplayName(workspace)
     val title = session.title.trim().ifBlank {
-        workspaceDisplayName(workspace).ifBlank { shortSessionId(session.id) }
+        workspaceLabel.ifBlank { shortSessionId(session.id) }
     }
     ListRowItem(
         title = title,
-        meta = formatRelativeAge(
-            LocalContext.current.resources,
-            session.lastActivityAt ?: session.createdAt,
+        // Wave 4: workspace + age meta (workspace omitted when the
+        // title already IS the workspace label, to avoid duplication).
+        meta = recentSessionMeta(
+            workspaceLabel = if (title == workspaceLabel) "" else workspaceLabel,
+            ageLabel = formatRelativeAge(
+                LocalContext.current.resources,
+                session.lastActivityAt ?: session.createdAt,
+            ),
         ),
         selected = isCurrent,
         enabled = enabled,

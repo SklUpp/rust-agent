@@ -13,6 +13,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,8 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -71,7 +70,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -118,6 +119,14 @@ internal fun composerCanSend(
     draft: String,
     hasAttachments: Boolean,
 ): Boolean = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
+
+/** IME-hide edge predicate (wave 4): true exactly on the
+ *  visible -> hidden transition, never on show or steady states. */
+internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
+    wasVisible && !isVisible
+
+/** Painted send/stop chip inside the 48dp touch target (wave 4). */
+private val COMPOSER_SEND_VISUAL_SIZE = 36.dp
 
 /** One face-swapping primary button: aborting spinner while cancelling, a
  *  stop affordance while streaming an empty draft, otherwise send/steer
@@ -222,19 +231,23 @@ fun ChatComposerCore(
             fieldValue = syncComposerFieldValue(fieldValue, draft)
         }
     }
-    // Phantom-cursor reset: when the IME hides, park the selection at the
-    // end of the text so reopening the keyboard never restores a stale
-    // cursor offset into the old draft.
+    // Phantom-cursor reset (wave 4): strictly on the IME-hide edge
+    // (`wasVisible && !visible`), park the selection at the end of the
+    // text AND clear focus, so reopening the keyboard never restores a
+    // stale cursor/focus into the old draft. Tap-to-open is untouched:
+    // nothing here requests focus or fires on the show edge.
     val imeInsets = WindowInsets.ime
     val density = LocalDensity.current
-    LaunchedEffect(imeInsets, density) {
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(imeInsets, density, focusManager) {
         var wasVisible = false
         snapshotFlow { imeInsets.getBottom(density) > 0 }.collect { visible ->
-            if (wasVisible && !visible) {
+            if (imeDismissEdge(wasVisible, visible)) {
                 fieldValue = fieldValue.copy(
                     selection = TextRange(fieldValue.text.length),
                     composition = null,
                 )
+                focusManager.clearFocus()
             }
             wasVisible = visible
         }
@@ -417,7 +430,26 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    Button(
+                    // Wave 4: 36dp painted chip inside the 48dp touch
+                    // target; semantics stay on the icon
+                    // (send/steer/stop/cancelling).
+                    val actionContainer = when {
+                        action == ComposerAction.Cancelling ->
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        !enabled && action == ComposerAction.Send && !canSend ->
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        steerSend -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                    }
+                    val actionTint = when {
+                        action == ComposerAction.Cancelling ->
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        !enabled && action == ComposerAction.Send && !canSend ->
+                            LocalAragentColors.current.disabled
+                        steerSend -> MaterialTheme.colorScheme.onPrimaryContainer
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                    IconButton(
                         onClick = when (action) {
                             ComposerAction.Cancelling -> ({})
                             ComposerAction.Stop -> abortWithHaptic
@@ -439,51 +471,43 @@ fun ChatComposerCore(
                                     Modifier
                                 },
                             ),
-                        // Calm tonal send/stop face on the panel surface:
-                        // never a solid onSurface white pill; semantics
-                        // stay on the icon (send/steer/stop/cancelling).
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (steerSend) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            contentColor = if (steerSend) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            disabledContentColor = LocalAragentColors.current.disabled,
-                        ),
-                        contentPadding = PaddingValues(0.dp),
                     ) {
-                        AnimatedContent(
-                            targetState = action,
-                            transitionSpec = {
-                                (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
-                                    .togetherWith(
-                                        fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
+                        Box(
+                            modifier = Modifier
+                                .size(COMPOSER_SEND_VISUAL_SIZE)
+                                .clip(CircleShape)
+                                .background(actionContainer, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AnimatedContent(
+                                targetState = action,
+                                transitionSpec = {
+                                    (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
+                                        .togetherWith(
+                                            fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
+                                        )
+                                },
+                                label = "composerAction",
+                            ) { state ->
+                                when (state) {
+                                    ComposerAction.Cancelling -> CircularProgressIndicator(
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                        strokeWidth = 2.dp,
+                                        color = actionTint,
                                     )
-                            },
-                            label = "composerAction",
-                        ) { state ->
-                            when (state) {
-                                ComposerAction.Cancelling -> CircularProgressIndicator(
-                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                ComposerAction.Stop -> Icon(
-                                    AragentIcons.Outlined.Stop,
-                                    contentDescription = stringResource(R.string.stop_turn),
-                                )
-                                ComposerAction.Send -> Icon(
-                                    Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = stringResource(
-                                        if (streaming) R.string.steer_message else R.string.send,
-                                    ),
-                                )
+                                    ComposerAction.Stop -> Icon(
+                                        AragentIcons.Outlined.Stop,
+                                        contentDescription = stringResource(R.string.stop_turn),
+                                        tint = actionTint,
+                                    )
+                                    ComposerAction.Send -> Icon(
+                                        Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = stringResource(
+                                            if (streaming) R.string.steer_message else R.string.send,
+                                        ),
+                                        tint = actionTint,
+                                    )
+                                }
                             }
                         }
                     }

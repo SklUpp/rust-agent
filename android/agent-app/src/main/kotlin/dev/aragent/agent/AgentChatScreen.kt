@@ -295,6 +295,12 @@ private val TOPBAR_SCROLL_SCRIM_HEIGHT = 10.dp
  *  forward to newer rows (wave 3): 10dp fade into the scrim token. */
 private val FEED_BOTTOM_SCRIM_HEIGHT = 10.dp
 
+/** Live TopBar title (wave 4): the current session's own title wins
+ *  over the static app label whenever it exists — including titles
+ *  learned mid-turn — so a running turn never sits under `Aragent`. */
+internal fun topBarTitleText(sessionTitle: String?, appLabel: String): String =
+    sessionTitle?.trim()?.takeIf { it.isNotEmpty() } ?: appLabel
+
 /** Compact confirmation popover anchored under the TopBar action. */
 private val COMPACT_CONFIRM_MAX_WIDTH = 280.dp
 private val COMPACT_CONFIRM_SHADOW_ELEVATION = 6.dp
@@ -577,6 +583,12 @@ fun AgentChatScreen(
     ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
+        // Wave 4: backdrop scrim matches the context popups (black 72%
+        // on the AMOLED canvas, theme scrim 45% in light).
+        scrimColor = popupBackdropScrim(
+            background = MaterialTheme.colorScheme.background,
+            scrim = MaterialTheme.colorScheme.scrim,
+        ),
         gesturesEnabled = state.destination != AppDestination.Providers &&
             state.destination != AppDestination.Diagnostics &&
             !state.connecting,
@@ -1408,8 +1420,10 @@ private fun ChatContent(
                 ),
             )
         }
-        val topBarTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title?.trim().orEmpty()
-            .ifBlank { context.applicationInfo.loadLabel(context.packageManager).toString() }
+        val topBarTitle = topBarTitleText(
+            sessionTitle = state.sessions.firstOrNull { it.id == state.sessionId }?.title,
+            appLabel = context.applicationInfo.loadLabel(context.packageManager).toString(),
+        )
         val contextUsedBreakdown = remember(state.contextBreakdown) {
             state.contextBreakdown?.let {
                 ContextUsedBreakdown(
@@ -1446,6 +1460,8 @@ private fun ChatContent(
                 Icon(
                     imageVector = Icons.Outlined.Menu,
                     contentDescription = stringResource(R.string.open_menu),
+                    // Wave 4: same glyph size as the ServerStack action.
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
             Text(
@@ -1487,6 +1503,13 @@ private fun ChatContent(
                 Row(
                     modifier = Modifier
                         .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                        // Wave 4: light tonal clickable pill around the
+                        // meter + percent (opens the context details).
+                        .clip(MaterialTheme.shapes.small)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerLow,
+                            MaterialTheme.shapes.small,
+                        )
                         .clickable(
                             role = Role.Button,
                             onClickLabel = ctxDescription,

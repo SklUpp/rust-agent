@@ -11,6 +11,15 @@ import org.junit.Test
 class ComposerTokenLogicTest {
 
     @Test
+    fun imeDismissEdgeFiresOnlyOnHideTransition() {
+        // Wave 4: reset/clear-focus strictly on visible -> hidden.
+        assertTrue(imeDismissEdge(wasVisible = true, isVisible = false))
+        assertFalse(imeDismissEdge(wasVisible = false, isVisible = true))
+        assertFalse(imeDismissEdge(wasVisible = true, isVisible = true))
+        assertFalse(imeDismissEdge(wasVisible = false, isVisible = false))
+    }
+
+    @Test
     fun slashQueryRules() {
         assertEquals("", slashQuery("/"))
         assertEquals("mo", slashQuery("/mo"))

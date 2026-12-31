@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -262,43 +264,79 @@ fun ChatStatusBar(
                 )
             }
         }
-        if (model.isNotBlank()) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .heightIn(min = ChatStatusBarTouchMinHeight)
-                    .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-                    .padding(
-                        horizontal = LocalAragentSpacingTokens.current.md,
-                        vertical = LocalAragentSpacingTokens.current.sm,
-                    )
-                    .semantics { contentDescription = modelDescription },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = modelDisplayName(model),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = normalizedFontWeight(FontWeight.SemiBold, fontWeightAdjustment),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 200.dp),
-                )
-            }
-        }
-        // Thinking level sits next to the model; it is a separate tap
-        // zone from the model and from the permission mode.
+        // Wave 4: model + thinking share ONE bordered tonal block
+        // (surfaceContainerLow + 1dp outlineVariant) holding two
+        // >=48dp tap zones, chevron on both. Thinking stays hidden
+        // when reasoning is unavailable (levels empty upstream).
         val resolvedThinkingLevel = resolveCurrentThinkingLevel(
             thinkingLevel,
             customThinkingLevel,
             thinkingLevels,
         )
-        if (resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()) {
-            ThinkingLevelSegment(
-                level = resolvedThinkingLevel,
-                thinkingLevels = thinkingLevels,
-                onThinkingLevelChange = onThinkingLevelChange,
-            )
+        val showThinking = resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()
+        if (model.isNotBlank() || showThinking) {
+            Row(
+                modifier = Modifier
+                    .clip(MaterialTheme.shapes.small)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                        MaterialTheme.shapes.small,
+                    )
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (model.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .heightIn(min = ChatStatusBarTouchMinHeight)
+                            .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+                            .padding(
+                                horizontal = LocalAragentSpacingTokens.current.md,
+                                vertical = LocalAragentSpacingTokens.current.sm,
+                            )
+                            .semantics { contentDescription = modelDescription },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(
+                                LocalAragentSpacingTokens.current.xxs,
+                            ),
+                        ) {
+                            Text(
+                                text = modelDisplayName(model),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = normalizedFontWeight(
+                                    FontWeight.SemiBold,
+                                    fontWeightAdjustment,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp),
+                            )
+                            if (onModelClick != null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(
+                                        LocalAragentDimensTokens.current.iconSm,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showThinking) {
+                    ThinkingLevelSegment(
+                        level = resolvedThinkingLevel,
+                        thinkingLevels = thinkingLevels,
+                        onThinkingLevelChange = onThinkingLevelChange,
+                    )
+                }
+            }
         }
         Box(modifier = Modifier.weight(1f))
         if (permissionMode.isNotBlank()) {
@@ -424,6 +462,13 @@ private fun PermissionModePill(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
+                // Wave 4: same minimal tonal pill as the model block.
+                .clip(MaterialTheme.shapes.small)
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    MaterialTheme.shapes.small,
+                )
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .then(
                     if (onPermissionModeChange != null) {
                         Modifier.clickable { showPermissionMenu = true }
