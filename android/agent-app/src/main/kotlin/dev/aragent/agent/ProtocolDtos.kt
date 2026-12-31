@@ -313,6 +313,10 @@ data class ApiError(
 @Serializable
 data class MaskedToolRef(
     @SerialName("call_id") val callId: String,
+    // Journal seq of the masked tool-result entry. Duplicate call
+    // ids across turns are sanitize-renamed live (`c1#2`) but stay
+    // journal-true on reopen, so folds match on seq when set.
+    @SerialName("tool_seq") val toolSeq: Long = 0L,
     @SerialName("artifact_ref") val artifactRef: String,
     @SerialName("original_bytes") val originalBytes: Long
 )
