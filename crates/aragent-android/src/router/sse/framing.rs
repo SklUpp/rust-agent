@@ -1152,10 +1152,10 @@ mod parser_tests {
 
 	#[test]
 	fn timing_only_trailing_frames_are_not_dropped() {
-		let chunk = chunk(r#"{"timings":{"predicted_ms":250}}"#);
-		assert_eq!(chunk.native_generation_ms, Some(250));
-		assert!(chunk.usage.is_none());
-		assert!(chunk.content.is_none());
+		let timings_chunk = chunk(r#"{"timings":{"predicted_ms":250}}"#);
+		assert_eq!(timings_chunk.native_generation_ms, Some(250));
+		assert!(timings_chunk.usage.is_none());
+		assert!(timings_chunk.content.is_none());
 
 		let eval_duration_chunk = chunk(r#"{"eval_duration":2000000}"#);
 		assert_eq!(eval_duration_chunk.native_generation_ms, Some(2));

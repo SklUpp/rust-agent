@@ -1028,7 +1028,7 @@ async fn parent_max_steps_grants_one_tools_disabled_wrap_up_step() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let host = AppHost::new(
-		Arc::clone(&store),
+		Arc::clone(&store) as Arc<dyn crate::ports::SessionLog>,
 		model,
 		Arc::new(MemoryWorkspace::default()),
 		Arc::new(MemoryShell),
