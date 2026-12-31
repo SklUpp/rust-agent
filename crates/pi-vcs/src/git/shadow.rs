@@ -288,6 +288,10 @@ impl ShadowRepo {
 		from_ref: &str,
 		limits: &ShadowLimits,
 	) -> Result<ShadowWorktreePreview> {
+		// Transient capture writes loose objects without a ref:
+		// hold the op lock so a concurrent forced prune cannot
+		// sweep them mid-preview.
+		let _lock = OpLock::acquire(&self.store)?;
 		let from = self.read_checkpoint_tree(from_ref)?;
 		let (to, stats) = self.capture_tree(limits, true)?;
 		let diff = self.render_tree_diff(from, to)?;
