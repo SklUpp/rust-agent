@@ -2109,6 +2109,31 @@ fun ToolExecutionCard(
                         }
                     }
                 }
+                canonicalToolName == "glob" && presentation.primaryText.isNotBlank() -> {
+                    // pr-d Glob: paths as one compact flow, each path
+                    // wrapping whole (never split mid-path), instead
+                    // of one path per line.
+                    val paths = remember(presentation.primaryText) {
+                        splitVerbatimLines(presentation.primaryText)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                    ) {
+                        paths.forEach { path ->
+                            Text(
+                                text = path,
+                                style = AragentMono.label,
+                                color = syntax.output,
+                                softWrap = false,
+                                modifier = Modifier.widthIn(max = 280.dp),
+                            )
+                        }
+                    }
+                }
                 presentation.primaryText.isNotEmpty() -> {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         taskReportBody(
