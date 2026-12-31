@@ -194,7 +194,6 @@ fun ChatStatusBar(
             ChatStatusKind.Unreachable -> R.string.chat_status_unreachable
         },
     )
-    val modelDescription = stringResource(R.string.chat_status_model_description, model)
 
     Row(
         modifier = modifier
@@ -270,7 +269,6 @@ fun ChatStatusBar(
         )
         ModelThinkingBlock(
             model = model,
-            modelDescription = modelDescription,
             onModelClick = onModelClick,
             resolvedThinkingLevel = resolvedThinkingLevel,
             thinkingLevels = thinkingLevels,
@@ -391,13 +389,11 @@ private fun ThinkingLevelSegment(
 @Suppress("FunctionNaming")
 private fun ModelThinkingBlock(
     model: String,
-    modelDescription: String,
     onModelClick: (() -> Unit)?,
     resolvedThinkingLevel: String?,
     thinkingLevels: List<String>,
-    onThinkingLevelChange: (String) -> Unit,
+    onThinkingLevelChange: ((String) -> Unit)?,
 ) {
-    val fontWeightAdjustment = systemFontWeightAdjustment()
     val showThinking = resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()
     if (model.isNotBlank() || showThinking) {
         Row(
@@ -411,54 +407,65 @@ private fun ModelThinkingBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (model.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = ChatStatusBarTouchMinHeight)
-                        .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-                        .padding(
-                            horizontal = LocalAragentSpacingTokens.current.md,
-                            vertical = LocalAragentSpacingTokens.current.sm,
-                        )
-                        .semantics { contentDescription = modelDescription },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(
-                            LocalAragentSpacingTokens.current.xxs,
-                        ),
-                    ) {
-                        Text(
-                            text = modelDisplayName(model),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = normalizedFontWeight(
-                                FontWeight.SemiBold,
-                                fontWeightAdjustment,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 200.dp),
-                        )
-                        if (onModelClick != null) {
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(
-                                    LocalAragentDimensTokens.current.iconSm,
-                                ),
-                            )
-                        }
-                    }
-                }
+                ModelZone(model, onModelClick)
             }
             if (showThinking) {
                 ThinkingLevelSegment(
                     level = resolvedThinkingLevel.orEmpty(),
                     thinkingLevels = thinkingLevels,
                     onThinkingLevelChange = onThinkingLevelChange,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun ModelZone(
+    model: String,
+    onModelClick: (() -> Unit)?,
+) {
+    val fontWeightAdjustment = systemFontWeightAdjustment()
+    val modelDescription = stringResource(R.string.chat_status_model_description, model)
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .heightIn(min = ChatStatusBarTouchMinHeight)
+            .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
+            .padding(
+                horizontal = LocalAragentSpacingTokens.current.md,
+                vertical = LocalAragentSpacingTokens.current.sm,
+            )
+            .semantics { contentDescription = modelDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(
+                LocalAragentSpacingTokens.current.xxs,
+            ),
+        ) {
+            Text(
+                text = modelDisplayName(model),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = normalizedFontWeight(
+                    FontWeight.SemiBold,
+                    fontWeightAdjustment,
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 200.dp),
+            )
+            if (onModelClick != null) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(
+                        LocalAragentDimensTokens.current.iconSm,
+                    ),
                 )
             }
         }

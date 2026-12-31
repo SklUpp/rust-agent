@@ -18,6 +18,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.minimumInteractiveComponentSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -41,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -1690,5 +1693,34 @@ internal fun ContextChartAxis(
             color = axisColor,
             softWrap = false,
         )
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+internal fun ContextAddedChartSection(
+    turnUsages: List<ContextTurnUsage>,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val bars = remember(turnUsages) { contextAddedBars(turnUsages) }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Text(
+            text = stringResource(R.string.context_used_added_over_time),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (bars.isEmpty()) {
+            Text(
+                text = stringResource(R.string.context_used_no_activity),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            ContextAddedChartBody(bars = bars)
+        }
     }
 }

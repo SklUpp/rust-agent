@@ -144,6 +144,14 @@ internal data class ContextAddedBar(
     val cacheFraction: Float,
 )
 
+/** Everything the context popup renders, bundled (detekt param budget). */
+@Immutable
+data class ContextUsedSnapshot(
+    val breakdown: ContextUsedBreakdown?,
+    val turnUsages: List<ContextTurnUsage>,
+    val providerTotal: ContextProviderTotal?,
+)
+
 /** Provider prompt total shown in the popup header. */
 @Immutable
 data class ContextProviderTotal(
@@ -236,9 +244,7 @@ internal fun contextAddedBars(usages: List<ContextTurnUsage>): List<ContextAdded
 fun ContextUsedPopup(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
-    breakdown: ContextUsedBreakdown?,
-    turnUsages: List<ContextTurnUsage>,
-    providerTotal: ContextProviderTotal? = null,
+    snapshot: ContextUsedSnapshot,
     modifier: Modifier = Modifier,
 ) {
     if (!expanded) return
@@ -265,9 +271,7 @@ fun ContextUsedPopup(
                 ) { onDismissRequest() },
         ) {
             ContextUsedPopupSurface(
-                breakdown = breakdown,
-                turnUsages = turnUsages,
-                providerTotal = providerTotal,
+                snapshot = snapshot,
                 onDismissRequest = onDismissRequest,
                 modifier = modifier
                     .align(Alignment.TopEnd)
@@ -284,14 +288,14 @@ fun ContextUsedPopup(
 @Composable
 @Suppress("FunctionNaming")
 private fun ContextUsedPopupSurface(
-    breakdown: ContextUsedBreakdown?,
-    turnUsages: List<ContextTurnUsage>,
-    providerTotal: ContextProviderTotal?,
+    snapshot: ContextUsedSnapshot,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val slices = remember(breakdown) { breakdown?.let(::contextUsedSlices).orEmpty() }
+    val slices = remember(snapshot.breakdown) {
+        snapshot.breakdown?.let(::contextUsedSlices).orEmpty()
+    }
     Surface(
         modifier = modifier
             .widthIn(max = CONTEXT_USED_POPUP_MAX_WIDTH)
@@ -307,10 +311,10 @@ private fun ContextUsedPopupSurface(
                 .padding(spacing.md),
             verticalArrangement = Arrangement.spacedBy(spacing.sm),
         ) {
-            ContextPopupHeader(providerTotal, onDismissRequest)
+            ContextPopupHeader(snapshot.providerTotal, onDismissRequest)
             ContextTreemapSection(slices = slices)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ContextAddedChartSection(turnUsages = turnUsages)
+            ContextAddedChartSection(turnUsages = snapshot.turnUsages)
             if (slices.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 ContextUsageListsSection(slices = slices)
@@ -414,35 +418,6 @@ private fun ContextTreemapCells(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-@Suppress("FunctionNaming")
-private fun ContextAddedChartSection(
-    turnUsages: List<ContextTurnUsage>,
-    modifier: Modifier = Modifier,
-) {
-    val spacing = LocalAragentSpacingTokens.current
-    val bars = remember(turnUsages) { contextAddedBars(turnUsages) }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(spacing.xs),
-    ) {
-        Text(
-            text = stringResource(R.string.context_used_added_over_time),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        if (bars.isEmpty()) {
-            Text(
-                text = stringResource(R.string.context_used_no_activity),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            ContextAddedChartBody(bars = bars)
         }
     }
 }

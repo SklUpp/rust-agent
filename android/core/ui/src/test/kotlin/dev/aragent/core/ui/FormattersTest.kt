@@ -1,6 +1,6 @@
 package dev.aragent.core.ui
 
-import Color
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Test
