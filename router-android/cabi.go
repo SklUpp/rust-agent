@@ -6,20 +6,11 @@ package main
 #include <stdlib.h>
 */
 import "C"
-import (
-	"runtime/debug"
-	"unsafe"
-)
+import "unsafe"
 
-// Fixed router budgets (Supplement 10 §5, constants out of
-// config.toml): 128 MiB soft memory limit with GOGC=75 keeps the
-// embedded proxy bounded inside the Android process. Applied at
-// load time; SetGCPercent/SetMemoryLimit are process-wide and
-// idempotent.
-func init() {
-	debug.SetGCPercent(75)
-	debug.SetMemoryLimit(128 << 20)
-}
+// Memory budgets (128 MiB + GOGC=75) are applied by patch 0002's
+// androidenv.ApplyRuntimeTuning on the first valid router start
+// (env-overridable, sync.Once); no second tuning source here.
 
 // StartRouter starts the embedded CLIProxyAPI instance. configJSON is a UTF-8
 // JSON string (see router.go for the envelope). The returned C string is owned

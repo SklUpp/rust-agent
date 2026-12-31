@@ -1716,7 +1716,7 @@ hit-контроль) по мере гейтов владельца.
 | 2.1 `config.*` RPC | ⚠️ bridge есть, Kotlin-обёртки не было → добавлена в ATT-30 |
 | 2.1 миграция prefs `permission_mode` | ⚠️ prefs затеняли config → одноразовая миграция добавлена в ATT-30 |
 | 2.1 CLI `--untrusted/--no-memory/--no-web/--config`, `config init/show` | ✅ в HEAD (`aragent-cli`) |
-| 2.2 Go router (env fail-open, `sync.Once`, host-тесты) | ✅ `77ba4cfe`; 128 MiB/GOGC=75 не были в коде → добавлены в ATT-30 |
+| 2.2 Go router (env fail-open, `sync.Once`, host-тесты) | ✅ `77ba4cfe` (патч 0002: 128 MiB + GOGC=75 через `androidenv.ApplyRuntimeTuning`, env-переопределяемо) |
 | 2.3 артефакты (LRU/orphan sweep, Blob CAS, `<ref>.lock`+delete, `sleep 60 >&2 &`, head+tail, multi-select retry, нет `packages/coding-agent/`) | ✅ `fb852449`; insuring lock на delete отсутствовал → добавлен в ATT-30 |
 | 2.3 memory (`IMMEDIATE UPDATE` в recall удалён, `memory_embeddings` не тронута) | ✅ `fb852449` (`recall_does_not_write_access_stats`) |
 | 2.4 `generation_ms` + stall-cap 2500 + `ChatTurnFooter.kt` | ✅ `94e4e4f6` |
@@ -1726,13 +1726,20 @@ hit-контроль) по мере гейтов владельца.
 
 1. `config.patch` перезаписывал global `config.toml` только
    текстом патча (терялись секции/ключи/комментарии) → слияние
-   по секциям, нетронутые verbatim.
+   по секциям; нетронутые секции verbatim, в затронутых —
+   построчно (sibling-ключи и комментарии сохраняются,
+   меняются только строки ключей из патча); результат
+   перепарсивается перед записью. Осознанный компромисс без
+   `toml_edit`: комментарии внутри затронутой секции на
+   перерендеренных строках нормализуются.
 2. Deny-matcher пропускал `rm -fr /`, `rm -f -r /`,
    `/sbin/mkfs.btrfs`, `rm -rf /*`, `rm -rf /tmp/..` в Yolo →
    развёртка/канонизация флагов, basename-матч, root-resolving.
 3. `<ref>.lock` на `delete_checkpoints` отсутствовал → пропуск
    залоченных ref'ов.
-4. Go router без 128 MiB/GOGC=75 в коде → `init()` в `cabi.go`.
+4. Go router: бюджеты 128 MiB/GOGC=75 уже применяет патч 0002
+   на первом старте; дублирующий `init()` из ATT-30 убран по
+   ревью (второй источник правды не нужен).
 5. Kotlin: нет обёртки `config.*` и миграции prefs → добавлены.
 
 **Остаётся за владельцем:** Device Smoke (билд APK + явное «го»),

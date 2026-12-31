@@ -658,11 +658,10 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	}
 	/// Lexical root resolution for a path token, mirroring pi-shell
 	/// `resolves_to_root`: absolute, and `.`/`..` segments net to
-	/// depth zero (`/`, `/..`, `/tmp/..`, `/*` glob).
+	/// depth zero (`/`, `/..`, `/tmp/..`). (`rm -rf /*` needs no
+	/// branch here: `*` is a token separator, so it tokenizes to
+	/// the exact `/` token and matches literally.)
 	fn resolves_to_root(token: &str) -> bool {
-		if token == "/*" {
-			return true;
-		}
 		if !token.starts_with('/') {
 			return false;
 		}

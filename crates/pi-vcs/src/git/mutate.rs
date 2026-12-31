@@ -503,7 +503,13 @@ impl GitRepo {
 					Err(error) => return Err(error.into()),
 				};
 				drop(lock);
-				fs::remove_file(&path)?;
+				// On failure remove the lock we just took, mirroring
+				// write_loose_ref: a leaked deleter lock would wedge
+				// every future checkpoint write for this ref.
+				if let Err(error) = fs::remove_file(&path) {
+					let _ = fs::remove_file(&lock_path);
+					return Err(error.into());
+				}
 				let _ = fs::remove_file(&lock_path);
 				removed = removed.saturating_add(1);
 			}
