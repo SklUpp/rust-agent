@@ -12,8 +12,7 @@
 //! - **ReadOnly**: matrix denies mutating tools; deny_commands still applies on
 //!   top.
 //!
-//! The Python eval tokenizer was removed deliberately: eval is
-//! judged by the matrix plus the same token-boundary
+//! Eval is judged by the matrix plus the same token-boundary
 //! `deny_commands` scan as bash (no string/comment awareness).
 
 use aragent_engine::{
@@ -700,8 +699,8 @@ mod tests {
 		let eval = |code: &str| policy.evaluate("eval", &json!({ "language": "py", "code": code }));
 		assert_eq!(eval("print(1)"), PolicyAction::Allow);
 		assert_eq!(eval("import os; os.system('id')"), PolicyAction::Allow);
-		// No tokenizer tiers: destructive-looking code is judged by
-		// deny_commands tokens only.
+		// Destructive-looking code is judged by deny_commands
+		// tokens only (no string/comment awareness).
 		assert_eq!(eval("import shutil; shutil.rmtree(\"/\")"), PolicyAction::Allow);
 		assert_eq!(eval("__import__('os').system('shutdown -h now')"), PolicyAction::Deny);
 		let ask = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Prompt));
