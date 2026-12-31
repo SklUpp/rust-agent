@@ -247,6 +247,9 @@ internal class TimelineProjector(
                 )
             }
         }
+        // Sole retention-budget owner for session load: the VM uses
+        // this timeline as-is. keepId protects the last tool row even
+        // if it alone exceeds the budget (bounded by one detailsJson).
         return ReplayTimelineResult(
             withDetailsRetentionBudget(entries, keepId = lastToolId.orEmpty()),
             snapshotLastSeq ?: maxSeq,

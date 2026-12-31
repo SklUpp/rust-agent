@@ -1796,8 +1796,9 @@ class AgentChatViewModel(
                 model = restoredModel ?: it.model,
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
-                // Budget restored detailsJson once at load.
-                timeline = withDetailsRetentionBudget(replay.timeline, keepId = ""),
+                // Retention budget is applied once inside the load
+                // projector (mapTimelineItems); no second pass here.
+                timeline = replay.timeline,
                 queuedPrompts = emptyList(),
                 approval = null,
                 pendingApprovals = emptyList(),
