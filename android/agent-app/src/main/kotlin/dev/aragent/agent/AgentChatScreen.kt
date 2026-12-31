@@ -182,9 +182,8 @@ import androidx.compose.ui.window.PopupProperties
 /** Jump-to-latest pill fade/scale duration (§4: explicit 120ms). */
 private const val JUMP_TO_LATEST_ANIMATION_MS = 120
 
-/** Translucent FAB circle opacity and muted turn-divider alpha. */
+/** Translucent FAB circle opacity. */
 private const val JUMP_TO_LATEST_FAB_ALPHA = 0.85f
-private const val TURN_DIVIDER_ALPHA = 0.5f
 
 /** Jump-to-latest pill initial/target scale (§4). */
 private const val JUMP_TO_LATEST_SCALE = 0.88f
@@ -1855,15 +1854,8 @@ private fun ChatContent(
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
                     Column(modifier = rowModifier) {
-                    if (isTurnStart && index > 0) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = TURN_DIVIDER_ALPHA,
-                            ),
-                            modifier = Modifier.padding(bottom = LocalAragentSpacingTokens.current.md),
-                        )
-                    }
+                    // No horizontal line between turns (owner instruction);
+                    // the isTurnStart top inset above is the only separation.
                     when (row) {
                         is TimelineRow.Entry -> when (val entry = row.entry) {
                             is ChatTimelineItem.Message -> TimelineMessage(

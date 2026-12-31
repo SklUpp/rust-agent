@@ -268,7 +268,7 @@ fun ChatComposerCore(
         expanded = fullscreen,
         screenHeightDp = LocalConfiguration.current.screenHeightDp,
     )
-    // The ComposerPanel frame owns the fill, border, and content-size
+    // The ComposerPanel surface owns the fill and content-size
     // animation; this row owns only the editor content.
     Column(
         modifier = modifier

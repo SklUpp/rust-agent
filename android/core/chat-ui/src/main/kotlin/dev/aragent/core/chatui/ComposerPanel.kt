@@ -1,7 +1,6 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -207,9 +205,11 @@ private fun QueuedPromptChip(
 
 /**
  * Unified two-row composer window: the editor row ([ChatComposerCore])
- * above the status row ([ChatStatusBar]) inside one outlined frame.
+ * above the status row ([ChatStatusBar]) inside one unframed surface
+ * (owner instruction: no outer frame/border around the whole input
+ * block; only the fill remains).
  *
- * The frame owns the fill, border, and IME inset for both rows, and
+ * The surface owns the fill and IME inset for both rows, and
  * animates the window height so inline growth (up to 280dp) and the
  * fullscreen toggle transition without replacing the text field.
  * [queuedRow] is the optional steer/queued-prompts slot above the editor.
@@ -230,10 +230,6 @@ fun ComposerPanel(
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            LocalAragentSpacingTokens.current.hairline,
-            MaterialTheme.colorScheme.outlineVariant,
-        ),
     ) {
         Column(
             modifier = Modifier
@@ -242,7 +238,6 @@ fun ComposerPanel(
         ) {
             queuedRow()
             editorRow()
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             statusRow()
         }
     }
