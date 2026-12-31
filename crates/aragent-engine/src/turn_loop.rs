@@ -1748,6 +1748,7 @@ impl SessionActor {
 						model,
 						call,
 						&ToolExecution::failed(ApiError::invalid_request(guidance)),
+						false,
 						state,
 						cancel,
 					)
@@ -1768,6 +1769,7 @@ impl SessionActor {
 						model,
 						call,
 						&ToolExecution::failed(ApiError::cancelled()),
+						false,
 						state,
 						cancel,
 					)
@@ -1791,6 +1793,7 @@ impl SessionActor {
 							model,
 							remaining,
 							&ToolExecution::failed(ApiError::invalid_request(STEER_SKIPPED_GUIDANCE)),
+							false,
 							state,
 							cancel,
 						)

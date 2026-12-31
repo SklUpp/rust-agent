@@ -1012,33 +1012,13 @@ pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 			if let Some(pos) = token.find(PREFIX) {
 				push(&token[pos..]);
 			} else if mentions_hooks_dir
-				&& token.rsplit('.').next().is_some_and(|ext| {
-					matches!(ext, "sh" | "bash" | "zsh" | "py" | "js" | "rb" | "pl" | "php")
+				&& token.rsplit_once('.').is_some_and(|(stem, ext)| {
+					!stem.is_empty()
+						&& matches!(ext, "sh" | "bash" | "zsh" | "py" | "js" | "rb" | "pl" | "php")
 				}) && !token.contains('/')
 				&& !token.contains("..")
 			{
 				push(&format!("{PREFIX}{token}"));
-			}
-		}
-	}
-	paths.sort();
-	paths
-}
-
-pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
-	let mut paths: Vec<String> = Vec::new();
-	for entry in &config.hooks {
-		let Some(HookAction::Shell { command, .. }) = &entry.action else {
-			continue;
-		};
-		for token in command.split_whitespace() {
-			let token = token.trim_matches(|ch| ch == '\'' || ch == '"');
-			if token.starts_with(".aragent/hooks/")
-				&& token.len() > ".aragent/hooks/".len()
-				&& !token.contains("..")
-				&& !paths.iter().any(|seen| seen == token)
-			{
-				paths.push(token.to_string());
 			}
 		}
 	}

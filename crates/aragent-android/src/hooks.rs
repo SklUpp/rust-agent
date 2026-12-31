@@ -101,10 +101,15 @@ struct Snapshot {
 }
 
 /// Trust-hash snapshot over hooks.json + enumerated local scripts.
-/// Soundness relies on `Workspace::read_text` rejecting oversize
-/// files instead of silently truncating (host impls return an
-/// error past `WHOLE_FILE_READ_LIMIT`); an oversize script then
-/// surfaces as `broken_script`, never a partial-bytes hash.
+/// Oversize files arrive window-truncated with a
+/// `[truncated: N MiB read cap reached]` marker from the host
+/// workspace; such reads surface as `broken_script` (never hashed
+/// over partial bytes, which edits past the cap would evade).
+/// Host windowed reads append this marker on oversize files.
+fn is_truncated_read(text: &str) -> bool {
+	text.contains("[truncated:") && text.contains("MiB read cap reached]")
+}
+
 async fn snapshot(workspace: &dyn Workspace) -> Result<Option<Snapshot>, String> {
 	let text = match workspace.read_text(HOOKS_JSON_PATH, None, None).await {
 		Ok(text) => text,
@@ -118,6 +123,11 @@ async fn snapshot(workspace: &dyn Workspace) -> Result<Option<Snapshot>, String>
 	if let Ok(config) = &parsed {
 		for path in local_script_paths(config) {
 			match workspace.read_text(&path, None, None).await {
+				Ok(text) if is_truncated_read(&text) => {
+					broken_script =
+						Some(format!("hook script {path} exceeds the read cap (cannot trust-hash it)"));
+					break;
+				},
 				Ok(text) => scripts.push((path, text.into_bytes())),
 				Err(error) => {
 					broken_script = Some(format!("hook script {path} is unreadable: {}", error.message));
