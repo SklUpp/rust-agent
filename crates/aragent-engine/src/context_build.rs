@@ -88,11 +88,8 @@ impl LatchedBands {
 
 	/// Refreshes only the Dynamic band (`## Memory` section) at a
 	/// compaction/rewind boundary; Frozen/Stable stay latched.
-	pub fn refresh_dynamic(&mut self, memory_index: &str) {
-		self.refresh_dynamic_with_cap(memory_index, 4 * 1024);
-	}
-
-	/// [`Self::refresh_dynamic`] with an explicit byte cap.
+	/// `cap_bytes` is the configured `context.memory_index_bytes`
+	/// (latched) — no hardcoded fallback.
 	pub fn refresh_dynamic_with_cap(&mut self, memory_index: &str, cap_bytes: usize) {
 		self.set.dynamic = memory_band_with_cap(memory_index, cap_bytes);
 		self.dynamic_hash = band_hash(&self.set.dynamic);
@@ -119,10 +116,6 @@ fn band_hash(bands: &[String]) -> BandHash {
 	let mut out = [0u8; 32];
 	out.copy_from_slice(digest.as_slice());
 	BandHash(out)
-}
-
-fn memory_band(memory_index: &str) -> Vec<String> {
-	memory_band_with_cap(memory_index, 4 * 1024)
 }
 
 fn memory_band_with_cap(memory_index: &str, cap_bytes: usize) -> Vec<String> {
@@ -239,29 +232,6 @@ fn context_paragraphs(text: &str) -> Vec<String> {
 ///   Model:` line;
 /// - `dynamic`: the `## Memory` section only (compaction/rewind boundary);
 /// - `volatile`: the per-turn `- Model:` line (tail).
-fn assemble_context_bands(
-	frozen: Vec<String>,
-	mut stable: Vec<String>,
-	files: Vec<(String, String)>,
-	append: Option<String>,
-	skills_index: &str,
-	memory_index: &str,
-	workspace_name: &str,
-	model: &str,
-) -> BandSet {
-	assemble_context_bands_with_caps(
-		frozen,
-		stable,
-		files,
-		append,
-		skills_index,
-		memory_index,
-		workspace_name,
-		model,
-		4 * 1024,
-	)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn assemble_context_bands_with_caps(
 	frozen: Vec<String>,
@@ -625,7 +595,7 @@ mod tests {
 	}
 
 	fn sample_bands(memory: &str, model: &str) -> BandSet {
-		assemble_context_bands(
+		assemble_context_bands_with_caps(
 			vec!["base prompt".to_string()],
 			vec!["custom system".to_string()],
 			vec![("AGENTS.md".to_string(), "project rules".to_string())],
@@ -634,6 +604,7 @@ mod tests {
 			memory,
 			"ws",
 			model,
+			4096,
 		)
 	}
 
@@ -688,7 +659,7 @@ mod tests {
 		let stable = latched.stable_hash;
 		let dynamic = latched.dynamic_hash;
 		let volatile = band_hash(&latched.set.volatile);
-		latched.refresh_dynamic("- memory B");
+		latched.refresh_dynamic_with_cap("- memory B", 4096);
 		assert_eq!(latched.frozen_hash, frozen);
 		assert_eq!(latched.stable_hash, stable);
 		assert_ne!(latched.dynamic_hash, dynamic);
@@ -700,6 +671,32 @@ mod tests {
 		assert_eq!(latched.stable_hash, stable);
 		assert_ne!(latched.dynamic_hash, dynamic);
 		assert_eq!(latched.set.volatile, vec!["- Model: m2".to_string()]);
+	}
+
+	#[test]
+	fn memory_cap_comes_from_configured_value() {
+		// The Dynamic band cap is the configured value passed by
+		// the caller, never a hardcoded constant: a small cap
+		// truncates, a large one passes through.
+		let small = LatchedBands::new(sample_bands(&"- a".repeat(64), "m1"));
+		assert!(small.set.dynamic[0].len() <= 4096 + "## Memory\n".len());
+		let mut tiny = vec!["base".to_string()];
+		let capped = assemble_context_bands_with_caps(
+			std::mem::take(&mut tiny),
+			vec![],
+			vec![],
+			None,
+			"",
+			"- memory line that will be cut",
+			"ws",
+			"m1",
+			16,
+		);
+		assert!(
+			capped.dynamic[0].len() < "- memory line that will be cut".len(),
+			"tiny configured cap truncates: {:?}",
+			capped.dynamic
+		);
 	}
 
 	#[test]

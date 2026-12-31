@@ -578,7 +578,7 @@ mod host_budget_tests {
 
 	#[test]
 	fn fixed_host_budgets() {
-		assert_eq!(HOST_SNAPSHOT_CAP_BYTES, 24 * 1024 * 1024);
+		assert_eq!(HOST_SNAPSHOT_CAP_BYTES, 16 * 1024 * 1024);
 		assert_eq!(HOST_MAX_CACHED_WORKSPACES, 4);
 		assert_eq!(HOST_WORKER_THREADS, 4);
 		assert_eq!(HOST_MAX_BLOCKING_THREADS, 32);
@@ -1235,7 +1235,7 @@ mod event_batch_tests {
 /// engine runs at most JoinSet-wide tool concurrency (4 by the
 /// read-only window; the turn loop itself is sequential per
 /// session), so 4/32 cover every await point on any device class.
-const HOST_SNAPSHOT_CAP_BYTES: usize = 24 * 1024 * 1024;
+const HOST_SNAPSHOT_CAP_BYTES: usize = 16 * 1024 * 1024;
 const HOST_MAX_CACHED_WORKSPACES: usize = 4;
 const HOST_WORKER_THREADS: usize = 4;
 const HOST_MAX_BLOCKING_THREADS: usize = 32;
