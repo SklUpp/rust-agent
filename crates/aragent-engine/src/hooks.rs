@@ -402,8 +402,13 @@ impl HookPipeline {
 	/// pipeline after sessions opened: children spawned afterwards
 	/// see the new base without losing the parent's composition.
 	pub fn reforked_on(&self, new_base: &HookPipeline) -> Self {
-		let mut fresh = new_base.forked_for_session();
-		fresh.project = self.project.clone();
+		// Project composition merges rules/resetters INTO the
+		// vectors (compose_with_project), so re-forking the new
+		// base plain would silently drop them: recompose instead.
+		let mut fresh = match &self.project {
+			Some(project) => new_base.compose_with_project(Arc::clone(project)),
+			None => new_base.forked_for_session(),
+		};
 		fresh.enabled = AtomicBool::new(self.is_enabled());
 		fresh.fired_stream_rules = Mutex::new(
 			self
