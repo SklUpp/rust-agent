@@ -21,8 +21,6 @@ const PASSAGE_MIN_CHARS: usize = 200;
 const PASSAGE_MAX_CHARS: usize = 2000;
 /// Best-scoring passages kept; emitted in document order.
 const RANK_TOP_N: usize = 5;
-/// Boilerplate tokens penalized by the query-less fallback.
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Passage {
 	start: usize,

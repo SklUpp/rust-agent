@@ -169,7 +169,7 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 	key(
 		"execution.preserve_and_continue",
 		"execution",
-		Live,
+		NextSession,
 		Allow,
 		"Reserved gate for preserve-and-continue after a malformed-function cutoff.",
 		"false until a malformed-function continuation branch exists; cap is 3 per prompt.",

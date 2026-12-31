@@ -1252,13 +1252,16 @@ mod tests {
 		let defaults = AppConfig::default();
 		assert!(defaults.execution_retry_on_thinking_only);
 		assert!(!defaults.execution_preserve_and_continue);
-		for key in ["execution.retry_on_thinking_only", "execution.preserve_and_continue"] {
-			assert_eq!(
-				crate::config_meta::key_meta(key).map(|meta| meta.scope),
-				Some(ApplyScope::Live),
-				"{key} must be Live (read per attempt)"
-			);
-		}
+		// retry_on_thinking_only is read per attempt (Live);
+		// preserve_and_continue has no reader yet (NextSession honest).
+		assert_eq!(
+			crate::config_meta::key_meta("execution.retry_on_thinking_only").map(|meta| meta.scope),
+			Some(ApplyScope::Live)
+		);
+		assert_eq!(
+			crate::config_meta::key_meta("execution.preserve_and_continue").map(|meta| meta.scope),
+			Some(ApplyScope::NextSession)
+		);
 		let parsed = parse_config_text(
 			"[execution]\nretry_on_thinking_only = false\npreserve_and_continue = true\n",
 		)
