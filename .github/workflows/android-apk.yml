@@ -119,7 +119,7 @@ jobs:
             crates: "-p pi-builtins -p pi-ast"
             cache-key: host-shared-v1
           - leg: b
-            crates: "-p pi-vcs"
+            crates: "-p pi-vcs -p pi-shell"
             cache-key: host-shared-v1
     steps:
       - uses: actions/checkout@v7
