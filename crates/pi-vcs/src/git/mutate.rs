@@ -8,6 +8,7 @@ use std::{
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
 	sync::Arc,
+	time::{Duration, SystemTime},
 };
 
 use gix::bstr::{BString, ByteSlice};
@@ -16,6 +17,7 @@ use super::{
 	GitRepo,
 	cli::{COMMAND_TIMEOUT, OUTPUT_LIMIT_BYTES, TRUNCATION_MARKER, terminate_sync},
 	normalize_path,
+	shadow::IgnoreRule,
 };
 use crate::{
 	error::{Error, Result},
@@ -37,6 +39,17 @@ pub(crate) const CHECKPOINT_REF_PREFIX: &str = "refs/aragent/checkpoints/";
 /// group can hold a pipe open indefinitely; the drain runs in this thread, so
 /// abandoning it leaks no thread and no FD.
 const HOOK_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// How old an orphaned checkpoint `<ref>.lock` must be before
+/// `delete_checkpoints` may sweep it. A younger lock may belong to a
+/// writer still between `create_new` and its rename; removing it
+/// would make that writer's rename fail with ENOENT.
+const ORPHAN_LOCK_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+fn orphan_lock_is_stale(modified: SystemTime, now: SystemTime) -> bool {
+	now.duration_since(modified)
+		.is_ok_and(|age| age > ORPHAN_LOCK_MAX_AGE)
+}
 
 /// Apply a ref update, synthesizing a committer for the reflog entry when no
 /// identity is configured. Reflog lines require a signature, but git never
@@ -514,11 +527,13 @@ impl GitRepo {
 				removed = removed.saturating_add(1);
 			}
 		}
-		// Sweep orphan insuring locks whose ref is already gone (a
-		// crashed writer's leftover): they would otherwise wedge
-		// every future write of that ref and block remove_dir
-		// forever. A racing writer loses only its rename (fails
-		// safe); it can never lose live ref files here.
+		// Sweep orphan insuring locks whose ref is already gone
+		// (a crashed writer's leftover) only once they are stale:
+		// a fresh orphan may be a live writer between creating
+		// its lock and renaming it into place, and deleting that
+		// lock makes the writer fail with ENOENT. Fresh orphans
+		// survive for a later sweep (and keep this directory
+		// non-empty, so the `remove_dir` below leaves it alone).
 		if let Ok(entries) = fs::read_dir(&dir) {
 			for entry in entries.flatten() {
 				let path = entry.path();
@@ -529,7 +544,13 @@ impl GitRepo {
 				else {
 					continue;
 				};
-				if !dir.join(stem).exists() {
+				if dir.join(stem).exists() {
+					continue;
+				}
+				let stale = fs::symlink_metadata(&path)
+					.and_then(|meta| meta.modified())
+					.is_ok_and(|modified| orphan_lock_is_stale(modified, SystemTime::now()));
+				if stale {
 					let _ = fs::remove_file(&path);
 				}
 			}
@@ -1572,6 +1593,10 @@ fn checkout_tree(
 	for entry in current.entries() {
 		let path = entry.path(&current).to_str_lossy();
 		if !target_paths.contains(path.as_ref()) {
+			// Never delete through a symlinked ancestor: without
+			// this check a planted link would turn the removal
+			// into deleting a file outside the checkout root.
+			reject_checkout_symlink_ancestors(owner.root(), path.as_ref())?;
 			let full = owner.root().join(path.as_ref());
 			if full.is_file() || fs::symlink_metadata(&full).is_ok() {
 				fs::remove_file(full)?;
@@ -1804,66 +1829,62 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
 	Ok(())
 }
 
-fn load_ignore_patterns(root: &Path) -> Vec<String> {
-	let mut out = Vec::new();
-	for path in [root.join(".gitignore"), root.join(".git/info/exclude")] {
-		if let Ok(text) = fs::read_to_string(path) {
-			out.extend(
-				text
-					.lines()
-					.map(str::trim)
-					.filter(|l| !l.is_empty() && !l.starts_with('#'))
-					.map(str::to_owned),
-			);
-		}
+fn load_ignore_patterns(root: &Path) -> Vec<IgnoreRule> {
+	let mut rules = Vec::new();
+	// `.git/info/exclude` has lower precedence than any
+	// `.gitignore`; deeper `.gitignore` files override
+	// shallower ones. Appending parents before children (and
+	// exclude before the root `.gitignore`) preserves that
+	// order, since the last matching rule wins.
+	if let Ok(bytes) = fs::read(root.join(".git/info/exclude")) {
+		rules.extend(super::shadow::parse_gitignore(&String::from_utf8_lossy(&bytes), ""));
 	}
-	out
+	collect_ignore_rules(root, root, "", &mut rules);
+	rules
 }
 
-fn is_ignored(path: &str, patterns: &[String]) -> bool {
-	let mut ignored = false;
-	for raw in patterns {
-		let (negate, pattern) = raw
-			.strip_prefix('!')
-			.map_or((false, raw.as_str()), |p| (true, p));
-		let pattern = pattern.trim_start_matches('/').trim_end_matches('/');
-		let matches = if pattern.contains('*') {
-			wildcard_match(pattern, path) || path.split('/').any(|part| wildcard_match(pattern, part))
+/// Collect `.gitignore` rules from `dir` and every directory below
+/// it, each scoped to the directory that declared it, so a nested
+/// `.gitignore` protects (or exposes) only its own subtree. Nested
+/// repositories are a boundary, exactly as in `walk_files`.
+fn collect_ignore_rules(root: &Path, dir: &Path, rel_dir: &str, rules: &mut Vec<IgnoreRule>) {
+	let ignore_file = dir.join(".gitignore");
+	if fs::symlink_metadata(&ignore_file).is_ok_and(|meta| meta.file_type().is_file())
+		&& let Ok(bytes) = fs::read(&ignore_file)
+	{
+		let base = if rel_dir.is_empty() {
+			String::new()
 		} else {
-			path == pattern
-				|| path.starts_with(&format!("{pattern}/"))
-				|| path.split('/').any(|part| part == pattern)
+			format!("{rel_dir}/")
 		};
-		if matches {
-			ignored = !negate;
-		}
+		rules.extend(super::shadow::parse_gitignore(&String::from_utf8_lossy(&bytes), &base));
 	}
-	ignored
+	let Ok(entries) = fs::read_dir(dir) else {
+		return;
+	};
+	for entry in entries.flatten() {
+		let Ok(kind) = entry.file_type() else {
+			continue;
+		};
+		if !kind.is_dir() {
+			continue;
+		}
+		let path = entry.path();
+		if path == root.join(".git") || is_nested_repo(root, &path) {
+			continue;
+		}
+		let name = entry.file_name().to_string_lossy().into_owned();
+		let rel = if rel_dir.is_empty() {
+			name
+		} else {
+			format!("{rel_dir}/{name}")
+		};
+		collect_ignore_rules(root, &path, &rel, rules);
+	}
 }
 
-const fn wildcard_match(pattern: &str, text: &str) -> bool {
-	let (mut p, mut t, mut star, mut mark) = (0, 0, None, 0);
-	let (pb, tb) = (pattern.as_bytes(), text.as_bytes());
-	while t < tb.len() {
-		if p < pb.len() && (pb[p] == b'?' || pb[p] == tb[t]) {
-			p += 1;
-			t += 1;
-		} else if p < pb.len() && pb[p] == b'*' {
-			star = Some(p);
-			p += 1;
-			mark = t;
-		} else if let Some(s) = star {
-			p = s + 1;
-			mark += 1;
-			t = mark;
-		} else {
-			return false;
-		}
-	}
-	while p < pb.len() && pb[p] == b'*' {
-		p += 1;
-	}
-	p == pb.len()
+fn is_ignored(path: &str, patterns: &[IgnoreRule]) -> bool {
+	super::shadow::is_ignored(path, patterns, false)
 }
 
 fn remove_empty_dirs(root: &Path, dir: &Path) -> Result<bool> {
@@ -1895,7 +1916,10 @@ fn set_config_file(path: &Path, key: &str, value: &str) -> Result<()> {
 		.map_err(|e| Error::backend("git config", e))?;
 	let mut bytes = Vec::new();
 	config.write_to(&mut bytes)?;
-	fs::write(path, bytes)?;
+	// Atomic replace via temp file + fsync + rename (the shadow
+	// store's helper): a concurrent reader, or a crash mid-write,
+	// must never observe a truncated `.git/config`.
+	super::shadow::atomic_write(path, &bytes)?;
 	Ok(())
 }
 
@@ -2466,6 +2490,22 @@ mod tests {
 	}
 
 	#[test]
+	fn config_set_writes_atomically_without_temp_leftovers() {
+		let (_temp, repo) = fixture();
+		repo.config_set("user.name", "Atomic").unwrap();
+		repo.config_set("aragent.test", "1").unwrap();
+		let config = fs::read_to_string(repo.info().common_dir.join("config")).unwrap();
+		assert!(config.contains("Atomic"), "config value written: {config:?}");
+		let leftovers: Vec<String> = fs::read_dir(&repo.info().common_dir)
+			.unwrap()
+			.flatten()
+			.map(|entry| entry.file_name().to_string_lossy().into_owned())
+			.filter(|name| name.contains(".tmp-"))
+			.collect();
+		assert!(leftovers.is_empty(), "temp config files leaked: {leftovers:?}");
+	}
+
+	#[test]
 	fn delete_checkpoints_removes_only_named_session_refs() {
 		let (_temp, repo) = fixture();
 		let primary = repo.create_checkpoint("s-one", 1).unwrap();
@@ -2499,19 +2539,34 @@ mod tests {
 	}
 
 	#[test]
-	fn delete_checkpoints_sweeps_orphan_locks_and_removes_dir() {
-		// ATT-33 + phase-review F5: after the refs are gone, an
-		// orphan insuring lock (crashed writer, no live ref) is
-		// swept so it cannot wedge future writes of that ref; the
-		// then-empty dir is removed with remove_dir.
+	fn delete_checkpoints_keeps_fresh_orphan_lock_for_inflight_writer() {
+		// A fresh `<ref>.lock` with no ref yet is an in-flight
+		// writer between `create_new` and its rename: deleting
+		// it would make that rename fail with ENOENT. Only
+		// stale orphans are swept (see the threshold test).
 		let (_temp, repo) = fixture();
 		repo.create_checkpoint("s-stale", 3).unwrap();
 		let common = &repo.info().common_dir;
 		let dir = common.join("refs/aragent/checkpoints/s-stale");
-		fs::write(dir.join("999.lock"), "stale").unwrap();
+		fs::write(dir.join("999.lock"), "in-flight").unwrap();
 		assert_eq!(repo.delete_checkpoints("s-stale").unwrap(), 1);
-		assert!(!dir.join("999.lock").exists(), "orphan lock swept");
-		assert!(!dir.exists(), "empty session dir removed");
+		assert!(dir.join("999.lock").exists(), "fresh orphan lock must survive");
+		assert!(dir.exists(), "non-empty session dir stays for a later sweep");
+		// The in-flight writer finishes: its rename must succeed.
+		fs::rename(dir.join("999.lock"), dir.join("999")).unwrap();
+		assert!(dir.join("999").exists());
+	}
+
+	#[test]
+	fn orphan_lock_is_stale_after_age_threshold() {
+		let now = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+		assert!(!orphan_lock_is_stale(now, now));
+		assert!(!orphan_lock_is_stale(now - Duration::from_secs(9 * 60), now));
+		assert!(orphan_lock_is_stale(now - Duration::from_secs(11 * 60), now));
+		assert!(
+			!orphan_lock_is_stale(now + Duration::from_secs(60), now),
+			"future mtime is never stale"
+		);
 	}
 
 	#[test]
@@ -2589,6 +2644,29 @@ mod tests {
 	}
 
 	#[test]
+	fn clean_respects_nested_gitignore_and_root_anchor() {
+		let (temp, repo) = fixture();
+		let root = temp.path();
+		fs::write(root.join(".gitignore"), "/rootonly\n").unwrap();
+		fs::create_dir_all(root.join("sub/inner")).unwrap();
+		fs::create_dir_all(root.join("sub/data")).unwrap();
+		fs::write(root.join("sub/.gitignore"), "/secret.txt\ndata/\n").unwrap();
+		fs::write(root.join("rootonly"), "keep\n").unwrap();
+		fs::write(root.join("sub/rootonly"), "delete\n").unwrap();
+		fs::write(root.join("sub/secret.txt"), "keep\n").unwrap();
+		fs::write(root.join("sub/inner/secret.txt"), "delete\n").unwrap();
+		fs::write(root.join("sub/data/blob.bin"), "keep\n").unwrap();
+		fs::write(root.join("sub/stray.txt"), "delete\n").unwrap();
+		repo.clean(&CleanOptions::default()).unwrap();
+		assert!(root.join("rootonly").exists(), "root-anchored ignore protects");
+		assert!(root.join("sub/secret.txt").exists(), "nested anchored ignore protects");
+		assert!(root.join("sub/data/blob.bin").exists(), "nested dir ignore protects subtree");
+		assert!(!root.join("sub/rootonly").exists(), "root anchor must not leak into sub/");
+		assert!(!root.join("sub/inner/secret.txt").exists(), "nested anchor must not reach deeper");
+		assert!(!root.join("sub/stray.txt").exists());
+	}
+
+	#[test]
 	fn clean_skips_nested_repositories() {
 		let (temp, repo) = fixture();
 		let nested = temp.path().join("nested");
@@ -2602,6 +2680,30 @@ mod tests {
 		assert!(nested.join(".git/config").is_file());
 		assert!(nested.join("keep.txt").is_file());
 		assert!(!temp.path().join(".git").is_file());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn checkout_rejects_symlink_ancestor_when_deleting_files() {
+		let (temp, repo) = fixture();
+		let root = temp.path();
+		fs::create_dir_all(root.join("dir")).unwrap();
+		fs::write(root.join("dir/file.txt"), "tracked\n").unwrap();
+		git(root, &["add", "."]);
+		git(root, &["commit", "-qm", "dir"]);
+		git(root, &["branch", "without-dir", "HEAD~1"]);
+		// Replace the tracked directory with a symlink whose
+		// target holds a byte-identical file, so no conflict
+		// check fires; only the deletion path's ancestor check
+		// can stop the removal from deleting outside the root.
+		let outside = root.join("checkout-outside");
+		fs::create_dir_all(&outside).unwrap();
+		fs::write(outside.join("file.txt"), "tracked\n").unwrap();
+		fs::remove_dir_all(root.join("dir")).unwrap();
+		std::os::unix::fs::symlink(&outside, root.join("dir")).unwrap();
+		let err = repo.checkout("without-dir").unwrap_err();
+		assert!(err.to_string().contains("symlink"), "unexpected error: {err:?}");
+		assert_eq!(fs::read(outside.join("file.txt")).unwrap(), b"tracked\n");
 	}
 
 	#[cfg(unix)]
