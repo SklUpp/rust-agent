@@ -251,7 +251,8 @@ internal class AgentPreferences(
         private val KEY_LAST_SESSION = stringPreferencesKey("last_session_id")
         private val KEY_VERBOSE_UNTIL = longPreferencesKey("verbose_until_epoch_ms")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
-        private val KEY_PERMISSION_MODE = stringPreferencesKey("permission_mode")
+        // internal: the migration extensions in this file read it.
+        internal val KEY_PERMISSION_MODE = stringPreferencesKey("permission_mode")
         private val KEY_CUSTOM_THINKING = stringPreferencesKey("custom_thinking_level")
 
         /** Permission-mode wire names shared with the engine. */

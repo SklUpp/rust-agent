@@ -592,7 +592,25 @@ internal class AndroidAgentRuntime(
 
     override suspend fun lastOpenedSessionId(): String? = preferences.lastOpenedSessionId()
 
-    override suspend fun permissionMode(): String = preferences.permissionMode()
+    override suspend fun permissionMode(): String {
+        // Legacy prefs win while present (pre-migration installs);
+        // once migrated/cleared, config.toml is the source of
+        // truth — reading prefs alone would fabricate "yolo" on
+        // every cold start and clobber the configured mode.
+        preferences.permissionModeStored()?.takeIf { it in AgentPreferences.PERMISSION_MODES }
+            ?.let {
+                return it
+            }
+        return configMode() ?: "yolo"
+    }
+
+    /** `permissions.mode` from the live effective config, or null
+     *  when unavailable/not a known mode. */
+    private suspend fun configMode(): String? =
+        configEffective()
+            ?.get("config")?.jsonObject
+            ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it in AgentPreferences.PERMISSION_MODES }
 
     override suspend fun setPermissionMode(mode: String): Boolean {
         val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
@@ -610,7 +628,15 @@ internal class AndroidAgentRuntime(
             NativeLog.w("policy.set ($applied) not applied: $response")
             return false
         }
-        preferences.setPermissionMode(applied)
+        // Persist to config.toml (source of truth); prefs are the
+        // fallback only when the config write is rejected, so a
+        // later cold start cannot resurrect a stale prefs value
+        // over the configured one.
+        if (configPatch("[permissions]\nmode = \"$applied\"\n") != null) {
+            preferences.clearPermissionMode()
+        } else {
+            preferences.setPermissionMode(applied)
+        }
         return true
     }
 
@@ -675,10 +701,25 @@ internal class AndroidAgentRuntime(
         }
     }
 
-    override suspend fun customThinkingLevel(): String? = preferences.customThinkingLevel()
+    override suspend fun customThinkingLevel(): String? =
+        // Prefs first (pre-migration), then the migrated config
+        // value, so a cleared prefs key does not lose the level
+        // on the next cold start.
+        preferences.customThinkingLevel()
+            ?: configEffective()
+                ?.get("config")?.jsonObject
+                ?.get("execution.thinking_level")?.jsonPrimitive?.contentOrNull
+                ?.trim()?.takeIf { it.isNotEmpty() }
 
     override suspend fun setCustomThinkingLevel(level: String?) {
         preferences.setCustomThinkingLevel(level)
+        // Mirror explicit clears into config.toml so the
+        // read-back above cannot resurrect a cleared level.
+        // (Non-null levels keep the legacy prefs flow; the
+        // cold-start migration moves them into config.)
+        if (level.isNullOrBlank()) {
+            configPatch("[execution]\nthinking_level = \"\"\n")
+        }
     }
 
     override suspend fun setLastOpenedSessionId(id: String?) {
