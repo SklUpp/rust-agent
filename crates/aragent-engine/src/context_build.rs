@@ -96,7 +96,7 @@ impl LatchedBands {
 	}
 
 	/// Refreshes only the per-turn Volatile tail (`- Model:` line); the
-	/// workspace-block gate mirrors `assemble_context_bands`.
+	/// workspace-block gate mirrors `assemble_context_bands_with_caps`.
 	pub fn refresh_volatile(&mut self, model: &str) {
 		let enabled =
 			!self.set.frozen.is_empty() || !self.set.stable.is_empty() || !self.set.dynamic.is_empty();
@@ -678,8 +678,12 @@ mod tests {
 		// The Dynamic band cap is the configured value passed by
 		// the caller, never a hardcoded constant: a small cap
 		// truncates, a large one passes through.
-		let small = LatchedBands::new(sample_bands(&"- a".repeat(64), "m1"));
-		assert!(small.set.dynamic[0].len() <= 4096 + "## Memory\n".len());
+		let big = LatchedBands::new(sample_bands(&"- a".repeat(3000), "m1"));
+		assert!(
+			big.set.dynamic[0].len() <= 4096 + "## Memory\n".len(),
+			"sample cap truncates oversized memory: {}",
+			big.set.dynamic[0].len()
+		);
 		let mut tiny = vec!["base".to_string()];
 		let capped = assemble_context_bands_with_caps(
 			std::mem::take(&mut tiny),

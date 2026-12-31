@@ -285,8 +285,13 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	if let Some(n) = patch.tools_eval_timeout_secs {
 		section(&mut root, "tools").insert("eval_timeout_secs".into(), int(n));
 	}
-	if let Some(Some(bin)) = &patch.tools_git_bin {
-		section(&mut root, "tools").insert("git_bin".into(), toml::Value::String(bin.clone()));
+	// Explicit clears (Some(None)) render as the "" unset
+	// sentinel so they survive in the file: skipping them would
+	// leave the old line in place and resurrect the value on the
+	// next load. The parser maps "" back to None.
+	if let Some(bin) = &patch.tools_git_bin {
+		section(&mut root, "tools")
+			.insert("git_bin".into(), toml::Value::String(bin.clone().unwrap_or_default()));
 	}
 	if let Some(n) = patch.execution_max_steps {
 		section(&mut root, "execution").insert("max_steps".into(), int_usize(n));
@@ -300,7 +305,7 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	if let Some(n) = patch.execution_retry_sleep_cap_secs {
 		section(&mut root, "execution").insert("retry_sleep_cap_secs".into(), int(n));
 	}
-	if let Some(Some(level)) = &patch.execution_thinking_level {
+	if let Some(level) = &patch.execution_thinking_level {
 		section(&mut root, "execution")
 			.insert("thinking_level".into(), toml::Value::String(level.clone()));
 	}
@@ -328,7 +333,7 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	if let Some(n) = patch.compaction_max_output_tokens {
 		section(&mut root, "compaction").insert("max_output_tokens".into(), int(n));
 	}
-	if let Some(Some(model)) = &patch.compaction_fast_model {
+	if let Some(model) = &patch.compaction_fast_model {
 		section(&mut root, "compaction")
 			.insert("fast_model".into(), toml::Value::String(model.clone()));
 	}
@@ -803,6 +808,24 @@ mod tests {
 		assert!(merged.contains("max_steps = 7"), "untouched section verbatim: {merged}");
 		let parsed = parse_config_text(&merged).expect("merged parses");
 		assert_eq!(parsed.patch.permissions_deny_commands, Some(vec!["rm -rf /".to_string()]));
+	}
+
+	#[test]
+	fn explicit_clear_renders_unset_sentinel_and_sticks() {
+		// A patch whose only intent is clearing thinking_level
+		// (Some(None)) must render the "" sentinel into the file:
+		// skipping it would leave the old value in place and the
+		// clear would resurrect on the next load.
+		let existing = "[execution]\nmax_steps = 90\nthinking_level = \"high\"\n";
+		let mut patch = AppConfigPatch::default();
+		patch.execution_thinking_level = Some(None);
+		patch.tools_git_bin = Some(None);
+		let merged = merge_patch_into_text(existing, &patch_table(&patch));
+		assert!(merged.contains("thinking_level = \"\""), "clear rendered: {merged}");
+		assert!(!merged.contains("\"high\""), "old value gone: {merged}");
+		assert!(merged.contains("max_steps = 90"), "sibling kept: {merged}");
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(parsed.patch.execution_thinking_level, Some(None));
 	}
 
 	#[test]
