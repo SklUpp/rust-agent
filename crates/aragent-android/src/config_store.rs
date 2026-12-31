@@ -851,6 +851,14 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn preset_layer_reports_preset_provenance() {
+		let (_config, layers) = merge_layers(Some("economy"), None, None, None, None);
+		assert_eq!(layers.len(), 1);
+		assert_eq!(layers[0].provenance, ConfigProvenance::Preset);
+		assert_eq!(layers[0].provenance.label(), "preset");
+	}
+
+	#[test]
 	fn merge_layers_project_addonly_and_forbid() {
 		let global = parse_config_text("[tools]\ndisabled = [\"eval\"]\n").expect("global");
 		let project = parse_config_text(
