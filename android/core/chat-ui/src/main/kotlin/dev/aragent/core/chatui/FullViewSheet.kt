@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -293,7 +294,7 @@ private fun FullViewTabItem(
             .minimumInteractiveComponentSize()
             .heightIn(min = dimens.touchTarget)
             .semantics {
-                selected = selected
+                this.selected = selected
             }
             .clickable(role = Role.Tab, onClick = onSelect)
             .drawBehind {
