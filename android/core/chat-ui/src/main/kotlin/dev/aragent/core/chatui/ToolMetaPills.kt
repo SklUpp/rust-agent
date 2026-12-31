@@ -77,9 +77,7 @@ internal data class MetaPillSegment(
 /** Soft cap for ordinary meta pill text (counts, durations, labels). */
 internal const val META_PILL_MAX_CHARS = 12
 
-/** Hard cap for the error pill (wave 1.1): ~88-96dp so `NotFound`,
- *  `Timeout`, `Denied`, `Invalid` and `exit 128` render uncropped;
- *  longer tokens are faded at the right edge in [ToolMetaPill]. */
+/** Error pill cap (~88-96dp) so known error words render whole. */
 internal const val ERROR_PILL_MAX_CHARS = 12
 
 /** Fraction of the error-pill text width where the right fade starts. */
@@ -210,9 +208,7 @@ internal fun editMetaPills(
     }
 }
 
-/** Meta-pill duration text: the shared [formatDuration] scale, with
- *  sub-second values localized (`141 мс` in Russian locales, `141ms`
- *  elsewhere; wave 1.1). */
+/** Shared duration scale; sub-second values localized. */
 internal fun formatMetaDuration(
     millis: Long,
     russianLocale: Boolean = Locale.getDefault().language == "ru",
@@ -279,13 +275,8 @@ internal fun taskMetaPill(
     return MetaPillSegment(text = metaPillTruncate(label, maxChars))
 }
 
-/** Memory pills (wave 1.1): the remembered/hit count (memory icon)
- *  plus a state icon (`Check` only when settled successfully,
- *  `Blocked` with error tone on failure) ONLY for paired tools
- *  (`retain`/`memory_edit`, [pairedState]). Single-pill tools
- *  (`recall`/`reflect`/`memory`) render just `[▣ N]` — no false check,
- *  including for a zero hit count; running single-pill calls with no
- *  count render nothing. */
+/** Count pill; paired check/blocked state only when [pairedState]
+ *  (Retain/MemoryEdit). Recall stays a single pill, never a false check. */
 internal fun memoryMetaPills(
     count: Int?,
     failed: Boolean,
@@ -399,13 +390,8 @@ internal fun webFetchMetaPill(
     )
 }
 
-/** Error pill: one short word/number in error tone. An explicit
- *  [exitCode] wins (numeric pill); otherwise an `exit N`/`exit code N`
- *  message collapses to `exit N`, else the first whitespace token of
- *  [message] (trailing punctuation stripped, so `NotFound:` keeps
- *  its full uncropped word) is used. Blank messages yield null. The
- *  hard cap ([maxChars], default [ERROR_PILL_MAX_CHARS]) runs through
- *  [metaPillTruncate] (trailing `…` counted inside the cap). */
+/** Short error word/number pill. Explicit [exitCode] wins;
+ *  `exit N` collapses; trailing punctuation stripped. */
 internal fun errorPillSegment(
     message: String,
     exitCode: Int? = null,
@@ -520,8 +506,6 @@ internal fun toolMetaPills(
                 count = count,
                 failed = tool.isError || presentation.detailsFailed,
                 running = tool.running,
-                // Wave 1.1: paired `[▣ N | ✓]`/`[▣ N | ⊘]` state only for
-                // Retain/MemoryEdit; Recall stays a single `[▣ N]` pill.
                 pairedState = name == "retain" || name == "memory_edit",
                 maxChars = maxChars,
             )
@@ -633,8 +617,6 @@ internal fun ToolMetaPill(
         MetaPillTone.Removed -> stripeColors.diffRemoved
     }
     val shape = RoundedCornerShape(META_PILL_CORNER_RADIUS)
-    // Wave 1.1: over-cap error text fades softly at the right edge
-    // instead of ending on a hard crop.
     val errorFade = spec.tone == MetaPillTone.Error && spec.text.length > maxChars
     Row(
         modifier = modifier

@@ -593,8 +593,7 @@ private fun AnnotatedString.Builder.appendSpan(
     val valid = span.end > cursor && span.start < code.length && end > start
     if (valid) {
         if (start > cursor) append(code, cursor, start)
-        // Wave 1.2 contrast: keywords carry the full-strength role at
-        // SemiBold; every other shade is palette-alpha dimmed.
+        // Keywords: SemiBold at full strength.
         val weight = if (span.kind == SyntaxTokenKind.Keyword) FontWeight.SemiBold else null
         withStyle(SpanStyle(color = colorFor(span.kind, palette), fontWeight = weight)) {
             append(code, start, end)

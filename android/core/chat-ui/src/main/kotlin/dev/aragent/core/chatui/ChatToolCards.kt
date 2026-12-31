@@ -360,9 +360,7 @@ internal fun errorExcerptLines(
 }
 
 
-/** Maximum number of Glob paths composed in the inline flow
- *  (wave 1.2): the rest collapse behind a trailing `+N` marker so a
- *  300+ path listing never floods composition. */
+/** Inline Glob composition cap; overflow collapses to a `+N` marker. */
 internal const val GLOB_COMPOSED_PATH_LIMIT = 60
 
 /** Visible-prefix + hidden-count split for the bounded Glob flow. */
@@ -371,8 +369,7 @@ internal data class GlobVisiblePaths(
     val hiddenCount: Int,
 )
 
-/** Caps [paths] to the first [limit] entries; the remainder is counted
- *  in [GlobVisiblePaths.hiddenCount] (0 when everything fits). */
+/** First [limit] paths plus hidden remainder count. */
 internal fun globVisiblePaths(
     paths: List<String>,
     limit: Int = GLOB_COMPOSED_PATH_LIMIT,
@@ -753,9 +750,7 @@ internal fun SoftErrorBadge(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Inline error excerpt under a collapsed failed tool row: a 2dp red
- *  strip immediately under the frameless header row (no gap), then up
- *  to three error lines and an icon-only copy action (wave 1.1). */
+/** Collapsed error: 2dp strip under the header, excerpt lines, copy. */
 @Composable
 @Suppress("FunctionNaming")
 private fun InlineErrorExcerpt(
@@ -1637,7 +1632,7 @@ fun ToolExecutionCard(
     val readHeaderPaths = readTargetLines.map(::toolReadTargetPath)
     val collapsedHeaderInput: String? = when {
         isAsk || isTodo -> null
-        // Wave 1.2: collapsed multi-file Read is `<first> +<N-1>`.
+        // Collapsed multi-file Read: `<first> +<N-1>`.
         isRead -> collapsedReadHeader(readHeaderPaths)
         isEditFamily && !useMultiEdit -> singleEditPath
         isWriteCard && isSingleWrite -> singleWritePath
@@ -1930,8 +1925,7 @@ fun ToolExecutionCard(
                             val rawPath = toolReadTargetPath(line)
                             val range = toolReadTargetRange(line)
                             val displayPath = rawPath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
-                            // Wave 1.2: 44-48dp rows, 18dp colour file
-                            // icons, bare `10-55` ranges, muted right `›`.
+                            // 44dp rows, 18dp icons, bare ranges, muted `›`.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1997,8 +1991,7 @@ fun ToolExecutionCard(
                     }
                     val readGutterWidth =
                         rememberLineNumberGutterWidth(startLine + readLines.size - 1)
-                    // Wave 1.2: `:outline` bodies carry their own
-                    // `[lines a-b]` ranges — no synthetic gutter numbers.
+                    // Outline bodies carry own ranges: hide the gutter.
                     val hideReadGutter = readShouldHideGutter(readFirstTarget, readLines)
                     val readHighlighted = rememberHighlightedLines(
                         code = readBodyText,
@@ -2163,9 +2156,7 @@ fun ToolExecutionCard(
                             .filter { it.isNotEmpty() }
                     }
                     val paths = lines.filter { it != "No files found matching pattern" }
-                    // Wave 1.2: bounded composition — first 60 paths plus
-                    // a trailing `+N` marker (the cap also feeds the
-                    // expanded-card overflow arrow via globOutputCapped).
+                    // Bounded: first 60 paths + marker.
                     val visiblePaths = globVisiblePaths(paths)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         FlowRow(
@@ -2287,9 +2278,8 @@ fun ToolExecutionCard(
             else -> showOutputFull = true
         }
     }
-    // Floating Wrap gating (wave 1.1): only textual/code/log outputs
-    // with a long line; never a single-line error, empty output, Glob,
-    // or multi-file Read.
+    // Wrap only for long-line text outputs (never 1-line errors,
+    // empty, Glob, or multi-file Read).
     val showOutputWrapButton = toolOutputWrapButtonVisible(
         hasOutput = hasOutput,
         hasLongLine = outputHasLongLine(
@@ -2300,15 +2290,14 @@ fun ToolExecutionCard(
         excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
             (canonicalToolName == "read" && presentation.readTargets.size > 1),
     )
-    // `:outline` reads (wave 1.2): compact input bottom padding.
+    // `:outline` reads: compact input bottom padding.
     val isOutlineRead = isRead && (
         readTargetLines.any(::isOutlineReadTarget) ||
             presentation.primaryText.lineSequence()
                 .firstOrNull { it.isNotBlank() }
                 ?.let(::readLineCarriesOwnRange) == true
         )
-    // Bounded Glob composition (wave 1.2): over the cap the expanded
-    // card reports overflow so the FullView arrow can appear.
+    // Over-cap Glob reports overflow for the expanded-card arrow.
     val globOutputCapped = remember(canonicalToolName, presentation.primaryText) {
         canonicalToolName == "glob" && globVisiblePaths(
             splitVerbatimLines(presentation.primaryText)

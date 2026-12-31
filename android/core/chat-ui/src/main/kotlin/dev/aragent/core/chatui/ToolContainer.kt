@@ -155,8 +155,7 @@ private const val TOOL_SCROLLBAR_TRACK_ALPHA = 0.55f
 /** 10dp activity indicator segment inside the live task pill. */
 private val TASK_ACTIVITY_INDICATOR_SIZE: Dp = 10.dp
 
-/** Wrap button visual chip: compact 28dp with a 14dp glyph (wave 1.1);
- *  the 48dp IconButton hit area stays, only the painted chip shrinks. */
+/** Painted wrap chip inside the 48dp hit area. */
 private val TOOL_WRAP_BUTTON_VISUAL_SIZE: Dp = 28.dp
 
 private val TOOL_WRAP_ICON_SIZE: Dp = 14.dp
@@ -164,11 +163,10 @@ private val TOOL_WRAP_ICON_SIZE: Dp = 14.dp
 /** Muted alpha for the OFF wrap chip (container, border and glyph). */
 private const val TOOL_WRAP_OFF_ALPHA = 0.55f
 
-/** Collapsed one-line tool row height (wave 1.1): compact frameless row. */
+/** Collapsed one-line tool row height. */
 private val TOOL_COLLAPSED_HEADER_HEIGHT: Dp = 36.dp
 
-/** Minimum line length (chars) for the floating Wrap button to appear:
- *  outputs without a longer line cannot benefit from the toggle. */
+/** Min line length for the floating Wrap button. */
 internal const val TOOL_WRAP_LONG_LINE_MIN_CHARS = 64
 
 /** Maximum share of the header width the tool name may occupy before
@@ -180,9 +178,7 @@ private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
 /** Length of the ` in ` joiner (space + word + space) in header input. */
 private const val TOOL_HEADER_IN_JOINER_LEN = 4
 
-/** Alpha tints for the four monochrome syntax shades (wave 1.2):
- *  keyword full-strength onSurface, string/number at 72%, comment at
- *  48% — identifiers keep the 88% output role (ToolSyntaxColors). */
+/** Syntax shade alphas: keyword 100%, string/number 72%, comment 48%. */
 private const val SYNTAX_STRING_ALPHA = 0.72f
 private const val SYNTAX_NUMBER_ALPHA = 0.72f
 private const val SYNTAX_COMMENT_ALPHA = 0.48f
@@ -190,8 +186,7 @@ private const val SYNTAX_COMMENT_ALPHA = 0.48f
 /** Bottom gradient fade height on clipped scrollable bodies (wave 1.2). */
 private val TOOL_SCROLL_BOTTOM_FADE_HEIGHT: Dp = 20.dp
 
-/** Compact bottom padding of the input compartment for `:outline`
- *  reads (wave 1.2): 6dp instead of the usual 8dp. */
+/** Input bottom padding for `:outline` reads. */
 private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
 
 /**
@@ -219,11 +214,9 @@ internal data class ToolHeaderLayoutDecision(
 /**
  * Pure header layout decision over REAL measured widths (TextMeasurer):
  * title, spinner, trailing pills/badges/drill action, chevron, arrow and
- * the gap rhythm. The dynamic FullView arrow shows only on an expanded
- * card whose input overflows its slot or whose caller reports output
- * overflow, truncation or multiple tabs (never on collapsed rows); its
- * own width is deducted before the final overflow verdict. When expanded
- * and the input still does not fit one line, the
+ * the gap rhythm. The FullView arrow shows only on expanded cards
+ * with real overflow (never collapsed); its width is deducted first.
+ * When expanded and the input still does not fit one line, the
  * whole input relocates to the top input compartment instead of being
  * clipped in the header.
  */
@@ -352,14 +345,8 @@ internal fun toolOutputOverflowsCapped(
     return overflow
 }
 
-/**
- * Pure visibility predicate for the floating output Wrap button
- * (wave 1.1): shown only for a non-empty textual/code/log output that
- * actually has a long line to rewrap. Never on a single-line error,
- * empty output, `Glob`/`find`, or a multi-file `Read` (those outputs
- * own their layout); callers fold the last two into
- * [excludedToolOutput].
- */
+/** Wrap shows only for non-empty text outputs with a long line;
+ *  never 1-line errors/empty/Glob/multi-Read ([excludedToolOutput]). */
 internal fun toolOutputWrapButtonVisible(
     hasOutput: Boolean,
     hasLongLine: Boolean,
@@ -367,8 +354,7 @@ internal fun toolOutputWrapButtonVisible(
     excludedToolOutput: Boolean,
 ): Boolean = hasOutput && hasLongLine && !isSingleLineError && !excludedToolOutput
 
-/** Lazy long-line scan for [toolOutputWrapButtonVisible]: stops at the
- *  first line longer than [minChars] instead of measuring the output. */
+/** Lazy scan: stops at the first long line. */
 internal fun outputHasLongLine(
     text: String,
     minChars: Int = TOOL_WRAP_LONG_LINE_MIN_CHARS,
@@ -428,31 +414,26 @@ internal fun isOutlineReadTarget(target: String): Boolean {
     return colon > 0 && trimmed.substring(colon + 1).equals("outline", ignoreCase = true)
 }
 
-/** True when one read body line already carries its own range header
- *  (`[lines 10-55] signature`, the `:outline` output shape). */
+/** True for `[lines 10-55] signature` outline lines. */
 internal fun readLineCarriesOwnRange(line: String): Boolean =
     line.trimStart().startsWith("[lines ")
 
-/** True when the first non-blank body line carries its own range, so a
- *  synthetic gutter would double-number the outline (wave 1.2). */
+/** True when the first non-blank line carries its own range. */
 internal fun readLinesCarryOwnRanges(lines: List<String>): Boolean =
     lines.firstOrNull { it.isNotBlank() }?.let(::readLineCarriesOwnRange) == true
 
-/** Whether the single-read gutter must be hidden: `:outline` targets
- *  and bodies that already carry `[lines a-b]` ranges hide it. */
+/** Hide the synthetic gutter for `:outline` or ranged bodies. */
 internal fun readShouldHideGutter(target: String?, lines: List<String>): Boolean =
     isOutlineReadTarget(target.orEmpty()) || readLinesCarryOwnRanges(lines)
 
-/** Collapsed multi-file Read header (wave 1.2): the first path plus
- *  `+<N-1>`; a single path renders unchanged; empty yields null. */
+/** Collapsed multi-read header: first path plus `+<N-1>`. */
 internal fun collapsedReadHeader(paths: List<String>): String? = when {
     paths.isEmpty() -> null
     paths.size == 1 -> paths[0].takeIf { it.isNotBlank() }
     else -> "${paths[0]} +${paths.size - 1}"
 }
 
-/** Bottom-fade predicate for clipped scrollable bodies (wave 1.2):
- *  shown strictly while the body can still scroll forward. */
+/** True while the body can still scroll forward. */
 internal fun scrollCanShowBottomFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
     scrollMaxValue > 0 && scrollValue < scrollMaxValue
 
@@ -563,8 +544,7 @@ internal fun ToolContainer(
             hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
             expanded = expanded,
         )
-        // Wave 1.1: the collapsed one-line row is frameless; the 1dp
-        // hairline (r8) wraps only the expanded container.
+        // Frameless when collapsed; hairline only when expanded.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1145,8 +1125,7 @@ private fun ToolOutputCompartment(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,
             wrap = wrap,
             bottomFadeColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            // Right reserve keeps wrapped text clear of the floating
-            // Wrap chip (wave 1.1) instead of sliding underneath it.
+            // Right reserve keeps text clear of the wrap chip.
             contentPadding = PaddingValues(
                 start = spacing.md,
                 end = if (showWrapButton) {
@@ -1184,8 +1163,7 @@ private fun ToolOutputCompartment(
 private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit, enabled: Boolean = true) {
     val dimens = LocalAragentDimensTokens.current
     val shape = RoundedCornerShape(TOOL_WRAP_CORNER_RADIUS)
-    // Wave 1.1: 28dp painted chip inside the 48dp hit area; ON is a full
-    // surfaceContainerHighest fill, OFF a muted 55% container/border/glyph.
+    // 28dp chip in the 48dp hit area; ON full fill, OFF 55% muted.
     val container = if (wrap) {
         MaterialTheme.colorScheme.surfaceContainerHighest
     } else {
@@ -1272,9 +1250,7 @@ private fun ToolScrollableContent(
                         cornerRadius = radius,
                     )
                 }
-                // Wave 1.2: bottom gradient fade (~20dp, draw-only, never
-                // intercepts touches) strictly while the body can still
-                // scroll forward.
+                // Bottom fade while forward-scrollable (draw-only).
                 if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
                     val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
                     val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)

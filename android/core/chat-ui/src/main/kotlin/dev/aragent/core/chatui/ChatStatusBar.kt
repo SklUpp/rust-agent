@@ -264,10 +264,8 @@ fun ChatStatusBar(
                 )
             }
         }
-        // Wave 4: model + thinking share ONE bordered tonal block
-        // (surfaceContainerLow + 1dp outlineVariant) holding two
-        // >=48dp tap zones, chevron on both. Thinking stays hidden
-        // when reasoning is unavailable (levels empty upstream).
+        // One bordered block, two 48dp tap zones; thinking hidden
+        // when levels are empty (reasoning unavailable).
         val resolvedThinkingLevel = resolveCurrentThinkingLevel(
             thinkingLevel,
             customThinkingLevel,
@@ -462,7 +460,7 @@ private fun PermissionModePill(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
-                // Wave 4: same minimal tonal pill as the model block.
+                // Same minimal pill as the model block.
                 .clip(MaterialTheme.shapes.small)
                 .background(
                     MaterialTheme.colorScheme.surfaceContainerLow,

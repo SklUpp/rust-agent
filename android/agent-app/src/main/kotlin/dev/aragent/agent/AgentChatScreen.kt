@@ -291,13 +291,10 @@ private const val TOPBAR_CONTEXT_BAR_CORNER_PERCENT = 50
  *  rows: hairline plus a 10dp fade from the theme scrim token. */
 private val TOPBAR_SCROLL_SCRIM_HEIGHT = 10.dp
 
-/** Feed bottom scrim above the composer while the feed can scroll
- *  forward to newer rows (wave 3): 10dp fade into the scrim token. */
+/** Bottom feed scrim above the composer (forward-scroll only). */
 private val FEED_BOTTOM_SCRIM_HEIGHT = 10.dp
 
-/** Live TopBar title (wave 4): the current session's own title wins
- *  over the static app label whenever it exists — including titles
- *  learned mid-turn — so a running turn never sits under `Aragent`. */
+/** Live session title wins over the app label. */
 internal fun topBarTitleText(sessionTitle: String?, appLabel: String): String =
     sessionTitle?.trim()?.takeIf { it.isNotEmpty() } ?: appLabel
 
@@ -583,8 +580,6 @@ fun AgentChatScreen(
     ) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // Wave 4: backdrop scrim matches the context popups (black 72%
-        // on the AMOLED canvas, theme scrim 45% in light).
         scrimColor = popupBackdropScrim(
             background = MaterialTheme.colorScheme.background,
             scrim = MaterialTheme.colorScheme.scrim,
@@ -1460,7 +1455,6 @@ private fun ChatContent(
                 Icon(
                     imageVector = Icons.Outlined.Menu,
                     contentDescription = stringResource(R.string.open_menu),
-                    // Wave 4: same glyph size as the ServerStack action.
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
@@ -1503,8 +1497,6 @@ private fun ChatContent(
                 Row(
                     modifier = Modifier
                         .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                        // Wave 4: light tonal clickable pill around the
-                        // meter + percent (opens the context details).
                         .clip(MaterialTheme.shapes.small)
                         .background(
                             MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1560,8 +1552,6 @@ private fun ChatContent(
                         }
                     }
                     if (compactConfirmVisible) {
-                        // Wave 2: Dialog + clickable backdrop scrim,
-                        // card anchored top-end under the TopBar.
                         val compactScrim = popupBackdropScrim(
                             background = MaterialTheme.colorScheme.background,
                             scrim = MaterialTheme.colorScheme.scrim,
@@ -2027,8 +2017,7 @@ private fun ChatContent(
                     )
                 }
             }
-            // Bottom feed scrim (wave 3): draw-only 10dp gradient just
-            // above the composer, strictly while forward content exists.
+            // Draw-only bottom scrim while forward content exists.
             if (listState.canScrollForward) {
                 Box(
                     modifier = Modifier

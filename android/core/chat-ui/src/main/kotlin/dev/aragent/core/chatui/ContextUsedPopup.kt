@@ -149,7 +149,7 @@ internal data class ContextAddedBar(
     val cacheFraction: Float,
 )
 
-/** Chart series selectable in the tabbed per-turn chart (wave 2). */
+/** Chart series selectable in the tabbed per-turn chart. */
 internal enum class ContextChartSeries(val labelRes: Int) {
     Added(R.string.context_used_series_added),
     Total(R.string.context_used_series_total),
@@ -227,7 +227,7 @@ internal fun contextAddedBars(usages: List<ContextTurnUsage>): List<ContextAdded
     }
 }
 
-/** Latest-[maxTurns] window of [bars] for the tabbed chart (wave 2). */
+/** Latest-[maxTurns] window of [bars]. */
 internal fun contextChartWindow(
     bars: List<ContextAddedBar>,
     maxTurns: Int = CONTEXT_USED_CHART_MAX_TURNS,
@@ -240,8 +240,7 @@ internal fun contextBarTokens(bar: ContextAddedBar, series: ContextChartSeries):
     ContextChartSeries.Cache -> bar.cacheTokens
 }
 
-/** Per-series fractions rescaled to the largest value of the SELECTED
- *  series inside [bars] (tabs exist so Added is not dwarfed by Total). */
+/** Fractions rescaled to the selected series peak. */
 internal fun contextChartFractions(
     bars: List<ContextAddedBar>,
     series: ContextChartSeries,
@@ -268,16 +267,14 @@ internal fun contextBarPeak(
     return peakIndex
 }
 
-/** Token subtotal of one breakdown group across [slices] (wave 2). */
+/** Token subtotal of one breakdown group. */
 internal fun contextGroupSubtotal(
     slices: List<ContextUsedSlice>,
     group: ContextUsedGroup,
 ): Long = slices.filter { it.category.group == group }.sumOf { it.tokens }
 
-/** Anchored context-usage popup (wave 2): a full-screen Dialog with a
- *  clickable backdrop scrim; the card anchors at the top-end under the
- *  TopBar. Breakdown treemap, tabbed per-turn chart, and the grouped
- *  Session / Setup & rules lists follow the header total. */
+/** Context details Dialog: backdrop scrim, card anchored top-end
+ *  under the TopBar. */
 @Composable
 @Suppress("FunctionNaming")
 fun ContextUsedPopup(
@@ -438,8 +435,7 @@ private fun ContextTreemapSection(
                 val cells = remember(slices, maxWidth, maxHeight) {
                     contextUsedTreemapCells(slices, maxWidth.value, maxHeight.value)
                 }
-                // Wave 2: muted tonal containers with a thin 1dp frame
-                // and in-cell labels sized by area (never empty slabs).
+                // Tonal cells, 1dp frame, in-cell labels by area.
                 val cellShape = MaterialTheme.shapes.small
                 val cellBorder = MaterialTheme.colorScheme.outlineVariant
                 for (cell in cells) {
@@ -538,8 +534,7 @@ private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
         formatCompactCount(contextBarTokens(bar, selected))
     }
     val description = stringResource(R.string.context_used_chart_description, values)
-    // Wave 2: three series tabs, one column per turn (latest 30), X axis
-    // carries first / peak / last turn markers.
+    // Series tabs; one column per turn (latest 30); axis first/peak/last.
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(spacing.xs),
@@ -654,8 +649,6 @@ private fun ContextUsageSliceRow(
                 modifier = Modifier.weight(1f),
             )
             Text(formatCompactCount(slice.tokens), style = tnumStyle, color = muted)
-            // Wave 2: one shared percent label — a positive slice that
-            // rounds to 0 reads `<1%`, never a raw `0%`.
             Text(formatContextPercent(percent, slice.tokens), style = tnumStyle, color = muted)
         }
         Box(
@@ -690,7 +683,6 @@ private fun ContextUsageListsSection(
             val groupSlices = slices.filter { it.category.group == group }
             if (groupSlices.isEmpty()) continue
             Column(verticalArrangement = Arrangement.spacedBy(spacing.xxs)) {
-                // Wave 2: group subtotal pinned right in the header.
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

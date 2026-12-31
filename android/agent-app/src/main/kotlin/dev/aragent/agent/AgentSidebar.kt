@@ -182,8 +182,7 @@ internal fun AgentSidebar(
     }
 }
 
-/** Recent-row meta (wave 4): `workspace · time` so same-named
- *  sessions stay distinguishable; either part drops out when blank. */
+/** `workspace · time` meta; blank parts drop out. */
 internal fun recentSessionMeta(workspaceLabel: String, ageLabel: String): String =
     listOf(workspaceLabel.trim(), ageLabel.trim())
         .filter { it.isNotEmpty() }
@@ -208,8 +207,6 @@ private fun RecentSessionRow(
     }
     ListRowItem(
         title = title,
-        // Wave 4: workspace + age meta (workspace omitted when the
-        // title already IS the workspace label, to avoid duplication).
         meta = recentSessionMeta(
             workspaceLabel = if (title == workspaceLabel) "" else workspaceLabel,
             ageLabel = formatRelativeAge(

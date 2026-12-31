@@ -120,12 +120,11 @@ internal fun composerCanSend(
     hasAttachments: Boolean,
 ): Boolean = enabled && sendEnabled && (draft.isNotBlank() || hasAttachments)
 
-/** IME-hide edge predicate (wave 4): true exactly on the
- *  visible -> hidden transition, never on show or steady states. */
+/** True exactly on the IME visible->hidden edge. */
 internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
     wasVisible && !isVisible
 
-/** Painted send/stop chip inside the 48dp touch target (wave 4). */
+/** Painted send/stop chip inside the 48dp touch target. */
 private val COMPOSER_SEND_VISUAL_SIZE = 36.dp
 
 /** One face-swapping primary button: aborting spinner while cancelling, a
@@ -231,11 +230,7 @@ fun ChatComposerCore(
             fieldValue = syncComposerFieldValue(fieldValue, draft)
         }
     }
-    // Phantom-cursor reset (wave 4): strictly on the IME-hide edge
-    // (`wasVisible && !visible`), park the selection at the end of the
-    // text AND clear focus, so reopening the keyboard never restores a
-    // stale cursor/focus into the old draft. Tap-to-open is untouched:
-    // nothing here requests focus or fires on the show edge.
+    // IME-hide edge only: park selection at end + clear focus.
     val imeInsets = WindowInsets.ime
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -430,9 +425,7 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    // Wave 4: 36dp painted chip inside the 48dp touch
-                    // target; semantics stay on the icon
-                    // (send/steer/stop/cancelling).
+                    // 36dp painted chip inside the 48dp touch target.
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.surfaceContainerHighest

@@ -50,7 +50,7 @@ private const val SPEED_SEGMENT_KEY = "speed"
 /** Fixed 12dp cache icon size. */
 private const val CACHE_ICON_DP = 12
 
-/** Fixed 13dp speed icon size (wave 3: contour icon, number only). */
+/** Fixed 13dp speed icon size. */
 private const val SPEED_ICON_DP = 13
 
 enum class ChatTurnOutcome {
@@ -245,9 +245,7 @@ fun ChatTurnFooter(
             )
         }
         turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary))?.let { rate ->
-            // Wave 3: visible words (`tok/s`) are gone — a contour bolt
-            // icon + bare number; the unit survives only in the
-            // accessibility description.
+            // Bolt icon + bare number; unit only in description.
             val rateText = formatRate(rate)
             put(
                 SPEED_SEGMENT_KEY,

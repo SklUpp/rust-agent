@@ -287,10 +287,7 @@ fun MarkdownText(
     }
 }
 
-/** Adaptive column widths (wave 3): sized to the longest cell per
- *  column (8dp/char, clamped 72..240dp); cells render unwrapped so
- *  dates/numbers never split across lines and the table scrolls
- *  horizontally when the columns sum past the screen. Pure/testable. */
+/** Content-sized columns (8dp/char, 72..240dp); cells unwrapped. */
 internal fun tableColumnWidths(table: MarkdownBlock.Table): List<Dp> =
     table.header.indices.map { column ->
         val longest = (
@@ -319,10 +316,7 @@ private fun TableBlock(
         shape = RoundedCornerShape(6.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        // Wave 3: the expand affordance is a compact contour `↗`
-        // overlaying the table's top-end corner (48dp touch, no empty
-        // header strip, outside the SelectionContainer so cell taps
-        // still select text — gesture arbitration).
+        // Contour expand icon overlay (outside the selection container).
         Box {
             Column {
                 MaybeSelectableContainer(selectable = selectable) {
@@ -464,8 +458,7 @@ private fun MarkdownTableRow(
                     ),
                     codeBg = inlineCodeBg,
                     style = cellStyle,
-                    // Wave 3: cells never wrap (dates/numbers stay whole;
-                    // the table scrolls horizontally instead).
+                    // Cells never wrap; the table scrolls instead.
                     softWrap = false,
                 )
             }
@@ -503,8 +496,7 @@ private fun InlineMarkdownText(
             val radius = INLINE_CODE_PILL_RADIUS.toPx()
             val corner = CornerRadius(radius, radius)
             pillRects.forEach { rect ->
-                // Wave 3: −1dp vertical pill padding per side so pills
-                // on adjacent lines never visually collide.
+                // −1dp vertical pill padding per side.
                 val inset = 1.dp.toPx()
                 val shrunkHeight = (rect.height - inset * 2f).coerceAtLeast(0f)
                 drawRoundRect(

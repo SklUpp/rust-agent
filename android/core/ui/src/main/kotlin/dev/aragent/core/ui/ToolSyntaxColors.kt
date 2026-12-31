@@ -42,9 +42,7 @@ data class ToolSyntaxColors(
                 value = colorScheme.onSurface,
                 dim = dim,
                 meta = dim,
-                // Wave 1.2: plain output (identifiers) at 88% of the
-                // onSurfaceVariant role, keeping the keyword/string/
-                // number/comment hierarchy readable in both themes.
+                // Plain output at 88% of onSurfaceVariant.
                 output = colorScheme.onSurfaceVariant.copy(alpha = OUTPUT_IDENTIFIER_ALPHA),
                 label = colorScheme.onSurface,
                 gutter = dim,

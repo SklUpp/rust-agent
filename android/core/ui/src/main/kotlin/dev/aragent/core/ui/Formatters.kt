@@ -43,9 +43,7 @@ fun formatCost(cost: Double, withSymbol: Boolean = true): String {
 
 /** Duration in OMP `formatDuration` shape (packages/utils/src/format.ts:10-27):
  *  `123ms`, `1.5s` (1dp, trailing `.0` trimmed), `30m15s`/`30m`, `2h30m`, `3d2h`.
- *  Sub-second values localize by [russianLocale] (wave 1.1 audit):
- *  `141 мс` in Russian locales, `141ms` elsewhere — every surface
- *  (pills, facts, digests) shares this one formatter. */
+ *  Sub-second values localize (`141 мс` / `141ms`). */
 fun formatDuration(
     millis: Long,
     russianLocale: Boolean = Locale.getDefault().language == "ru",
@@ -80,9 +78,7 @@ fun formatDuration(
  *  turn footers share one scale (was `12s`/`4m 05s`/`1h 20m`). */
 fun formatElapsed(millis: Long): String = formatDuration(millis)
 
-/** Single context-percent label (wave 2): a non-zero usage that rounds
- *  to integer 0 renders `<1%` (matching the TopBar ctx chip) instead of
- *  a misleading raw `0%`; a true zero stays `0%`. */
+/** `<1%` for positive usage rounding to 0, else `N%`. */
 fun formatContextPercent(contextPercent: Int, contextUsedTokens: Long): String =
     if (contextPercent == 0 && contextUsedTokens > 0L) {
         "<1%"
@@ -90,8 +86,7 @@ fun formatContextPercent(contextPercent: Int, contextUsedTokens: Long): String =
         "${contextPercent.coerceAtLeast(0)}%"
     }
 
-/** Backdrop scrim for anchored context popups (wave 2): near-black at
- *  72% over the AMOLED canvas, the theme scrim at 45% in light. */
+/** Backdrop scrim: black 72% on AMOLED, theme scrim 45% in light. */
 fun popupBackdropScrim(background: Color, scrim: Color): Color =
     if (background == Color.Black) {
         Color.Black.copy(alpha = 0.72f)
