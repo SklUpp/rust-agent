@@ -99,6 +99,11 @@ interface AgentRuntime {
      *  `prompt`/`readonly`); `"yolo"` when unset. */
     suspend fun permissionMode(): String = "yolo"
 
+    /** True when the last [permissionMode] result came from stored
+     *  prefs or a valid config value (safe to push back on cold
+     *  start); display fallbacks must never be persisted. */
+    suspend fun permissionModeConfigKnown(): Boolean = true
+
     /**
      * Applies [mode] to the live engine policy and persists it
      * only after the engine acknowledges `policy.set`; false when

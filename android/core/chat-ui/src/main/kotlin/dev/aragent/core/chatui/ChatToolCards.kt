@@ -2294,7 +2294,21 @@ fun ToolExecutionCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             softWrap = wrap,
-                            modifier = Modifier.padding(vertical = spacing.xs),
+                            // Pair tools: tap opens the pair sheet
+                            // output-first (header expand is
+                            // input-first for the same tools).
+                            modifier = Modifier
+                                .padding(vertical = spacing.xs)
+                                .then(
+                                    if (canonicalToolName == "bash" ||
+                                        canonicalToolName == "shell" ||
+                                        canonicalToolName == "eval"
+                                    ) {
+                                        Modifier.clickable { showOutputFull = true }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         )
                     }
                 }

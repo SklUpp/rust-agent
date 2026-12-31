@@ -1743,7 +1743,11 @@ class AgentChatViewModel(
         }
         // Cold-start re-apply: a failed push keeps the persisted
         // mode for the next connect instead of silently diverging.
-        runtime.setPermissionMode(mode)
+        // Display fallbacks (RPC failure / invalid config value)
+        // are never pushed back over config.toml.
+        if (runtime.permissionModeConfigKnown()) {
+            runtime.setPermissionMode(mode)
+        }
         // One-time migration of the legacy prefs mode into
         // config.toml (source of truth since AppConfig); no-op
         // when already migrated or rejected.

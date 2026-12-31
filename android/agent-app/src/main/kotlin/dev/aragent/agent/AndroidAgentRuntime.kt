@@ -600,19 +600,19 @@ internal class AndroidAgentRuntime(
         val stored = preferences.permissionModeStored()
             ?.takeIf { it in AgentPreferences.PERMISSION_MODES }
         val effective = if (stored == null) configEffective() else null
-        // RPC failure must never fabricate "yolo": fail closed to
-        // prompt (engine permissions_failure precedent) so a
-        // transient failure cannot widen permissions. A present
-        // effective config without the key is a fresh install and
-        // keeps the yolo default.
-        return stored ?: if (effective == null) {
-            "prompt"
-        } else {
-            effective.get("config")?.jsonObject
-                ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
-                ?.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
-        }
+        val configured = effective?.get("config")?.jsonObject
+            ?.get("permissions.mode")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it in AgentPreferences.PERMISSION_MODES }
+        // Only a stored or validly configured mode may be pushed
+        // back by the cold-start restore; fallbacks are
+        // display-only (RPC failure fail-closed to prompt; absent
+        // or invalid key keeps the yolo default) and must never
+        // be written over config.toml.
+        permissionModeKnown = stored != null || configured != null
+        return stored ?: configured ?: if (effective == null) "prompt" else "yolo"
     }
+
+    override suspend fun permissionModeConfigKnown(): Boolean = permissionModeKnown
 
     override suspend fun setPermissionMode(mode: String): Boolean {
         val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
@@ -668,6 +668,11 @@ internal class AndroidAgentRuntime(
 
     override suspend fun configEffective(): JsonObject? =
         configRpc("config.get", buildJsonObject {})
+
+    /** Whether the last [permissionMode] read produced a real
+     *  stored/configured value (vs a display fallback). */
+    @Volatile
+    private var permissionModeKnown: Boolean = true
 
     /** Receives every `config.patch` result (null on RPC failure);
      *  the VM consumes it for transient pending-config badges. */

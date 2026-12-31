@@ -27,8 +27,6 @@
     <string name="chat_metrics_in">вх %1$s</string>
     <string name="chat_metrics_out">исх %1$s</string>
     <string name="chat_metrics_placeholder">…</string>
-    <string name="chat_status_context">ctx %1$d%%</string>
-    <string name="chat_status_context_under_one_percent">ctx &lt;1%</string>
     <string name="chat_status_context_unknown">ctx —</string>
     <string name="chat_status_model_description">Модель: %1$s</string>
     <string name="chat_status_no_session">Нет сессии</string>
