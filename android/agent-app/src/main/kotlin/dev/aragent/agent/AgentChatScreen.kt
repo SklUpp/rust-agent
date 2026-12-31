@@ -547,6 +547,16 @@ fun AgentChatScreen(
                                             )
                                         }
                                     }
+                                    if (preview.skippedNestedRepos.isNotEmpty()) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.rewind_skipped_nested_repos,
+                                                preview.skippedNestedRepos.joinToString(", "),
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -68,6 +68,10 @@ pub struct ShadowLimits {
 	/// Wall-clock scan budget; exceeding it skips remaining entries
 	/// non-fatally and marks the result `capped`.
 	pub max_scan_duration:          Duration,
+	/// Extra gitignore-style exclusion patterns supplied by config.
+	/// Applied on top of the hard exclusion floor (they can only
+	/// narrow the captured tree).
+	pub excludes:                   Vec<String>,
 }
 
 impl Default for ShadowLimits {
@@ -77,6 +81,7 @@ impl Default for ShadowLimits {
 			untracked_binary_max_bytes: DEFAULT_UNTRACKED_BINARY_MAX_BYTES,
 			max_files:                  DEFAULT_MAX_FILES,
 			max_scan_duration:          Duration::from_secs(DEFAULT_MAX_SCAN_SECONDS),
+			excludes:                   Vec::new(),
 		}
 	}
 }
@@ -122,6 +127,17 @@ pub struct ShadowDiffPreview {
 	pub diff:      String,
 	/// Whether output was cut at the preview byte limit.
 	pub truncated: bool,
+}
+
+/// What [`ShadowRepo::shadow_diff_preview_worktree_full`] returns: the
+/// worktree preview diff plus nested repositories skipped by the capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShadowWorktreePreview {
+	/// Checkpoint-to-worktree unified diff, bounded like
+	/// [`ShadowDiffPreview`].
+	pub diff:                 ShadowDiffPreview,
+	/// Nested repositories skipped during the transient worktree capture.
+	pub skipped_nested_repos: Vec<String>,
 }
 
 /// What [`ShadowRepo::shadow_prune`] did.
@@ -255,9 +271,23 @@ impl ShadowRepo {
 		from_ref: &str,
 		limits: &ShadowLimits,
 	) -> Result<ShadowDiffPreview> {
+		Ok(self
+			.shadow_diff_preview_worktree_full(from_ref, limits)?
+			.diff)
+	}
+
+	/// Like [`Self::shadow_diff_preview_worktree`] and also reports the
+	/// nested repositories the transient capture skipped, so rewind UIs
+	/// can warn about directories that will not be restored.
+	pub fn shadow_diff_preview_worktree_full(
+		&self,
+		from_ref: &str,
+		limits: &ShadowLimits,
+	) -> Result<ShadowWorktreePreview> {
 		let from = self.read_checkpoint_tree(from_ref)?;
-		let (to, _stats) = self.capture_tree(limits, true)?;
-		self.render_tree_diff(from, to)
+		let (to, stats) = self.capture_tree(limits, true)?;
+		let diff = self.render_tree_diff(from, to)?;
+		Ok(ShadowWorktreePreview { diff, skipped_nested_repos: stats.skipped_nested_repos })
 	}
 
 	/// Delete checkpoint refs beyond `keep_per_session` (newest numeric seq
@@ -285,6 +315,21 @@ impl ShadowRepo {
 		mark_reachable(&repo, &live, &mut marked);
 		let objects_removed = self.sweep_loose_objects(&marked, grace)?;
 		Ok(ShadowPruneReport { refs_removed, objects_removed })
+	}
+
+	/// Delete every shadow checkpoint ref (and safety rollback ref) for
+	/// `session` and return the number of ref files removed. Only the
+	/// validated session cage under the private shadow gitdir is
+	/// touched; a missing directory is `Ok(0)`.
+	pub fn delete_session_refs(&self, session: &str) -> Result<usize> {
+		mutate::validate_checkpoint_session(session)?;
+		let _lock = OpLock::acquire(&self.store)?;
+		let mut removed = 0usize;
+		for base in [CHECKPOINT_REFS_DIR, ROLLBACK_REF_PREFIX.trim_end_matches('/')] {
+			removed =
+				removed.saturating_add(self.delete_ref_dir(&self.gitdir.join(base).join(session))?);
+		}
+		Ok(removed)
 	}
 
 	/// Restore the workspace to `checkpoint` with diff-scoped delete of files
@@ -374,6 +419,7 @@ impl ShadowRepo {
 		let tracked = self.production_tracked_paths();
 		let started = Instant::now();
 		let mut rules: Vec<IgnoreRule> = Vec::new();
+		let exclude_rules = parse_gitignore(&limits.excludes.join("\n"), "");
 		let mut candidates: Vec<Candidate> = Vec::new();
 		let mut stats = CaptureStats::default();
 		walk_workspace(
@@ -381,6 +427,7 @@ impl ShadowRepo {
 			&self.workspace_root,
 			"",
 			&mut rules,
+			&exclude_rules,
 			&tracked,
 			limits,
 			started,
@@ -663,6 +710,84 @@ impl ShadowRepo {
 		Ok(removed)
 	}
 
+	fn delete_ref_dir(&self, dir: &Path) -> Result<usize> {
+		let entries = match fs::read_dir(dir) {
+			Ok(entries) => entries,
+			Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+			Err(error) => return Err(error.into()),
+		};
+		let mut removed = 0usize;
+		let mut skipped_locked = false;
+		for entry in entries.flatten() {
+			let path = entry.path();
+			if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+				continue;
+			}
+			if path.extension().is_some_and(|ext| ext == "lock") {
+				continue;
+			}
+			let lock_path = lock_path_for(&path);
+			if lock_path.exists() {
+				skipped_locked = true;
+				continue;
+			}
+			let lock = match fs::OpenOptions::new()
+				.write(true)
+				.create_new(true)
+				.open(&lock_path)
+			{
+				Ok(file) => file,
+				Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+					skipped_locked = true;
+					continue;
+				},
+				Err(error) => return Err(error.into()),
+			};
+			drop(lock);
+			match fs::remove_file(&path) {
+				Ok(()) => {
+					let _ = fs::remove_file(&lock_path);
+					removed = removed.saturating_add(1);
+				},
+				Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+					let _ = fs::remove_file(&lock_path);
+				},
+				Err(error) => {
+					let _ = fs::remove_file(&lock_path);
+					return Err(error.into());
+				},
+			}
+		}
+		// Sweep orphan insuring locks whose ref is already gone.
+		if let Ok(entries) = fs::read_dir(dir) {
+			for entry in entries.flatten() {
+				let path = entry.path();
+				let Some(stem) = path
+					.file_name()
+					.and_then(|name| name.to_str())
+					.and_then(|name| name.strip_suffix(".lock"))
+				else {
+					continue;
+				};
+				if !dir.join(stem).exists() {
+					let _ = fs::remove_file(&path);
+				}
+			}
+		}
+		if !skipped_locked {
+			match fs::remove_dir(dir) {
+				Ok(()) => {},
+				Err(error)
+					if matches!(
+						error.kind(),
+						std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+					) => {},
+				Err(error) => return Err(error.into()),
+			}
+		}
+		Ok(removed)
+	}
+
 	fn sweep_loose_objects(&self, marked: &BTreeSet<String>, grace: Duration) -> Result<usize> {
 		let objects = self.gitdir.join("objects");
 		let dirs = match fs::read_dir(&objects) {
@@ -865,6 +990,7 @@ fn walk_workspace(
 	dir: &Path,
 	rel_dir: &str,
 	rules: &mut Vec<IgnoreRule>,
+	exclude_rules: &[IgnoreRule],
 	tracked: &BTreeSet<String>,
 	limits: &ShadowLimits,
 	started: Instant,
@@ -936,7 +1062,7 @@ fn walk_workspace(
 			},
 		};
 		let file_type = metadata.file_type();
-		if name == ".aragent-tmp" || is_env_excluded(&name) {
+		if name == ".aragent-tmp" || is_env_excluded(&name) || is_ignored(&rel, exclude_rules) {
 			continue;
 		}
 		if file_type.is_symlink() {
@@ -965,7 +1091,18 @@ fn walk_workspace(
 				stats.skipped_nested_repos.push(rel);
 				continue;
 			}
-			walk_workspace(root, &path, &rel, rules, tracked, limits, started, candidates, stats)?;
+			walk_workspace(
+				root,
+				&path,
+				&rel,
+				rules,
+				exclude_rules,
+				tracked,
+				limits,
+				started,
+				candidates,
+				stats,
+			)?;
 			continue;
 		}
 		if !file_type.is_file() {
@@ -1998,6 +2135,45 @@ mod tests {
 			assert_eq!(before_item.1, after_item.1);
 			assert_eq!(before_item.2, after_item.2, "user .git file mtime changed: {}", before_item.0);
 		}
+	}
+
+	#[test]
+	fn excludes_and_worktree_preview_report_nested_and_delete_session_refs() {
+		let (app_data, _workspace, root) = fixture();
+		write(&root, "keep.txt", b"keep");
+		write(&root, "dist/app.js", b"built");
+		write(&root, "nested/.git/HEAD", b"ref: refs/heads/main\n");
+		write(&root, "nested/file.txt", b"nested");
+		let shadow = ShadowRepo::open_or_init(app_data.path(), &root).unwrap();
+		let limits = ShadowLimits { excludes: vec!["dist/".to_owned()], ..ShadowLimits::default() };
+		let captured = shadow.capture_with_limits("session-a", 1, &limits).unwrap();
+		let repo = shadow.open_shadow_gix().unwrap();
+		let tree = gix::ObjectId::from_hex(captured.tree.as_bytes()).unwrap();
+		let index = repo.index_from_tree(&tree).unwrap();
+		let names: Vec<String> = index
+			.entries()
+			.iter()
+			.map(|entry| entry.path(&index).to_str_lossy().into_owned())
+			.collect();
+		assert!(names.contains(&"keep.txt".to_owned()));
+		assert!(!names.contains(&"dist/app.js".to_owned()));
+		write(&root, "keep.txt", b"changed");
+		let preview = shadow
+			.shadow_diff_preview_worktree_full(&captured.token, &limits)
+			.unwrap();
+		assert!(preview.diff.diff.contains("keep.txt"));
+		assert_eq!(preview.skipped_nested_repos, vec!["nested".to_owned()]);
+		shadow.capture_with_limits("session-b", 1, &limits).unwrap();
+		let removed = shadow.delete_session_refs("session-a").unwrap();
+		assert_eq!(removed, 1);
+		assert!(!shadow.gitdir().join(&captured.token).exists());
+		assert!(
+			shadow
+				.gitdir()
+				.join("refs/aragent/checkpoints/session-b/1")
+				.exists()
+		);
+		assert!(shadow.delete_session_refs("bad/session").is_err());
 	}
 
 	#[test]

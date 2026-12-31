@@ -172,6 +172,9 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("context.memory_index_bytes", context_memory_index_bytes);
 	present!("context.append_system_prompt", context_append_system_prompt);
 	present!("checkpoints.per_turn", checkpoints_per_turn);
+	present!("checkpoints.max_file_mb", checkpoints_max_file_mb);
+	present!("checkpoints.max_turns_per_session", checkpoints_max_turns_per_session);
+	present!("checkpoints.excludes", checkpoints_excludes);
 	present!("memory.enabled", memory_enabled);
 	present!("memory.recall_limit", memory_recall_limit);
 	present!("embeddings.backend", embeddings_backend);
@@ -390,6 +393,15 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(v) = patch.checkpoints_per_turn {
 		section(&mut root, "checkpoints").insert("per_turn".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.checkpoints_max_file_mb {
+		section(&mut root, "checkpoints").insert("max_file_mb".into(), int(v));
+	}
+	if let Some(n) = patch.checkpoints_max_turns_per_session {
+		section(&mut root, "checkpoints").insert("max_turns_per_session".into(), int_usize(n));
+	}
+	if let Some(list) = &patch.checkpoints_excludes {
+		section(&mut root, "checkpoints").insert("excludes".into(), str_array(list));
 	}
 	if let Some(v) = patch.memory_enabled {
 		section(&mut root, "memory").insert("enabled".into(), toml::Value::Boolean(v));
@@ -912,6 +924,12 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("context.memory_index_bytes", serde_json::json!(config.context_memory_index_bytes));
 	put!("context.append_system_prompt", serde_json::json!(config.context_append_system_prompt));
 	put!("checkpoints.per_turn", serde_json::json!(config.checkpoints_per_turn));
+	put!("checkpoints.max_file_mb", serde_json::json!(config.checkpoints_max_file_mb));
+	put!(
+		"checkpoints.max_turns_per_session",
+		serde_json::json!(config.checkpoints_max_turns_per_session)
+	);
+	put!("checkpoints.excludes", serde_json::json!(config.checkpoints_excludes));
 	put!("memory.enabled", serde_json::json!(config.memory_enabled));
 	put!("memory.recall_limit", serde_json::json!(config.memory_recall_limit));
 	put!("embeddings.backend", serde_json::json!(config.embeddings_backend));

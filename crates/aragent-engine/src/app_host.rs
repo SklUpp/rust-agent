@@ -21,11 +21,11 @@ use crate::{
 	hooks::{HookPipeline, HookWarning, ProjectHooks, ProjectHooksLoad, ProjectHooksLoader},
 	ports::{
 		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
-		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitDiffRequest, GitPort, GitUrlHandler,
-		HttpUrlHandler, InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway,
-		OpenedSession, Policy, RewoundJournal, SessionExportFormat, SessionHit, SessionLog,
-		SessionSearchPort, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
+		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
+		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
+		RewoundJournal, SessionExportFormat, SessionHit, SessionLog, SessionSearchPort, Shell,
+		SkillUrlHandler, ToolProgress, UnavailableArtifactStore, UnavailableAskPort,
+		UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
 		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
 		WorkspaceBundle, WorkspaceResolver, estimate_context_breakdown, estimate_text_tokens,
 		wait_cancelled,
@@ -1144,20 +1144,15 @@ impl AppHost {
 		}
 		let git = self.session_git_port(session_id).await?;
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), seq);
-		let request = GitDiffRequest {
-			base:             Some(checkpoint.ref_name()),
-			head:             None,
-			staged:           false,
-			paths:            Vec::new(),
-			context:          None,
-			// Probe past the cap by a max UTF-8 sequence length so the
-			// port's char-boundary walk-down cannot land exactly on the
-			// cap when bytes were dropped (keeps the truncated flag exact).
-			max_output_bytes: Some(crate::protocol::REWIND_PREVIEW_MAX_BYTES + 4),
-		};
-		let raw = git.diff(&request).await?;
-		let (diff, truncated) = truncate_rewind_preview(&raw);
-		Ok(SessionRewindPreviewResult { session_id: session_id.to_owned(), seq, diff, truncated })
+		let preview = git.checkpoint_preview(&checkpoint).await?;
+		let (diff, truncated_again) = truncate_rewind_preview(&preview.diff);
+		Ok(SessionRewindPreviewResult {
+			session_id: session_id.to_owned(),
+			seq,
+			diff,
+			truncated: preview.truncated || truncated_again,
+			skipped_nested_repos: preview.skipped_nested_repos,
+		})
 	}
 
 	/// Git port for a stored session's workspace without activation:

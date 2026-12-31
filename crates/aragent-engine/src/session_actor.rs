@@ -838,12 +838,19 @@ impl SessionActor {
 	/// convention: a checkpoint is keyed by the target turn's
 	/// user-message journal seq and holds the state before that turn;
 	/// `apply_rewind(user_seq)` restores the same ref. Best-effort:
-	/// non-repo workspaces, reftable repos, hosts without git, or a
-	/// backend failure leave the turn running without a checkpoint
-	/// (absence must never fail the turn).
+	/// non-repo workspaces, reftable repos, hosts without a shadow
+	/// store, or a backend failure leave the turn running without a
+	/// checkpoint (absence must never fail the turn).
 	async fn create_turn_checkpoint(git: &dyn GitPort, session_id: &str, user_seq: u64) {
 		let checkpoint = CheckpointRef::new(session_id.to_owned(), user_seq);
-		let _ = git.create_checkpoint(&checkpoint).await;
+		if let Err(error) = git.create_checkpoint(&checkpoint).await {
+			tracing::warn!(
+				ev = "turn.checkpoint_create_failed",
+				sid = %session_id,
+				seq = user_seq,
+				error = %error,
+			);
+		}
 	}
 
 	/// Best-effort rewind checkpoint hook: restore the workspace to the

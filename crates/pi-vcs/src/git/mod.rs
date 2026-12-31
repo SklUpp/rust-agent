@@ -27,7 +27,7 @@ pub use mutate::detach_git_dir;
 pub use patch::{join_patches, validate_hunk_selections};
 pub use shadow::{
 	ShadowCapture, ShadowDiffPreview, ShadowLimits, ShadowPruneReport, ShadowRepo,
-	ShadowRestoreReport,
+	ShadowRestoreReport, ShadowWorktreePreview,
 };
 
 use crate::{

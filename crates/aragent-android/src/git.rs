@@ -18,11 +18,14 @@ use std::{
 };
 
 use aragent_engine::{
-	ApiError, CheckpointRef, ErrorCode, GitCommit, GitDiffRequest, GitFileScope, GitLogRequest,
-	GitPort, HeadState, RepoInfo, RepoStatus, Result,
+	ApiError, AppConfig, CheckpointPreview, CheckpointRef, ErrorCode, GitCommit, GitDiffRequest,
+	GitFileScope, GitLogRequest, GitPort, HeadState, RepoInfo, RepoStatus, Result,
 };
 use async_trait::async_trait;
-use pi_vcs::{DiffOptions, Error as VcsError, HeadState as VcsHeadState, Repo};
+use pi_vcs::{
+	DiffOptions, Error as VcsError, HeadState as VcsHeadState, Repo,
+	git::{ShadowLimits, ShadowRepo},
+};
 
 /// WP-4 provisioning installs the pinned binary path under this variable;
 /// `PI_GIT_BIN` remains the canonical pi-vcs variable and takes precedence.
@@ -35,21 +38,34 @@ const MAX_BLOB_BYTES: usize = 4 * 1024 * 1024;
 /// Upper bound for `find`'s `recent:<N>` scope.
 const MAX_RECENT_SCOPE_COMMITS: usize = 100;
 
+/// Retention cap used when the host did not pass a configured value.
+const DEFAULT_MAX_TURNS_PER_SESSION: usize = 50;
+
+/// Build shadow capture limits from the effective configuration.
+#[must_use]
+pub fn shadow_limits_from_config(config: &AppConfig) -> ShadowLimits {
+	ShadowLimits {
+		max_file_mb: config.checkpoints_max_file_mb,
+		excludes: config.checkpoints_excludes.clone(),
+		..ShadowLimits::default()
+	}
+}
+
 struct Inner {
-	root:                 PathBuf,
+	root:                  PathBuf,
 	/// Explicit pin passed to pi-vcs when `ARAGENT_GIT_BIN` is configured and
 	/// `PI_GIT_BIN` is not (pi-vcs resolves `PI_GIT_BIN` itself).
-	git_bin:              Option<PathBuf>,
+	git_bin:               Option<PathBuf>,
 	/// Release the retained gitoxide handle after each operation. Default
 	/// `true` (bounded memory between calls); disabling keeps it warm.
-	release_gix_after_op: bool,
+	release_gix_after_op:  bool,
 	/// Discovered repository, cached once found. A miss is re-probed on each
 	/// call so a later `git init` in the workspace is picked up. The
 	/// pi-vcs discovery handle stays cached, but `run_blocking` releases
 	/// its retained gitoxide handle after every operation:
 	/// between operations this port retains only discovery paths, and
 	/// pack indexes/config snapshots are reopened on demand.
-	repo:                 OnceLock<Repo>,
+	repo:                  OnceLock<Repo>,
 	/// Serializes every repository operation for
 	/// this workspace root. Concurrent tool calls share one port (and
 	/// one gix/CLI process pool), so without it parallel checkpoints,
@@ -58,7 +74,15 @@ struct Inner {
 	/// inside `spawn_blocking` tasks, never across an await point.
 	/// Read-only CLI calls already pass `--no-optional-locks` in
 	/// pi-vcs (`cli.rs`), so the mutex is the missing half.
-	op_lock:              Arc<Mutex<()>>,
+	op_lock:               Arc<Mutex<()>>,
+	/// App-data base dir for the private shadow checkpoint store
+	/// (`<dir>/checkpoints/<workspace_hash>/`). `None` keeps checkpoint
+	/// operations unavailable instead of touching the user's `.git`.
+	shadow_dir:            Option<PathBuf>,
+	/// Capture limits wired from `[checkpoints]` config.
+	shadow_limits:         ShadowLimits,
+	/// Shadow ref retention cap (`[checkpoints].max_turns_per_session`).
+	max_turns_per_session: usize,
 }
 
 /// [`GitPort`] rooted at one workspace directory. Cheap to clone: clones
@@ -91,6 +115,9 @@ impl AndroidGitPort {
 				release_gix_after_op: true,
 				repo: OnceLock::new(),
 				op_lock: Arc::new(Mutex::new(())),
+				shadow_dir: None,
+				shadow_limits: ShadowLimits::default(),
+				max_turns_per_session: DEFAULT_MAX_TURNS_PER_SESSION,
 			}),
 		}
 	}
@@ -98,23 +125,67 @@ impl AndroidGitPort {
 	/// Builder: toggle releasing the retained gitoxide handle after each
 	/// operation (default `true`).
 	#[must_use]
-	pub fn with_release_gix_after_op(mut self, release_gix_after_op: bool) -> Self {
+	pub fn with_release_gix_after_op(self, release_gix_after_op: bool) -> Self {
+		self.with_inner_mut(|inner| inner.release_gix_after_op = release_gix_after_op)
+	}
+
+	/// Builder: point checkpoint operations at the app-data base dir
+	/// (`<dir>/checkpoints/<workspace_hash>/`). Checkpoints are
+	/// unavailable until this is set, so the user's `.git` is never
+	/// mutated.
+	#[must_use]
+	pub fn with_shadow_dir(self, app_data_dir: PathBuf) -> Self {
+		self.with_inner_mut(|inner| inner.shadow_dir = Some(app_data_dir))
+	}
+
+	/// Builder: capture limits for the shadow checkpoint store.
+	#[must_use]
+	pub fn with_shadow_limits(self, limits: ShadowLimits) -> Self {
+		self.with_inner_mut(|inner| inner.shadow_limits = limits)
+	}
+
+	/// Builder: retention cap for per-session shadow checkpoints.
+	#[must_use]
+	pub fn with_max_turns_per_session(self, max_turns_per_session: usize) -> Self {
+		self.with_inner_mut(|inner| {
+			inner.max_turns_per_session = max_turns_per_session.max(1);
+		})
+	}
+
+	fn with_inner_mut(mut self, update: impl FnOnce(&mut Inner)) -> Self {
 		if let Some(inner) = Arc::get_mut(&mut self.inner) {
-			inner.release_gix_after_op = release_gix_after_op;
+			update(inner);
 			return self;
 		}
-		let root = self.inner.root.clone();
-		let git_bin = self.inner.git_bin.clone();
-		self.inner = Arc::new(Inner {
-			root,
-			git_bin,
-			release_gix_after_op,
-			repo: OnceLock::new(),
-			// Share the lock: clones made before this builder call
-			// must keep serializing against the same operation lock.
-			op_lock: Arc::clone(&self.inner.op_lock),
-		});
+		// Rebuild the shared inner while keeping the operation lock:
+		// clones made before this builder call must keep serializing
+		// against the same lock.
+		let mut inner = Inner {
+			root:                  self.inner.root.clone(),
+			git_bin:               self.inner.git_bin.clone(),
+			release_gix_after_op:  self.inner.release_gix_after_op,
+			repo:                  OnceLock::new(),
+			op_lock:               Arc::clone(&self.inner.op_lock),
+			shadow_dir:            self.inner.shadow_dir.clone(),
+			shadow_limits:         self.inner.shadow_limits.clone(),
+			max_turns_per_session: self.inner.max_turns_per_session,
+		};
+		update(&mut inner);
+		self.inner = Arc::new(inner);
 		self
+	}
+
+	fn shadow_repo(&self) -> Result<Option<ShadowRepo>> {
+		let Some(app_data_dir) = &self.inner.shadow_dir else {
+			return Ok(None);
+		};
+		ShadowRepo::open_or_init(app_data_dir, &self.inner.root)
+			.map(Some)
+			.map_err(map_vcs_error)
+	}
+
+	fn checkpoints_unavailable<T>() -> Result<T> {
+		Err(ApiError::new(ErrorCode::Unavailable, "git checkpoints are unavailable in this host"))
 	}
 
 	/// Serializes one repository operation. Callers are the
@@ -357,34 +428,61 @@ impl AndroidGitPort {
 	}
 
 	fn create_checkpoint_sync(&self, checkpoint: &CheckpointRef) -> Result<()> {
-		let repo = self.require_repo()?;
-		let token = repo
-			.create_checkpoint(&checkpoint.session_id, checkpoint.turn_seq)
+		let Some(shadow) = self.shadow_repo()? else {
+			return Self::checkpoints_unavailable();
+		};
+		shadow
+			.capture_with_limits(
+				&checkpoint.session_id,
+				checkpoint.turn_seq,
+				&self.inner.shadow_limits,
+			)
 			.map_err(map_vcs_error)?;
-		if token != checkpoint.ref_name() {
-			return Err(ApiError::internal("git checkpoint reference mismatch"));
+		let keep = self.inner.max_turns_per_session;
+		if checkpoint.turn_seq > keep as u64
+			&& let Err(error) = shadow.shadow_prune(keep)
+		{
+			tracing::warn!(ev = "git.shadow_prune_failed", error = %error);
 		}
 		Ok(())
 	}
 
 	fn restore_checkpoint_sync(&self, checkpoint: &CheckpointRef) -> Result<()> {
-		let repo = self.require_repo()?;
-		repo
-			.restore_checkpoint(&checkpoint.ref_name())
+		let Some(shadow) = self.shadow_repo()? else {
+			return Self::checkpoints_unavailable();
+		};
+		shadow
+			.restore_diff_scoped_with_limits(&checkpoint.ref_name(), &self.inner.shadow_limits)
+			.map(|_| ())
 			.map_err(map_vcs_error)
 	}
 
-	/// Remove `refs/aragent/checkpoints/<session_id>/*` from the user's
-	/// repository when one is discovered. Outside a repository there are no
-	/// refs to clean, so the call is a no-op.
+	fn checkpoint_preview_sync(&self, checkpoint: &CheckpointRef) -> Result<CheckpointPreview> {
+		let Some(shadow) = self.shadow_repo()? else {
+			return Self::checkpoints_unavailable();
+		};
+		let preview = shadow
+			.shadow_diff_preview_worktree_full(&checkpoint.ref_name(), &self.inner.shadow_limits)
+			.map_err(map_vcs_error)?;
+		Ok(CheckpointPreview {
+			diff:                 preview.diff.diff,
+			truncated:            preview.diff.truncated,
+			skipped_nested_repos: preview.skipped_nested_repos,
+		})
+	}
+
+	/// Remove this session's shadow checkpoint and rollback refs, then run
+	/// the mark-and-sweep prune hook. The user's `.git` is never touched.
 	fn delete_session_checkpoints_sync(&self, session_id: &str) -> Result<()> {
-		let Some(repo) = self.find_repo()? else {
+		let Some(shadow) = self.shadow_repo()? else {
 			return Ok(());
 		};
-		repo
-			.as_git()
-			.delete_checkpoints(session_id)
+		shadow
+			.delete_session_refs(session_id)
 			.map_err(map_vcs_error)?;
+		if let Err(error) = shadow.shadow_prune(self.inner.max_turns_per_session) {
+			tracing::warn!(ev = "git.shadow_prune_failed", error = %error);
+		}
 		Ok(())
 	}
 
@@ -503,6 +601,13 @@ impl GitPort for AndroidGitPort {
 			.await
 	}
 
+	async fn checkpoint_preview(&self, checkpoint: &CheckpointRef) -> Result<CheckpointPreview> {
+		let checkpoint = checkpoint.clone();
+		self
+			.run_blocking(move |port| port.checkpoint_preview_sync(&checkpoint))
+			.await
+	}
+
 	async fn write_tree(&self, session_id: &str) -> Result<String> {
 		let session_id = session_id.to_owned();
 		self
@@ -512,8 +617,8 @@ impl GitPort for AndroidGitPort {
 
 	async fn dispose_session(&self, session_id: &str) {
 		let session_id = session_id.to_owned();
-		// Session delete is best-effort for git hygiene: checkpoint refs
-		// disappear when the journal is gone, never failing the delete.
+		// Session delete is best-effort for shadow checkpoint hygiene:
+		// refs disappear with the journal and never fail the delete.
 		if let Err(error) = self
 			.run_blocking(move |port| port.delete_session_checkpoints_sync(&session_id))
 			.await
@@ -623,7 +728,7 @@ fn map_vcs_error(error: VcsError) -> ApiError {
 
 #[cfg(test)]
 mod tests {
-	use std::fs;
+	use std::{fs, process::Command, time::SystemTime};
 
 	use aragent_engine::unique_id;
 
@@ -633,6 +738,62 @@ mod tests {
 		let root = std::env::temp_dir().join(format!("aragent-git-{}", unique_id("t")));
 		fs::create_dir_all(&root).expect("temp root");
 		root
+	}
+
+	fn shadow_port(root: &Path, app_data: &Path) -> AndroidGitPort {
+		AndroidGitPort::new(root.to_path_buf()).with_shadow_dir(app_data.to_path_buf())
+	}
+
+	fn init_git_repo(root: &Path) {
+		let status = Command::new("git")
+			.current_dir(root)
+			.args(["init", "-q"])
+			.status()
+			.expect("run git init");
+		assert!(status.success(), "git init failed");
+		let status = Command::new("git")
+			.current_dir(root)
+			.args(["add", "-A"])
+			.status()
+			.expect("run git add");
+		assert!(status.success(), "git add failed");
+	}
+
+	fn snapshot_tree(root: &Path) -> Vec<(String, Vec<u8>, SystemTime)> {
+		fn visit(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>, SystemTime)>) {
+			let mut entries: Vec<_> = fs::read_dir(dir).expect("read dir").flatten().collect();
+			entries.sort_by_key(std::fs::DirEntry::file_name);
+			for entry in entries {
+				let path = entry.path();
+				let meta = fs::symlink_metadata(&path).expect("metadata");
+				if meta.file_type().is_dir() {
+					visit(root, &path, out);
+				} else if meta.file_type().is_file() {
+					let relative = path
+						.strip_prefix(root)
+						.expect("relative")
+						.to_string_lossy()
+						.into_owned();
+					out.push((
+						relative,
+						fs::read(&path).expect("read"),
+						meta.modified().expect("mtime"),
+					));
+				}
+			}
+		}
+		let mut out = Vec::new();
+		visit(root, root, &mut out);
+		out
+	}
+
+	fn shadow_store_dir(app_data: &Path) -> PathBuf {
+		fs::read_dir(app_data.join("checkpoints"))
+			.expect("checkpoints dir")
+			.flatten()
+			.map(|entry| entry.path())
+			.find(|path| path.join("meta.json").is_file())
+			.expect("shadow store")
 	}
 
 	#[tokio::test]
@@ -651,13 +812,13 @@ mod tests {
 		let error = port
 			.create_checkpoint(&checkpoint)
 			.await
-			.expect_err("checkpoint outside repo");
-		assert_eq!(error.code, ErrorCode::NotFound);
+			.expect_err("checkpoint without shadow store");
+		assert_eq!(error.code, ErrorCode::Unavailable);
 		let error = port
 			.restore_checkpoint(&checkpoint)
 			.await
-			.expect_err("restore outside repo");
-		assert_eq!(error.code, ErrorCode::NotFound);
+			.expect_err("restore without shadow store");
+		assert_eq!(error.code, ErrorCode::Unavailable);
 		let error = port
 			.log(&GitLogRequest::default())
 			.await
@@ -721,5 +882,151 @@ mod tests {
 		let touched = untracked_tree_hash(&root, &sorted);
 		assert_ne!(stamped, touched, "mtime change must move the hash");
 		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn checkpoint_capture_leaves_real_git_metadata_untouched() {
+		let root = temp_root();
+		let app_data = temp_root();
+		fs::write(root.join("tracked.txt"), "v1\n").expect("write tracked");
+		init_git_repo(&root);
+		let git_dir = root.join(".git");
+		let before = snapshot_tree(&git_dir);
+		let port = shadow_port(&root, &app_data);
+		port
+			.create_checkpoint(&CheckpointRef::new("s-git", 1))
+			.await
+			.expect("checkpoint in real repo");
+		fs::write(root.join("tracked.txt"), "v2\n").expect("modify tracked");
+		port
+			.create_checkpoint(&CheckpointRef::new("s-git", 2))
+			.await
+			.expect("second checkpoint");
+		let after = snapshot_tree(&git_dir);
+		assert_eq!(before.len(), after.len(), "user .git file set changed");
+		for (before_item, after_item) in before.iter().zip(after.iter()) {
+			assert_eq!(before_item.0, after_item.0);
+			assert_eq!(before_item.1, after_item.1, "user .git content changed: {}", before_item.0);
+			assert_eq!(before_item.2, after_item.2, "user .git mtime changed: {}", before_item.0);
+		}
+		assert!(shadow_store_dir(&app_data).join("gitdir").is_dir());
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_dir_all(&app_data);
+	}
+
+	#[tokio::test]
+	async fn rewind_preview_returns_diff_and_skipped_nested_repos() {
+		let root = temp_root();
+		let app_data = temp_root();
+		fs::write(root.join("tracked.txt"), "v1\n").expect("write tracked");
+		fs::create_dir_all(root.join("nested/.git")).expect("nested git dir");
+		fs::write(root.join("nested/.git/HEAD"), "ref: refs/heads/main\n").expect("nested head");
+		fs::write(root.join("nested/file.txt"), "nested\n").expect("nested file");
+		let port = shadow_port(&root, &app_data);
+		let checkpoint = CheckpointRef::new("s-preview", 1);
+		port
+			.create_checkpoint(&checkpoint)
+			.await
+			.expect("checkpoint");
+		fs::write(root.join("tracked.txt"), "v2\n").expect("modify tracked");
+		let preview = port.checkpoint_preview(&checkpoint).await.expect("preview");
+		assert!(!preview.truncated);
+		assert!(preview.diff.contains("tracked.txt"), "diff: {}", preview.diff);
+		assert!(
+			preview.diff.contains("-v1") && preview.diff.contains("+v2"),
+			"diff: {}",
+			preview.diff
+		);
+		assert_eq!(preview.skipped_nested_repos, vec!["nested".to_string()]);
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_dir_all(&app_data);
+	}
+
+	#[tokio::test]
+	async fn restore_rolls_back_post_checkpoint_changes_and_keeps_safety_snapshot() {
+		let root = temp_root();
+		let app_data = temp_root();
+		fs::write(root.join("a.txt"), "v1").expect("write a");
+		let port = shadow_port(&root, &app_data);
+		let checkpoint = CheckpointRef::new("s-restore", 1);
+		port
+			.create_checkpoint(&checkpoint)
+			.await
+			.expect("checkpoint");
+		fs::write(root.join("a.txt"), "v2").expect("modify a");
+		fs::write(root.join("new.txt"), "new").expect("write new");
+		port.restore_checkpoint(&checkpoint).await.expect("restore");
+		assert_eq!(fs::read_to_string(root.join("a.txt")).expect("read a"), "v1");
+		assert!(!root.join("new.txt").exists(), "post-checkpoint file must be removed");
+		let rollback_dir =
+			shadow_store_dir(&app_data).join("gitdir/refs/aragent/rollbacks/s-restore");
+		let rollbacks: Vec<_> = fs::read_dir(&rollback_dir)
+			.expect("rollback ref dir")
+			.flatten()
+			.filter(|entry| !entry.path().extension().is_some_and(|ext| ext == "lock"))
+			.map(|entry| entry.file_name().to_string_lossy().into_owned())
+			.collect();
+		assert!(
+			rollbacks.iter().any(|name| name.starts_with("rollback-1-")),
+			"safety snapshot ref missing: {rollbacks:?}"
+		);
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_dir_all(&app_data);
+	}
+
+	#[tokio::test]
+	async fn dispose_session_removes_only_that_sessions_shadow_refs() {
+		let root = temp_root();
+		let app_data = temp_root();
+		fs::write(root.join("a.txt"), "a").expect("write a");
+		let port = shadow_port(&root, &app_data);
+		port
+			.create_checkpoint(&CheckpointRef::new("s-del", 1))
+			.await
+			.expect("checkpoint del");
+		port
+			.create_checkpoint(&CheckpointRef::new("s-keep", 1))
+			.await
+			.expect("checkpoint keep");
+		let store = shadow_store_dir(&app_data);
+		assert!(
+			store
+				.join("gitdir/refs/aragent/checkpoints/s-del/1")
+				.is_file()
+		);
+		port.dispose_session("s-del").await;
+		assert!(!store.join("gitdir/refs/aragent/checkpoints/s-del").exists());
+		assert!(
+			store
+				.join("gitdir/refs/aragent/checkpoints/s-keep/1")
+				.is_file()
+		);
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_dir_all(&app_data);
+	}
+
+	#[tokio::test]
+	async fn checkpoint_failure_on_unwritable_shadow_dir_keeps_port_usable() {
+		let root = temp_root();
+		fs::write(root.join("a.txt"), "a").expect("write a");
+		init_git_repo(&root);
+		let blocked = temp_root();
+		fs::remove_dir_all(&blocked).expect("clear temp dir");
+		fs::write(&blocked, b"not a directory").expect("block shadow root");
+		let port = AndroidGitPort::new(root.clone()).with_shadow_dir(blocked.clone());
+		let error = port
+			.create_checkpoint(&CheckpointRef::new("s-fail", 1))
+			.await
+			.expect_err("checkpoint must fail on blocked shadow dir");
+		assert_eq!(error.code, ErrorCode::Internal);
+		assert!(port.repo_info().await.expect("repo info").is_some());
+		let tree = port
+			.write_tree("s-fail")
+			.await
+			.expect("write_tree still works");
+		assert!(!tree.is_empty());
+		port.status().await.expect("status still works");
+		let _ = fs::remove_dir_all(&root);
+		let _ = fs::remove_file(&blocked);
 	}
 }

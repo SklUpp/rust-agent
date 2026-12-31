@@ -30,12 +30,43 @@ use aragent_engine::{
 	WorkspaceBundle, WorkspaceResolver,
 };
 use async_trait::async_trait;
+use pi_vcs::git::ShadowLimits;
 
 use crate::{
 	artifacts::FsArtifactStore, eval_kernel::AndroidEvalKernel, file_search::WalkerFileSearch,
 	git::AndroidGitPort, io_error, paths::ContainedRoot, shell::PiShellAdapter,
 	workspace::AppPrivateWorkspace,
 };
+
+/// Shadow checkpoint settings shared by every git port the manager builds.
+#[derive(Debug, Clone)]
+struct ShadowSettings {
+	app_data_dir:          Option<PathBuf>,
+	limits:                ShadowLimits,
+	max_turns_per_session: usize,
+}
+
+impl Default for ShadowSettings {
+	fn default() -> Self {
+		Self {
+			app_data_dir:          None,
+			limits:                ShadowLimits::default(),
+			max_turns_per_session: 50,
+		}
+	}
+}
+
+impl ShadowSettings {
+	fn apply(&self, port: AndroidGitPort) -> AndroidGitPort {
+		let port = match &self.app_data_dir {
+			Some(dir) => port.with_shadow_dir(dir.clone()),
+			None => port,
+		};
+		port
+			.with_shadow_limits(self.limits.clone())
+			.with_max_turns_per_session(self.max_turns_per_session)
+	}
+}
 
 /// Shell timeout the bridge has always used for the seeded workspace
 /// (`Bridge::new` passes 300_000 ms); per-workspace bundles keep it.
@@ -68,6 +99,7 @@ fn build_bundle(
 	user_context_dir: Option<PathBuf>,
 	max_output_bytes: usize,
 	git_bin: Option<&Path>,
+	shadow: &ShadowSettings,
 ) -> Result<WorkspaceBundle> {
 	let workspace: Arc<dyn Workspace> =
 		Arc::new(AppPrivateWorkspace::with_user_context_dir(root.to_path_buf(), user_context_dir)?);
@@ -81,10 +113,11 @@ fn build_bundle(
 	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> = Some(Arc::new(
 		AndroidEvalKernel::new(crate::shell::resolve_bundled_python3(), root.to_path_buf()),
 	));
-	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new_with_git_bin(
-		root.to_path_buf(),
-		git_bin.map(Path::to_path_buf),
-	));
+	let git: Arc<dyn aragent_engine::GitPort> =
+		Arc::new(shadow.apply(AndroidGitPort::new_with_git_bin(
+			root.to_path_buf(),
+			git_bin.map(Path::to_path_buf),
+		)));
 	let artifact_store: Arc<dyn ArtifactStore> = artifacts.clone();
 	let internal_urls: Arc<InternalUrlRouter> =
 		Arc::new(InternalUrlRouter::with_artifact(artifact_store.clone()));
@@ -141,6 +174,8 @@ pub struct WorkspaceManager {
 	/// Explicit git binary from the startup effective config; `None`
 	/// keeps env/default `git` resolution.
 	git_bin:               Option<PathBuf>,
+	/// Private shadow checkpoint store settings (`[checkpoints]`).
+	shadow:                ShadowSettings,
 	/// Host-profile cache cap (2 low-RAM, 4 high-RAM). Each bundle pins
 	/// a shell session and (lazily) an eval-kernel registry; the active
 	/// workspace is never evicted.
@@ -188,6 +223,7 @@ impl WorkspaceManager {
 			user_context_dir,
 			max_output_bytes,
 			git_bin: None,
+			shadow: ShadowSettings::default(),
 			max_cached_workspaces,
 			cache: Mutex::new(CacheState::default()),
 		})
@@ -198,6 +234,48 @@ impl WorkspaceManager {
 	#[must_use]
 	pub fn with_git_bin(mut self, git_bin: Option<PathBuf>) -> Self {
 		self.git_bin = git_bin;
+		self
+	}
+
+	/// Seed the app-data base dir for shadow checkpoints
+	/// (`<dir>/checkpoints/<workspace_hash>/`). Without it checkpoint
+	/// operations report `Unavailable` instead of touching `.git`.
+	#[must_use]
+	pub fn with_shadow_dir(mut self, app_data_dir: PathBuf) -> Self {
+		self.shadow.app_data_dir = Some(app_data_dir);
+		self
+	}
+
+	/// Seed shadow capture limits from the effective config.
+	#[must_use]
+	pub fn with_shadow_limits(mut self, limits: ShadowLimits) -> Self {
+		self.shadow.limits = limits;
+		self
+	}
+
+	/// Seed the per-session shadow checkpoint retention cap.
+	#[must_use]
+	pub fn with_max_turns_per_session(mut self, max_turns_per_session: usize) -> Self {
+		self.shadow.max_turns_per_session = max_turns_per_session.max(1);
+		self
+	}
+
+	/// Seed shadow checkpoint storage and capture limits from the
+	/// effective config (`[checkpoints]`). The store lives under
+	/// `<app_data_dir>/checkpoints/<workspace_hash>/`.
+	#[must_use]
+	pub fn with_checkpoints_config(
+		mut self,
+		app_data_dir: PathBuf,
+		config: &aragent_engine::AppConfig,
+	) -> Self {
+		self.shadow.app_data_dir = Some(app_data_dir);
+		self.shadow.limits = ShadowLimits {
+			max_file_mb: config.checkpoints_max_file_mb,
+			excludes: config.checkpoints_excludes.clone(),
+			..ShadowLimits::default()
+		};
+		self.shadow.max_turns_per_session = config.checkpoints_max_turns_per_session.max(1);
 		self
 	}
 
@@ -268,6 +346,7 @@ impl WorkspaceManager {
 			self.user_context_dir.clone(),
 			self.max_output_bytes,
 			self.git_bin.as_deref(),
+			&self.shadow,
 		)?;
 		let mut evicted = Vec::new();
 		let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -335,10 +414,11 @@ impl WorkspaceManager {
 		for root in &self.roots {
 			let id = root.to_string_lossy().into_owned();
 			if !cached_ids.iter().any(|cached| cached == &id) {
-				ports.push(Arc::new(AndroidGitPort::new_with_git_bin(
-					root.clone(),
-					self.git_bin.clone(),
-				)));
+				ports.push(Arc::new(
+					self
+						.shadow
+						.apply(AndroidGitPort::new_with_git_bin(root.clone(), self.git_bin.clone())),
+				));
 			}
 		}
 		ports

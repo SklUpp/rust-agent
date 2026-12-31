@@ -91,6 +91,7 @@
     <string name="rewind_preview_failed">Не удалось загрузить дифф файлов</string>
     <string name="rewind_preview_empty">Файлы не изменятся</string>
     <string name="rewind_preview_truncated">Дифф обрезан</string>
+    <string name="rewind_skipped_nested_repos">Вложенные репозитории не восстанавливаются: %1$s</string>
     <string name="timeline_status">Статус</string>
     <string name="timeline_compaction">Сжато</string>
     <string name="timeline_notice_description">%1$s: %2$s</string>

@@ -1381,6 +1381,7 @@ impl Bridge {
 		workspace_dir: String,
 		router_url: String,
 		router_api_key: String,
+		files_dir: PathBuf,
 	) -> Result<Self> {
 		let mut config = EngineConfig::default();
 		config.snapshot_cap_bytes = HOST_SNAPSHOT_CAP_BYTES;
@@ -1435,6 +1436,8 @@ impl Bridge {
 			}
 		});
 		let app_config = effective.config.clone();
+		let shadow_limits = crate::git::shadow_limits_from_config(&app_config);
+		let max_turns_per_session = app_config.checkpoints_max_turns_per_session;
 		config.apply_app_config(&app_config);
 		config.app_config.clone_from(&app_config);
 		config
@@ -1458,7 +1461,10 @@ impl Bridge {
 				config.max_output_bytes,
 				HOST_MAX_CACHED_WORKSPACES,
 			)?
-			.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from)),
+			.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from))
+			.with_shadow_dir(files_dir.clone())
+			.with_shadow_limits(shadow_limits.clone())
+			.with_max_turns_per_session(max_turns_per_session),
 		);
 		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
 		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
@@ -1514,10 +1520,15 @@ impl Bridge {
 		let hooks_loader: Arc<dyn aragent_engine::ProjectHooksLoader> =
 			Arc::new(crate::hooks::LocalProjectHooksLoader::new(&config_root));
 		host.set_hooks_loader(hooks_loader);
-		host.set_git(Some(Arc::new(AndroidGitPort::new_with_git_bin(
-			fallback_git_root,
-			app_config.tools_git_bin.clone().map(PathBuf::from),
-		))));
+		host.set_git(Some(Arc::new(
+			AndroidGitPort::new_with_git_bin(
+				fallback_git_root,
+				app_config.tools_git_bin.clone().map(PathBuf::from),
+			)
+			.with_shadow_dir(files_dir)
+			.with_shadow_limits(shadow_limits)
+			.with_max_turns_per_session(max_turns_per_session),
+		)));
 		host.set_session_search(Some(search_store));
 		host.set_memory(memory);
 		host.set_skills(skills);

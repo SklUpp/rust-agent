@@ -801,7 +801,10 @@ data class SessionRewindPreviewResult(
     @SerialName("session_id") val sessionId: String,
     val seq: Long,
     val diff: String,
-    val truncated: Boolean
+    val truncated: Boolean,
+    // Nested repositories skipped by the checkpoint capture; restoring
+    // files will leave these directories untouched. Omitted when empty.
+    @SerialName("skipped_nested_repos") val skippedNestedRepos: List<String> = emptyList()
 )
 
 @Serializable

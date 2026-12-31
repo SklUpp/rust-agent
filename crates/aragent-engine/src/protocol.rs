@@ -349,10 +349,14 @@ pub struct SessionRewindResult {
 
 #[derive(Debug, Serialize)]
 pub struct SessionRewindPreviewResult {
-	pub session_id: String,
-	pub seq:        u64,
-	pub diff:       String,
-	pub truncated:  bool,
+	pub session_id:           String,
+	pub seq:                  u64,
+	pub diff:                 String,
+	pub truncated:            bool,
+	/// Nested repositories skipped by the checkpoint capture; restoring
+	/// files will leave these directories untouched. Omitted when empty.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub skipped_nested_repos: Vec<String>,
 }
 
 /// `session.status` result. `turn_id` is double-optional to keep the

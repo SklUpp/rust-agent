@@ -111,6 +111,20 @@ class ProtocolDtosTest {
                 ),
             ),
         )
+        assertEquals(
+            SessionRewindPreviewResult(
+                sessionId = "s1",
+                seq = 7L,
+                diff = "diff --git a/a b/a\n",
+                truncated = false,
+                skippedNestedRepos = listOf("vendor/repo"),
+            ),
+            Json.decodeFromJsonElement<SessionRewindPreviewResult>(
+                Json.parseToJsonElement(
+                    """{"session_id":"s1","seq":7,"diff":"diff --git a/a b/a\n","truncated":false,"skipped_nested_repos":["vendor/repo"]}""",
+                ),
+            ),
+        )
     }
 
     @Test
