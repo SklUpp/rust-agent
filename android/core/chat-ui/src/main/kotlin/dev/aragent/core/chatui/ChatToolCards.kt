@@ -2112,26 +2112,41 @@ fun ToolExecutionCard(
                 canonicalToolName == "glob" && presentation.primaryText.isNotBlank() -> {
                     // pr-d Glob: paths as one compact flow, each path
                     // wrapping whole (never split mid-path), instead
-                    // of one path per line.
-                    val paths = remember(presentation.primaryText) {
+                    // of one path per line. No per-token width cap: a
+                    // cap would clip long paths in both wrap modes.
+                    // The no-files sentinel is a status sentence, not
+                    // a path — rendered as ordinary wrap-aware text.
+                    val lines = remember(presentation.primaryText) {
                         splitVerbatimLines(presentation.primaryText)
                             .map { it.trim() }
                             .filter { it.isNotEmpty() }
                     }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-                    ) {
-                        paths.forEach { path ->
+                    val paths = lines.filter { it != "No files found matching pattern" }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                        ) {
+                            paths.forEach { path ->
+                                Text(
+                                    text = path,
+                                    style = AragentMono.label,
+                                    color = syntax.output,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        if ("No files found matching pattern" in lines) {
                             Text(
-                                text = path,
+                                text = "No files found matching pattern",
                                 style = AragentMono.label,
                                 color = syntax.output,
-                                softWrap = false,
-                                modifier = Modifier.widthIn(max = 280.dp),
+                                softWrap = wrap,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        OutputWarnFooter(presentation.warnings)
                     }
                 }
                 presentation.primaryText.isNotEmpty() -> {
