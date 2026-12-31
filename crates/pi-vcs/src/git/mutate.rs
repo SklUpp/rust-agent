@@ -515,7 +515,20 @@ impl GitRepo {
 			}
 		}
 		if !skipped_locked {
-			fs::remove_dir_all(&dir)?;
+			// remove_dir, never remove_dir_all: a checkpoint writer
+			// may have created a fresh ref (or its insuring lock)
+			// after the loop above; remove_dir_all would delete the
+			// live writer's files mid-write. A non-empty dir (or one
+			// re-filled since) stays for the next sweep.
+			match fs::remove_dir(&dir) {
+				Ok(()) => {},
+				Err(error)
+					if matches!(
+						error.kind(),
+						std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::NotFound
+					) => {},
+				Err(error) => return Err(error.into()),
+			}
 		}
 		Ok(removed)
 	}
@@ -2438,6 +2451,22 @@ mod tests {
 		let _ = fs::remove_file(common.join(format!("{locked}.lock")));
 		assert_eq!(repo.delete_checkpoints("s-lock").unwrap(), 1);
 		assert!(!common.join(&locked).exists(), "unlocked ref finally removed");
+	}
+
+	#[test]
+	fn delete_checkpoints_keeps_dir_with_only_stale_lock_files() {
+		// ATT-33: a dir holding only `<ref>.lock` files (writers'
+		// insuring locks, skipped by the loop) must not be removed
+		// out from under a possible live writer — remove_dir fails
+		// on the non-empty dir and the sweep leaves it intact.
+		let (_temp, repo) = fixture();
+		repo.create_checkpoint("s-stale", 3).unwrap();
+		let common = &repo.info().common_dir;
+		let dir = common.join("refs/aragent/checkpoints/s-stale");
+		fs::write(dir.join("999.lock"), "stale").unwrap();
+		assert_eq!(repo.delete_checkpoints("s-stale").unwrap(), 1);
+		assert!(dir.join("999.lock").exists(), "stale lock file untouched");
+		assert!(dir.exists(), "non-empty session dir retained");
 	}
 
 	#[test]
