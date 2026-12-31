@@ -15,6 +15,7 @@
 use std::{
 	collections::BTreeMap,
 	path::{Path, PathBuf},
+	sync::atomic::AtomicBool,
 };
 
 use aragent_engine::{
@@ -362,9 +363,11 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	if let Some(n) = patch.context_memory_index_bytes {
 		section(&mut root, "context").insert("memory_index_bytes".into(), int_usize(n));
 	}
-	if let Some(Some(prompt)) = &patch.context_append_system_prompt {
-		section(&mut root, "context")
-			.insert("append_system_prompt".into(), toml::Value::String(prompt.clone()));
+	if let Some(prompt) = &patch.context_append_system_prompt {
+		section(&mut root, "context").insert(
+			"append_system_prompt".into(),
+			toml::Value::String(prompt.clone().unwrap_or_default()),
+		);
 	}
 	if let Some(v) = patch.checkpoints_per_turn {
 		section(&mut root, "checkpoints").insert("per_turn".into(), toml::Value::Boolean(v));
@@ -388,6 +391,87 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 		section(&mut root, "discovery").insert("project_config".into(), toml::Value::Boolean(v));
 	}
 	root
+}
+
+/// Lexical state carried across lines while scanning a TOML value:
+/// bracket/brace depth and an open multi-line string delimiter.
+/// Keeps continuation lines of multi-line arrays and strings out of
+/// line-wise key and section-header detection.
+#[derive(Default)]
+struct ValueScan {
+	depth:     usize,
+	multiline: Option<&'static str>,
+}
+
+impl ValueScan {
+	fn is_continuing(&self) -> bool {
+		self.depth > 0 || self.multiline.is_some()
+	}
+
+	/// Feed one line's text (without the trailing newline).
+	fn feed(&mut self, text: &str) {
+		let bytes = text.as_bytes();
+		let mut index = 0;
+		while index < bytes.len() {
+			if let Some(delimiter) = self.multiline {
+				if bytes[index..].starts_with(delimiter.as_bytes()) {
+					self.multiline = None;
+					index += delimiter.len();
+				} else {
+					if delimiter == "\"\"\"" && bytes[index] == b'\\' {
+						index += 1;
+					}
+					index += 1;
+				}
+				continue;
+			}
+			let rest = &bytes[index..];
+			if rest.starts_with(b"\"\"\"") {
+				self.multiline = Some("\"\"\"");
+				index += 3;
+				continue;
+			}
+			if rest.starts_with(b"'''") {
+				self.multiline = Some("'''");
+				index += 3;
+				continue;
+			}
+			match bytes[index] {
+				b'#' => break,
+				b'"' => {
+					index += 1;
+					while index < bytes.len() {
+						match bytes[index] {
+							b'\\' => index += 2,
+							b'"' => {
+								index += 1;
+								break;
+							},
+							_ => index += 1,
+						}
+					}
+				},
+				b'\'' => {
+					index += 1;
+					while index < bytes.len() && bytes[index] != b'\'' {
+						index += 1;
+					}
+					if index < bytes.len() {
+						index += 1;
+					}
+				},
+				b'[' | b'{' => {
+					self.depth += 1;
+					index += 1;
+				},
+				b']' | b'}' => {
+					self.depth = self.depth.saturating_sub(1);
+					index += 1;
+				},
+				_ => index += 1,
+			}
+		}
+	}
 }
 
 /// Render one `[section]` block from a patch table.
@@ -439,9 +523,19 @@ pub fn patch_to_toml(patch: &AppConfigPatch) -> String {
 fn merge_section_block(block: &str, name: &str, table: &toml::Table) -> String {
 	let mut out = format!("[{name}]\n");
 	let mut emitted: Vec<&str> = Vec::new();
-	for line in block.lines().skip(1) {
-		let key = line.split('=').next().unwrap_or("").trim();
-		match table.get(key) {
+	let lines: Vec<&str> = block.lines().skip(1).collect();
+	let mut index = 0;
+	while index < lines.len() {
+		let line = lines[index];
+		let trimmed = line.trim();
+		let assignment = if trimmed.starts_with('#') {
+			None
+		} else {
+			line.split_once('=')
+		};
+		let key = assignment.map_or("", |(key, _)| key.trim());
+		let patched = table.get(key);
+		match patched {
 			Some(value) => {
 				out.push_str(&format!("{key} = {value}\n"));
 				emitted.push(key);
@@ -450,6 +544,26 @@ fn merge_section_block(block: &str, name: &str, table: &toml::Table) -> String {
 				out.push_str(line);
 				out.push('\n');
 			},
+		}
+		index += 1;
+		let Some((_, value)) = assignment else {
+			continue;
+		};
+		if key.is_empty() {
+			continue;
+		}
+		// Continuation lines of a multi-line value belong to this key:
+		// drop them when the key is re-rendered, keep them verbatim otherwise.
+		let mut scan = ValueScan::default();
+		scan.feed(value);
+		while scan.is_continuing() && index < lines.len() {
+			let continuation = lines[index];
+			scan.feed(continuation);
+			if patched.is_none() {
+				out.push_str(continuation);
+				out.push('\n');
+			}
+			index += 1;
 		}
 	}
 	for (key, value) in table {
@@ -474,28 +588,22 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 	let mut preamble = String::new();
 	let mut blocks: Vec<(String, String)> = Vec::new();
 	let mut current: Option<(String, String)> = None;
-	let mut in_multiline: Option<&'static str> = None;
+	let mut scan = ValueScan::default();
 	for line in existing.lines() {
-		let trimmed = line.trim();
-		if let Some(delim) = in_multiline {
-			if trimmed.contains(delim) {
-				in_multiline = None;
-			}
-		} else if trimmed.contains("\"\"\"") || trimmed.contains("'''") {
-			let delim = if trimmed.contains("\"\"\"") {
-				"\"\"\""
+		if scan.is_continuing() {
+			scan.feed(line);
+			if let Some((_, block)) = current.as_mut() {
+				block.push_str(line);
+				block.push('\n');
 			} else {
-				"'''"
-			};
-			// Opening and closing on one line net out; only an odd
-			// count enters string state.
-			if trimmed.matches(delim).count() % 2 == 1 {
-				in_multiline = Some(delim);
+				preamble.push_str(line);
+				preamble.push('\n');
 			}
+			continue;
 		}
+		let trimmed = line.trim();
 		let header_candidate = trimmed.split('#').next().unwrap_or("").trim();
-		let is_header = in_multiline.is_none()
-			&& header_candidate.starts_with('[')
+		let is_header = header_candidate.starts_with('[')
 			&& header_candidate.ends_with(']')
 			&& !header_candidate.starts_with("[[");
 		if is_header {
@@ -506,12 +614,19 @@ fn merge_patch_into_text(existing: &str, patch: &toml::Table) -> String {
 				.trim()
 				.to_string();
 			current = Some((name, format!("{line}\n")));
-		} else if let Some((_, block)) = current.as_mut() {
-			block.push_str(line);
-			block.push('\n');
 		} else {
-			preamble.push_str(line);
-			preamble.push('\n');
+			if let Some((_, block)) = current.as_mut() {
+				block.push_str(line);
+				block.push('\n');
+			} else {
+				preamble.push_str(line);
+				preamble.push('\n');
+			}
+			if !trimmed.starts_with('#')
+				&& let Some((_, value)) = line.split_once('=')
+			{
+				scan.feed(value);
+			}
 		}
 	}
 	if let Some((name, block)) = current.take() {
@@ -598,35 +713,27 @@ fn edit_mode_name(mode: aragent_engine::EditMode) -> &'static str {
 	}
 }
 
-/// Atomically replace `path` with `text` (temp + fsync + rename,
-/// mode 0600). Parent dirs are created.
+/// Atomically replace `path` with `text` through the shared
+/// `atomic_write_sync` helper (exclusive temp in the target dir,
+/// fsync, mode 0600, rename, parent-dir sync). Parent dirs are
+/// created.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 	let parent = path
 		.parent()
 		.ok_or_else(|| "config path has no parent".to_string())?;
 	std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
-	let tmp = parent.join(format!(".config.toml.tmp-{}", std::process::id()));
-	{
-		use std::io::Write;
-		let mut file = std::fs::OpenOptions::new()
-			.write(true)
-			.create(true)
-			.truncate(true)
-			.open(&tmp)
-			.map_err(|e| format!("open {}: {e}", tmp.display()))?;
-		file
-			.write_all(text.as_bytes())
-			.map_err(|e| format!("write {}: {e}", tmp.display()))?;
-		file
-			.sync_all()
-			.map_err(|e| format!("fsync {}: {e}", tmp.display()))?;
-	}
-	#[cfg(unix)]
-	{
-		use std::os::unix::fs::PermissionsExt;
-		let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-	}
-	std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", tmp.display()))
+	let never_cancelled = AtomicBool::new(false);
+	crate::atomic_write::atomic_write_sync(
+		path,
+		text.as_bytes(),
+		&crate::atomic_write::AtomicWriteOptions {
+			mode:        Some(0o600),
+			sync_dir:    crate::atomic_write::DirSync::Required,
+			cancelled:   &never_cancelled,
+			commit_gate: None,
+		},
+	)
+	.map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 /// Apply a patch to the global file: existing sections untouched
@@ -826,6 +933,92 @@ mod tests {
 		assert!(merged.contains("max_steps = 90"), "sibling kept: {merged}");
 		let parsed = parse_config_text(&merged).expect("merged parses");
 		assert_eq!(parsed.patch.execution_thinking_level, Some(None));
+	}
+
+	#[test]
+	fn merge_patch_handles_multiline_array_values() {
+		let existing = "[permissions]\nmode = \"yolo\"\ndeny_commands = [\n  \"rm -rf /\",\n  \
+		                \"sudo rm\",\n]\nprotected_paths = [\n  \
+		                \".aragent/hooks/**\",\n]\n\n[execution]\nmax_steps = 7\n";
+		// Patching a sibling keeps the multi-line array verbatim and
+		// parses back to the same list.
+		let mut sibling_patch = AppConfigPatch::default();
+		sibling_patch.permissions_mode = Some(aragent_engine::PermissionMode::Accept);
+		let merged = merge_patch_into_text(existing, &patch_table(&sibling_patch));
+		assert!(merged.contains("mode = \"accept\""), "mode patched: {merged}");
+		assert!(
+			merged.contains("deny_commands = [\n  \"rm -rf /\",\n  \"sudo rm\",\n]"),
+			"multi-line sibling kept verbatim: {merged}"
+		);
+		assert!(
+			merged.contains("protected_paths = [\n  \".aragent/hooks/**\",\n]"),
+			"second multi-line sibling kept verbatim: {merged}"
+		);
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(
+			parsed.patch.permissions_deny_commands,
+			Some(vec!["rm -rf /".to_string(), "sudo rm".to_string()])
+		);
+		// Patching the multi-line key itself replaces all its lines
+		// without leaving a dangling continuation or duplicate key.
+		let mut deny_patch = AppConfigPatch::default();
+		deny_patch.permissions_deny_commands = Some(vec!["curl".to_string()]);
+		let merged = merge_patch_into_text(existing, &patch_table(&deny_patch));
+		assert!(!merged.contains("sudo rm"), "old array lines gone: {merged}");
+		assert_eq!(merged.matches("deny_commands").count(), 1, "no duplicate key: {merged}");
+		assert!(
+			merged.contains("protected_paths = [\n  \".aragent/hooks/**\",\n]"),
+			"following key kept verbatim: {merged}"
+		);
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		assert_eq!(parsed.patch.permissions_deny_commands, Some(vec!["curl".to_string()]));
+		assert_eq!(
+			parsed.patch.permissions_protected_paths,
+			Some(vec![".aragent/hooks/**".to_string()])
+		);
+		assert_eq!(parsed.patch.execution_max_steps, Some(7));
+	}
+
+	#[test]
+	fn merge_patch_does_not_split_nested_array_elements_as_headers() {
+		// A nested-array element line shaped like `["a"]` must not be
+		// taken for a section header inside an unpatched multi-line value.
+		let existing = "[custom]\nmatrix = [\n  [\"a\"]\n]\n\n[execution]\nmax_steps = 7\n";
+		let mut sibling_patch = AppConfigPatch::default();
+		sibling_patch.execution_max_steps = Some(9);
+		let merged = merge_patch_into_text(existing, &patch_table(&sibling_patch));
+		assert!(
+			merged.contains("[custom]\nmatrix = [\n  [\"a\"]\n]"),
+			"nested array kept verbatim: {merged}"
+		);
+		assert!(merged.contains("max_steps = 9"), "patched key applied: {merged}");
+	}
+
+	#[test]
+	fn append_system_prompt_explicit_clear_renders_sentinel() {
+		let existing = "[context]\nmax_file_bytes = 4096\nappend_system_prompt = \"be terse\"\n";
+		let mut patch = AppConfigPatch::default();
+		patch.context_append_system_prompt = Some(None);
+		let merged = merge_patch_into_text(existing, &patch_table(&patch));
+		assert!(merged.contains("append_system_prompt = \"\""), "clear rendered: {merged}");
+		assert!(!merged.contains("be terse"), "old prompt gone: {merged}");
+		assert!(merged.contains("max_file_bytes = 4096"), "sibling kept: {merged}");
+		let parsed = parse_config_text(&merged).expect("merged parses");
+		let mut config = AppConfig::default();
+		config.apply_patch(&parsed.patch);
+		assert!(
+			config
+				.context_append_system_prompt
+				.as_deref()
+				.is_none_or(str::is_empty),
+			"reload leaves no configured prompt: {:?}",
+			config.context_append_system_prompt
+		);
+		// The raw `""` sentinel from config.patch also survives a merge.
+		let raw = parse_config_text("[context]\nappend_system_prompt = \"\"\n").expect("raw");
+		let merged = merge_patch_into_text(existing, &patch_table(&raw.patch));
+		assert!(merged.contains("append_system_prompt = \"\""), "raw clear rendered: {merged}");
+		assert!(!merged.contains("be terse"), "old prompt gone: {merged}");
 	}
 
 	#[test]
