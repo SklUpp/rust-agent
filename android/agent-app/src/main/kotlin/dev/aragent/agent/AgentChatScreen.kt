@@ -197,21 +197,26 @@ private const val JUMP_TO_LATEST_SCALE = 0.88f
 
 private data class RewindModeChoice(val mode: RewindMode, val labelRes: Int)
 
+/** Preview fetch state feeding [rewindConfirmEnabled]. */
+internal data class RewindPreviewUi(
+    val loading: Boolean,
+    val failed: Boolean,
+    val present: Boolean,
+    val blank: Boolean,
+)
+
 /** Rewind confirm gate: blocked while the session is busy; for
  *  file-touching modes also while the preview is loading, failed,
  *  missing, or blank (nothing to apply). ChatOnly needs no preview. */
 internal fun rewindConfirmEnabled(
     sessionBusy: Boolean,
     mode: RewindMode,
-    previewLoading: Boolean,
-    previewFailed: Boolean,
-    previewPresent: Boolean,
-    diffBlank: Boolean,
+    preview: RewindPreviewUi,
 ): Boolean =
     !sessionBusy &&
         (
             mode == RewindMode.ChatOnly ||
-                !(previewLoading || previewFailed || !previewPresent || diffBlank)
+                !(preview.loading || preview.failed || !preview.present || preview.blank)
             )
 
 private val RewindModeChoices = listOf(
@@ -552,10 +557,12 @@ fun AgentChatScreen(
                     enabled = rewindConfirmEnabled(
                         sessionBusy = state.sessionBusy,
                         mode = rewindMode,
-                        previewLoading = rewindPreviewLoading,
-                        previewFailed = rewindPreviewFailed,
-                        previewPresent = rewindPreview != null,
-                        diffBlank = rewindDiffBlank,
+                        preview = RewindPreviewUi(
+                            loading = rewindPreviewLoading,
+                            failed = rewindPreviewFailed,
+                            present = rewindPreview != null,
+                            blank = rewindDiffBlank,
+                        ),
                     ),
                     onClick = {
                         val mode = rewindMode

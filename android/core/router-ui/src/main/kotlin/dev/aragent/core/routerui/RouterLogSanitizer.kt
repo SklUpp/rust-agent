@@ -15,10 +15,13 @@ object RouterLogSanitizer {
     private val SENSITIVE_SCHEME_PATTERN = Regex("""(?i)\b(data|blob):[^\s]+""")
     private val BEARER_PATTERN = Regex("""(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+""")
     private val BASIC_AUTH_PATTERN = Regex(
-        """\b((?i:basic|digest))\s+(?=[A-Za-z0-9+/=]{8,})(?:(?=[a-z0-9+/=]*[A-Z])|(?=[A-Za-z0-9+/=]*[0-9+/=]))[A-Za-z0-9+/=]+""",
+        """\b((?i:basic|digest))\s+(?=[A-Za-z0-9+/=]{8,})""" +
+            """(?:(?=[a-z0-9+/=]*[A-Z])|(?=[A-Za-z0-9+/=]*[0-9+/=]))[A-Za-z0-9+/=]+""",
     )
     private val AUTH_SCHEME_VALUE_PATTERN = Regex(
-        """(?i)\b((?:x-)?management[-_]?key|authorization|(?:set-)?cookie|access_token|refresh_token|id_token|api_key|apikey|secret|password|passwd|session_id|sessionid|session|csrf|xsrf|jwt|token)\b\s*[:=]\s*(?:basic|bearer|digest|token)\s+[^\s,;"]+""",
+        """(?i)\b((?:x-)?management[-_]?key|authorization|(?:set-)?cookie|access_token|""" +
+            """refresh_token|id_token|api_key|apikey|secret|password|passwd|session_id|sessionid|""" +
+            """session|csrf|xsrf|jwt|token)\b\s*[:=]\s*(?:basic|bearer|digest|token)\s+[^\s,;"]+""",
     )
     private val HEADER_PATTERN = Regex(
         """(?i)\b((?:x-)?management[-_]?key|authorization|(?:set-)?cookie)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|(?:basic|bearer|digest)\s+[^\s,;]+|[A-Za-z0-9_.-]+=[^;,\s]+(?:\s*;\s*[A-Za-z0-9_.-]+=[^;,\s]+)*|[^\s,;]+)""",

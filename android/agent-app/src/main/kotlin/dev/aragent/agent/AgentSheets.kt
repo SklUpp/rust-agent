@@ -56,6 +56,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -692,14 +694,15 @@ internal fun AskSheet(
                 .fillMaxWidth()
                 .imePadding(),
         ) {
-            AskCard(
-                ask = ask,
-                error = error,
-                submitting = submitting,
-                onRespond = onRespond,
-                onDismiss = onDismiss,
-                modal = true,
-            )
+            CompositionLocalProvider(LocalAskCardDismiss provides onDismiss) {
+                AskCard(
+                    ask = ask,
+                    error = error,
+                    submitting = submitting,
+                    onRespond = onRespond,
+                    modal = true,
+                )
+            }
         }
     }
 }
@@ -709,6 +712,11 @@ internal fun AskSheet(
  *  unit-testable. */
 internal fun askCardBodyVisible(modal: Boolean, expanded: Boolean): Boolean =
     modal || expanded
+
+/** Modal-sheet dismiss for [AskCard]'s swipe-down header gesture.
+ *  Provided by the sheet host so AskCard's signature (and its
+ *  detekt baseline entries) stay stable. */
+private val LocalAskCardDismiss = compositionLocalOf<() -> Unit> { {} }
 
 /**
  * Interactive `ask` prompt card (engine `ask.requested`): one selectable
@@ -728,9 +736,9 @@ internal fun AskCard(
     error: String?,
     submitting: Boolean,
     onRespond: (List<UiAskAnswer>, Boolean) -> Unit,
-    onDismiss: () -> Unit = {},
     modal: Boolean = false,
 ) {
+    val dismissAsk = LocalAskCardDismiss.current
     var selections by rememberSaveable(
         ask.requestId,
         stateSaver = askSelectionsSaver(),
@@ -832,7 +840,7 @@ internal fun AskCard(
                     .clip(MaterialTheme.shapes.small)
                     .then(
                         if (modal) {
-                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { onDismiss() }
+                            Modifier.promptCardCollapseSwipe(collapseThresholdPx) { dismissAsk() }
                         } else {
                             Modifier.clickable { expanded = !expanded }
                         },

@@ -1240,6 +1240,23 @@ class AgentChatViewModel(
         false
     }
 
+    /** CAS-register [attachment] unless the message cap is full;
+     *  returns the committed state so callers derive staged-file
+     *  cleanup from committed state, not transform side effects. */
+    private fun registerPendingAttachment(attachment: UiAttachment): AgentChatUiState =
+        _state.updateAndGet { state ->
+            if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
+                state.copy(
+                    error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
+                )
+            } else {
+                state.copy(
+                    pendingAttachments = state.pendingAttachments + attachment,
+                    error = null,
+                )
+            }
+        }
+
     private suspend fun stagePendingAttachment(
         kind: String,
         noun: String,
@@ -1293,18 +1310,7 @@ class AgentChatViewModel(
             dataBase64 = dataBase64,
             stagedPath = stagedPath.orEmpty(),
         )
-        val updated = _state.updateAndGet { state ->
-            if (state.pendingAttachments.size >= AttachmentLimitState.maxAttachments) {
-                state.copy(
-                    error = "at most ${AttachmentLimitState.maxAttachments} attachments per message",
-                )
-            } else {
-                state.copy(
-                    pendingAttachments = state.pendingAttachments + attachment,
-                    error = null,
-                )
-            }
-        }
+        val updated = registerPendingAttachment(attachment)
         if (stagedPath != null && updated.pendingAttachments.none { it.stagedPath == stagedPath }) {
             runtime.deleteStagedAttachment(stagedPath)
         }

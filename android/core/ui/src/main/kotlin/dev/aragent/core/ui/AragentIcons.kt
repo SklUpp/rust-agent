@@ -723,9 +723,18 @@ object AragentIcons {
                     val radius = BRANCH_NODE_RADIUS
                     val kappa = BRANCH_NODE_KAPPA
                     moveTo(centerX, top)
-                    curveTo(centerX + kappa, top, centerX + radius, top + radius - kappa, centerX + radius, top + radius)
-                    curveTo(centerX + radius, top + radius + kappa, centerX + kappa, top + 2 * radius, centerX, top + 2 * radius)
-                    curveTo(centerX - kappa, top + 2 * radius, centerX - radius, top + radius + kappa, centerX - radius, top + radius)
+                    curveTo(
+                        centerX + kappa, top, centerX + radius, top + radius - kappa,
+                        centerX + radius, top + radius,
+                    )
+                    curveTo(
+                        centerX + radius, top + radius + kappa, centerX + kappa,
+                        top + 2 * radius, centerX, top + 2 * radius,
+                    )
+                    curveTo(
+                        centerX - kappa, top + 2 * radius, centerX - radius,
+                        top + radius + kappa, centerX - radius, top + radius,
+                    )
                     curveTo(centerX - radius, top + radius - kappa, centerX - kappa, top, centerX, top)
                     close()
                 }

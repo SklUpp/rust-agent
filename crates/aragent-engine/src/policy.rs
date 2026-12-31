@@ -969,7 +969,11 @@ impl ToolPolicy {
 		*self
 			.user_overrides
 			.write()
-			.unwrap_or_else(std::sync::PoisonError::into_inner) = app.permissions_tool_overrides.clone();
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = app
+			.permissions_tool_overrides
+			.iter()
+			.map(|(tool, action)| (tool.clone(), *action))
+			.collect();
 		let mut config = app.permissions_mode.config();
 		for (tool, action) in &app.permissions_tool_overrides {
 			config.overrides.insert(tool.clone(), *action);

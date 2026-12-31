@@ -389,7 +389,7 @@ class ChatStateReducerTest {
             failed: Boolean = false,
             present: Boolean = true,
             blank: Boolean = false,
-        ) = rewindConfirmEnabled(busy, mode, loading, failed, present, blank)
+        ) = rewindConfirmEnabled(busy, mode, RewindPreviewUi(loading, failed, present, blank))
 
         assertTrue(gate())
         assertFalse(gate(busy = true))

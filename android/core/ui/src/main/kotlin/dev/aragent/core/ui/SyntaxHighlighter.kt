@@ -12,6 +12,11 @@ import androidx.compose.ui.text.withStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val UTF8_TWO_BYTE_MIN = 0x80
+private const val UTF8_THREE_BYTE_MIN = 0x800
+private const val UTF8_SURROGATE_MIN = 0xD800
+private const val UTF8_SURROGATE_MAX = 0xDFFF
+
 /**
  * Foreground-only palette for [SyntaxHighlighter]. Callers resolve every
  * colour from the active theme (Material colour roles, [AragentStripeColors]
@@ -310,11 +315,11 @@ private fun utf8ByteCountExceeds(code: String, limit: Int): Boolean {
         val step: Int
         val add: Int
         when {
-            unit < 0x80 -> {
+            unit < UTF8_TWO_BYTE_MIN -> {
                 step = 1
                 add = 1
             }
-            unit < 0x800 -> {
+            unit < UTF8_THREE_BYTE_MIN -> {
                 step = 1
                 add = 2
             }
@@ -322,7 +327,7 @@ private fun utf8ByteCountExceeds(code: String, limit: Int): Boolean {
                 step = 2
                 add = 4
             }
-            unit in 0xD800..0xDFFF -> {
+            unit in UTF8_SURROGATE_MIN..UTF8_SURROGATE_MAX -> {
                 step = 1
                 add = 1
             }
