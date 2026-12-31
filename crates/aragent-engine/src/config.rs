@@ -782,7 +782,9 @@ fn apply_field(
 			patch.tools_eval_timeout_secs = Some(clamp(n, 5, 3600));
 		},
 		"tools.git_bin" => {
+			// `""` is the documented unset sentinel (template).
 			patch.tools_git_bin = Some(match value {
+				toml::Value::String(s) if s.trim().is_empty() => None,
 				toml::Value::String(s) => Some(s.clone()),
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
@@ -804,7 +806,12 @@ fn apply_field(
 			patch.execution_retry_sleep_cap_secs = Some(clamp(n, 1, 300));
 		},
 		"execution.thinking_level" => {
+			// `""` is the documented unset sentinel: an explicit
+			// clear must land as None, never Some("") — the actor
+			// fallback would otherwise send reasoning_effort=""
+			// to the provider.
 			patch.execution_thinking_level = Some(match value {
+				toml::Value::String(s) if s.trim().is_empty() => None,
 				toml::Value::String(s) => Some(s.clone()),
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
@@ -842,7 +849,9 @@ fn apply_field(
 			patch.compaction_max_output_tokens = Some(clamp(n, 1024, 16_384));
 		},
 		"compaction.fast_model" => {
+			// `""` is the documented unset sentinel (template).
 			patch.compaction_fast_model = Some(match value {
+				toml::Value::String(s) if s.trim().is_empty() => None,
 				toml::Value::String(s) => Some(s.clone()),
 				_ => return Err(bad_type(meta.key, "a string")),
 			});
