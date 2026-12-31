@@ -260,6 +260,37 @@ impl Policy for BashAwarePolicy {
 		self.apply_app_config(app);
 	}
 
+	fn denial_hint(&self, tool: &str, args: &Value) -> Option<&'static str> {
+		if tool == "eval" {
+			let Some(code) = args.get("code").and_then(Value::as_str) else {
+				return Some("eval requires a code string");
+			};
+			if code.trim().is_empty() {
+				return Some("eval requires non-empty code");
+			}
+			if let Some(language) = args.get("language")
+				&& language.as_str() != Some("py")
+			{
+				return Some("eval only supports language \"py\"");
+			}
+			if self.command_denied(code) {
+				return Some("code matches permissions.deny_commands");
+			}
+		}
+		if tool == "bash" {
+			let Some(command) = args.get("command").and_then(Value::as_str) else {
+				return Some("bash requires a command string");
+			};
+			if command.trim().is_empty() {
+				return Some("bash requires a non-empty command");
+			}
+			if self.command_denied(command) {
+				return Some("command matches permissions.deny_commands");
+			}
+		}
+		self.inner.denial_hint(tool, args)
+	}
+
 	fn evaluate(&self, tool: &str, args: &Value) -> PolicyAction {
 		if tool == "eval" {
 			return self.evaluate_eval(args);
@@ -708,6 +739,26 @@ mod tests {
 			ask.evaluate("eval", &json!({ "language": "py", "code": "print(1)" })),
 			PolicyAction::Ask
 		);
+	}
+
+	#[test]
+	fn denial_hint_reports_shell_and_matrix_denies() {
+		let yolo = BashAwarePolicy::from_app_config(&app_with(PermissionMode::Yolo));
+		assert_eq!(
+			yolo.denial_hint("bash", &json!({ "command": "rm -rf /" })),
+			Some("command matches permissions.deny_commands")
+		);
+		assert_eq!(yolo.denial_hint("bash", &json!({})), Some("bash requires a command string"));
+		assert_eq!(
+			yolo.denial_hint("eval", &json!({ "language": "js", "code": "print(1)" })),
+			Some("eval only supports language \"py\"")
+		);
+		let denied = policy(config_with("write", PolicyAction::Deny));
+		assert_eq!(
+			denied.denial_hint("write", &json!({ "path": "a" })),
+			Some("tool is denied by permissions.tool_overrides")
+		);
+		assert_eq!(denied.denial_hint("read", &json!({ "path": "a" })), None);
 	}
 
 	#[test]

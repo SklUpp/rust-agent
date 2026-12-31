@@ -46,6 +46,9 @@ pub const SCHEMA_VERSION: i64 = 2;
 pub const DEFAULT_RECALL_LIMIT: usize = 20;
 /// Hard upper bound for a recall result.
 pub const MAX_RECALL_LIMIT: usize = 50;
+/// Producer upper bound for the passive memory index; the engine applies
+/// the configured `context.memory_index_bytes` cap on top.
+const MEMORY_INDEX_MAX_BYTES: usize = 64 * 1024;
 /// Per-field char caps (donor `local_memory` constants).
 pub const MAX_LEARNED_CONTENT_CHARS: usize = 2000;
 pub const MAX_LEARNED_CONTEXT_CHARS: usize = 400;
@@ -507,7 +510,7 @@ impl MemoryStore {
 
 	/// Bounded most-recent index lines for the turn context (reviewer
 	/// F3): one line per visible record, newest first, capped in bytes
-	/// by the caller-facing 4 KiB budget. Empty store yields empty text.
+	/// by `max_bytes`. Empty store yields empty text.
 	pub fn recent_index(&self, cwd: Option<&str>, max_bytes: usize) -> MemoryResult<String> {
 		let (clause, values) = filter_clause(cwd);
 		let now = now_seconds();
@@ -1339,7 +1342,7 @@ impl MemoryPort for SqliteMemoryPort {
 		self
 			.run_blocking(move |store| {
 				let records = store
-					.recall(&query, cwd.as_deref(), None)
+					.recall(&query, cwd.as_deref(), Some(MAX_RECALL_LIMIT))
 					.map_err(port_error)?;
 				Ok(records.into_iter().map(record_to_hit).collect())
 			})
@@ -1400,7 +1403,7 @@ impl MemoryPort for SqliteMemoryPort {
 		self
 			.run_blocking(move |store| {
 				store
-					.recent_index(cwd.as_deref(), 4 * 1024)
+					.recent_index(cwd.as_deref(), MEMORY_INDEX_MAX_BYTES)
 					.map_err(port_error)
 			})
 			.await
@@ -1543,7 +1546,8 @@ pub fn resolve_memory_root(agent_dir: &Path, cwd: &Path, uri: &str) -> Result<St
 }
 
 /// Optional memory context index for `SessionActor::build_context_blocks`
-/// (`memory_index` param, capped at 4 KiB by the engine): the per-project
+/// (`memory_index` param, capped by the engine's configured
+/// `context.memory_index_bytes`): the per-project
 /// `memory_summary.md` through [`resolve_memory_root`]. Empty/absent renders
 /// as `None`; turn-level auto-recall injection stays a host turn-build
 /// concern and is not wired here.

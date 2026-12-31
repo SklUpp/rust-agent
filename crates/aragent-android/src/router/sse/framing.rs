@@ -473,8 +473,13 @@ fn parse_sse_data(data: &str) -> Option<Result<StreamChunk>> {
 		)));
 	};
 	let embedded = embedded_error(object);
-	let recognized =
-		object.contains_key("choices") || object.get("usage").is_some_and(Value::is_object);
+	// Provider timing metadata may arrive on a trailing frame after the
+	// final choices chunk; folding it as an unknown frame would drop it.
+	let has_timing =
+		object.get("timings").is_some_and(Value::is_object) || object.contains_key("eval_duration");
+	let recognized = object.contains_key("choices")
+		|| object.get("usage").is_some_and(Value::is_object)
+		|| has_timing;
 	if !recognized {
 		return match embedded {
 			Some(error) => Some(Err(error)),
@@ -1143,6 +1148,17 @@ mod parser_tests {
 			chunk(r#"{"choices":[{"delta":{"content":"x"},"finish_reason":3}]}"#).stop_reason,
 			None
 		);
+	}
+
+	#[test]
+	fn timing_only_trailing_frames_are_not_dropped() {
+		let chunk = chunk(r#"{"timings":{"predicted_ms":250}}"#);
+		assert_eq!(chunk.native_generation_ms, Some(250));
+		assert!(chunk.usage.is_none());
+		assert!(chunk.content.is_none());
+
+		let chunk = chunk(r#"{"eval_duration":2000000}"#);
+		assert_eq!(chunk.native_generation_ms, Some(2));
 	}
 
 	#[test]

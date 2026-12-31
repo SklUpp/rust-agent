@@ -67,6 +67,7 @@ fn build_bundle(
 	artifacts: Arc<FsArtifactStore>,
 	user_context_dir: Option<PathBuf>,
 	max_output_bytes: usize,
+	git_bin: Option<&Path>,
 ) -> Result<WorkspaceBundle> {
 	let workspace: Arc<dyn Workspace> =
 		Arc::new(AppPrivateWorkspace::with_user_context_dir(root.to_path_buf(), user_context_dir)?);
@@ -80,7 +81,10 @@ fn build_bundle(
 	let eval_kernel: Option<Arc<dyn aragent_engine::EvalKernelPort>> = Some(Arc::new(
 		AndroidEvalKernel::new(crate::shell::resolve_bundled_python3(), root.to_path_buf()),
 	));
-	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new(root.to_path_buf()));
+	let git: Arc<dyn aragent_engine::GitPort> = Arc::new(AndroidGitPort::new_with_git_bin(
+		root.to_path_buf(),
+		git_bin.map(Path::to_path_buf),
+	));
 	let artifact_store: Arc<dyn ArtifactStore> = artifacts.clone();
 	let internal_urls: Arc<InternalUrlRouter> =
 		Arc::new(InternalUrlRouter::with_artifact(artifact_store.clone()));
@@ -134,6 +138,9 @@ pub struct WorkspaceManager {
 	artifacts:             Arc<FsArtifactStore>,
 	user_context_dir:      Option<PathBuf>,
 	max_output_bytes:      usize,
+	/// Explicit git binary from the startup effective config; `None`
+	/// keeps env/default `git` resolution.
+	git_bin:               Option<PathBuf>,
 	/// Host-profile cache cap (2 low-RAM, 4 high-RAM). Each bundle pins
 	/// a shell session and (lazily) an eval-kernel registry; the active
 	/// workspace is never evicted.
@@ -180,9 +187,18 @@ impl WorkspaceManager {
 			artifacts: Arc::new(FsArtifactStore::new(sessions_dir)),
 			user_context_dir,
 			max_output_bytes,
+			git_bin: None,
 			max_cached_workspaces,
 			cache: Mutex::new(CacheState::default()),
 		})
+	}
+
+	/// Seed the explicit git binary for every bundle git port built by
+	/// this manager (startup effective config).
+	#[must_use]
+	pub fn with_git_bin(mut self, git_bin: Option<PathBuf>) -> Self {
+		self.git_bin = git_bin;
+		self
 	}
 
 	/// Synchronous default bundle for hosts that must wire fallback
@@ -251,6 +267,7 @@ impl WorkspaceManager {
 			Arc::clone(&self.artifacts),
 			self.user_context_dir.clone(),
 			self.max_output_bytes,
+			self.git_bin.as_deref(),
 		)?;
 		let mut evicted = Vec::new();
 		let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -318,7 +335,10 @@ impl WorkspaceManager {
 		for root in &self.roots {
 			let id = root.to_string_lossy().into_owned();
 			if !cached_ids.iter().any(|cached| cached == &id) {
-				ports.push(Arc::new(AndroidGitPort::new(root.clone())));
+				ports.push(Arc::new(AndroidGitPort::new_with_git_bin(
+					root.clone(),
+					self.git_bin.clone(),
+				)));
 			}
 		}
 		ports

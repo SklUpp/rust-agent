@@ -1450,13 +1450,16 @@ impl Bridge {
 		// process lifetime and occupy an LRU slot before the first
 		// resolve. Every opened session takes its ports from a resolved
 		// bundle; the placeholders only satisfy the AppHost constructor.
-		let manager = Arc::new(WorkspaceManager::new(
-			PathBuf::from(&workspace_dir),
-			PathBuf::from(&sessions_dir),
-			user_context_dir.clone(),
-			config.max_output_bytes,
-			HOST_MAX_CACHED_WORKSPACES,
-		)?);
+		let manager = Arc::new(
+			WorkspaceManager::new(
+				PathBuf::from(&workspace_dir),
+				PathBuf::from(&sessions_dir),
+				user_context_dir.clone(),
+				config.max_output_bytes,
+				HOST_MAX_CACHED_WORKSPACES,
+			)?
+			.with_git_bin(app_config.tools_git_bin.clone().map(PathBuf::from)),
+		);
 		let workspace: Arc<dyn Workspace> = Arc::new(PlaceholderWorkspace);
 		let shell: Arc<dyn Shell> = Arc::new(UnavailableShell);
 		let file_search: Arc<dyn FileSearch> = Arc::new(PlaceholderFileSearch);
