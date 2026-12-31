@@ -171,7 +171,7 @@ async fn config_command(
 				&path,
 				&aragent_engine::render_commented_template(),
 			)
-			.map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+			.map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { error.into() })?;
 			println!("wrote {}", path.display());
 			Ok(TurnStatus::Completed)
 		},

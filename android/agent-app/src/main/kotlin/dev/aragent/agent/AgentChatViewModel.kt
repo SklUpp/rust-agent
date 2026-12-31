@@ -134,6 +134,42 @@ internal fun settleRunningTools(timeline: List<ChatTimelineItem>): List<ChatTime
 internal fun cancelledAskQueue(effective: List<UiAsk>): List<UiAsk> =
     effective.map { it.copy(cancelled = true) }
 
+/** Custom level surviving a model switch: dropped when the landed
+ *  ladder declares levels it is not part of, or when it merely
+ *  echoes the built-in "high". No ladder = cannot judge = kept. */
+internal fun keptCustomLevel(normalizedCustom: String?, levels: List<String>): String? = when {
+    normalizedCustom == null -> null
+    levels.isEmpty() -> normalizedCustom
+    normalizedCustom !in levels -> null
+    normalizedCustom == "high" -> null
+    else -> normalizedCustom
+}
+
+/** Effective level after a switch: stay on a still-valid current
+ *  level, else a kept custom, else the built-in fallback ("high"
+ *  when a stale custom was dropped, else the first ladder level). */
+internal fun resolvedThinkingLevel(
+    state: AgentChatUiState,
+    normalizedCustom: String?,
+    customKept: String?,
+    levels: List<String>,
+): String? {
+    val current = state.thinkingLevel?.trim()?.takeIf { it.isNotEmpty() }
+    val customStale = normalizedCustom != null &&
+        levels.isNotEmpty() &&
+        normalizedCustom !in levels
+    val fallbackHigh = if ("high" in levels) "high" else levels.firstOrNull()
+    return when {
+        current != null && current in levels -> current
+        customKept != null -> customKept
+        levels.isEmpty() -> normalizedCustom
+        customStale -> fallbackHigh
+        normalizedCustom == "high" && "high" in levels -> "high"
+        else -> levels.firstOrNull()
+    }
+}
+
+
 /** Pending asks in receipt order; [AgentChatUiState.ask] is the head. */
 private fun effectiveAsksOf(state: AgentChatUiState): List<UiAsk> =
     state.pendingAsks.ifEmpty { listOfNotNull(state.ask) }
