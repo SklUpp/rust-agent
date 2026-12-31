@@ -134,8 +134,8 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
   success (Rust, Gradle compile/tests, detekt, ktlint, lint, APK).
   1.1 включает фикс
   `Some(128)`: exit-сообщение
-  `crates/aragent-engine/src/tools/bash.rs:238` —
-  `format!("command exited with code {code}")`, тест `bash.rs:403–407`
+  `crates/aragent-engine/src/tools/bash.rs:241` —
+  `format!("command exited with code {code}")`, тест `bash.rs:411`
   проверяет `!error.message.contains("Some(")`.
   Хеши (каждый проверен `git cat-file -t` = commit):
   1.1 — `17259119`, `57d90635`, `79358561`;
@@ -175,8 +175,8 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
     по решению владельца); scrim — hairline + 10dp fade
     (`TOPBAR_SCROLL_SCRIM_HEIGHT`) при `canScrollBackward`.
   - `SyntaxHighlighter`: палитра — 4 роли и 4 фактических оттенка
-    (keyword `onSurface`, string `onSurfaceVariant`, comment
-    `onSurfaceVariant`@0.72, number `onSurface`@0.55); подсвечиваются
+    (keyword 100% + SemiBold, plain/идентификаторы
+    88%, string/number 72%, comment 48% — ATT-32 волна 1.2); подсвечиваются
     Read/Write, диффы и `input` у Bash/Eval,
     вывод прочих инструментов (включая stdout) — plain без языка;
     синхронный `CodeHighlight` удалён.
@@ -212,7 +212,7 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 | Плавающие `↗` | `rg -n "↗" android -g '*.kt'` + `rg -n "OpenInNew" android -g '*.kt'` + вызовы `ScrollableBlockBody`/`OutputBlockSlot` | PASS: 1 совпадение — комментарий `ChatToolCards.kt:567` («No in-body ↗»), использований нет; `OpenInNew` в шапках (`ToolContainer.kt:758,779`, `ChatToolCards.kt:927,3403`), тело `BlockViewerButton` (`BlockContainers.kt:498`) недостижимо при null-callbacks, определение глифа — `AragentIcons.kt:97` |
 | `UserMessageActionsRow` | `rg -n "UserMessageActionsRow" android -g '*.kt'` | PASS: 0 совпадений |
 | `SelectionContainer` вокруг `LazyColumn` ленты | `rg -n "SelectionContainer" android/agent-app/src/main/kotlin/dev/aragent/agent/AgentChatScreen.kt android/core/chat-ui/src/main/kotlin/dev/aragent/core/chatui/ChatTimelineComponents.kt` | PASS: 0 совпадений; остаётся не в ленте: `FullViewSheet.kt:409`, `MessageActionBar.kt:276`, `RichContent.kt:389`, `RichContent.kt:84` (`MaybeSelectableContainer`), `AgentSheets.kt:2229,2260`, `ChatToolCards.kt:3500`, `StatusComponents.kt:233` |
-| `Some(` в exit-сообщениях | `rg -n 'format!.*Some\(' crates -g '!crates/vendor/**'` + `rg -n "command exited with code" crates/aragent-engine/src/tools/bash.rs` | PASS: 0 `format!` с `Some(`; `bash.rs:238` — `format!("command exited with code {code}")`; тест `bash.rs:403–407` |
+| `Some(` в exit-сообщениях | `rg -n 'format!.*Some\(' crates -g '!crates/vendor/**'` + `rg -n "command exited with code" crates/aragent-engine/src/tools/bash.rs` | PASS: 0 `format!` с `Some(`; `bash.rs:241` — `format!("command exited with code {code}")`; тест `bash.rs:411` |
 | Захардкоженные `#000/#FFF` в новых файлах | `rg -n -e '#000' -e '#FFF' -e 'Color\(0x' -e 'Color\.Black' -e 'Color\.White'` по 7 новым файлам (`ToolContainer.kt`, `ToolMetaPills.kt`, `SyntaxHighlighter.kt`, `FullViewSheet.kt`, `MessageActionBar.kt`, `ContextUsedPopup.kt`, `ComposerPanel.kt`) | PASS: 0 совпадений |
 | 360dp + 1.3x | живая проверка не выполнялась; unit-уровень: `ChatTurnFooterMetricsTest.selectKeysHidesSpeedFirstUnderWidthPressure` | PENDING (визуально — CI/устройство) |
 | Обе темы (AMOLED + Light) | живая проверка не выполнялась; код: 0 хардкод-цветов в новых файлах (строка выше) | PENDING (визуально — CI/устройство) |
@@ -242,8 +242,7 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 - **Q1 (icon-only):** текстовые кнопки `ApprovalCard`/`AskSheet` —
   документированное исключение (см. `pr-d-interface-rules.md`).
 - **Q2 (Hooks/TTSR):** вне Фаз 1–2; Фаза 4 — единая система
-  agent + project hooks с SHA-256 ask trust, TTSR отдельным
-  решением.
+  agent + project hooks с полным SHA-256 trust (PLAN.md §0 Q2, §4/4A).
 - **Q3 (checkpoint GC):** сейчас — страхующий `<ref>.lock` +
   чистка на `session.delete`; полная GC-политика и Shadow Git —
   Фаза 4. Источник решений — PLAN.md §0.
@@ -257,11 +256,14 @@ output/pi-ast/syntax (`604b06b8`), Android UI (`f32144bd`),
 
 ## Отложенные модули
 
-Не начаты и не планируются без решения владельца: `aragent-host`,
-`aragent-daemon`, `aragent-mcp`, `aragent-ssh`, `aragent-codegraph`,
-`SettingsCatalog`/`AutoProfile`, `Hash-Todo`, PR 4.7b. Обоснование и
-триггеры разблокировки — таблица «Отложенные модули» в `PLAN.md`
-(единственный источник; здесь не дублируется).
+Не начаты и не планируются без решения владельца (таблица PLAN.md §6 —
+единственный источник; здесь только синхронный перечень):
+`aragent-mcp`, `5.4 All files` / `C6` in-file find, `aragent-host`,
+`aragent-daemon`, `aragent-ssh`, `aragent-codegraph`, `Hash-Todo`,
+PR 4.7b, `memory.allow_from_external_content`, доп. грамматики,
+UI-троттлинг 1000+ tok/s, `hooks.soft_double_remind`, расширение
+`EmbeddingPort` на `session_search`/URL. `SettingsCatalog`/`AutoProfile`
+в PLAN.md §6 отсутствуют — в коде их нет, как и в плане.
 
 ## Унаследованные P3-риски (не блокируют)
 

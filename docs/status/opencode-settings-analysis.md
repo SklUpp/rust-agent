@@ -162,7 +162,7 @@ domain: android
 
 ## 14. Релевантность для rust-agent
 
-- **Словарь групп префов:** `general.*`, `appearance.*`, `navigation.*`, `timeline.*`, `permissions.*` (по инструментам — почти 1-в-1 наш тулсет), `secrets.*`. У нас ядро каталога уже есть: `getSettingsCatalog`/`setSetting(path, valueJson)` (`AgentForegroundService.kt:57-74`); стоит сверить пути/группы с этим словарём.
+- **Словарь групп префов:** `general.*`, `appearance.*`, `navigation.*`, `timeline.*`, `permissions.*` (по инструментам — почти 1-в-1 наш тулсет), `secrets.*`. В rust-agent каталога настроек пока нет (`getSettingsCatalog`/`setSetting` в коде отсутствуют, grep = 0) — это кандидат на реализацию по образцу ниже, а не существующее ядро.
 - **Deep link:** `AragentDeepLink.Settings(tab)` (`AragentDeepLinks.kt:12-13`) — аналог `/?settings=`; имеет смысл query-семантика и поиск по настройкам со скоупом (страница/проект/сервер).
 - **Candidate/verified креды** поверх `RouterKeyStore` (один токен на сервер, не персистить до подтверждения, срез секрета из URL, ноль кук) — эталон для pairing/sign-in и ротации при 401.
 - **Секреты write-only** со скоупом global/project и маскированием в выводе инструментов — готовая модель для env-секретов шелл-команд.
