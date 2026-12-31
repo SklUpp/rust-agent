@@ -272,9 +272,7 @@ pub fn bound_output_text(text: &str, limits: &OutputLimits, spill_allowed: bool)
 		if !inline.is_empty() {
 			inline.push('\n');
 		}
-		let mut clamped = String::with_capacity(entry.text.len());
-		push_clamped_line(&mut clamped, entry.text, limits.max_line_bytes);
-		inline.push_str(&clamped);
+		push_clamped_line(&mut inline, entry.text, limits.max_line_bytes);
 	}
 	BoundText { inline, needs_spill: spill_allowed, truncated: true, total_lines }
 }

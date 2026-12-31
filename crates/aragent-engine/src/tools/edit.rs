@@ -669,11 +669,11 @@ fn hashline_refresh_window(before: &str, after: &str, width: usize) -> String {
 			start = min_line;
 			end = (min_line + 39).min(line_count);
 		} else {
-			let extra = span - 40;
-			let shrink_before = extra / 2;
-			let shrink_after = extra - shrink_before;
-			start = (start + shrink_before).min(min_line);
-			end = end.saturating_sub(shrink_after).max(max_line);
+			let outer = 40 - changed_span;
+			let before = outer / 2;
+			let after = outer - before;
+			start = min_line.saturating_sub(before).max(1);
+			end = (max_line + after).min(line_count);
 		}
 	}
 	let mut out = Vec::new();

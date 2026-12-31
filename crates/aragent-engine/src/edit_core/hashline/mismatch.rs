@@ -33,7 +33,8 @@ pub fn format_anchored_context_with(
 		.iter()
 		.filter(|line| **line >= 1 && **line <= count)
 		.count();
-	let per_anchor = (MAX_CONTEXT_LINES / valid_anchors.max(1)).saturating_sub(1) / 2;
+	let valid = valid_anchors.max(1);
+	let per_anchor = ((MAX_CONTEXT_LINES + 1).saturating_sub(valid) / valid).saturating_sub(1) / 2;
 	let context = context
 		.min(MAX_CONTEXT_LINES as u32)
 		.min(per_anchor.max(1) as u32);
