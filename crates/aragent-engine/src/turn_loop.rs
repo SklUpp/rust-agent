@@ -242,37 +242,37 @@ struct PendingLoopWarning {
 /// `run_turn`: step and empty-stop counters plus billed usage/reasoning
 /// from failed or empty attempts awaiting a journal fold.
 pub(crate) struct TurnState {
-	steps:                     usize,
-	max_steps:                 usize,
-	pub(crate) empty_stops:    usize,
-	pending_usage:             Option<ModelUsage>,
-	pending_reasoning:         String,
+	steps: usize,
+	max_steps: usize,
+	pub(crate) empty_stops: usize,
+	pending_usage: Option<ModelUsage>,
+	pub(crate) pending_reasoning: String,
 	/// 1-based LLM-request ordinal within the current turn (0 before the
 	/// first request; increments per issued request including retries).
-	pub(crate) step_index:     u32,
+	pub(crate) step_index: u32,
 	/// Consecutive identical tool-call detector (donor repetition guard);
 	/// lives with the turn so rewind/turn-end starts it fresh.
-	loop_guard:                LoopGuard,
+	loop_guard: LoopGuard,
 	/// Mutation epoch last observed by [`Self::loop_guard`]; a change
 	/// resets the guard so a mutating tool result restarts detection.
-	loop_guard_epoch:          Option<u32>,
+	loop_guard_epoch: Option<u32>,
 	/// Repeated calls awaiting their warning line in the next request.
-	pending_loop_warnings:     VecDeque<PendingLoopWarning>,
+	pending_loop_warnings: VecDeque<PendingLoopWarning>,
 	/// Tool exchanges (`name\0arguments\0result`) accumulated for the
 	/// current step, observed by the cross-turn guard after the batch.
-	step_exchanges:            Vec<NormalizedExchange>,
+	step_exchanges: Vec<NormalizedExchange>,
 	/// Ephemeral tail reminder for the current step (subagent roles only):
 	/// consumed by `request_with_loop_warnings` and attached to a copied
 	/// request message list, never to journal state.
-	subagent_reminder:         Option<String>,
+	subagent_reminder: Option<String>,
 	/// Resolved soft step cap for subagent sessions (spawner-set via
 	/// config); `None` keeps the legacy near-hard-cap reminder window.
-	pub(crate) soft_cap:       Option<usize>,
+	pub(crate) soft_cap: Option<usize>,
 	/// Exact-cycle injection-retries already spent in this turn (cap
 	/// [`MAX_EXACT_CYCLE_INJECTIONS`]).
-	exact_cycle_injections:    usize,
+	exact_cycle_injections: usize,
 	/// Whether the single max_steps wrap-up request was already granted.
-	wrap_up_used:              bool,
+	wrap_up_used: bool,
 	/// True while the next/current request is that wrap-up step.
 	pub(crate) wrap_up_active: bool,
 }
@@ -1124,8 +1124,13 @@ impl SessionActor {
 		// actor-borrowed may live across the stream await. The
 		// request shares the actor's `Arc` history snapshot
 		// instead, so it is `Send` outright.
-		let collector =
-			DeltaCollector::new(sink, hooks, Arc::from(session_id), Arc::from(turn_id), registry);
+		let collector = DeltaCollector::new(
+			sink.clone(),
+			hooks,
+			Arc::from(session_id),
+			Arc::from(turn_id),
+			registry,
+		);
 		let on_delta = collector.callback();
 		let loop_request = Self::request_with_loop_warnings(request, state);
 		let base_request = loop_request.as_ref().unwrap_or(request);
