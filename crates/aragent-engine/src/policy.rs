@@ -1929,6 +1929,12 @@ mod tests {
 		assert!(!glob_matches("file?.txt", "file12.txt"));
 		// Relative patterns still match at any depth.
 		assert!(glob_matches(".aragent/hooks/**", "ws/.aragent/hooks/x.json"));
+		// Extension/secret-file patterns used by protected defaults.
+		assert!(glob_matches("*.yml", "ci.yml"));
+		assert!(!glob_matches("*.yml", "ci.yaml"));
+		assert!(glob_matches(".env.*", ".env.local"));
+		assert!(glob_matches(".env.*", "sub/.env.production"));
+		assert!(!glob_matches(".env.*", "env.local"));
 	}
 
 	#[test]

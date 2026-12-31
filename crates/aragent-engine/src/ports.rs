@@ -2005,6 +2005,11 @@ pub trait ArtifactStore: Send + Sync {
 	/// The actor owning `session_id` closed. Default: no lease.
 	async fn session_closed(&self, _session_id: &str) {}
 
+	/// Release the never-evict pin on one artifact whose stub
+	/// became unreachable (rewind truncation or summary folding).
+	/// Default: nothing pinned to release.
+	async fn unpin(&self, _session_id: &str, _artifact_id: &str) {}
+
 	/// List artifact ids retained for `session_id`, sorted. Default: empty
 	/// so hosts without listing keep compiling.
 	async fn list(&self, _session_id: &str) -> Result<Vec<String>> {

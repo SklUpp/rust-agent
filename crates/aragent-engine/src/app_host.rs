@@ -1721,6 +1721,7 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
+		actor.seed_masked_artifacts(&events);
 		// Snapshot breakdown: replace the config-only system estimate
 		// with the actor's latched-band estimate so the open snapshot
 		// matches the live path (the actor seed context keeps the
@@ -1733,6 +1734,9 @@ impl AppHost {
 			}
 		}
 		let rewind_tracker = actor.rewind_tracker.clone();
+		// Lease before spawn: the actor must own its artifact lease
+		// before any concurrent put can run eviction against it.
+		lease_store.session_opened(session_id).await;
 		let join = tokio::spawn(actor.run(rx));
 		let active = ActiveSession {
 			session_id: session_id.to_string(),
@@ -1743,9 +1747,8 @@ impl AppHost {
 			rewind_tracker,
 			artifact_store: lease_store.clone(),
 		};
-		// Lease the freshly opened actor's session against artifact
-		// LRU eviction until it closes (ATT-33). A replaced previous
-		// active (callers normally close first) releases its lease.
+		// A replaced previous active (callers normally close first)
+		// releases its lease; the new lease was taken before spawn.
 		let previous = self.active.lock().await.take();
 		*self.active.lock().await = Some(active);
 		if let Some(previous) = previous {
@@ -1754,7 +1757,6 @@ impl AppHost {
 				.session_closed(&previous.session_id)
 				.await;
 		}
-		lease_store.session_opened(session_id).await;
 		Ok(snapshot)
 	}
 }
@@ -2355,30 +2357,30 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		hooks,
 	};
 	let finish_wait = Duration::from_secs(config.app_config.subagents_finish_timeout_secs.max(1));
-	let actor = open_session_actor(
-		SessionActor::new(
-			child_id.clone(),
-			now_ms(),
-			writer,
-			Vec::new(),
-			HashMap::new(),
-			None,
-			Vec::new(),
-			model_gateway,
-			Arc::clone(&ports.workspace),
-			workspace_name,
-			Arc::clone(&ports.shell),
-			Arc::clone(&ports.file_search),
-			policy,
-			approval,
-			Arc::clone(&sink),
-			config,
-			model_windows,
-			Arc::clone(&cancel_slot),
-			registry,
-		),
-		session_ports,
+	let hard_step_cap = config.max_steps;
+	let mut child_actor = SessionActor::new(
+		child_id.clone(),
+		now_ms(),
+		writer,
+		Vec::new(),
+		HashMap::new(),
+		None,
+		Vec::new(),
+		model_gateway,
+		Arc::clone(&ports.workspace),
+		workspace_name,
+		Arc::clone(&ports.shell),
+		Arc::clone(&ports.file_search),
+		policy,
+		approval,
+		Arc::clone(&sink),
+		config,
+		model_windows,
+		Arc::clone(&cancel_slot),
+		registry,
 	);
+	child_actor.hard_step_cap = Some(hard_step_cap);
+	let actor = open_session_actor(child_actor, session_ports);
 	ports.artifact_store.session_opened(&child_id).await;
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));

@@ -972,6 +972,24 @@ impl ArtifactStore for FsArtifactStore {
 		self.release_session_lease(session_id);
 	}
 
+	async fn unpin(&self, session_id: &str, artifact_id: &str) {
+		// Numeric ids only: anything else never came from a mask
+		// spill and must not reach the filesystem path join.
+		if artifact_id.parse::<u64>().is_err() {
+			return;
+		}
+		let store = self.clone();
+		let session_id = session_id.to_string();
+		let artifact_id = artifact_id.to_string();
+		let _ = tokio::task::spawn_blocking(move || {
+			if let Ok(contained) = store.contained_session(&session_id) {
+				let pin_path = contained.root().join(format!("{artifact_id}{PIN_SUFFIX}"));
+				let _ = fs::remove_file(&pin_path);
+			}
+		})
+		.await;
+	}
+
 	async fn list(&self, session_id: &str) -> Result<Vec<String>> {
 		let store = self.clone();
 		let session_id = session_id.to_string();

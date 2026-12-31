@@ -486,7 +486,7 @@ impl AndroidGitPort {
 		shadow
 			.delete_session_refs(session_id)
 			.map_err(map_vcs_error)?;
-		if let Err(error) = shadow.shadow_prune(self.inner.max_turns_per_session) {
+		if let Err(error) = shadow.shadow_prune_forced(self.inner.max_turns_per_session) {
 			tracing::warn!(ev = "git.shadow_prune_failed", error = %error);
 		}
 		Ok(())

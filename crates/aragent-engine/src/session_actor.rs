@@ -11,9 +11,9 @@ use crate::{
 	context_build::LatchedBands,
 	domain::{
 		AgentEvent, ApiError, AssistantMessageData, ContextBreakdown, ContextUsage, ErrorCode,
-		EventKind, HistoryEntry, JournalEvent, Message, MessageRole, ModelUsage, Result, RewindMode,
-		ToolCall, ToolResultData, TurnFinishedData, TurnStatus, TurnSummary, UserMessageData, now_ms,
-		unique_id,
+		EventKind, HistoryEntry, JournalEvent, MaskedToolRef, Message, MessageRole, ModelUsage,
+		Result, RewindMode, ToolCall, ToolResultData, TurnFinishedData, TurnStatus, TurnSummary,
+		UserMessageData, now_ms, unique_id,
 	},
 	engine::{
 		CancelSlot, EngineConfig, LatchedConfig, SHUTDOWN_TURN_GRACE, SessionStatusView,
@@ -220,6 +220,14 @@ pub(crate) struct SessionActor {
 	/// Session-scoped spilled-output store (defaults to
 	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
 	pub(crate) artifact_store: Arc<dyn ArtifactStore>,
+	/// Mask-spilled pinned artifacts `(tool_seq, artifact_id)`: pins
+	/// release when a rewind discards their stub or a summary
+	/// compaction folds it away; a later mask never releases them
+	/// (earlier stubs stay live in history).
+	pub(crate) masked_artifacts: Vec<(u64, String)>,
+	/// Subagent-child hard step cap baked at spawn; root sessions
+	/// leave this `None` and follow the live config both ways.
+	pub(crate) hard_step_cap: Option<usize>,
 	/// Internal URL router (defaults to empty; `session.open` replaces it).
 	pub(crate) internal_urls: Arc<InternalUrlRouter>,
 	pub(crate) eval_kernel: Option<Arc<dyn EvalKernelPort>>,
@@ -371,6 +379,8 @@ impl SessionActor {
 			memory: Arc::new(UnavailableMemoryPort),
 			skills: Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::default())),
 			artifact_store: Arc::new(UnavailableArtifactStore),
+			masked_artifacts: Vec::new(),
+			hard_step_cap: None,
 			internal_urls: Arc::new(InternalUrlRouter::new()),
 			eval_kernel: None,
 			snapshots,
@@ -773,6 +783,9 @@ impl SessionActor {
 				.rebuild(&rewound.events);
 			// Re-sanitize the folded prefix once and reset clean-tracking
 			// (pending batch of the discarded tail must not leak).
+			// Release pins of stubs discarded with the tail; stubs
+			// at or after the rewind target are unreachable now.
+			self.unpin_masked_artifacts(|seq| seq < seq).await;
 			self.sanitize_in_place();
 			self.last_context = None;
 			self.last_turn_id = None;
@@ -1386,17 +1399,74 @@ impl SessionActor {
 		self.after_append(event, None).await
 	}
 
+	/// Record mask-spilled artifact ids for later pin release.
+	fn track_masked_artifacts(&mut self, results: &[MaskedToolRef]) {
+		for result in results {
+			if let Some(id) = result.artifact_ref.strip_prefix("artifact://") {
+				if !id.is_empty() && id.parse::<u64>().is_ok() {
+					self
+						.masked_artifacts
+						.push((result.tool_seq, id.to_string()));
+				}
+			}
+		}
+	}
+
+	/// Seed [`Self::masked_artifacts`] from a folded journal (open).
+	pub(crate) fn seed_masked_artifacts(&mut self, events: &[JournalEvent]) {
+		for event in events {
+			if let EventKind::ContextMasked { masked_results, .. } = &event.kind {
+				self.track_masked_artifacts(masked_results);
+			}
+		}
+	}
+
+	/// Unpin tracked artifacts whose `tool_seq` fails `retain`
+	/// (their stubs were discarded by truncation or compaction).
+	async fn unpin_masked_artifacts(&mut self, retain: impl Fn(u64) -> bool) {
+		let mut keep = Vec::new();
+		let mut release = Vec::new();
+		for (seq, id) in std::mem::take(&mut self.masked_artifacts) {
+			if retain(seq) {
+				keep.push((seq, id));
+			} else {
+				release.push(id);
+			}
+		}
+		self.masked_artifacts = keep;
+		for id in release {
+			self.artifact_store.unpin(&self.session_id, &id).await;
+		}
+	}
+
 	async fn after_append(
 		&mut self,
 		event: JournalEvent,
 		context_usage: Option<ModelUsage>,
 	) -> Result<JournalEvent> {
 		self.apply_history(&event);
-		if let EventKind::ContextCompacted { model, .. } = &event.kind {
-			// Compaction is both a Dynamic-band and an AtCompaction config
-			// boundary: apply pending latched config and rebuild the bands.
+		// Track mask-spilled pinned artifacts so rewind/compaction
+		// can release pins whose stubs left history.
+		match &event.kind {
+			EventKind::ContextMasked { masked_results, .. } => {
+				self.track_masked_artifacts(masked_results);
+			},
+			EventKind::ContextCompacted { compacted_until_seq, .. } => {
+				let until = *compacted_until_seq;
+				self.unpin_masked_artifacts(|seq| seq > until).await;
+			},
+			_ => {},
+		}
+		// Compaction (summary or mask-only shake) is both a
+		// Dynamic-band and an AtCompaction config boundary: apply
+		// pending latched config and rebuild the bands.
+		let boundary_model = match &event.kind {
+			EventKind::ContextCompacted { model, .. } => Some(model.clone()),
+			EventKind::ContextMasked { .. } => Some(None),
+			_ => None,
+		};
+		if let Some(model) = boundary_model {
 			self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
-			let model = model.clone();
 			self
 				.refresh_config_at_compaction_boundary(model.as_deref())
 				.await;
@@ -1967,12 +2037,15 @@ impl SessionActor {
 	) -> Result<()> {
 		self.note_active_model(&input.model);
 		let live = self.config.live_app_config();
-		// Effective session budget: the live ceiling, further
-		// capped by the session's own `EngineConfig.max_steps`
-		// (a subagent child's spawner-set hard cap, or a host's
-		// stricter per-session tuning). Reloads can only lower
-		// the ceiling mid-flight, never raise a child's cap.
-		let session_cap = self.config.max_steps.min(live.execution_max_steps).max(1);
+		// Effective session budget: the live ceiling. Root sessions
+		// follow live reloads in both directions; only a subagent
+		// child's spawner-baked hard cap (`hard_step_cap`) clamps
+		// raises, so `execution.max_steps` stays genuinely Live.
+		let session_cap = match self.hard_step_cap {
+			Some(hard) => live.execution_max_steps.min(hard),
+			None => live.execution_max_steps,
+		}
+		.max(1);
 		let mut state = TurnState::new(session_cap);
 		state.soft_cap = self.config.subagents.soft_cap;
 		self.last_turn_id = Some(turn_id.to_string());

@@ -306,9 +306,26 @@ impl ShadowRepo {
 		keep_per_session: usize,
 		grace: Duration,
 	) -> Result<ShadowPruneReport> {
+		self.prune_inner(keep_per_session, grace, false)
+	}
+
+	/// Forced sweep for session deletion: the deleted session's
+	/// objects just became unreachable, so sweep now (zero grace —
+	/// safe under the op lock, checkpoint creation is serialized
+	/// by the same lock) even when no keep-limit refs were pruned.
+	pub fn shadow_prune_forced(&self, keep_per_session: usize) -> Result<ShadowPruneReport> {
+		self.prune_inner(keep_per_session, Duration::ZERO, true)
+	}
+
+	fn prune_inner(
+		&self,
+		keep_per_session: usize,
+		grace: Duration,
+		force_sweep: bool,
+	) -> Result<ShadowPruneReport> {
 		let _lock = OpLock::acquire(&self.store)?;
 		let refs_removed = self.prune_checkpoint_refs(keep_per_session)?;
-		if refs_removed == 0 {
+		if refs_removed == 0 && !force_sweep {
 			// Nothing became unreachable: skip the full tree walk +
 			// loose-object listing. Stale-object sweeping remains
 			// opportunistic on prunes that do remove refs.

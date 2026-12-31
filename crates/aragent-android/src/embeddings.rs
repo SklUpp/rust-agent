@@ -149,7 +149,11 @@ impl HttpEmbeddingClient {
 			&& let Ok(url) = reqwest::Url::parse(&base_url)
 			&& url.scheme() == "http"
 		{
-			let host = url.host_str().unwrap_or_default();
+			let host = url
+				.host_str()
+				.unwrap_or_default()
+				.trim_start_matches('[')
+				.trim_end_matches(']');
 			let loopback = host.eq_ignore_ascii_case("localhost")
 				|| host
 					.parse::<std::net::IpAddr>()
