@@ -46,11 +46,20 @@ class FileTypeIconsTest {
         // drawer must fill them (it once only drew '#', leaving every
         // monogram blank). A two-letter monogram adds dozens of
         // segments over the sheet outline alone.
+        fun groupChildren(
+            group: androidx.compose.ui.graphics.vector.VectorGroup,
+        ): List<androidx.compose.ui.graphics.vector.VectorNode> {
+            val field = group.javaClass.getDeclaredField("children")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            return field.get(group) as List<androidx.compose.ui.graphics.vector.VectorNode>
+        }
+
         fun segmentCount(node: androidx.compose.ui.graphics.vector.VectorNode): Int =
             when (node) {
                 is androidx.compose.ui.graphics.vector.VectorPath -> node.pathData.size
                 is androidx.compose.ui.graphics.vector.VectorGroup ->
-                    node.children.sumOf { segmentCount(it) }
+                    groupChildren(node).sumOf { segmentCount(it) }
                 else -> 0
             }
         val segments = segmentCount(FileTypeIcons.Kotlin.root)

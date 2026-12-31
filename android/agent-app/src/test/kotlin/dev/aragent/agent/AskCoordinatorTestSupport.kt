@@ -101,7 +101,12 @@ internal fun gateJson(gate: PendingGateView): JsonObject {
                 "arguments" to approval.arguments,
                 "always_patterns" to JsonArray(approval.alwaysPatterns.map { JsonPrimitive(it) }),
                 "origin" to JsonPrimitive(approval.origin),
-                "tier" to JsonPrimitive(approval.tier.name),
+                "tier" to JsonPrimitive(
+                    when (approval.tier) {
+                        ApprovalTier.Routine -> "routine"
+                        ApprovalTier.ActionRequired -> "action_required"
+                    },
+                ),
             ),
         )
     }
