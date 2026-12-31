@@ -833,7 +833,7 @@ fun AgentChatScreen(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 val retryWait = state.retryWait
                                 if (retryWait != null && state.running && !state.cancelling) {
-                                    RetryWaitStatusRow(wait = retryWait)
+                                    retryWaitStatusRow(wait = retryWait)
                                 }
                                 ChatStatusBar(
                                     model = modelPillText,
@@ -1009,10 +1009,12 @@ private fun TopBarContextMeter(
     }
 }
 
+private const val MILLIS_PER_SECOND = 1_000L
+
 /** Ceil-remaining seconds for the retry-wait countdown; 0 once elapsed.
  *  Pure so the countdown label is testable without Compose. */
 internal fun retryWaitRemainingSeconds(remainingMs: Long): Long =
-    if (remainingMs <= 0L) 0L else (remainingMs + 999L) / 1000L
+    if (remainingMs <= 0L) 0L else (remainingMs + MILLIS_PER_SECOND - 1L) / MILLIS_PER_SECOND
 
 /**
  * Compact ephemeral retry status above the composer status row:
@@ -1020,7 +1022,7 @@ internal fun retryWaitRemainingSeconds(remainingMs: Long): Long =
  * (bare numbers, tnum); the full wording lives in the description.
  */
 @Composable
-private fun RetryWaitStatusRow(
+private fun retryWaitStatusRow(
     wait: UiRetryWait,
     modifier: Modifier = Modifier,
 ) {

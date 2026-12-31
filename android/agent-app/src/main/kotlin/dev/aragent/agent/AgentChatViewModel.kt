@@ -584,10 +584,11 @@ internal fun mergeConfigPendingBadges(
     anchorTurnId: String? = null,
 ): ConfigPendingBadges {
     val incoming = configPendingBadgesFromReport(report)
-    if (incoming.isEmpty) return current
     val atCompaction = (current.atCompaction + incoming.atCompaction).distinct()
     val nextSession = (current.nextSession + incoming.nextSession).distinct()
-    if (atCompaction == current.atCompaction && nextSession == current.nextSession) return current
+    val unchanged = incoming.isEmpty ||
+        (atCompaction == current.atCompaction && nextSession == current.nextSession)
+    if (unchanged) return current
     // NOTE (follow-up): the host report is a per-patch delta (keys
     // only), so reverting a key to its latched value keeps its badge
     // until the boundary; full reconciliation needs host values.
@@ -3015,6 +3016,11 @@ class AgentChatViewModel(
             _state.update { it.copy(error = "session.create returned no session id") }
             return
         }
+        openCreatedSession(header)
+        fetchSessions()
+    }
+
+    private suspend fun openCreatedSession(header: SessionHeader) {
         val sessionId = header.sessionId
         saveCurrentDraft()
         pendingPartialArgs.clear()
@@ -3065,7 +3071,6 @@ class AgentChatViewModel(
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()
         }
-        fetchSessions()
     }
 
     /** Idle fence shared by every immediate overflow resync: the mark

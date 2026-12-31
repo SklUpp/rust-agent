@@ -64,7 +64,16 @@ class RetryWaitUiTest {
     @Test
     fun decoderMapsRetryWaitAsEphemeralSessionEvent() {
         val raw = Json.parseToJsonElement(
-            """{"type":"turn.retry_wait","session_id":"s1","turn_id":"t1","attempt":1,"delay_ms":750,"reason":"Timeout"}""",
+            """
+            {
+                "type": "turn.retry_wait",
+                "session_id": "s1",
+                "turn_id": "t1",
+                "attempt": 1,
+                "delay_ms": 750,
+                "reason": "Timeout"
+            }
+            """.trimIndent(),
         ).jsonObject
         val decoded = decodeAgentEvent(raw)
         assertEquals(AgentEvent.RetryWait("s1", "t1", 1, 750L, "Timeout"), decoded)
