@@ -2284,7 +2284,7 @@ impl SubagentSpawner for AppHostSpawner {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.remove(&registry_child_id);
-		outcome_result
+		outcome_result?
 	}
 }
 
