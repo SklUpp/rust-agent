@@ -212,7 +212,7 @@ private fun RecentSessionRow(
             ageLabel = formatRelativeAge(
                 LocalContext.current.resources,
                 session.lastActivityAt ?: session.createdAt,
-            ),
+            ).orEmpty(),
         ),
         selected = isCurrent,
         enabled = enabled,

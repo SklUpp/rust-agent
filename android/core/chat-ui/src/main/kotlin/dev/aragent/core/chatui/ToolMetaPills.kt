@@ -419,7 +419,7 @@ private fun exitCodeTextOf(message: String): String? {
         parts.getOrNull(1)?.equals("code", ignoreCase = true) == true ->
             parts.getOrNull(2)
         else -> parts.getOrNull(1)
-    }
+    }?.trimEnd(':', ';', ',', '.')
     return number?.takeIf { it.all(Char::isDigit) }?.let { "exit $it" }
 }
 
