@@ -1611,7 +1611,7 @@ mod tests {
 
 	fn tree_blob_ids(shadow: &ShadowRepo, tree_hex: &str) -> Vec<String> {
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(tree_hex).unwrap();
+		let tree = gix::ObjectId::from_hex(tree_hex.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let mut out = Vec::new();
 		for entry in index.entries() {
@@ -1655,7 +1655,7 @@ mod tests {
 		assert!(!preview.truncated);
 		let tree_hex = captured.tree;
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(&tree_hex).unwrap();
+		let tree = gix::ObjectId::from_hex(tree_hex.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let names: Vec<String> = index
 			.entries()
@@ -1680,7 +1680,7 @@ mod tests {
 		let captured = shadow.capture("session", 1).unwrap();
 		assert_eq!(captured.skipped_nested_repos, vec!["nested".to_owned()]);
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(&captured.tree).unwrap();
+		let tree = gix::ObjectId::from_hex(captured.tree.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let names: Vec<String> = index
 			.entries()
@@ -1699,7 +1699,7 @@ mod tests {
 			let captured2 = shadow.capture("session", 2).unwrap();
 			assert_eq!(captured2.skipped_external_symlinks, 1);
 			let repo = shadow.open_shadow_gix().unwrap();
-			let tree = gix::ObjectId::from_hex(&captured2.tree).unwrap();
+			let tree = gix::ObjectId::from_hex(captured2.tree.as_bytes()).unwrap();
 			let index = repo.index_from_tree(&tree).unwrap();
 			let names: Vec<String> = index
 				.entries()
@@ -1776,7 +1776,7 @@ mod tests {
 		assert_eq!(captured.skipped_large_files, 1);
 		assert_eq!(captured.skipped_untracked_binaries, 1);
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(&captured.tree).unwrap();
+		let tree = gix::ObjectId::from_hex(captured.tree.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let names: Vec<String> = index
 			.entries()
@@ -1804,7 +1804,7 @@ mod tests {
 		let captured = shadow.capture("session", 1).unwrap();
 		assert_eq!(captured.skipped_untracked_binaries, 0);
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(&captured.tree).unwrap();
+		let tree = gix::ObjectId::from_hex(captured.tree.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let names: Vec<String> = index
 			.entries()
@@ -1895,7 +1895,7 @@ mod tests {
 		let safety_text = fs::read_to_string(shadow.gitdir().join(&safety_token)).unwrap();
 		let safety_tree = safety_text.trim();
 		let repo = shadow.open_shadow_gix().unwrap();
-		let tree = gix::ObjectId::from_hex(safety_tree).unwrap();
+		let tree = gix::ObjectId::from_hex(safety_tree.as_bytes()).unwrap();
 		let index = repo.index_from_tree(&tree).unwrap();
 		let names: Vec<String> = index
 			.entries()
