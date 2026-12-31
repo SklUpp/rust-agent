@@ -469,6 +469,13 @@ impl GitRepo {
 				if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
 					continue;
 				}
+				// `<ref>.lock` files are writers insuring locks, not
+				// refs: never count or remove them here (a stale one
+				// is the writer cleanup path's job, and a live one
+				// marks its ref as skipped via exists() below).
+				if path.extension().is_some_and(|ext| ext == "lock") {
+					continue;
+				}
 				let mut lock_name = path
 					.file_name()
 					.map(OsStr::to_os_string)
