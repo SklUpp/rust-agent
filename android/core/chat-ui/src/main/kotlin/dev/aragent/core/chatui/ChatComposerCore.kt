@@ -135,8 +135,8 @@ internal fun composerAction(
 
 /** Steer mode is visually distinct only while a turn runs and the draft
  *  is non-empty — via the send-button container and the `»` placeholder
- *  prefix, never a border around the input row: the framed panel owns
- *  the only border (PLAN Supplement 7 §3.1, pr-d-interface-rules). */
+ *  prefix, never a border around the input row: the unframed panel
+ *  carries no border at all (owner instruction, PLAN.md ATT-30 UI). */
 internal fun composerSteerActive(streaming: Boolean, draft: String): Boolean =
     streaming && draft.isNotBlank()
 
@@ -355,7 +355,7 @@ fun ChatComposerCore(
                         },
                         enabled = enabled,
                         // Borderless field between attach and send: the
-                        // framed panel owns the fill, the field owns only
+                        // unframed panel owns the fill, the field owns only
                         // the middle of the editor row. Enter inserts a
                         // newline; Ctrl+Enter submits from a hardware
                         // keyboard, the send button covers touch/IME.

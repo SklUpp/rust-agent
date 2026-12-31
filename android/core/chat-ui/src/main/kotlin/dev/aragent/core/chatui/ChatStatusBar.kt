@@ -164,8 +164,8 @@ private const val WORKING_PULSE_SCALE_SPAN = 0.15f
  * One compact line: the four-state indicator (idle/working/waiting/
  * error), the model and thinking tap zones (each at least
  * [ChatStatusBarTouchMinHeight] tall), and the permission mode as a
- * single word. The row renders inside the [ComposerPanel] frame, which
- * owns the background and border.
+ * single word. The row renders inside the unframed [ComposerPanel]
+ * surface, which owns only the background fill.
  */
 @Composable
 @Suppress("FunctionNaming", "LongMethod", "LongParameterList")
