@@ -2060,7 +2060,7 @@ impl SessionActor {
 			model = %input.model,
 			max_steps = session_cap,
 		);
-		if live.checkpoints_per_turn {
+		if live.checkpoints_per_turn && !crate::app_host::is_subagent_session_id(&self.session_id) {
 			Self::create_turn_checkpoint(&*self.git, &self.session_id, user_seq).await;
 		}
 		self.hooks.on_turn_start(&TurnStartEvent {

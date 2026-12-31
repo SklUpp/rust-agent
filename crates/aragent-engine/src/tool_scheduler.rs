@@ -1,4 +1,5 @@
 use std::{
+	collections::HashMap,
 	future::Future,
 	pin::Pin,
 	sync::{Arc, Mutex},
@@ -15,9 +16,9 @@ use crate::{
 	hooks::{AfterToolCall, BeforeToolCall, HookDecision, HookPipeline},
 	policy::PolicyAction,
 	ports::{
-		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, MAX_NESTED_DEPTH, ParsedArgs,
-		Policy, ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall, is_cancelled,
-		wait_cancelled,
+		ApprovalDecision, ApprovalPort, ApprovalPrompt, CancelSignal, EventSink, MAX_NESTED_DEPTH,
+		ParsedArgs, Policy, ToolContext, ToolExecution, ToolInvoker, ToolProgress, ValidatedCall,
+		is_cancelled, wait_cancelled,
 	},
 	tools::{execute_todo_with_state, prepare_call_with},
 };
@@ -428,7 +429,71 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		window: usize,
 	) -> Vec<ToolExecution> {
+		Self::execute_read_only_run_concurrent_core(
+			ctx_template,
+			calls,
+			cancel,
+			window,
+			std::collections::VecDeque::new(),
+			None,
+		)
+		.await
+	}
+
+	/// Live-progress variant used by `run_tool_batch`: every task
+	/// gets its own `ctx.call_id` plus a sink-bound `ctx.progress`
+	/// (buffered `tool.update` events keyed by that call and flushed
+	/// on completion), so parallel calls — notably concurrent `task`
+	/// spawns reporting child progress through `ctx.progress` —
+	/// stream live progress attributed to the right call instead of
+	/// sharing the template's noop sink.
+	pub(crate) async fn execute_read_only_run_concurrent_live(
+		&self,
+		ctx_template: ToolContext<'static>,
+		calls: Vec<(String, ValidatedCall)>,
+		cancel: &CancelSignal,
+		window: usize,
+	) -> Vec<ToolExecution> {
+		let call_progress: std::collections::VecDeque<(
+			ToolProgress,
+			Arc<Mutex<ToolProgressBuffer>>,
+		)> = calls
+			.iter()
+			.map(|(call_id, _)| {
+				if call_id.trim().is_empty() {
+					let buffer = Arc::new(Mutex::new(ToolProgressBuffer {
+						pending:   String::new(),
+						last_emit: None,
+					}));
+					(ToolProgress::noop(), buffer)
+				} else {
+					let (callback, buffer) = self.tool_progress_callback(call_id);
+					(ToolProgress::from_callback(callback), buffer)
+				}
+			})
+			.collect();
+		Self::execute_read_only_run_concurrent_core(
+			ctx_template,
+			calls,
+			cancel,
+			window,
+			call_progress,
+			Some(Arc::clone(&self.sink)),
+		)
+		.await
+	}
+
+	async fn execute_read_only_run_concurrent_core(
+		ctx_template: ToolContext<'static>,
+		calls: Vec<(String, ValidatedCall)>,
+		cancel: &CancelSignal,
+		window: usize,
+		mut call_progress: std::collections::VecDeque<(ToolProgress, Arc<Mutex<ToolProgressBuffer>>)>,
+		flush_sink: Option<Arc<dyn EventSink>>,
+	) -> Vec<ToolExecution> {
 		let window = window.clamp(1, 8);
+		let session_id = ctx_template.session_id.clone();
+		let mut buffers: HashMap<usize, (Arc<Mutex<ToolProgressBuffer>>, String)> = HashMap::new();
 		let total = calls.len();
 		let mut results: Vec<Option<ToolExecution>> = (0..total).map(|_| None).collect();
 		let mut pending: std::collections::VecDeque<(String, ValidatedCall)> = calls.into();
@@ -442,7 +507,12 @@ impl SessionActor {
 					break;
 				};
 				let mut ctx = ctx_template.clone();
+				ctx.call_id = Some(call_id.clone()).filter(|id| !id.trim().is_empty());
 				ctx.parent_call_id = Some(call_id);
+				if let Some((progress, buffer)) = call_progress.pop_front() {
+					ctx.progress = progress;
+					buffers.insert(index, (buffer, ctx.call_id.clone().unwrap_or_default()));
+				}
 				let mut cancel_wait = cancel.clone();
 				let tool_cancel = cancel.clone();
 				ctx.cancel = tool_cancel.clone();
@@ -469,7 +539,25 @@ impl SessionActor {
 				});
 			}
 			match join_set.join_next().await {
-				Some(Ok((index, execution))) => results[index] = Some(execution),
+				Some(Ok((index, execution))) => {
+					results[index] = Some(execution);
+					if let (Some(sink), Some((buffer, call_id))) = (&flush_sink, buffers.remove(&index))
+					{
+						let text = {
+							let mut buffer = buffer
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner);
+							std::mem::take(&mut buffer.pending)
+						};
+						if !text.is_empty() {
+							sink.emit(AgentEvent::ToolUpdate {
+								session_id: session_id.clone(),
+								call_id,
+								text,
+							});
+						}
+					}
+				},
 				Some(Err(_join_error)) => {
 					// Panicked/aborted task: its slot stays `None` and is
 					// filled with an internal error below.

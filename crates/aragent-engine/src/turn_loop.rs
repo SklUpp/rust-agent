@@ -43,6 +43,13 @@ pub(crate) const WRAP_UP_NOTICE: &str =
 	"<system-reminder>Step limit reached (max_steps). Tools are disabled for this final step; \
 	 provide a concise summary of progress, remaining work, and blockers now.</system-reminder>";
 
+/// Hard cap on wrap-up refunds per turn: a refunded wrap-up step
+/// (context-overflow compaction retry, signature recovery, or TTSR
+/// injection) restores wrap-up eligibility at most this many times,
+/// so repeated overflow/TTSR signals cannot loop the final step
+/// forever — past the cap the next boundary fails `max_steps`.
+const MAX_WRAP_UP_REFUNDS: usize = 2;
+
 /// Builds the model-facing tool roster from the registry and edit mode.
 /// Shared by the per-turn roster latch and the session-open context
 /// breakdown estimate so both see the same schema transforms.
@@ -273,6 +280,9 @@ pub(crate) struct TurnState {
 	exact_cycle_injections: usize,
 	/// Whether the single max_steps wrap-up request was already granted.
 	wrap_up_used: bool,
+	/// How many times a refunded wrap-up step restored eligibility
+	/// in this turn (cap [`MAX_WRAP_UP_REFUNDS`]).
+	wrap_up_refunds: usize,
 	/// True while the next/current request is that wrap-up step.
 	pub(crate) wrap_up_active: bool,
 }
@@ -294,6 +304,7 @@ impl TurnState {
 			soft_cap: None,
 			exact_cycle_injections: 0,
 			wrap_up_used: false,
+			wrap_up_refunds: 0,
 			wrap_up_active: false,
 		}
 	}
@@ -335,8 +346,22 @@ impl TurnState {
 	}
 
 	/// Gives back one step of budget (TTSR retry: the interrupted
-	/// attempt must not consume the step it is retrying).
+	/// attempt must not consume the step it is retrying). A refunded
+	/// wrap-up step never incremented `steps`, so the count stays at
+	/// `max_steps` and eligibility is restored (the next boundary
+	/// re-grants the tools-disabled step) up to
+	/// [`MAX_WRAP_UP_REFUNDS`] times; past the cap eligibility stays
+	/// spent at the same count, so the next boundary fails
+	/// `max_steps` instead of looping on repeated overflow/TTSR.
 	pub(crate) fn refund_step(&mut self) {
+		if self.wrap_up_active {
+			self.wrap_up_active = false;
+			if self.wrap_up_refunds < MAX_WRAP_UP_REFUNDS {
+				self.wrap_up_refunds += 1;
+				self.wrap_up_used = false;
+			}
+			return;
+		}
 		self.steps = self.steps.saturating_sub(1);
 	}
 
@@ -2084,7 +2109,8 @@ impl SessionActor {
 								slot_index += 1;
 							}
 							if !launch.is_empty() {
-								let launched = if cancelled || is_cancelled(cancel) {
+								let launch_cancelled = cancelled || is_cancelled(cancel);
+								let launched = if launch_cancelled {
 									launch
 										.iter()
 										.map(|_| ToolExecution::failed(ApiError::cancelled()))
@@ -2096,16 +2122,17 @@ impl SessionActor {
 										count = launch.len(),
 									);
 									let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
-									Self::execute_read_only_run_concurrent(
-										ctx,
-										launch,
-										cancel,
-										self.config.live_app_config().execution_read_only_window,
-									)
-									.await
+									self
+										.execute_read_only_run_concurrent_live(
+											ctx,
+											launch,
+											cancel,
+											self.config.live_app_config().execution_read_only_window,
+										)
+										.await
 								};
 								for (index, execution) in launch_slots.into_iter().zip(launched) {
-									slots[index].outcome = SlotOutcome::Done(execution, true);
+									slots[index].outcome = SlotOutcome::Done(execution, !launch_cancelled);
 								}
 							}
 							continue;
@@ -2306,6 +2333,32 @@ mod tests {
 			retry_sleep(1, Duration::from_secs(3600), 0, Duration::from_secs(10)),
 			Duration::from_secs(10)
 		);
+	}
+
+	#[test]
+	fn refund_restores_wrap_up_eligibility_up_to_hard_cap() {
+		let mut state = TurnState::new(3);
+		state.steps = 3;
+		// Each granted wrap-up step that is refunded (overflow/TTSR)
+		// restores eligibility without moving the step count, until
+		// the hard cap; past it eligibility stays spent at max_steps.
+		for _ in 0..MAX_WRAP_UP_REFUNDS {
+			state.wrap_up_used = true;
+			state.wrap_up_active = true;
+			state.refund_step();
+			assert!(!state.wrap_up_used, "refund restores wrap-up eligibility");
+			assert!(!state.wrap_up_active);
+			assert_eq!(state.steps, 3, "wrap-up never incremented steps");
+		}
+		state.wrap_up_used = true;
+		state.wrap_up_active = true;
+		state.refund_step();
+		assert!(state.wrap_up_used, "cap exhausted: eligibility stays spent");
+		assert!(!state.wrap_up_active);
+		assert_eq!(state.steps, 3, "no step is handed back past the cap");
+		// A normal (non-wrap-up) refund still returns one step.
+		state.refund_step();
+		assert_eq!(state.steps, 2);
 	}
 
 	#[test]

@@ -2378,6 +2378,10 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		Ok(opened) => opened,
 		Err(error) => {
 			ports.artifact_store.dispose_session(&child_id).await;
+			ports.git.dispose_session(&child_id).await;
+			if let Some(eval_kernel) = &ports.eval_kernel {
+				eval_kernel.dispose_session(&child_id).await;
+			}
 			let _ = session_log.delete(&child_id).await;
 			drop(permit);
 			return Err(error);
@@ -2502,6 +2506,10 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 	}
 	ports.artifact_store.session_closed(&child_id).await;
 	ports.artifact_store.dispose_session(&child_id).await;
+	ports.git.dispose_session(&child_id).await;
+	if let Some(eval_kernel) = &ports.eval_kernel {
+		eval_kernel.dispose_session(&child_id).await;
+	}
 	drop(permit);
 	converted
 }

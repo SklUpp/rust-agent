@@ -475,9 +475,6 @@ fn fold_session(
 					add_usage(&mut usage_total, usage);
 					if let Some(summary) = turns.last_mut() {
 						add_usage(&mut summary.usage, usage);
-						if model.is_some() {
-							summary.model = model.clone();
-						}
 					}
 				}
 				timeline.push(TimelineItem::Compaction {
@@ -501,26 +498,15 @@ fn fold_session(
 			EventKind::TtsrInjection { turn_id, injection, .. } => {
 				// `apply_history_event` above already materialized the
 				// `<system-reminder>` user entry into `history` (the
-				// reopened model context); mirror it on the timeline
-				// so the reopened view keeps the reminder in place.
-				// It is not a real user message: no user-message count.
+				// reopened model context), which stays untouched. The
+				// UI timeline gets no row: matching the Android live
+				// stream, a TTSR injection is engine-internal context,
+				// never a user `TimelineItem::Message`. It is not a
+				// real user message: no user-message count.
 				if !injection.is_empty() {
 					insert_seen(&mut seen_turns, turn_id);
 					let index = turn_index(&mut turns, &mut index_by_id, turn_id, event);
 					turns[index].seq_end = Some(event.seq);
-					timeline.push(TimelineItem::Message {
-						seq:         event.seq,
-						ts:          event.ts,
-						turn_id:     turn_id.clone(),
-						step_index:  entry_step_index,
-						role:        "user".to_string(),
-						text:        format!("<system-reminder>\n{injection}\n</system-reminder>"),
-						thinking:    String::new(),
-						tool_calls:  Vec::new(),
-						usage:       None,
-						model:       None,
-						attachments: Vec::new(),
-					});
 				}
 			},
 		}
@@ -1080,7 +1066,11 @@ mod tests {
 		assert_eq!(fold.turns[0].status, "interrupted");
 		assert_eq!(fold.turns[0].seq_end, Some(3), "compaction does not extend the turn");
 		assert_eq!(fold.turns[0].usage.as_ref().and_then(|u| u.input_tokens), Some(15));
-		assert_eq!(fold.turns[0].model.as_deref(), Some("m-compact"));
+		assert_eq!(
+			fold.turns[0].model.as_deref(),
+			Some("m1"),
+			"compaction summarizer model must not overwrite the turn model"
+		);
 		assert_eq!(timeline_kinds(&fold), vec![
 			"message:user",
 			"message:assistant",
@@ -1300,7 +1290,7 @@ mod tests {
 	}
 
 	#[test]
-	fn ttsr_injection_materializes_reminder_in_history_and_timeline() {
+	fn ttsr_injection_materializes_reminder_in_history_only_not_timeline() {
 		let events = vec![
 			user(1, "t1"),
 			event(2, 200, EventKind::TtsrInjection {
@@ -1336,11 +1326,11 @@ mod tests {
 				_ => None,
 			})
 			.collect();
-		assert_eq!(timeline_texts, vec![
-			"u1",
-			"<system-reminder>\ndo not use badword\n</system-reminder>",
-			"a3",
-		]);
+		assert_eq!(
+			timeline_texts,
+			vec!["u1", "a3"],
+			"TTSR reminders stay in model history, never as user timeline rows"
+		);
 		assert_eq!(fold.stats.user_messages, 1, "reminder is not a real user message");
 	}
 
