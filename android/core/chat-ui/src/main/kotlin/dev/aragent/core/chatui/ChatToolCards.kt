@@ -728,8 +728,9 @@ internal fun SoftErrorBadge(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Inline error excerpt under a collapsed failed tool row: 2dp red
- *  rail, up to three error lines, and an icon-only copy action. */
+/** Inline error excerpt under a collapsed failed tool row: a 2dp red
+ *  strip immediately under the frameless header row (no gap), then up
+ *  to three error lines and an icon-only copy action (wave 1.1). */
 @Composable
 @Suppress("FunctionNaming")
 private fun InlineErrorExcerpt(
@@ -740,47 +741,48 @@ private fun InlineErrorExcerpt(
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = spacing.xs, end = spacing.xs)
-            .height(IntrinsicSize.Min),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .width(spacing.xxs)
-                .fillMaxHeight()
+                .fillMaxWidth()
+                .height(2.dp)
                 .background(MaterialTheme.colorScheme.error.copy(alpha = AragentAlpha.alpha75)),
         )
-        Column(
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .padding(start = spacing.sm),
-            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+                .fillMaxWidth()
+                .padding(top = spacing.xs, end = spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            lines.forEach { line ->
-                Text(
-                    text = line,
-                    style = AragentMono.label,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    softWrap = false,
-                    modifier = Modifier.fillMaxWidth(),
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+            ) {
+                lines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = AragentMono.label,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.size(dimens.chip),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.ContentCopy,
+                    contentDescription = copyDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(dimens.iconSm),
                 )
             }
-        }
-        IconButton(
-            onClick = onCopy,
-            modifier = Modifier.size(dimens.chip),
-        ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.ContentCopy,
-                contentDescription = copyDescription,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(dimens.iconSm),
-            )
         }
     }
 }
@@ -2234,6 +2236,19 @@ fun ToolExecutionCard(
             else -> showOutputFull = true
         }
     }
+    // Floating Wrap gating (wave 1.1): only textual/code/log outputs
+    // with a long line; never a single-line error, empty output, Glob,
+    // or multi-file Read.
+    val showOutputWrapButton = toolOutputWrapButtonVisible(
+        hasOutput = hasOutput,
+        hasLongLine = outputHasLongLine(
+            if (failed || denied) errorText else presentation.outputText,
+        ),
+        isSingleLineError = (failed || denied) &&
+            errorExcerptLines(errorText.ifBlank { tool.output }, maxLines = 2).size <= 1,
+        excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
+            (canonicalToolName == "read" && presentation.readTargets.size > 1),
+    )
     val drillChildId = if (canonicalToolName == "task") tool.childSessionId() else null
     val inspectOnToggle = LocalToolInspectOnToggle.current
     val onCardToggle: () -> Unit = {
@@ -2287,6 +2302,7 @@ fun ToolExecutionCard(
             onHeaderExpand = onHeaderExpand,
             inputContent = relocatedInputContent,
             outputContent = { wrap -> expandedOutputContent(wrap) },
+            showOutputWrapButton = showOutputWrapButton,
             onOutputOverflowChange = { outputOverflowMeasured = it },
         )
         if (collapsedErrorLines.isNotEmpty()) {

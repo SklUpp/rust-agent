@@ -199,6 +199,15 @@ class ToolMetaPillsTest {
     }
 
     @Test
+    fun durationMetaPillLocalizesMilliseconds() {
+        // Wave 1.1: sub-second durations localize in Russian locales.
+        assertEquals("141 мс", durationMetaPill(141, russianLocale = true)?.text)
+        assertEquals("141ms", durationMetaPill(141, russianLocale = false)?.text)
+        assertEquals("141ms", formatMetaDuration(141, russianLocale = false))
+        assertEquals("1.5s", formatMetaDuration(1500, russianLocale = true))
+    }
+
+    @Test
     fun durationMetaPillNullForUnknownOrZeroDuration() {
         assertNull(durationMetaPill(null))
         assertNull(durationMetaPill(0L))
@@ -365,6 +374,41 @@ class ToolMetaPillsTest {
                 .copy(running = true),
         )
         assertEquals(listOf(MetaPillSegment("1", MetaPillIcon.Memory)), running)
+    }
+
+    @Test
+    fun recallStaysSinglePillWithoutFalseCheck() {
+        // Wave 1.1: Recall is one `[▣ N]` pill — never a false `[✓]`,
+        // including a zero hit count; Retain/MemoryEdit keep the pair.
+        assertEquals(
+            listOf(MetaPillSegment("0", MetaPillIcon.Memory)),
+            memoryMetaPills(count = 0, failed = false, pairedState = false),
+        )
+        assertEquals(
+            listOf(MetaPillSegment("5", MetaPillIcon.Memory)),
+            memoryMetaPills(count = 5, failed = false, running = true, pairedState = false),
+        )
+        assertTrue(
+            memoryMetaPills(count = null, failed = false, pairedState = false).isEmpty(),
+        )
+        val recall = pills(
+            tool("recall", args = """{"query":"x"}""", detailsJson = """{"count":0}"""),
+        )
+        assertEquals(listOf(MetaPillSegment("0", MetaPillIcon.Memory)), recall)
+        val memoryEdit = pills(
+            tool(
+                "memory_edit",
+                args = """{"op":"forget"}""",
+                detailsJson = """{"count":2}""",
+            ),
+        )
+        assertEquals(
+            listOf(
+                MetaPillSegment("2", MetaPillIcon.Memory),
+                MetaPillSegment(icon = MetaPillIcon.Check),
+            ),
+            memoryEdit,
+        )
     }
 
     @Test
@@ -540,9 +584,20 @@ class ToolMetaPillsTest {
     }
 
     @Test
+    fun errorPillKeepsKnownWordsUncropped() {
+        // Wave 1.1: the wider ~88-96dp cap keeps these whole.
+        assertEquals("NotFound", errorPillSegment("NotFound: missing file")?.text)
+        assertEquals("Timeout", errorPillSegment("Timeout waiting")?.text)
+        assertEquals("Denied", errorPillSegment("Denied by policy")?.text)
+        assertEquals("Invalid", errorPillSegment("Invalid argument")?.text)
+        assertEquals("exit 128", errorPillSegment("exit 128")?.text)
+        assertEquals("exit 128", errorPillSegment("exit code 128: command failed")?.text)
+    }
+
+    @Test
     fun errorPillHardCapsLongTokenWithEllipsis() {
         val pill = errorPillSegment("supercalifragilistic")
-        assertEquals("superca…", pill?.text)
+        assertEquals("supercalifr…", pill?.text)
         assertEquals(ERROR_PILL_MAX_CHARS, pill?.text?.length)
         assertEquals("abcd…", errorPillSegment("abcdefghij", maxChars = 5)?.text)
     }

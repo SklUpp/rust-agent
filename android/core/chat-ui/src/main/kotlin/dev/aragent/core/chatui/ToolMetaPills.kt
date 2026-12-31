@@ -16,6 +16,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -27,6 +33,7 @@ import dev.aragent.core.ui.LocalAragentStripeColors
 import dev.aragent.core.ui.formatDuration
 import dev.aragent.core.ui.formatSessionSize
 import dev.aragent.core.ui.tnum
+import java.util.Locale
 
 /*
  * Compact icon meta pills for tool headers: pure per-tool formatters
@@ -70,9 +77,13 @@ internal data class MetaPillSegment(
 /** Soft cap for ordinary meta pill text (counts, durations, labels). */
 internal const val META_PILL_MAX_CHARS = 12
 
-/** Hard cap for the error pill: one short word/number, at most twice
- *  the width of a 4-character numeric pill. */
-internal const val ERROR_PILL_MAX_CHARS = 8
+/** Hard cap for the error pill (wave 1.1): ~88-96dp so `NotFound`,
+ *  `Timeout`, `Denied`, `Invalid` and `exit 128` render uncropped;
+ *  longer tokens are faded at the right edge in [ToolMetaPill]. */
+internal const val ERROR_PILL_MAX_CHARS = 12
+
+/** Fraction of the error-pill text width where the right fade starts. */
+private const val ERROR_PILL_FADE_START_FRACTION = 0.72f
 
 /** Meta pill icon glyph size (12-13dp range). */
 internal val META_PILL_ICON_SIZE: Dp = 13.dp
@@ -199,11 +210,27 @@ internal fun editMetaPills(
     }
 }
 
+/** Meta-pill duration text: the shared [formatDuration] scale, with
+ *  sub-second values localized (`141 мс` in Russian locales, `141ms`
+ *  elsewhere; wave 1.1). */
+internal fun formatMetaDuration(
+    millis: Long,
+    russianLocale: Boolean = Locale.getDefault().language == "ru",
+): String = if (millis > 0L && millis < 1_000L) {
+    if (russianLocale) "$millis мс" else "${millis}ms"
+} else {
+    formatDuration(millis)
+}
+
 /** Bash/eval duration pill: duration text only (shared [formatDuration]
  *  scale, `Nms`/`N.Ns`/`NmNs`), no icon and no `×1` badge. Null when no
  *  positive duration is known. */
-internal fun durationMetaPill(durationMs: Long?): MetaPillSegment? =
-    durationMs?.takeIf { it > 0L }?.let { MetaPillSegment(text = formatDuration(it)) }
+internal fun durationMetaPill(
+    durationMs: Long?,
+    russianLocale: Boolean = Locale.getDefault().language == "ru",
+): MetaPillSegment? = durationMs?.takeIf { it > 0L }?.let {
+    MetaPillSegment(text = formatMetaDuration(it, russianLocale))
+}
 
 /** Grep/ast_grep pills: file count (file icon, hidden at zero) and
  *  match count (grep-match icon; zero is kept as `0`). Unknown counts
@@ -256,13 +283,18 @@ internal fun taskMetaPill(
     return MetaPillSegment(text = metaPillTruncate(label, maxChars))
 }
 
-/** Memory pills: remembered/hit count (memory icon) plus a state icon
- *  (`Check` only when settled successfully, `Blocked` with error tone
- *  on failure; running calls add no second segment). */
+/** Memory pills (wave 1.1): the remembered/hit count (memory icon)
+ *  plus a state icon (`Check` only when settled successfully,
+ *  `Blocked` with error tone on failure) ONLY for paired tools
+ *  (`retain`/`memory_edit`, [pairedState]). Single-pill tools
+ *  (`recall`/`reflect`/`memory`) render just `[▣ N]` — no false check,
+ *  including for a zero hit count; running single-pill calls with no
+ *  count render nothing. */
 internal fun memoryMetaPills(
     count: Int?,
     failed: Boolean,
     running: Boolean = false,
+    pairedState: Boolean = true,
     maxChars: Int = META_PILL_MAX_CHARS,
 ): List<MetaPillSegment> = buildList {
     count?.takeIf { it >= 0 }?.let {
@@ -273,6 +305,7 @@ internal fun memoryMetaPills(
             ),
         )
     }
+    if (!pairedState && !failed) return@buildList
     when {
         failed -> add(
             MetaPillSegment(
@@ -280,7 +313,7 @@ internal fun memoryMetaPills(
                 tone = MetaPillTone.Error,
             ),
         )
-        !running -> add(MetaPillSegment(icon = MetaPillIcon.Check))
+        pairedState && !running -> add(MetaPillSegment(icon = MetaPillIcon.Check))
     }
 }
 
@@ -371,23 +404,41 @@ internal fun webFetchMetaPill(
 }
 
 /** Error pill: one short word/number in error tone. An explicit
- *  [exitCode] wins (numeric pill); otherwise the first whitespace token
- *  of [message] is used. Blank messages yield null. The hard cap
- *  ([maxChars], default [ERROR_PILL_MAX_CHARS]) runs through
+ *  [exitCode] wins (numeric pill); otherwise an `exit N`/`exit code N`
+ *  message collapses to `exit N`, else the first whitespace token of
+ *  [message] (trailing punctuation stripped, so `NotFound:` keeps
+ *  its full uncropped word) is used. Blank messages yield null. The
+ *  hard cap ([maxChars], default [ERROR_PILL_MAX_CHARS]) runs through
  *  [metaPillTruncate] (trailing `…` counted inside the cap). */
 internal fun errorPillSegment(
     message: String,
     exitCode: Int? = null,
     maxChars: Int = ERROR_PILL_MAX_CHARS,
 ): MetaPillSegment? {
+    val trimmed = message.trim()
     val text = if (exitCode != null) {
         metaPillTruncate(exitCode.toString(), maxChars)
     } else {
-        message.trim().split(WHITESPACE_RUN_REGEX).firstOrNull { it.isNotEmpty() }
-            ?.let { metaPillTruncate(it, maxChars) }
+        val raw = exitCodeTextOf(trimmed)
+            ?: trimmed.split(WHITESPACE_RUN_REGEX).firstOrNull { it.isNotEmpty() }
+                ?.trimEnd(':', ';', ',', '.')
             ?: return null
+        metaPillTruncate(raw, maxChars)
     }
     return MetaPillSegment(text = text, tone = MetaPillTone.Error)
+}
+
+/** `exit 128` / `exit code 128` at the message head -> `exit 128`;
+ *  anything else yields null. */
+private fun exitCodeTextOf(message: String): String? {
+    val parts = message.split(WHITESPACE_RUN_REGEX).filter { it.isNotEmpty() }
+    if (parts.firstOrNull()?.equals("exit", ignoreCase = true) != true) return null
+    val number = when {
+        parts.getOrNull(1)?.equals("code", ignoreCase = true) == true ->
+            parts.getOrNull(2)
+        else -> parts.getOrNull(1)
+    }
+    return number?.takeIf { it.all(Char::isDigit) }?.let { "exit $it" }
 }
 
 /**
@@ -473,6 +524,9 @@ internal fun toolMetaPills(
                 count = count,
                 failed = tool.isError || presentation.detailsFailed,
                 running = tool.running,
+                // Wave 1.1: paired `[▣ N | ✓]`/`[▣ N | ⊘]` state only for
+                // Retain/MemoryEdit; Recall stays a single `[▣ N]` pill.
+                pairedState = name == "retain" || name == "memory_edit",
                 maxChars = maxChars,
             )
         }
@@ -583,6 +637,9 @@ internal fun ToolMetaPill(
         MetaPillTone.Removed -> stripeColors.diffRemoved
     }
     val shape = RoundedCornerShape(META_PILL_CORNER_RADIUS)
+    // Wave 1.1: over-cap error text fades softly at the right edge
+    // instead of ending on a hard crop.
+    val errorFade = spec.tone == MetaPillTone.Error && spec.text.length > maxChars
     Row(
         modifier = modifier
             .clip(shape)
@@ -607,6 +664,24 @@ internal fun ToolMetaPill(
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
+                modifier = if (errorFade) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val fadeStart = size.width * ERROR_PILL_FADE_START_FRACTION
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startX = fadeStart,
+                                endX = size.width,
+                            ),
+                            topLeft = Offset(fadeStart, 0f),
+                            size = Size(size.width - fadeStart, size.height),
+                            blendMode = BlendMode.DstOut,
+                        )
+                    }
+                } else {
+                    Modifier
+                },
             )
         }
     }

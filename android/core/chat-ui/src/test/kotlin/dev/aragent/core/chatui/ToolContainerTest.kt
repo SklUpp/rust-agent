@@ -34,6 +34,7 @@ class ToolContainerTest {
 
     @Test
     fun headerLayoutShowsArrowForOutputOverflowTruncationAndTabs() {
+        // Wave 1.1: the FullView arrow is expanded-only.
         fun decide(output: Boolean, truncated: Boolean, tabs: Int) = computeToolHeaderLayout(
             totalWidthPx = 600f,
             titleWidthPx = 60f,
@@ -48,12 +49,38 @@ class ToolContainerTest {
             truncated = truncated,
             tabCount = tabs,
             hasExpandAction = true,
-            expanded = false,
+            expanded = true,
         )
         assertTrue(decide(output = true, truncated = false, tabs = 1).showExpandArrow)
         assertTrue(decide(output = false, truncated = true, tabs = 1).showExpandArrow)
         assertTrue(decide(output = false, truncated = false, tabs = 2).showExpandArrow)
         assertFalse(decide(output = false, truncated = false, tabs = 1).showExpandArrow)
+    }
+
+    @Test
+    fun headerLayoutHidesArrowWhenCollapsedEvenWithOverflow() {
+        // Wave 1.1: never on collapsed rows — not for output overflow,
+        // truncation, tabs, or a header input that does not fit; and
+        // the collapsed slot is not narrowed by a phantom arrow.
+        val decision = computeToolHeaderLayout(
+            totalWidthPx = 300f,
+            titleWidthPx = 60f,
+            spinnerWidthPx = 0f,
+            trailingWidthPx = 80f,
+            chevronWidthPx = 48f,
+            arrowWidthPx = 48f,
+            gapPx = 4f,
+            inputIntrinsicWidthPx = 100f,
+            hasInput = true,
+            outputOverflows = true,
+            truncated = true,
+            tabCount = 3,
+            hasExpandAction = true,
+            expanded = false,
+        )
+        assertFalse(decision.showExpandArrow)
+        assertEquals(100f, decision.inputAvailablePx, 0.01f)
+        assertFalse(decision.inputOverflows)
     }
 
     @Test
@@ -72,7 +99,7 @@ class ToolContainerTest {
             truncated = true,
             tabCount = 3,
             hasExpandAction = false,
-            expanded = false,
+            expanded = true,
         )
         assertFalse(decision.showExpandArrow)
         assertTrue(decision.inputOverflows)
@@ -113,7 +140,8 @@ class ToolContainerTest {
             expanded = true,
         )
         assertTrue(collapsed.inputOverflows)
-        assertTrue(collapsed.showExpandArrow)
+        // Wave 1.1: collapsed rows never show the arrow.
+        assertFalse(collapsed.showExpandArrow)
         assertFalse(collapsed.relocateInputToCompartment)
         assertTrue(expanded.relocateInputToCompartment)
     }
@@ -157,7 +185,7 @@ class ToolContainerTest {
             truncated = false,
             tabCount = 1,
             hasExpandAction = true,
-            expanded = false,
+            expanded = true,
         )
         // base = 60 + 80 + 48 + 3 gaps (12) = 200 -> 100 slot; arrow adds 52
         // so the remaining slot is 48 and the 100px input overflows.
@@ -186,6 +214,63 @@ class ToolContainerTest {
         )
         assertFalse(decision.inputOverflows)
         assertFalse(decision.showExpandArrow)
+    }
+
+    // ---- floating Wrap button predicate (wave 1.1) ----
+
+    @Test
+    fun wrapButtonShowsForLongLineTextualOutput() {
+        assertTrue(
+            toolOutputWrapButtonVisible(
+                hasOutput = true,
+                hasLongLine = true,
+                isSingleLineError = false,
+                excludedToolOutput = false,
+            ),
+        )
+        assertTrue(outputHasLongLine("short\n" + "x".repeat(TOOL_WRAP_LONG_LINE_MIN_CHARS + 1)))
+        assertFalse(outputHasLongLine("short lines only"))
+        assertFalse(outputHasLongLine(""))
+    }
+
+    @Test
+    fun wrapButtonNeverShowsForSingleLineErrorEmptyGlobOrMultiRead() {
+        // Single-line error.
+        assertFalse(
+            toolOutputWrapButtonVisible(
+                hasOutput = true,
+                hasLongLine = true,
+                isSingleLineError = true,
+                excludedToolOutput = false,
+            ),
+        )
+        // Empty output.
+        assertFalse(
+            toolOutputWrapButtonVisible(
+                hasOutput = false,
+                hasLongLine = true,
+                isSingleLineError = false,
+                excludedToolOutput = false,
+            ),
+        )
+        // Glob / multi-file Read (caller-folded exclusion).
+        assertFalse(
+            toolOutputWrapButtonVisible(
+                hasOutput = true,
+                hasLongLine = true,
+                isSingleLineError = false,
+                excludedToolOutput = true,
+            ),
+        )
+        // No long line: nothing to rewrap.
+        assertFalse(
+            toolOutputWrapButtonVisible(
+                hasOutput = true,
+                hasLongLine = false,
+                isSingleLineError = false,
+                excludedToolOutput = false,
+            ),
+        )
     }
 
     // ---- nested scroll consume/yield decision ----

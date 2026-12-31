@@ -154,8 +154,21 @@ private const val TOOL_SCROLLBAR_TRACK_ALPHA = 0.55f
 /** 10dp activity indicator segment inside the live task pill. */
 private val TASK_ACTIVITY_INDICATOR_SIZE: Dp = 10.dp
 
-/** Translucent floating-button backdrop alpha (Wrap button). */
-private const val TOOL_FLOATING_BACKDROP_ALPHA = 0.78f
+/** Wrap button visual chip: compact 28dp with a 14dp glyph (wave 1.1);
+ *  the 48dp IconButton hit area stays, only the painted chip shrinks. */
+private val TOOL_WRAP_BUTTON_VISUAL_SIZE: Dp = 28.dp
+
+private val TOOL_WRAP_ICON_SIZE: Dp = 14.dp
+
+/** Muted alpha for the OFF wrap chip (container, border and glyph). */
+private const val TOOL_WRAP_OFF_ALPHA = 0.55f
+
+/** Collapsed one-line tool row height (wave 1.1): compact frameless row. */
+private val TOOL_COLLAPSED_HEADER_HEIGHT: Dp = 36.dp
+
+/** Minimum line length (chars) for the floating Wrap button to appear:
+ *  outputs without a longer line cannot benefit from the toggle. */
+internal const val TOOL_WRAP_LONG_LINE_MIN_CHARS = 64
 
 /** Maximum share of the header width the tool name may occupy before
  *  ellipsizing; keeps room for input and meta pills on 360dp. */
@@ -196,10 +209,11 @@ internal data class ToolHeaderLayoutDecision(
 /**
  * Pure header layout decision over REAL measured widths (TextMeasurer):
  * title, spinner, trailing pills/badges/drill action, chevron, arrow and
- * the gap rhythm. The dynamic FullView arrow shows only when the input
- * overflows its slot or the caller reports output overflow, truncation or
- * multiple tabs; its own width is deducted before the final overflow
- * verdict. When expanded and the input still does not fit one line, the
+ * the gap rhythm. The dynamic FullView arrow shows only on an expanded
+ * card whose input overflows its slot or whose caller reports output
+ * overflow, truncation or multiple tabs (never on collapsed rows); its
+ * own width is deducted before the final overflow verdict. When expanded
+ * and the input still does not fit one line, the
  * whole input relocates to the top input compartment instead of being
  * clipped in the header.
  */
@@ -231,7 +245,7 @@ internal fun computeToolHeaderLayout(
     val overflowNoArrow = hasInput && inputIntrinsicWidthPx > availableNoArrow
     val explicitOverflow = outputOverflows || truncated || tabCount > 1
     val headerOverflow = overflowNoArrow || explicitOverflow
-    val showArrow = hasExpandAction && headerOverflow
+    val showArrow = expanded && hasExpandAction && headerOverflow
     val arrowExtra = if (showArrow) arrowWidthPx + gapPx else 0f
     val available = (availableNoArrow - arrowExtra).coerceAtLeast(0f)
     val inputOverflows = hasInput && inputIntrinsicWidthPx > available
@@ -327,6 +341,28 @@ internal fun toolOutputOverflowsCapped(
     }
     return overflow
 }
+
+/**
+ * Pure visibility predicate for the floating output Wrap button
+ * (wave 1.1): shown only for a non-empty textual/code/log output that
+ * actually has a long line to rewrap. Never on a single-line error,
+ * empty output, `Glob`/`find`, or a multi-file `Read` (those outputs
+ * own their layout); callers fold the last two into
+ * [excludedToolOutput].
+ */
+internal fun toolOutputWrapButtonVisible(
+    hasOutput: Boolean,
+    hasLongLine: Boolean,
+    isSingleLineError: Boolean,
+    excludedToolOutput: Boolean,
+): Boolean = hasOutput && hasLongLine && !isSingleLineError && !excludedToolOutput
+
+/** Lazy long-line scan for [toolOutputWrapButtonVisible]: stops at the
+ *  first line longer than [minChars] instead of measuring the output. */
+internal fun outputHasLongLine(
+    text: String,
+    minChars: Int = TOOL_WRAP_LONG_LINE_MIN_CHARS,
+): Boolean = text.lineSequence().any { it.length > minChars }
 
 /**
  * Runs a manual expand/collapse toggle in the mandatory order: the
@@ -449,6 +485,7 @@ internal fun ToolContainer(
     inputContent: (@Composable () -> Unit)? = null,
     outputContent: @Composable (Boolean) -> Unit = { _ -> },
     initialOutputWrap: Boolean = true,
+    showOutputWrapButton: Boolean = false,
     onOutputOverflowChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -480,11 +517,13 @@ internal fun ToolContainer(
             hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
             expanded = expanded,
         )
+        // Wave 1.1: the collapsed one-line row is frameless; the 1dp
+        // hairline (r8) wraps only the expanded container.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .border(1.dp, outline, shape),
+                .then(if (expanded) Modifier.border(1.dp, outline, shape) else Modifier),
         ) {
             ToolHeader(
                 layout = layout.decision,
@@ -534,6 +573,7 @@ internal fun ToolContainer(
                 HorizontalDivider(color = outline, thickness = 1.dp)
                 ToolOutputCompartment(
                     wrap = outputWrap,
+                    showWrapButton = showOutputWrapButton,
                     onToggleWrap = { outputWrap = !outputWrap },
                     onOverflowChange = { overflow ->
                         if (overflow != measuredOutputOverflow) {
@@ -771,7 +811,9 @@ private fun ToolHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = dimens.touchTarget)
+            .heightIn(
+                min = if (expanded) dimens.touchTarget else TOOL_COLLAPSED_HEADER_HEIGHT,
+            )
             .combinedClickable(
                 onClick = toggleWithHaptic,
                 onLongClick = onLongClick,
@@ -868,7 +910,7 @@ private fun ToolHeader(
         IconButton(
             onClick = toggleWithHaptic,
             modifier = Modifier
-                .size(dimens.touchTarget)
+                .size(if (expanded) dimens.touchTarget else TOOL_COLLAPSED_HEADER_HEIGHT)
                 .semantics { contentDescription = expandDescription },
         ) {
             ChevronGlyph(expanded = expanded)
@@ -1038,6 +1080,7 @@ private fun ToolInputCompartment(
 @Composable
 private fun ToolOutputCompartment(
     wrap: Boolean,
+    showWrapButton: Boolean,
     onToggleWrap: () -> Unit,
     onOverflowChange: (Boolean) -> Unit,
     content: @Composable (Boolean) -> Unit,
@@ -1052,12 +1095,21 @@ private fun ToolOutputCompartment(
         ToolScrollableContent(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,
             wrap = wrap,
+            // Right reserve keeps wrapped text clear of the floating
+            // Wrap chip (wave 1.1) instead of sliding underneath it.
             contentPadding = PaddingValues(
-                horizontal = spacing.md,
-                vertical = spacing.sm,
+                start = spacing.md,
+                end = if (showWrapButton) {
+                    spacing.md + TOOL_WRAP_BUTTON_VISUAL_SIZE + spacing.xs
+                } else {
+                    spacing.md
+                },
+                top = spacing.sm,
+                bottom = spacing.sm,
             ),
             onOverflowChange = onOverflowChange,
             overlay = { scrolling ->
+                if (!showWrapButton) return@ToolScrollableContent
                 val wrapAlpha by animateFloatAsState(
                     targetValue = if (scrolling) 0f else 1f,
                     animationSpec = tween(if (reduceMotion) 0 else TOOL_WRAP_SCROLL_FADE_MS),
@@ -1082,30 +1134,43 @@ private fun ToolOutputCompartment(
 private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit, enabled: Boolean = true) {
     val dimens = LocalAragentDimensTokens.current
     val shape = RoundedCornerShape(TOOL_WRAP_CORNER_RADIUS)
+    // Wave 1.1: 28dp painted chip inside the 48dp hit area; ON is a full
+    // surfaceContainerHighest fill, OFF a muted 55% container/border/glyph.
     val container = if (wrap) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = TOOL_FLOATING_BACKDROP_ALPHA)
+        MaterialTheme.colorScheme.surfaceContainerHighest
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = TOOL_FLOATING_BACKDROP_ALPHA)
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = TOOL_WRAP_OFF_ALPHA)
+    }
+    val borderColor = if (wrap) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = TOOL_WRAP_OFF_ALPHA)
     }
     val tint = if (wrap) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
         MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = TOOL_WRAP_OFF_ALPHA)
     }
     IconButton(
         onClick = onToggle,
         enabled = enabled,
-        modifier = Modifier
-            .size(dimens.touchTarget)
-            .clip(shape)
-            .background(container, shape),
+        modifier = Modifier.size(dimens.touchTarget),
     ) {
-        Icon(
-            imageVector = AragentIcons.Outlined.WrapText,
-            contentDescription = stringResource(R.string.diff_wrap_toggle),
-            tint = tint,
-            modifier = Modifier.size(dimens.iconSmMd),
-        )
+        Box(
+            modifier = Modifier
+                .size(TOOL_WRAP_BUTTON_VISUAL_SIZE)
+                .clip(shape)
+                .background(container, shape)
+                .border(1.dp, borderColor, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = AragentIcons.Outlined.WrapText,
+                contentDescription = stringResource(R.string.diff_wrap_toggle),
+                tint = tint,
+                modifier = Modifier.size(TOOL_WRAP_ICON_SIZE),
+            )
+        }
     }
 }
 
