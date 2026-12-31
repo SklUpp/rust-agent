@@ -2122,14 +2122,17 @@ impl SessionActor {
 										count = launch.len(),
 									);
 									let (ctx, _buffer) = self.make_tool_context(cancel, None, turn_id);
-									self
-										.execute_read_only_run_concurrent_live(
-											ctx,
-											launch,
-											cancel,
-											self.config.live_app_config().execution_read_only_window,
-										)
-										.await
+									let (call_progress, flush_sink) = self.live_call_progress(&launch);
+									let window = self.config.live_app_config().execution_read_only_window;
+									Self::execute_read_only_run_concurrent_live(
+										ctx,
+										launch,
+										cancel,
+										window,
+										call_progress,
+										flush_sink,
+									)
+									.await
 								};
 								for (index, execution) in launch_slots.into_iter().zip(launched) {
 									slots[index].outcome = SlotOutcome::Done(execution, !launch_cancelled);

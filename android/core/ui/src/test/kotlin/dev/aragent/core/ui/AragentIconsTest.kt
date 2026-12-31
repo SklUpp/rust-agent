@@ -17,80 +17,77 @@ class AragentIconsTest {
         return field.get(group) as List<VectorNode>
     }
 
+    /** Current point + collected absolute points across a path. */
+    private class PointSink(val out: MutableList<Pair<Float, Float>>) {
+        var curX = 0f
+        var curY = 0f
+
+        fun point(x: Float, y: Float) {
+            curX = x
+            curY = y
+            out += x to y
+        }
+
+        fun relative(dx: Float, dy: Float) = point(curX + dx, curY + dy)
+
+        fun control(x: Float, y: Float) {
+            out += x to y
+        }
+    }
+
+    /** Absolute `PathNode` kinds: true when handled. */
+    private fun applyAbsolute(segment: PathNode, sink: PointSink): Boolean {
+        when (segment) {
+            is PathNode.MoveTo -> sink.point(segment.x, segment.y)
+            is PathNode.LineTo -> sink.point(segment.x, segment.y)
+            is PathNode.HorizontalTo -> sink.point(segment.x, sink.curY)
+            is PathNode.VerticalTo -> sink.point(sink.curX, segment.y)
+            is PathNode.CurveTo -> {
+                sink.control(segment.x1, segment.y1)
+                sink.control(segment.x2, segment.y2)
+                sink.point(segment.x3, segment.y3)
+            }
+            is PathNode.QuadTo -> {
+                sink.control(segment.x1, segment.y1)
+                sink.point(segment.x2, segment.y2)
+            }
+            is PathNode.Close -> Unit
+            else -> return false
+        }
+        return true
+    }
+
+    /** `Relative*` `PathNode` kinds: true when handled. */
+    private fun applyRelative(segment: PathNode, sink: PointSink): Boolean {
+        when (segment) {
+            is PathNode.RelativeMoveTo -> sink.relative(segment.dx, segment.dy)
+            is PathNode.RelativeLineTo -> sink.relative(segment.dx, segment.dy)
+            is PathNode.RelativeHorizontalTo -> sink.point(sink.curX + segment.dx, sink.curY)
+            is PathNode.RelativeVerticalTo -> sink.point(sink.curX, sink.curY + segment.dy)
+            is PathNode.RelativeCurveTo -> {
+                sink.control(sink.curX + segment.dx1, sink.curY + segment.dy1)
+                sink.control(sink.curX + segment.dx2, sink.curY + segment.dy2)
+                sink.relative(segment.dx3, segment.dy3)
+            }
+            is PathNode.RelativeQuadTo -> {
+                sink.control(sink.curX + segment.dx1, sink.curY + segment.dy1)
+                sink.relative(segment.dx2, segment.dy2)
+            }
+            else -> return false
+        }
+        return true
+    }
+
     /** Collects every absolute point a path touches, tracking the current
      *  point across `Relative*` nodes so `curveToRelative` control points
      *  and endpoints are checked in viewport coordinates. */
     private fun collectPoints(node: VectorNode, out: MutableList<Pair<Float, Float>>) {
         when (node) {
             is VectorPath -> {
-                var curX = 0f
-                var curY = 0f
-                node.pathData.forEach { segment ->
-                    when (segment) {
-                        is PathNode.MoveTo -> {
-                            curX = segment.x
-                            curY = segment.y
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeMoveTo -> {
-                            curX += segment.dx
-                            curY += segment.dy
-                            out += curX to curY
-                        }
-                        is PathNode.LineTo -> {
-                            curX = segment.x
-                            curY = segment.y
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeLineTo -> {
-                            curX += segment.dx
-                            curY += segment.dy
-                            out += curX to curY
-                        }
-                        is PathNode.HorizontalTo -> {
-                            curX = segment.x
-                            out += curX to curY
-                        }
-                        is PathNode.VerticalTo -> {
-                            curY = segment.y
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeHorizontalTo -> {
-                            curX += segment.dx
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeVerticalTo -> {
-                            curY += segment.dy
-                            out += curX to curY
-                        }
-                        is PathNode.CurveTo -> {
-                            out += segment.x1 to segment.y1
-                            out += segment.x2 to segment.y2
-                            curX = segment.x3
-                            curY = segment.y3
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeCurveTo -> {
-                            out += (curX + segment.dx1) to (curY + segment.dy1)
-                            out += (curX + segment.dx2) to (curY + segment.dy2)
-                            curX += segment.dx3
-                            curY += segment.dy3
-                            out += curX to curY
-                        }
-                        is PathNode.QuadTo -> {
-                            out += segment.x1 to segment.y1
-                            curX = segment.x2
-                            curY = segment.y2
-                            out += curX to curY
-                        }
-                        is PathNode.RelativeQuadTo -> {
-                            out += (curX + segment.dx1) to (curY + segment.dy1)
-                            curX += segment.dx2
-                            curY += segment.dy2
-                            out += curX to curY
-                        }
-                        is PathNode.Close -> Unit
-                        else -> Unit
+                val sink = PointSink(out)
+                for (segment in node.pathData) {
+                    if (!applyAbsolute(segment, sink)) {
+                        applyRelative(segment, sink)
                     }
                 }
             }

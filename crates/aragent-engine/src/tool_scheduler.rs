@@ -447,17 +447,20 @@ impl SessionActor {
 	/// spawns reporting child progress through `ctx.progress` —
 	/// stream live progress attributed to the right call instead of
 	/// sharing the template's noop sink.
-	pub(crate) async fn execute_read_only_run_concurrent_live(
+	///
+	/// Per-call progress sinks for one concurrent batch. Sync by design
+	/// (no `&self` across an await): building them in a separate step
+	/// keeps the `tokio::spawn`ed actor future `Send` — a `&self`
+	/// borrow would require `SessionActor: Sync`, which the
+	/// non-`Sync` `SessionWriter` port rules out.
+	pub(crate) fn live_call_progress(
 		&self,
-		ctx_template: ToolContext<'static>,
-		calls: Vec<(String, ValidatedCall)>,
-		cancel: &CancelSignal,
-		window: usize,
-	) -> Vec<ToolExecution> {
-		let call_progress: std::collections::VecDeque<(
-			ToolProgress,
-			Arc<Mutex<ToolProgressBuffer>>,
-		)> = calls
+		calls: &[(String, ValidatedCall)],
+	) -> (
+		std::collections::VecDeque<(ToolProgress, Arc<Mutex<ToolProgressBuffer>>)>,
+		Option<Arc<dyn EventSink>>,
+	) {
+		let call_progress = calls
 			.iter()
 			.map(|(call_id, _)| {
 				if call_id.trim().is_empty() {
@@ -472,13 +475,24 @@ impl SessionActor {
 				}
 			})
 			.collect();
+		(call_progress, Some(Arc::clone(&self.sink)))
+	}
+
+	pub(crate) async fn execute_read_only_run_concurrent_live(
+		ctx_template: ToolContext<'static>,
+		calls: Vec<(String, ValidatedCall)>,
+		cancel: &CancelSignal,
+		window: usize,
+		call_progress: std::collections::VecDeque<(ToolProgress, Arc<Mutex<ToolProgressBuffer>>)>,
+		flush_sink: Option<Arc<dyn EventSink>>,
+	) -> Vec<ToolExecution> {
 		Self::execute_read_only_run_concurrent_core(
 			ctx_template,
 			calls,
 			cancel,
 			window,
 			call_progress,
-			Some(Arc::clone(&self.sink)),
+			flush_sink,
 		)
 		.await
 	}

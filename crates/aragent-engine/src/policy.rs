@@ -797,7 +797,7 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 					// argument: `sudo -u user`, `nice -n 5`, `env -u NAME`,
 					// `timeout -k 5 5 dd …`, `timeout -s KILL 5 dd …`.
 					// `time -p` has no argument flag for this purpose.
-					let flag_takes_arg = match wrapper.as_str() {
+					let flag_takes_arg = match wrapper {
 						"timeout" => matches!(flag.as_str(), "-k" | "-s"),
 						"time" => false,
 						_ => matches!(flag.as_str(), "-u" | "-g" | "-h" | "-p" | "-n"),

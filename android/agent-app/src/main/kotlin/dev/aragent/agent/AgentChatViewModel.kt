@@ -831,6 +831,36 @@ internal fun isTextLikeBytes(bytes: ByteArray, allowTruncatedTail: Boolean = fal
  *  across a chunk boundary passes while a truncated one fails.
  *  Split out from `validateStagedTextFile` so it is unit-testable
  *  without a staged file. */
+private fun containsNulByte(bytes: ByteArray, length: Int): Boolean {
+    for (i in 0 until length) {
+        if (bytes[i] == 0.toByte()) return true
+    }
+    return false
+}
+
+/** Decodes `input` into `out` until it stops overflowing; returns the
+ *  final non-overflow result (UNDERFLOW or an error). */
+private fun decodeUntilSettled(
+    decoder: CharsetDecoder,
+    input: ByteBuffer,
+    out: CharBuffer,
+    endOfInput: Boolean,
+): CoderResult {
+    while (true) {
+        out.clear()
+        val result = decoder.decode(input, out, endOfInput)
+        if (!result.isOverflow()) return result
+    }
+}
+
+private fun flushUntilSettled(decoder: CharsetDecoder, out: CharBuffer): CoderResult {
+    while (true) {
+        out.clear()
+        val result = decoder.flush(out)
+        if (!result.isOverflow()) return result
+    }
+}
+
 @Suppress("ReturnCount", "NestedBlockDepth")
 internal fun isValidUtf8TextStream(
     input: InputStream,
@@ -850,42 +880,26 @@ internal fun isValidUtf8TextStream(
     val out = CharBuffer.allocate(chunkSizeBytes + MAX_TRUNCATED_UTF8_TAIL)
     var pending = ByteArray(0)
     return try {
-        while (true) {
-            val read = input.read(chunk)
-            if (read < 0) break
-            if (read == 0) continue
-            for (i in 0 until read) {
-                if (chunk[i] == 0.toByte()) return false
+        var read = input.read(chunk)
+        while (read >= 0) {
+            if (read > 0) {
+                if (containsNulByte(chunk, read)) return false
+                joined.clear()
+                joined.put(pending)
+                joined.put(chunk, 0, read)
+                joined.flip()
+                val result = decodeUntilSettled(decoder, joined, out, false)
+                if (!result.isUnderflow()) return false
+                val remaining = joined.remaining()
+                if (remaining > MAX_TRUNCATED_UTF8_TAIL) return false
+                pending = ByteArray(remaining).also { joined.get(it) }
             }
-            joined.clear()
-            joined.put(pending)
-            joined.put(chunk, 0, read)
-            joined.flip()
-            var result = CoderResult.UNDERFLOW
-            do {
-                out.clear()
-                result = decoder.decode(joined, out, false)
-                if (result.isMalformed() || result.isUnmappable()) return false
-            } while (result.isOverflow())
-            if (!result.isUnderflow()) return false
-            val remaining = joined.remaining()
-            if (remaining > MAX_TRUNCATED_UTF8_TAIL) return false
-            pending = ByteArray(remaining).also { joined.get(it) }
+            read = input.read(chunk)
         }
         val tail = ByteBuffer.wrap(pending)
-        var result = CoderResult.UNDERFLOW
-        do {
-            out.clear()
-            result = decoder.decode(tail, out, true)
-            if (result.isMalformed() || result.isUnmappable()) return false
-        } while (result.isOverflow())
-        if (!result.isUnderflow() || tail.hasRemaining()) return false
-        do {
-            out.clear()
-            result = decoder.flush(out)
-            if (result.isMalformed() || result.isUnmappable()) return false
-        } while (result.isOverflow())
-        result.isUnderflow()
+        val tailResult = decodeUntilSettled(decoder, tail, out, true)
+        if (!tailResult.isUnderflow() || tail.hasRemaining()) return false
+        flushUntilSettled(decoder, out).isUnderflow()
     } catch (_: CharacterCodingException) {
         false
     }
