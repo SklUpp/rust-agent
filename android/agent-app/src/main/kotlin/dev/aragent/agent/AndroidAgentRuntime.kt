@@ -615,7 +615,9 @@ internal class AndroidAgentRuntime(
     override suspend fun permissionModeConfigKnown(): Boolean = permissionModeKnown
 
     override suspend fun setPermissionMode(mode: String): Boolean {
-        val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "yolo"
+        // Fail closed: an unknown mode string never widens to the
+        // permissive `yolo` default; it applies `prompt` instead.
+        val applied = mode.takeIf { it in AgentPreferences.PERMISSION_MODES } ?: "prompt"
         val response = request(
             buildJsonObject {
                 put("v", 1)
@@ -687,6 +689,24 @@ internal class AndroidAgentRuntime(
     override suspend fun configSetRaw(text: String): JsonObject? =
         configRpc("config.set_raw", buildJsonObject { put("text", text) })
 
+    /** Applies the project-hooks enabled flag for [sessionId] via the
+     *  host `hooks.set_enabled` RPC; true only on an `ok` result
+     *  envelope (same [configRpc] helper pattern as config RPCs). */
+    suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean {
+        if (sessionId.isBlank()) return false
+        return configRpc(
+            "hooks.set_enabled",
+            buildJsonObject {
+                put("session_id", sessionId)
+                put("enabled", enabled)
+            },
+        ) != null
+    }
+
+    /** TOML basic-string content escaping for hand-built patches. */
+    private fun tomlStringContent(value: String): String =
+        value.replace("\\", "\\\\").replace("\"", "\\\"")
+
     override suspend fun migrateLegacyPermissionMode() {
         migrateLegacyThinkingLevel()
         val stored = preferences.permissionModeStored() ?: return
@@ -718,7 +738,7 @@ internal class AndroidAgentRuntime(
             preferences.setCustomThinkingLevel(null)
             return
         }
-        val escaped = level.replace("\\", "\\\\").replace("\"", "\\\"")
+        val escaped = tomlStringContent(level)
         val patched = configPatch("[execution]\nthinking_level = \"$escaped\"\n")
         if (patched != null) {
             preferences.setCustomThinkingLevel(null)
@@ -736,13 +756,19 @@ internal class AndroidAgentRuntime(
                 ?.trim()?.takeIf { it.isNotEmpty() }
 
     override suspend fun setCustomThinkingLevel(level: String?) {
-        preferences.setCustomThinkingLevel(level)
-        // Mirror explicit clears into config.toml so the
-        // read-back above cannot resurrect a cleared level.
-        // (Non-null levels keep the legacy prefs flow; the
-        // cold-start migration moves them into config.)
-        if (level.isNullOrBlank()) {
-            configPatch("[execution]\nthinking_level = \"\"\n")
+        val cleaned = level?.trim()?.takeIf { it.isNotEmpty() }
+        // Legacy prefs stay as the fallback only until the config
+        // patch lands: config.toml is the single source of truth
+        // for both set and clear, so the read-back above can never
+        // resurrect a stale prefs level over the configured one.
+        // On a successful patch the prefs key is cleared, which
+        // also keeps migrateLegacyThinkingLevel a no-op for this
+        // value instead of racing it. A rejected patch leaves the
+        // prefs value applying via the legacy flow / migration.
+        preferences.setCustomThinkingLevel(cleaned)
+        val escaped = tomlStringContent(cleaned.orEmpty())
+        if (configPatch("[execution]\nthinking_level = \"$escaped\"\n") != null) {
+            preferences.setCustomThinkingLevel(null)
         }
     }
 

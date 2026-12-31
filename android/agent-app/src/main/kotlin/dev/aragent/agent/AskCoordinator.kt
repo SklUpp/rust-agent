@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -601,19 +602,14 @@ internal class AskCoordinator(
     }
 
     private fun applyApprovalResolved(approval: UiApproval, sessionId: String?, drained: Boolean) {
-        var advanced = false
-        state.update { current ->
-            if (sessionId != current.sessionId) return@update current
-            val effective = AskQueues.effectiveApprovals(current)
-            if (effective.none { it.requestId == approval.requestId }) return@update current
-            val queued = AskQueues.dequeueApproval(effective, approval.requestId)
-            advanced = true
-            current.copy(
-                pendingApprovals = queued,
-                approval = queued.firstOrNull(),
-                approvalSubmitting = if (drained) false else current.approvalSubmitting,
-            )
+        val before = AskQueues.effectiveApprovals(state.value)
+        val updated = state.updateAndGet { current ->
+            approvalStateAfterResolved(current, approval, sessionId, drained)
         }
+        // Derived from committed before/after states (no external
+        // mutation inside the CAS transform, which may retry).
+        val advanced = before.any { it.requestId == approval.requestId } &&
+            AskQueues.effectiveApprovals(updated).none { it.requestId == approval.requestId }
         if (advanced) onApprovalResolved(approval)
     }
 
@@ -648,30 +644,18 @@ internal class AskCoordinator(
             val status = probeSessionStatus(sessionId, sendRequest) ?: return@launch
             if (!status.active || !status.matched) return@launch
             if (sessionId != state.value.sessionId) return@launch
-            if (status.pendingGates.any { it.requestId == approval.requestId }) return@launch
-            var advanced = false
-            var advancedHead = false
             state.update { current ->
-                val effective = AskQueues.effectiveApprovals(current)
-                if (effective.none { it.requestId == approval.requestId }) return@update current
-                advanced = true
-                if (current.approval?.requestId == approval.requestId) {
-                    advancedHead = true
-                    val queued = AskQueues.dequeueApproval(effective, approval.requestId)
-                    current.copy(
-                        pendingApprovals = queued,
-                        approval = queued.firstOrNull(),
-                        approvalSubmitting = false,
-                        error = if (current.error == timeoutError) null else current.error,
-                    )
-                } else {
-                    // A queued (non-head) gate: drop it from the queue; the
-                    // active head and its submitting state stay untouched.
-                    current.copy(
-                        pendingApprovals = AskQueues.dequeueApproval(effective, approval.requestId),
-                    )
-                }
+                if (current.sessionId == sessionId) withHookWarningsFromStatus(current, status) else current
             }
+            if (status.pendingGates.any { it.requestId == approval.requestId }) return@launch
+            val before = state.value
+            val updated = state.updateAndGet { current ->
+                approvalStateAfterTimeoutReconcile(current, approval.requestId, timeoutError)
+            }
+            val advanced = AskQueues.effectiveApprovals(before)
+                .any { it.requestId == approval.requestId } &&
+                AskQueues.effectiveApprovals(updated).none { it.requestId == approval.requestId }
+            val advancedHead = advanced && before.approval?.requestId == approval.requestId
             if (advanced) {
                 warn("approval.respond timeout reconciled request_id=${approval.requestId}")
                 if (advancedHead) onApprovalResolved(approval)
@@ -728,25 +712,22 @@ internal class AskCoordinator(
             val status = probeSessionStatus(sessionId, sendRequest) ?: return@launch
             if (!status.active || !status.matched) return@launch
             if (sessionId != state.value.sessionId) return@launch
-            if (status.pendingGates.any { it.requestId == restored.requestId }) return@launch
-            var advanced = false
             state.update { current ->
-                val effective = AskQueues.effectiveAsks(current)
-                if (effective.none { it.requestId == restored.requestId }) return@update current
-                advanced = true
-                if (current.ask?.requestId == restored.requestId) {
-                    askGeneration++
-                    val remaining = AskQueues.dequeueAsk(effective, restored.requestId)
-                    current.copy(
-                        pendingAsks = remaining,
-                        ask = remaining.firstOrNull(),
-                        askSubmitting = false,
-                        error = if (current.error == timeoutError) null else current.error,
-                    )
-                } else {
-                    current.copy(pendingAsks = AskQueues.dequeueAsk(effective, restored.requestId))
-                }
+                if (current.sessionId == sessionId) withHookWarningsFromStatus(current, status) else current
             }
+            if (status.pendingGates.any { it.requestId == restored.requestId }) return@launch
+            val before = state.value
+            val updated = state.updateAndGet { current ->
+                askStateAfterTimeoutReconcile(current, restored.requestId, timeoutError)
+            }
+            val advanced = AskQueues.effectiveAsks(before)
+                .any { it.requestId == restored.requestId } &&
+                AskQueues.effectiveAsks(updated).none { it.requestId == restored.requestId }
+            // Generation bump stays outside the CAS transform (pure
+            // state transition); it runs synchronously right after
+            // the committed update on this scope, so no in-flight
+            // response can interleave.
+            if (advanced && before.ask?.requestId == restored.requestId) askGeneration++
             if (advanced) warn("ask.respond timeout reconciled request_id=${restored.requestId}")
         }
     }
@@ -754,11 +735,37 @@ internal class AskCoordinator(
     /** Foreground gate recovery: backgrounding clears the local
      *  gates, so on return probe `session.status` and restore any
      *  gate the engine still holds (or resync when the turn ended
-     *  meanwhile). Unknown probe result leaves state untouched. */
-    suspend fun recoverGatesOnForeground(resync: suspend () -> Unit) {
-        val sessionId = state.value.sessionId ?: return
+     *  meanwhile). Unknown probe result leaves state untouched.
+     *
+     *  [wasRunningAtBackground] is the VM's snapshot of `running` taken
+     *  when the app backgrounded (background polls do not drain, so a
+     *  turn that finished in the background still reads `running`
+     *  locally): the decision must resync for it instead of trusting
+     *  a stale local stream. [localSynced] is the VM's proof that no
+     *  events were known-missed while backgrounded (no pending
+     *  bridge-overflow mark); the idle+synced skip additionally
+     *  requires no local running turn and no local gates here. */
+    suspend fun recoverGatesOnForeground(
+        wasRunningAtBackground: Boolean = false,
+        localSynced: Boolean = true,
+        resync: suspend () -> Unit,
+    ) {
+        val snapshot = state.value
+        val sessionId = snapshot.sessionId ?: return
+        val localIdleSynced = localSynced &&
+            !snapshot.running &&
+            snapshot.ask == null &&
+            snapshot.pendingAsks.isEmpty() &&
+            snapshot.approval == null &&
+            snapshot.pendingApprovals.isEmpty()
         val status = probeSessionStatus(sessionId, sendRequest) ?: return
-        reconcileFromStatus(sessionId, status, resync)
+        reconcileFromStatus(
+            sessionId = sessionId,
+            status = status,
+            wasRunningAtBackground = wasRunningAtBackground,
+            localIdleSynced = localIdleSynced,
+            resync = resync,
+        )
     }
 
     /** Reconcile pending gates from an already-probed `session.status`
@@ -774,12 +781,20 @@ internal class AskCoordinator(
     suspend fun reconcileFromStatus(
         sessionId: String,
         status: SessionStatusResult,
+        wasRunningAtBackground: Boolean = false,
+        localIdleSynced: Boolean = false,
         resync: suspend () -> Unit,
     ) {
         if (sessionId != state.value.sessionId) return
-        when (pendingGateProbeDecision(status)) {
+        // Every applied status refreshes the hook-warning surface
+        // (active/matched guard inside the helper).
+        state.update { current ->
+            if (current.sessionId == sessionId) withHookWarningsFromStatus(current, status) else current
+        }
+        when (pendingGateProbeDecision(status, wasRunningAtBackground, localIdleSynced)) {
             PendingGateProbeDecision.IGNORE,
             PendingGateProbeDecision.KEEP_LIVE_TURN,
+            PendingGateProbeDecision.SKIP_IDLE_SYNCED,
             -> return
             PendingGateProbeDecision.RESYNC -> resync()
             PendingGateProbeDecision.RESTORE_GATES -> restoreMissingGates(
@@ -853,6 +868,110 @@ internal object AskQueues {
         if (callId.isBlank()) queue else queue.filterNot { it.callId == callId }
 }
 
+/** Pure approval-queue advance after an acknowledged resolve:
+ *  session-guarded, unknown ids leave state untouched. */
+internal fun approvalStateAfterResolved(
+    state: AgentChatUiState,
+    approval: UiApproval,
+    sessionId: String?,
+    drained: Boolean,
+): AgentChatUiState {
+    if (sessionId != state.sessionId) return state
+    val effective = AskQueues.effectiveApprovals(state)
+    if (effective.none { it.requestId == approval.requestId }) return state
+    val queued = AskQueues.dequeueApproval(effective, approval.requestId)
+    return state.copy(
+        pendingApprovals = queued,
+        approval = queued.firstOrNull(),
+        approvalSubmitting = if (drained) false else state.approvalSubmitting,
+    )
+}
+
+/** Pure approval-queue drop after a timeout probe proves the gate
+ *  gone: head removal clears submitting/timeout error, a queued
+ *  (non-head) removal leaves the active head untouched. */
+internal fun approvalStateAfterTimeoutReconcile(
+    state: AgentChatUiState,
+    requestId: String,
+    timeoutError: String,
+): AgentChatUiState {
+    val effective = AskQueues.effectiveApprovals(state)
+    if (effective.none { it.requestId == requestId }) return state
+    return if (state.approval?.requestId == requestId) {
+        val queued = AskQueues.dequeueApproval(effective, requestId)
+        state.copy(
+            pendingApprovals = queued,
+            approval = queued.firstOrNull(),
+            approvalSubmitting = false,
+            error = if (state.error == timeoutError) null else state.error,
+        )
+    } else {
+        state.copy(pendingApprovals = AskQueues.dequeueApproval(effective, requestId))
+    }
+}
+
+/** Pure ask-queue drop after a timeout probe proves the gate gone
+ *  (ask analogue of [approvalStateAfterTimeoutReconcile]). */
+internal fun askStateAfterTimeoutReconcile(
+    state: AgentChatUiState,
+    requestId: String,
+    timeoutError: String,
+): AgentChatUiState {
+    val effective = AskQueues.effectiveAsks(state)
+    if (effective.none { it.requestId == requestId }) return state
+    return if (state.ask?.requestId == requestId) {
+        val remaining = AskQueues.dequeueAsk(effective, requestId)
+        state.copy(
+            pendingAsks = remaining,
+            ask = remaining.firstOrNull(),
+            askSubmitting = false,
+            error = if (state.error == timeoutError) null else state.error,
+        )
+    } else {
+        state.copy(pendingAsks = AskQueues.dequeueAsk(effective, requestId))
+    }
+}
+
+/** Pure merge of probe-restored gates into the pending queues,
+ *  deduped by `request_id` against the committed state. */
+internal fun stateAfterRestoringMissingGates(
+    state: AgentChatUiState,
+    missingApprovals: List<UiApproval>,
+    missingAsks: List<UiAsk>,
+): AgentChatUiState {
+    var next = state
+    if (missingApprovals.isNotEmpty()) {
+        val existing = AskQueues.effectiveApprovals(next)
+        val fresh = missingApprovals.filter { gate ->
+            existing.none { it.requestId == gate.requestId }
+        }
+        if (fresh.isNotEmpty()) {
+            val merged = existing + fresh
+            next = next.copy(
+                pendingApprovals = merged,
+                approval = merged.firstOrNull(),
+                approvalSubmitting = if (next.approval == null) false else next.approvalSubmitting,
+            )
+        }
+    }
+    if (missingAsks.isNotEmpty()) {
+        val existing = AskQueues.effectiveAsks(next)
+        val fresh = missingAsks.filter { gate ->
+            existing.none { it.requestId == gate.requestId }
+        }
+        if (fresh.isNotEmpty()) {
+            val head = next.ask
+            val merged = existing + fresh
+            next = next.copy(
+                pendingAsks = merged,
+                ask = merged.firstOrNull(),
+                askSubmitting = if (head == null) false else next.askSubmitting,
+            )
+        }
+    }
+    return next
+}
+
 /** Reconcile pending gates from an already-probed `session.status`. */
 internal fun restoreMissingGates(
     state: MutableStateFlow<AgentChatUiState>,
@@ -867,42 +986,15 @@ internal fun restoreMissingGates(
     val missingAsks = status.pendingGates
         .mapNotNull { gate -> if (gate.kind == "ask") restoredAsk(gate) else null }
         .distinctBy { it.requestId }
-    var added = 0
-    state.update { current ->
-        var next = current
-        if (missingApprovals.isNotEmpty()) {
-            val existing = AskQueues.effectiveApprovals(next)
-            val fresh = missingApprovals.filter { gate ->
-                existing.none { it.requestId == gate.requestId }
-            }
-            if (fresh.isNotEmpty()) {
-                val merged = existing + fresh
-                next = next.copy(
-                    pendingApprovals = merged,
-                    approval = merged.firstOrNull(),
-                    approvalSubmitting = if (next.approval == null) false else next.approvalSubmitting,
-                )
-                added += fresh.size
-            }
-        }
-        if (missingAsks.isNotEmpty()) {
-            val existing = AskQueues.effectiveAsks(next)
-            val fresh = missingAsks.filter { gate ->
-                existing.none { it.requestId == gate.requestId }
-            }
-            if (fresh.isNotEmpty()) {
-                val head = next.ask
-                val merged = existing + fresh
-                next = next.copy(
-                    pendingAsks = merged,
-                    ask = merged.firstOrNull(),
-                    askSubmitting = if (head == null) false else next.askSubmitting,
-                )
-                added += fresh.size
-            }
-        }
-        next
+    val before = state.value
+    val updated = state.updateAndGet { current ->
+        withHookWarningsFromStatus(
+            stateAfterRestoringMissingGates(current, missingApprovals, missingAsks),
+            status,
+        )
     }
+    val added = (AskQueues.effectiveApprovals(updated).size - AskQueues.effectiveApprovals(before).size) +
+        (AskQueues.effectiveAsks(updated).size - AskQueues.effectiveAsks(before).size)
     if (added > 0) {
         warn("session.status restored $added missing gate(s) session=$sessionId")
     }
@@ -978,15 +1070,43 @@ internal enum class PendingGateProbeDecision {
 
     /** `running == true` with no gates: the turn is live; never reset the stream. */
     KEEP_LIVE_TURN,
+
+    /** Engine idle and local state proven idle+synced (no local
+     *  running turn/gates, no known-missed events): foreground
+     *  recovery may skip the resync; the resumed poll still drains
+     *  any queued backlog events. */
+    SKIP_IDLE_SYNCED,
 }
 
 internal fun pendingGateProbeDecision(result: SessionStatusResult?): PendingGateProbeDecision =
-    when {
-        result?.active != true || result.matched != true -> PendingGateProbeDecision.IGNORE
-        !result.running -> PendingGateProbeDecision.RESYNC
-        result.pendingGates.isNotEmpty() -> PendingGateProbeDecision.RESTORE_GATES
-        else -> PendingGateProbeDecision.KEEP_LIVE_TURN
+    pendingGateProbeDecision(
+        result = result,
+        wasRunningAtBackground = false,
+        localIdleSynced = false,
+    )
+
+/** Foreground-aware probe decision: a turn that was running when
+ *  the app backgrounded and has finished in the background
+ *  ([wasRunningAtBackground] with `running == false`) must resync —
+ *  the local stream stopped draining, so its timeline/watermark
+ *  cannot be trusted. The resync is skipped only when local state
+ *  is proven idle+synced ([localIdleSynced]); every other idle
+ *  engine result resyncs. The one-arg overload keeps the legacy
+ *  overflow-probe mapping (idle always resyncs). */
+internal fun pendingGateProbeDecision(
+    result: SessionStatusResult?,
+    wasRunningAtBackground: Boolean,
+    localIdleSynced: Boolean,
+): PendingGateProbeDecision = when {
+    result?.active != true || result.matched != true -> PendingGateProbeDecision.IGNORE
+    !result.running -> if (!wasRunningAtBackground && localIdleSynced) {
+        PendingGateProbeDecision.SKIP_IDLE_SYNCED
+    } else {
+        PendingGateProbeDecision.RESYNC
     }
+    result.pendingGates.isNotEmpty() -> PendingGateProbeDecision.RESTORE_GATES
+    else -> PendingGateProbeDecision.KEEP_LIVE_TURN
+}
 
 /**
  * Whether one question counts as answered for submit enablement.

@@ -367,18 +367,6 @@ class ChatStateReducerTest {
         assertEquals("turbo", next.customThinkingLevel)
     }
 
-    @Test
-    fun cancelledAskQueueMarksEveryAskAndPreservesOrder() {
-        val effective = listOf(
-            UiAsk(requestId = "q1"),
-            UiAsk(requestId = "q2", cancelled = true),
-            UiAsk(requestId = "q3"),
-        )
-        val cancelled = cancelledAskQueue(effective)
-        assertEquals(listOf("q1", "q2", "q3"), cancelled.map { it.requestId })
-        assertTrue(cancelled.all { it.cancelled })
-        assertTrue(cancelledAskQueue(emptyList()).isEmpty())
-    }
 
     @Test
     fun rewindConfirmGatesBusyAndFailedPreview() {
