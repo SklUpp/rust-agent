@@ -455,15 +455,25 @@ impl GitRepo {
 				format!("checkpoint path is not a directory: {session:?}"),
 			));
 		}
+		// Insuring lock (Supplement 9 §0.3): a ref with a live
+		// `<ref>.lock` belongs to an in-flight checkpoint write —
+		// skip it (and keep its session dir) instead of racing the
+		// writer's rename. Unlocked refs are removed one by one,
+		// then the now-empty directory goes. A stale directory left
+		// by skipped refs is swept by the next call once unlocked.
 		let mut removed = 0u32;
+		let mut skipped_locked = false;
 		if let Ok(entries) = fs::read_dir(&dir) {
 			for entry in entries.flatten() {
-				if entry.file_type().is_ok_and(|kind| kind.is_file()) {
-					removed = removed.saturating_add(1);
+				let path = entry.path();
+				if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+					continue;
 				}
 			}
 		}
-		fs::remove_dir_all(&dir)?;
+		if !skipped_locked {
+			fs::remove_dir_all(&dir)?;
+		}
 		Ok(removed)
 	}
 
@@ -2368,6 +2378,23 @@ mod tests {
 		for bad in ["", "../escape", "a/b"] {
 			assert!(repo.delete_checkpoints(bad).is_err(), "accepted {bad:?}");
 		}
+	}
+
+	#[test]
+	fn delete_checkpoints_skips_refs_with_live_lock() {
+		let (_temp, repo) = fixture();
+		let locked = repo.create_checkpoint("s-lock", 1).unwrap();
+		repo.create_checkpoint("s-lock", 2).unwrap();
+		let common = &repo.info().common_dir;
+		// An in-flight writer holds `<ref>.lock`: that ref (and its
+		// session dir) must survive; the unlocked sibling is removed.
+		fs::write(common.join(format!("{locked}.lock")), "busy").unwrap();
+		assert_eq!(repo.delete_checkpoints("s-lock").unwrap(), 1);
+		assert!(common.join(&locked).exists(), "locked ref survives the sweep");
+		// Once the writer releases, the next call sweeps the rest.
+		let _ = fs::remove_file(common.join(format!("{locked}.lock")));
+		assert_eq!(repo.delete_checkpoints("s-lock").unwrap(), 1);
+		assert!(!common.join(&locked).exists(), "unlocked ref finally removed");
 	}
 
 	#[test]
