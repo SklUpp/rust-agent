@@ -84,7 +84,7 @@ impl RouterConfig {
 	}
 }
 
-fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
+pub(crate) fn validate_base_url(base_url: &str, allow_remote_api_url: bool) -> Result<()> {
 	let url =
 		Url::parse(base_url).map_err(|_| ApiError::invalid_request("invalid router base URL"))?;
 	if !matches!(url.scheme(), "http" | "https") {
@@ -136,7 +136,7 @@ fn base_url_has_dot_segments(base_url: &str) -> bool {
 /// endpoint's `/v1/...` path verbatim; a base URL that already carries a
 /// path (`/v1`, `/api/v1`, `/v1beta/openai`) replaces the endpoint's own
 /// `/v1` prefix instead of duplicating it.
-fn join_endpoint(base_url: &str, path: &str) -> String {
+pub(crate) fn join_endpoint(base_url: &str, path: &str) -> String {
 	let base = base_url.trim_end_matches('/');
 	let base_path = base
 		.split_once("://")

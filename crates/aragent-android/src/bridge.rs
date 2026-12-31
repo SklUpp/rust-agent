@@ -21,6 +21,7 @@ use serde_json::value::RawValue;
 use crate::{
 	approval::ApprovalQueue,
 	ask::AskQueue,
+	embeddings::embedding_port_from_config,
 	git::AndroidGitPort,
 	memory_store::SqliteMemoryPort,
 	policy::BashAwarePolicy,
@@ -1483,10 +1484,11 @@ impl Bridge {
 		// Memory DB lives in the host-owned agent/config dir (never a guest
 		// mount or tool argument); the skills snapshot scans the two
 		// contracted roots (workspace ancestors + config dir).
-		let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::new(
+		let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::with_embeddings(
 			user_context_dir
 				.clone()
 				.unwrap_or_else(|| PathBuf::from(&sessions_dir)),
+			embedding_port_from_config(&app_config),
 		));
 		let skills = Arc::new(std::sync::RwLock::new(scan_skills(
 			Path::new(&workspace_dir),
