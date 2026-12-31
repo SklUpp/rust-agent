@@ -223,4 +223,22 @@ class ChatStateReducerTest {
         assertEquals("hello\n\ndraft", next.input)
         assertEquals(1, next.pendingAttachments.size)
     }
+
+    @Test
+    fun reconciledQueuePreservesChipsParkedAfterSnapshotFetch() {
+        // ATT-33 Block 0: a chip parked after the queue.list fetch (new
+        // turn started during the 500ms second pass) is not in the
+        // stale server snapshot and must survive untouched, while the
+        // known vanished chip still restores to the draft.
+        val known = UiQueuedPrompt(promptId = "p1", text = "old")
+        val fresh = UiQueuedPrompt(promptId = "p2", text = "new turn")
+        val state = AgentChatUiState(queuedPrompts = listOf(known, fresh), input = "draft")
+        val next = reconciledQueueAfterCancel(
+            state,
+            serverQueue = emptyList(),
+            knownPromptIds = setOf("p1"),
+        )
+        assertEquals(listOf(fresh), next.queuedPrompts)
+        assertEquals("old\n\ndraft", next.input)
+    }
 }

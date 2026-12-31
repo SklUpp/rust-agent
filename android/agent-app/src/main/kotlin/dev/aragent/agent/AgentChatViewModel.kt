@@ -2500,6 +2500,7 @@ class AgentChatViewModel(
                 if (pass > 0) delay(500)
                 if (_state.value.sessionId != sessionId) return@launch
                 if (_state.value.queuedPrompts.isEmpty()) return@launch
+                val knownPromptIds = _state.value.queuedPrompts.map { it.promptId }.toSet()
                 val response = try {
                     sendRequest(
                         "queue.list",
@@ -2537,7 +2538,7 @@ class AgentChatViewModel(
                     if (state.sessionId != sessionId) {
                         state
                     } else {
-                        reconciledQueueAfterCancel(state, serverQueue)
+                        reconciledQueueAfterCancel(state, serverQueue, knownPromptIds)
                     }
                 }
             }

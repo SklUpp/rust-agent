@@ -151,13 +151,23 @@ internal fun restoredDraft(current: String, restoredTexts: List<String>): String
 internal fun reconciledQueueAfterCancel(
     state: AgentChatUiState,
     serverQueue: List<UiQueuedPrompt>,
+    knownPromptIds: Set<String> = state.queuedPrompts.map { it.promptId }.toSet(),
 ): AgentChatUiState {
+    // Only chips known at snapshot-fetch time may be reconciled away:
+    // a chip parked after the fetch (new turn started during the
+    // 500ms second pass) is fresh local state the stale server
+    // snapshot knows nothing about and must survive untouched.
     val vanished = state.queuedPrompts.filter { chip ->
-        serverQueue.none { it.promptId == chip.promptId }
+        chip.promptId in knownPromptIds &&
+            serverQueue.none { it.promptId == chip.promptId }
+    }
+    val fresh = state.queuedPrompts.filter { chip ->
+        chip.promptId !in knownPromptIds &&
+            serverQueue.none { it.promptId == chip.promptId }
     }
     val restoredAttachments = vanished.flatMap { it.attachments }
     return state.copy(
-        queuedPrompts = serverQueue,
+        queuedPrompts = if (fresh.isEmpty()) serverQueue else serverQueue + fresh,
         input = restoredDraft(state.input, vanished.map { it.text }),
         pendingAttachments = (restoredAttachments + state.pendingAttachments)
             .take(AttachmentLimitState.maxAttachments),
