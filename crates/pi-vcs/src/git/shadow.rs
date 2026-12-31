@@ -238,6 +238,10 @@ impl ShadowRepo {
 		turn_seq: u64,
 		limits: &ShadowLimits,
 	) -> Result<ShadowCapture> {
+		// Hold the op lock across object write + ref publish: a
+		// concurrent forced prune (grace 0) must never sweep
+		// not-yet-referenced objects of an in-flight capture.
+		let _lock = OpLock::acquire(&self.store)?;
 		let token = mutate::checkpoint_ref(session, turn_seq)?;
 		let (tree, stats) = self.capture_tree(limits, true)?;
 		mutate::write_loose_ref(&self.gitdir, &token, &gix::refs::Target::Object(tree))?;

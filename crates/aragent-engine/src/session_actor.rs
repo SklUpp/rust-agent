@@ -785,7 +785,7 @@ impl SessionActor {
 			// (pending batch of the discarded tail must not leak).
 			// Release pins of stubs discarded with the tail; stubs
 			// at or after the rewind target are unreachable now.
-			self.unpin_masked_artifacts(|seq| seq < seq).await;
+			self.unpin_masked_artifacts(|tracked| tracked < seq).await;
 			self.sanitize_in_place();
 			self.last_context = None;
 			self.last_turn_id = None;
