@@ -34,18 +34,27 @@ pub(crate) fn html_to_markdown(html: &str) -> String {
 	fallback_html_to_markdown(html)
 }
 
-/// Best-effort conversion: scripts/styles dropped, links kept as
-/// `[text](href)`, tags stripped.
+/// Best-effort conversion: scripts/styles dropped, headings kept as
+/// `#`-prefixes, links kept as `[text](href)`, tags stripped.
 fn fallback_html_to_markdown(html: &str) -> String {
 	static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
 		Regex::new(r"(?is)<(?:script|style)[^>]*>.*?</(?:script|style)>").expect("script regex")
 	});
+	static HEADING: LazyLock<Regex> =
+		LazyLock::new(|| Regex::new(r"(?is)<h([1-6])[^>]*>(.*?)</h[1-6]>").expect("heading regex"));
 	static LINK: LazyLock<Regex> = LazyLock::new(|| {
 		Regex::new(r#"(?is)<a\s[^>]*href=["']([^"']*)["'][^>]*>(.*?)</a>"#).expect("link regex")
 	});
 	static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").expect("tag regex"));
 	let without_scripts = SCRIPT.replace_all(html, "");
-	let mut text = LINK.replace_all(&without_scripts, "[$2]($1)").into_owned();
+	let mut text = HEADING
+		.replace_all(&without_scripts, |caps: &regex::Captures<'_>| {
+			let level = caps[1].as_bytes().first().copied().unwrap_or(b'1') - b'0';
+			let prefix = "#".repeat(usize::from(level));
+			format!("\n{prefix} {}\n", caps[2].trim())
+		})
+		.into_owned();
+	text = LINK.replace_all(&text, "[$2]($1)").into_owned();
 	text = TAG.replace_all(&text, "").into_owned();
 	text = text
 		.replace("&nbsp;", " ")
@@ -220,6 +229,20 @@ mod tests {
 		});
 		assert!(rendered.text.contains("Title"), "{}", rendered.text);
 		assert!(!rendered.text.contains("alert"), "{}", rendered.text);
+	}
+
+	#[test]
+	fn html_headings_become_markdown_prefixes() {
+		let text = fallback_html_to_markdown(
+			"<h1>One</h1><p>body</p><h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6>",
+		);
+		assert!(text.starts_with("# One\n"), "{text}");
+		for expected in ["## Two", "### Three", "#### Four", "##### Five", "###### Six"] {
+			assert!(text.contains(expected), "{expected} missing from {text}");
+		}
+		// Heading links still convert, and non-heading markup stays identical.
+		assert_eq!(fallback_html_to_markdown("<h2><a href=\"u\">Link</a></h2>"), "## [Link](u)");
+		assert_eq!(fallback_html_to_markdown("<p>a &amp; b</p><script>x()</script>"), "a & b");
 	}
 
 	#[test]

@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin};
+use std::{collections::HashMap, future::Future, pin::Pin};
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,34 @@ use crate::{
 const FETCH_DEFAULT_MAX_LINES: usize = 300;
 /// Selector tokens peeled from one URL (`:raw`, range/tail, ...).
 const MAX_SELECTOR_TOKENS: usize = 4;
+/// Passage bounds (characters) for the query-less/web_fetch ranker.
+const PASSAGE_MIN_CHARS: usize = 200;
+const PASSAGE_MAX_CHARS: usize = 2000;
+/// Best-scoring passages kept; emitted in document order.
+const RANK_TOP_N: usize = 5;
+/// Boilerplate tokens penalized by the query-less fallback.
+const BOILERPLATE_TOKENS: &[&str] = &[
+	"advertisement",
+	"cookie",
+	"cookies",
+	"copyright",
+	"login",
+	"menu",
+	"navigation",
+	"newsletter",
+	"privacy",
+	"signin",
+	"subscribe",
+	"terms",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Passage {
+	start: usize,
+	end:   usize,
+	text:  String,
+	chars: usize,
+}
 
 /// Parsed `web_fetch` target: selector-free http(s) URL plus the read-style
 /// line selector peeled off its right edge.
@@ -55,6 +83,10 @@ impl Tool for WebFetchTool {
 				"url": {
 					"type": "string",
 					"description": "URL to fetch"
+				},
+				"query": {
+					"type": "string",
+					"description": "Search query"
 				}
 			},
 			"required": ["url"],
@@ -71,7 +103,12 @@ impl Tool for WebFetchTool {
 	}
 
 	fn validate(&self, args: &Value, max_text_bytes: usize) -> Result<()> {
-		ensure_only_keys(args, &["url"])?;
+		ensure_only_keys(args, &["url", "query"])?;
+		if let Some(query) = args.get("query")
+			&& !query.is_string()
+		{
+			return Err(ApiError::invalid_request("argument must be a string: query"));
+		}
 		let raw = required_nonempty_str(args, "url")?;
 		if raw.len() > max_text_bytes {
 			return Err(ApiError::invalid_request("web_fetch url exceeds maximum size"));
@@ -92,6 +129,12 @@ impl Tool for WebFetchTool {
 			let max = ctx.limits.max_output_bytes;
 			let raw_url = required_nonempty_str(&args, "url")?;
 			let target = parse_fetch_target(raw_url)?;
+			let query = match args.get("query") {
+				Some(Value::String(value)) if !value.trim().is_empty() => {
+					Some(value.trim().to_string())
+				},
+				_ => None,
+			};
 			let request = WebFetchRequest {
 				url:    target.url.clone(),
 				ranges: target.ranges.clone(),
@@ -99,7 +142,8 @@ impl Tool for WebFetchTool {
 			};
 			let response = ctx.web_fetch.fetch(&request, ctx.cancel.clone()).await?;
 			// Completed fetch keeps its result even if cancel landed while it ran.
-			let (body, line_truncated) = render_fetch_body(&response.text, &target)?;
+			let (body, line_truncated, notes) =
+				render_fetch_body(&response.text, &target, query.as_deref())?;
 			let final_url = if response.final_url.trim().is_empty() {
 				target.url.clone()
 			} else {
@@ -137,14 +181,14 @@ impl Tool for WebFetchTool {
 				ranges.push(format!("-{count}"));
 			}
 			let details = to_value(&WebFetchDetails {
-				url:          Some(target.url),
-				final_url:    Some(final_url),
+				url: Some(target.url),
+				final_url: Some(final_url),
 				content_type: Some(content_type),
-				status:       Some(status),
-				raw:          Some(target.raw),
-				ranges:       (!ranges.is_empty()).then_some(ranges),
-				truncated:    Some(truncated),
-				notes:        None,
+				status: Some(status),
+				raw: Some(target.raw),
+				ranges: (!ranges.is_empty()).then_some(ranges),
+				truncated: Some(truncated),
+				notes,
 			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
@@ -292,27 +336,248 @@ fn render_numbered_ranges(result: &ReadRangesResult) -> (String, Option<String>)
 	(lines.join("\n"), notice)
 }
 
-fn render_fetch_body(text: &str, target: &ParsedFetchTarget) -> Result<(String, bool)> {
-	if target.ranges.is_empty() && target.tail.is_none() {
-		return Ok(preview_lines(text, FETCH_DEFAULT_MAX_LINES));
+fn render_fetch_body(
+	text: &str,
+	target: &ParsedFetchTarget,
+	query: Option<&str>,
+) -> Result<(String, bool, Option<Vec<String>>)> {
+	if target.raw || !target.ranges.is_empty() || target.tail.is_some() {
+		if target.ranges.is_empty() && target.tail.is_none() {
+			let (out, truncated) = preview_lines(text, FETCH_DEFAULT_MAX_LINES);
+			return Ok((out, truncated, None));
+		}
+		let mut ranges = target.ranges.clone();
+		if let Some(count) = target.tail {
+			let total_lines = text.split_inclusive('\n').count();
+			let start = total_lines.saturating_sub(count).saturating_add(1).max(1);
+			let end = total_lines.max(start);
+			ranges.push(LineRange::new(start, Some(end))?);
+		}
+		let merged = merge_line_ranges(&ranges)?;
+		let sliced = slice_read_ranges(text, &merged)?;
+		let (mut out, notice) = render_numbered_ranges(&sliced);
+		if let Some(notice) = notice {
+			if !out.is_empty() {
+				out.push('\n');
+			}
+			out.push_str(&notice);
+		}
+		return Ok((out, false, None));
 	}
-	let mut ranges = target.ranges.clone();
-	if let Some(count) = target.tail {
-		let total_lines = text.split_inclusive('\n').count();
-		let start = total_lines.saturating_sub(count).saturating_add(1).max(1);
-		let end = total_lines.max(start);
-		ranges.push(LineRange::new(start, Some(end))?);
+	let (body, notes) = render_ranked_body(text, query)?;
+	Ok((body, false, notes))
+}
+
+/// Split a document into line-range passages on blank lines and Markdown
+/// headings, merging short blocks and capping at [`PASSAGE_MAX_CHARS`].
+fn split_passages(text: &str) -> Vec<Passage> {
+	let mut passages = Vec::new();
+	let mut start: Option<usize> = None;
+	let mut end = 0usize;
+	let mut buffer = String::new();
+	let mut chars = 0usize;
+	let mut prev_blank = true;
+	for (index, raw_line) in text.lines().enumerate() {
+		let line = raw_line.trim();
+		if line.is_empty() {
+			prev_blank = true;
+			continue;
+		}
+		let line_chars = line.chars().count();
+		let is_heading = line.starts_with('#');
+		let boundary = start.is_some()
+			&& (is_heading
+				|| (prev_blank && chars >= PASSAGE_MIN_CHARS)
+				|| chars + line_chars > PASSAGE_MAX_CHARS);
+		if boundary {
+			push_passage(&mut passages, &mut start, end, &mut buffer, &mut chars);
+		}
+		if start.is_none() {
+			start = Some(index + 1);
+		}
+		if !buffer.is_empty() {
+			buffer.push('\n');
+		}
+		buffer.push_str(line);
+		chars += line_chars;
+		end = index + 1;
+		prev_blank = false;
 	}
+	push_passage(&mut passages, &mut start, end, &mut buffer, &mut chars);
+	passages
+}
+
+fn push_passage(
+	passages: &mut Vec<Passage>,
+	start: &mut Option<usize>,
+	end: usize,
+	buffer: &mut String,
+	chars: &mut usize,
+) {
+	if let Some(start_line) = start.take()
+		&& !buffer.is_empty()
+	{
+		passages.push(Passage {
+			start: start_line,
+			end,
+			text: std::mem::take(buffer),
+			chars: *chars,
+		});
+	}
+	buffer.clear();
+	*chars = 0;
+}
+
+/// Pure lexical tokenizer: split on non-word characters, lowercase.
+fn tokenize_terms(text: &str) -> Vec<String> {
+	text
+		.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+		.filter(|token| !token.is_empty())
+		.map(str::to_lowercase)
+		.collect()
+}
+
+/// Total byte span of Markdown `[text](href)` links in `text`.
+fn link_chars(text: &str) -> usize {
+	let mut total = 0usize;
+	let mut rest = text;
+	while let Some(start) = rest.find('[') {
+		let from_start = &rest[start..];
+		if let Some(mid) = from_start.find("](")
+			&& let Some(end) = from_start[mid + 2..].find(')')
+		{
+			let link_len = mid + 2 + end + 1;
+			total += link_len;
+			rest = &from_start[link_len..];
+			continue;
+		}
+		rest = &rest[start + 1..];
+	}
+	total
+}
+
+fn fallback_passage_score(passage: &Passage) -> f64 {
+	let heading_bonus = if passage
+		.text
+		.lines()
+		.any(|line| line.trim_start().starts_with('#'))
+	{
+		3.0
+	} else {
+		0.0
+	};
+	let length_score = (passage.chars as f64 / PASSAGE_MAX_CHARS as f64).min(1.0);
+	let short_penalty = if passage.chars < PASSAGE_MIN_CHARS {
+		(PASSAGE_MIN_CHARS - passage.chars) as f64 / PASSAGE_MIN_CHARS as f64 * 0.5
+	} else {
+		0.0
+	};
+	let chars = passage.chars.max(1) as f64;
+	let link_density = (link_chars(&passage.text) as f64 / chars).min(1.0);
+	let terms = tokenize_terms(&passage.text);
+	let boilerplate_density = if terms.is_empty() {
+		0.0
+	} else {
+		let hits = terms
+			.iter()
+			.filter(|term| BOILERPLATE_TOKENS.contains(&term.as_str()))
+			.count();
+		hits as f64 / terms.len() as f64
+	};
+	heading_bonus + length_score - short_penalty - 2.0 * link_density - 4.0 * boilerplate_density
+}
+
+fn bm25_scores(passages: &[Passage], query_terms: &[String]) -> Vec<f64> {
+	let docs: Vec<HashMap<String, usize>> = passages
+		.iter()
+		.map(|passage| {
+			let mut tf = HashMap::new();
+			for term in tokenize_terms(&passage.text) {
+				*tf.entry(term).or_insert(0usize) += 1;
+			}
+			tf
+		})
+		.collect();
+	let doc_lens: Vec<usize> = docs.iter().map(|tf| tf.values().sum()).collect();
+	let total_len: usize = doc_lens.iter().sum();
+	let avgdl = if docs.is_empty() {
+		0.0
+	} else {
+		total_len as f64 / docs.len() as f64
+	};
+	if avgdl <= 0.0 {
+		return vec![0.0; passages.len()];
+	}
+	let doc_count = docs.len() as f64;
+	let mut scores = vec![0.0; passages.len()];
+	for term in query_terms {
+		let doc_freq = docs.iter().filter(|tf| tf.contains_key(term)).count() as f64;
+		let idf = (1.0 + (doc_count - doc_freq + 0.5) / (doc_freq + 0.5)).ln();
+		for (index, tf_map) in docs.iter().enumerate() {
+			let tf = *tf_map.get(term).unwrap_or(&0) as f64;
+			if tf == 0.0 {
+				continue;
+			}
+			let dl = doc_lens[index] as f64;
+			let norm = 1.0 - 0.75 + 0.75 * dl / avgdl;
+			scores[index] += idf * (tf * 2.2) / (tf + 1.2 * norm);
+		}
+	}
+	scores
+}
+
+/// Pick up to [`RANK_TOP_N`] passage indices, returned in document order.
+fn select_passage_indices(passages: &[Passage], query: Option<&str>) -> Vec<usize> {
+	if passages.is_empty() {
+		return Vec::new();
+	}
+	let mut query_terms = query.map(tokenize_terms).unwrap_or_default();
+	query_terms.sort();
+	query_terms.dedup();
+	let bm25 = if query_terms.is_empty() {
+		vec![0.0; passages.len()]
+	} else {
+		bm25_scores(passages, &query_terms)
+	};
+	let use_bm25 = bm25.iter().any(|score| *score > 0.0);
+	let scores = if use_bm25 {
+		bm25
+	} else {
+		passages.iter().map(fallback_passage_score).collect()
+	};
+	let mut order: Vec<usize> = (0..passages.len())
+		.filter(|&index| !use_bm25 || scores[index] > 0.0)
+		.collect();
+	order.sort_by(|&a, &b| {
+		scores[b]
+			.partial_cmp(&scores[a])
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| a.cmp(&b))
+	});
+	order.truncate(RANK_TOP_N);
+	order.sort_unstable();
+	order
+}
+
+fn render_ranked_body(text: &str, query: Option<&str>) -> Result<(String, Option<Vec<String>>)> {
+	let passages = split_passages(text);
+	let indices = select_passage_indices(&passages, query);
+	if indices.is_empty() {
+		return Ok((String::new(), None));
+	}
+	let ranges = indices
+		.iter()
+		.map(|&index| {
+			let passage = &passages[index];
+			LineRange::new(passage.start, Some(passage.end))
+		})
+		.collect::<Result<Vec<_>>>()?;
 	let merged = merge_line_ranges(&ranges)?;
 	let sliced = slice_read_ranges(text, &merged)?;
-	let (mut out, notice) = render_numbered_ranges(&sliced);
-	if let Some(notice) = notice {
-		if !out.is_empty() {
-			out.push('\n');
-		}
-		out.push_str(&notice);
-	}
-	Ok((out, false))
+	let (out, _notice) = render_numbered_ranges(&sliced);
+	let selectors = merged.iter().map(LineRange::selector).collect::<Vec<_>>();
+	let notes = vec![format!("passages: {}", selectors.join(", "))];
+	Ok((out, Some(notes)))
 }
 
 #[cfg(test)]
@@ -525,7 +790,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn default_preview_caps_at_three_hundred_lines() {
+	async fn raw_preview_caps_at_three_hundred_lines() {
 		let body = (1..=400)
 			.map(|n| format!("line {n}"))
 			.collect::<Vec<_>>()
@@ -533,7 +798,7 @@ mod tests {
 		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
 		let ctx = test_ctx(fetch);
 		let result = WebFetchTool
-			.execute(&ctx, json!({"url": "https://example.com/big"}))
+			.execute(&ctx, json!({"url": "https://example.com/big:raw"}))
 			.await
 			.expect("fetch");
 		let content = result.content.expect("content");
@@ -571,6 +836,16 @@ mod tests {
 		);
 		assert!(
 			tool
+				.validate(&json!({"url": "https://example.com/a", "query": "rust"}), 1024)
+				.is_ok()
+		);
+		assert!(
+			tool
+				.validate(&json!({"url": "https://example.com/a", "query": 1}), 1024)
+				.is_err()
+		);
+		assert!(
+			tool
 				.validate(&json!({"url": "https://example.com/a", "bogus": 1}), 1024)
 				.is_err()
 		);
@@ -580,5 +855,93 @@ mod tests {
 				.validate(&json!({"url": "ftp://example.com/a"}), 1024)
 				.is_err()
 		);
+	}
+
+	fn long_paragraph(label: &str, terms: &str) -> String {
+		format!("{label}: {terms} {}", "filler ".repeat(40))
+	}
+
+	#[tokio::test]
+	async fn query_ranks_passages_and_preserves_document_order() {
+		let body = [
+			long_paragraph("p1", "shared alpha"),
+			long_paragraph("p2", "beta gamma"),
+			long_paragraph("p3", "delta epsilon"),
+			long_paragraph("p4", "shared omega"),
+		]
+		.join("\n\n");
+		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
+		let ctx = test_ctx(fetch);
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		let first = content.find("|p1:").expect("p1 passage missing");
+		let last = content.find("|p4:").expect("p4 passage missing");
+		assert!(first < last, "passages must stay in document order: {content}");
+		assert!(!content.contains("|p2:"), "unmatched passage should not be ranked: {content}");
+		assert!(!content.contains("|p3:"), "unmatched passage should not be ranked: {content}");
+		assert!(content.contains("1|"), "{content}");
+		assert!(content.contains("7|"), "{content}");
+		let details = result.details.expect("details");
+		assert_eq!(details["notes"], json!(["passages: 1, 7"]));
+	}
+
+	#[tokio::test]
+	async fn queryless_fallback_deprioritizes_navigation_and_link_blocks() {
+		let nav_line = "- [Home](https://example.com/home) | [About](https://example.com/about) \
+		                | [Privacy](https://example.com/privacy) | [Terms](https://example.com/terms) \
+		                | [Login](https://example.com/login)";
+		let nav = [nav_line; 4].join("\n");
+		let mut body = vec![nav];
+		for index in 0..6 {
+			body.push(long_paragraph(&format!("prose{index}"), "content words here"));
+		}
+		let body = body.join("\n\n");
+		let passages = split_passages(&body);
+		assert!(passages.len() > RANK_TOP_N, "expected more passages than top-N");
+		let nav_index = 0;
+		assert!(
+			fallback_passage_score(&passages[nav_index]) < fallback_passage_score(&passages[1]),
+			"navigation block must score below prose"
+		);
+		let selected = select_passage_indices(&passages, None);
+		assert_eq!(selected.len(), RANK_TOP_N);
+		assert!(!selected.contains(&nav_index), "navigation block must be deprioritized");
+		let mut sorted = selected.clone();
+		sorted.sort_unstable();
+		assert_eq!(selected, sorted, "selection must be in document order");
+	}
+
+	#[tokio::test]
+	async fn line_selectors_and_raw_bypass_ranker() {
+		let body = [
+			long_paragraph("p1", "shared alpha"),
+			long_paragraph("p2", "shared beta"),
+			long_paragraph("p3", "gamma"),
+		]
+		.join("\n\n");
+		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
+		let ctx = test_ctx(fetch.clone());
+		let selected = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc:2-3", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = selected.content.expect("content");
+		assert!(content.contains("2|"), "{content}");
+		assert!(content.contains("3|"), "{content}");
+		assert!(!content.contains("|p1:"), "selector must not be reranked: {content}");
+		let details = selected.details.expect("details");
+		assert!(details.get("notes").is_none(), "selector path has no ranker notes");
+
+		let raw_fetch = Arc::new(FakeFetch::new(response("raw shared body", "text/plain")));
+		let raw_ctx = test_ctx(raw_fetch);
+		let raw = WebFetchTool
+			.execute(&raw_ctx, json!({"url": "https://example.com/doc:raw", "query": "shared"}))
+			.await
+			.expect("fetch");
+		assert_eq!(raw.content.as_deref(), Some("raw shared body"));
+		assert!(raw.details.expect("details").get("notes").is_none());
 	}
 }
