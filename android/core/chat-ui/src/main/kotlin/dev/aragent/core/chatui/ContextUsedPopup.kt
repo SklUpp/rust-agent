@@ -424,7 +424,7 @@ private fun ContextTreemapCells(
 
 @Composable
 @Suppress("FunctionNaming")
-private fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
+internal fun ContextAddedChartBody(bars: List<ContextAddedBar>) {
     var selectedSeries by remember { mutableStateOf(ContextChartSeries.Added) }
     val window = remember(bars) { contextChartWindow(bars) }
     val fractions = remember(window, selectedSeries) {

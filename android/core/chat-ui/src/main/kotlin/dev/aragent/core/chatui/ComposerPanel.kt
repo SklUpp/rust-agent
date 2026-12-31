@@ -15,6 +15,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -241,4 +244,51 @@ fun ComposerPanel(
             statusRow()
         }
     }
+}
+
+/**
+ * Shared free-form thinking level dialog: localized labels, an
+ * always-reachable clear action (blank submit also clears), input
+ * normalized via [normalizeCustomThinkingLevel] so values the
+ * engine would reject never reach the caller as valid submits.
+ */
+@Composable
+@Suppress("FunctionNaming")
+fun CustomThinkingDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onSubmit: (String?) -> Unit,
+) {
+    var value by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(normalizeCustomThinkingLevel(value)) },
+            ) {
+                Text(text = stringResource(R.string.action_ok), style = MaterialTheme.typography.labelMedium)
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onSubmit(null) }) {
+                    Text(
+                        text = stringResource(R.string.thinking_custom_clear),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(text = stringResource(R.string.action_cancel), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                label = { Text(text = stringResource(R.string.thinking_custom_label)) },
+            )
+        },
+    )
 }
