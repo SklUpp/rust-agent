@@ -145,6 +145,11 @@ pub struct AppConfig {
 	// [memory]
 	pub memory_enabled: bool,
 	pub memory_recall_limit: usize,
+	// [embeddings]
+	pub embeddings_backend: String,
+	pub embeddings_base_url: String,
+	pub embeddings_model: String,
+	pub embeddings_allow_remote: bool,
 	// [web]
 	pub web_search_fallback_ddg: bool,
 	pub web_fetch_allow_local: bool,
@@ -192,6 +197,10 @@ impl Default for AppConfig {
 			checkpoints_per_turn: true,
 			memory_enabled: true,
 			memory_recall_limit: 20,
+			embeddings_backend: "disabled".to_string(),
+			embeddings_base_url: String::new(),
+			embeddings_model: String::new(),
+			embeddings_allow_remote: false,
 			web_search_fallback_ddg: true,
 			web_fetch_allow_local: false,
 			discovery_skills: true,
@@ -243,6 +252,10 @@ pub struct AppConfigPatch {
 	pub checkpoints_per_turn: Option<bool>,
 	pub memory_enabled: Option<bool>,
 	pub memory_recall_limit: Option<usize>,
+	pub embeddings_backend: Option<String>,
+	pub embeddings_base_url: Option<String>,
+	pub embeddings_model: Option<String>,
+	pub embeddings_allow_remote: Option<bool>,
 	pub web_search_fallback_ddg: Option<bool>,
 	pub web_fetch_allow_local: Option<bool>,
 	pub discovery_skills: Option<bool>,
@@ -360,6 +373,18 @@ impl AppConfig {
 		if let Some(v) = patch.memory_recall_limit {
 			self.memory_recall_limit = v;
 		}
+		if let Some(v) = &patch.embeddings_backend {
+			self.embeddings_backend.clone_from(v);
+		}
+		if let Some(v) = &patch.embeddings_base_url {
+			self.embeddings_base_url.clone_from(v);
+		}
+		if let Some(v) = &patch.embeddings_model {
+			self.embeddings_model.clone_from(v);
+		}
+		if let Some(v) = patch.embeddings_allow_remote {
+			self.embeddings_allow_remote = v;
+		}
 		if let Some(v) = patch.web_search_fallback_ddg {
 			self.web_search_fallback_ddg = v;
 		}
@@ -422,6 +447,10 @@ impl AppConfig {
 		cmp!("checkpoints.per_turn", checkpoints_per_turn);
 		cmp!("memory.enabled", memory_enabled);
 		cmp!("memory.recall_limit", memory_recall_limit);
+		cmp!("embeddings.backend", embeddings_backend);
+		cmp!("embeddings.base_url", embeddings_base_url);
+		cmp!("embeddings.model", embeddings_model);
+		cmp!("embeddings.allow_remote", embeddings_allow_remote);
 		cmp!("web.search_fallback_ddg", web_search_fallback_ddg);
 		cmp!("web.fetch_allow_local", web_fetch_allow_local);
 		cmp!("discovery.skills", discovery_skills);
@@ -943,6 +972,29 @@ fn apply_field(
 			let n = as_usize(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
 			patch.memory_recall_limit = Some(clamp(n, 1, 50));
 		},
+		"embeddings.backend" => {
+			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
+			let normalized = raw.trim().to_ascii_lowercase();
+			if !matches!(normalized.as_str(), "disabled" | "loopback" | "openai_compat") {
+				return Err(FieldError::Salvage(format!(
+					"config key {} must be disabled|loopback|openai_compat, got '{raw}'",
+					meta.key
+				)));
+			}
+			patch.embeddings_backend = Some(normalized);
+		},
+		"embeddings.base_url" => {
+			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
+			patch.embeddings_base_url = Some(raw.trim().to_string());
+		},
+		"embeddings.model" => {
+			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
+			patch.embeddings_model = Some(raw.trim().to_string());
+		},
+		"embeddings.allow_remote" => {
+			patch.embeddings_allow_remote =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
 		"web.search_fallback_ddg" => {
 			patch.web_search_fallback_ddg =
 				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
@@ -987,6 +1039,10 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 			"tools.git_bin" => patch.tools_git_bin.is_some(),
 			"compaction.fast_model" => patch.compaction_fast_model.is_some(),
 			"context.append_system_prompt" => patch.context_append_system_prompt.is_some(),
+			"embeddings.backend" => patch.embeddings_backend.is_some(),
+			"embeddings.base_url" => patch.embeddings_base_url.is_some(),
+			"embeddings.model" => patch.embeddings_model.is_some(),
+			"embeddings.allow_remote" => patch.embeddings_allow_remote.is_some(),
 			"web.fetch_allow_local" => patch.web_fetch_allow_local.is_some(),
 			"discovery.project_config" => patch.discovery_project_config.is_some(),
 			_ => false,
@@ -1004,6 +1060,10 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 	patch.tools_git_bin = None;
 	patch.compaction_fast_model = None;
 	patch.context_append_system_prompt = None;
+	patch.embeddings_backend = None;
+	patch.embeddings_base_url = None;
+	patch.embeddings_model = None;
+	patch.embeddings_allow_remote = None;
 	patch.web_fetch_allow_local = None;
 	patch.discovery_project_config = None;
 	warnings
@@ -1088,9 +1148,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 40 keys: the META registry must cover every AppConfig
+		// 44 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 40);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 44);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1313,6 +1373,10 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"checkpoints.per_turn" => config.checkpoints_per_turn.to_string(),
 		"memory.enabled" => config.memory_enabled.to_string(),
 		"memory.recall_limit" => config.memory_recall_limit.to_string(),
+		"embeddings.backend" => "\"disabled\"".to_string(),
+		"embeddings.base_url" => "\"\" # unset".to_string(),
+		"embeddings.model" => "\"\" # unset".to_string(),
+		"embeddings.allow_remote" => config.embeddings_allow_remote.to_string(),
 		"web.search_fallback_ddg" => config.web_search_fallback_ddg.to_string(),
 		"web.fetch_allow_local" => config.web_fetch_allow_local.to_string(),
 		"discovery.skills" => config.discovery_skills.to_string(),

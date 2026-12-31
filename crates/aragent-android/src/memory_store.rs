@@ -25,12 +25,12 @@ use std::{
 	fmt, fs,
 	path::{Path, PathBuf},
 	sync::{Arc, LazyLock, Mutex, MutexGuard},
-	time::{SystemTime, UNIX_EPOCH},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use aragent_engine::{
-	ApiError, CancelSignal, ErrorCode, MemoryEditOp, MemoryHit, MemoryItem, MemoryPort, Result,
-	is_cancelled,
+	ApiError, CancelSignal, EmbedKind, EmbeddingPort, ErrorCode, MemoryEditOp, MemoryHit,
+	MemoryItem, MemoryPort, Result, UnavailableEmbeddingPort, is_cancelled, wait_cancelled,
 };
 use async_trait::async_trait;
 use rusqlite::{
@@ -46,6 +46,18 @@ pub const SCHEMA_VERSION: i64 = 2;
 pub const DEFAULT_RECALL_LIMIT: usize = 20;
 /// Hard upper bound for a recall result.
 pub const MAX_RECALL_LIMIT: usize = 50;
+/// Row cap for one hybrid recall's embedding load: above this the recall
+/// falls back to lexical FTS5 instead of scanning unbounded vectors.
+pub const MAX_EMBEDDING_ROWS: usize = 1024;
+/// BLOB byte cap for one hybrid recall's embedding load (8 MiB).
+pub const MAX_EMBEDDING_BLOB_BYTES: usize = 8 * 1024 * 1024;
+/// Reciprocal-rank-fusion constant (standard `k = 60`).
+pub const RRF_K: f64 = 60.0;
+/// Bounded lazy backfill batch: at most this many visible records are
+/// embedded per recall miss.
+pub const EMBED_BACKFILL_LIMIT: usize = 8;
+/// Character cap for one embedding input text.
+const EMBED_INPUT_CHARS: usize = 4000;
 /// Producer upper bound for the passive memory index; the engine applies
 /// the configured `context.memory_index_bytes` cap on top.
 const MEMORY_INDEX_MAX_BYTES: usize = 64 * 1024;
@@ -276,6 +288,13 @@ pub struct MemoryRecord {
 	pub consolidated_into: Option<String>,
 }
 
+/// One decoded `memory_embeddings` row for a visible record.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredEmbedding {
+	pub memory_id: String,
+	pub vector:    Vec<f32>,
+}
+
 /// One `add` request.
 #[derive(Debug, Clone)]
 pub struct AddInput<'a> {
@@ -465,32 +484,185 @@ impl MemoryStore {
 		let limit = limit
 			.unwrap_or(DEFAULT_RECALL_LIMIT)
 			.clamp(1, MAX_RECALL_LIMIT);
-		let (clause, mut values) = filter_clause(cwd);
-		let now = now_seconds();
-		values.insert(0, Value::Text(fts_query(&tokens)));
-		values.push(Value::Integer(now));
 		// Read-only recall: a DEFERRED transaction takes no write lock and
 		// no longer bumps `access_count`/`last_accessed_at`, so recall cannot
 		// block writers or mutate the memory bank.
 		let mut connection = self.lock();
 		let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
-		let sql = format!(
-			"WITH hits AS ( SELECT rowid, bm25(memories_fts) AS rank FROM memories_fts WHERE \
-			 memories_fts MATCH ? ) SELECT {RECORD_COLUMNS} FROM memories JOIN hits ON hits.rowid = \
-			 memories.rowid WHERE {clause} AND consolidated_into IS NULL AND (ttl_secs IS NULL OR \
-			 created_at + ttl_secs > ? OR origin = 'asserted') ORDER BY hits.rank ASC, updated_at \
-			 DESC, memories.rowid ASC LIMIT {limit}"
-		);
-		let mut records = Vec::new();
-		{
-			let mut statement = transaction.prepare(&sql)?;
-			let rows = statement.query_map(params_from_iter(values.iter()), row_to_record)?;
-			for row in rows {
-				records.push(row?);
+		let records = recall_fts_in_txn(&transaction, &tokens, cwd, limit)?;
+		transaction.commit()?;
+		Ok(records)
+	}
+
+	/// Persist one L2-normalized embedding for `memory_id` under `model`.
+	///
+	/// Rejects empty, non-finite, or zero-norm vectors; stores `f32` little
+	/// endian bytes in the existing `memory_embeddings` table (0 DDL). The
+	/// vector must be computed by the caller outside any SQLite transaction;
+	/// this method only opens one short write transaction for the row.
+	pub fn put_embedding(&self, memory_id: &str, model: &str, vector: &[f32]) -> MemoryResult<()> {
+		let memory_id = normalize_record_id(memory_id)?;
+		let model = model.trim();
+		if model.is_empty() {
+			return Err(MemoryStoreError::Validation("embedding model must not be empty".to_string()));
+		}
+		let normalized = normalize_embedding(vector)?;
+		let dim = i64::try_from(normalized.len())
+			.map_err(|_| MemoryStoreError::Validation("embedding dimension overflow".to_string()))?;
+		let mut blob = Vec::with_capacity(normalized.len() * 4);
+		for value in &normalized {
+			blob.extend_from_slice(&value.to_le_bytes());
+		}
+		with_path_lock(&self.path, || {
+			let mut guard = self.lock();
+			let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+			let exists: Option<i64> = transaction
+				.query_row("SELECT 1 FROM memories WHERE id = ?1", params![memory_id], |row| row.get(0))
+				.optional()?;
+			if exists.is_none() {
+				return Err(MemoryStoreError::NotFound("memory record not found".to_string()));
 			}
+			transaction.execute(
+				"INSERT INTO memory_embeddings (memory_id, model, dim, embedding, created_at) VALUES \
+				 (?1, ?2, ?3, ?4, ?5) ON CONFLICT(memory_id, model) DO UPDATE SET dim = excluded.dim, \
+				 embedding = excluded.embedding, created_at = excluded.created_at",
+				params![memory_id, model, dim, blob, now_seconds()],
+			)?;
+			transaction.commit()?;
+			Ok(())
+		})
+	}
+
+	/// Load embeddings for visible records under `model`.
+	///
+	/// Caps: at most [`MAX_EMBEDDING_ROWS`] rows and
+	/// [`MAX_EMBEDDING_BLOB_BYTES`] BLOB bytes; `Ok(None)` signals the caps
+	/// were exceeded so the caller falls back to lexical FTS5. Corrupt rows
+	/// (wrong byte length, non-finite values) are skipped.
+	pub fn load_visible_embeddings(
+		&self,
+		cwd: Option<&str>,
+		model: &str,
+	) -> MemoryResult<Option<Vec<StoredEmbedding>>> {
+		let connection = self.lock();
+		load_visible_embeddings_on(&connection, cwd, model)
+	}
+
+	/// Hybrid lexical + semantic recall inside one `DEFERRED` read
+	/// transaction (never updates `access_count`).
+	///
+	/// Ranks FTS5 candidates and cosine similarity over visible
+	/// `memory_embeddings` rows with reciprocal-rank fusion (`k = 60`).
+	/// Falls back to the exact lexical [`Self::recall`] query when
+	/// `query_embedding` is empty/non-finite, when no vectors are stored,
+	/// or when [`Self::load_visible_embeddings`] hits its caps.
+	pub fn recall_with_embedding(
+		&self,
+		query: &str,
+		cwd: Option<&str>,
+		limit: Option<usize>,
+		query_embedding: &[f32],
+		model: &str,
+	) -> MemoryResult<Vec<MemoryRecord>> {
+		let tokens = query_tokens(query);
+		if tokens.is_empty() && query.trim().is_empty() {
+			return Ok(Vec::new());
+		}
+		let limit = limit
+			.unwrap_or(DEFAULT_RECALL_LIMIT)
+			.clamp(1, MAX_RECALL_LIMIT);
+		let model = model.trim();
+		if query_embedding.is_empty()
+			|| query_embedding.iter().any(|value| !value.is_finite())
+			|| model.is_empty()
+		{
+			return self.recall(query, cwd, Some(limit));
+		}
+		let mut connection = self.lock();
+		let transaction = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+		let Some(embeddings) = load_visible_embeddings_on(&transaction, cwd, model)? else {
+			// Over the load caps: graceful lexical fallback.
+			let records = fts_or_empty(&transaction, &tokens, cwd, limit)?;
+			transaction.commit()?;
+			return Ok(records);
+		};
+		if embeddings.is_empty() {
+			let records = fts_or_empty(&transaction, &tokens, cwd, limit)?;
+			transaction.commit()?;
+			return Ok(records);
+		}
+		let candidate_limit = limit.saturating_mul(4).clamp(64, MAX_EMBEDDING_ROWS);
+		let fts_records = fts_or_empty(&transaction, &tokens, cwd, candidate_limit)?;
+		let fts_ids: Vec<String> = fts_records.iter().map(|record| record.id.clone()).collect();
+		// Semantic candidates: positive cosine only (orthogonal/negative
+		// vectors add nothing), cosine desc with id asc for determinism.
+		let mut scored: Vec<(String, f64)> = embeddings
+			.iter()
+			.filter_map(|entry| {
+				let score = cosine_similarity(query_embedding, &entry.vector)?;
+				(score > 0.0).then(|| (entry.memory_id.clone(), score))
+			})
+			.collect();
+		scored.sort_by(|a, b| {
+			b.1.partial_cmp(&a.1)
+				.unwrap_or(std::cmp::Ordering::Equal)
+				.then_with(|| a.0.cmp(&b.0))
+		});
+		scored.truncate(candidate_limit);
+		let semantic_ids: Vec<String> = scored.into_iter().map(|(id, _)| id).collect();
+		let merged = rrf_merge(&fts_ids, &semantic_ids, limit);
+		let mut by_id: HashMap<String, MemoryRecord> = fts_records
+			.into_iter()
+			.map(|record| (record.id.clone(), record))
+			.collect();
+		let mut records = Vec::with_capacity(merged.len());
+		for id in merged {
+			let record = match by_id.remove(&id) {
+				Some(record) => record,
+				None => match load_record(&transaction, &id)? {
+					Some(record) => record,
+					None => continue,
+				},
+			};
+			records.push(record);
 		}
 		transaction.commit()?;
 		Ok(records)
+	}
+
+	/// Bounded list of visible records lacking an embedding for `model`,
+	/// most recently updated first, as `(id, embedding_input)` pairs.
+	pub fn visible_missing_embeddings(
+		&self,
+		cwd: Option<&str>,
+		model: &str,
+		limit: usize,
+	) -> MemoryResult<Vec<(String, String)>> {
+		let model = model.trim();
+		if model.is_empty() || limit == 0 {
+			return Ok(Vec::new());
+		}
+		let limit = limit.min(EMBED_BACKFILL_LIMIT);
+		let (clause, mut values) = filter_clause(cwd);
+		let now = now_seconds();
+		values.push(Value::Integer(now));
+		values.push(Value::Text(model.to_string()));
+		values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+		let sql = format!(
+			"SELECT {RECORD_COLUMNS} FROM memories WHERE {clause} AND consolidated_into IS NULL AND \
+			 (ttl_secs IS NULL OR created_at + ttl_secs > ? OR origin = 'asserted') AND NOT EXISTS \
+			 (SELECT 1 FROM memory_embeddings e WHERE e.memory_id = memories.id AND e.model = ?) \
+			 ORDER BY updated_at DESC, memories.rowid DESC LIMIT ?"
+		);
+		let connection = self.lock();
+		let mut statement = connection.prepare(&sql)?;
+		let rows = statement.query_map(params_from_iter(values.iter()), row_to_record)?;
+		let mut out = Vec::new();
+		for row in rows {
+			let record = row?;
+			out.push((record.id.clone(), embedding_document_text(&record)));
+		}
+		Ok(out)
 	}
 
 	/// Delete expired inferred records (TTL elapsed; asserted records never
@@ -1069,6 +1241,223 @@ fn fts_query(tokens: &[String]) -> String {
 		.join(" OR ")
 }
 
+/// L2-normalize `vector`. Rejects empty, non-finite, or zero-norm vectors so
+/// a corrupt or failed embed can never poison the store.
+pub fn normalize_embedding(vector: &[f32]) -> MemoryResult<Vec<f32>> {
+	if vector.is_empty() {
+		return Err(MemoryStoreError::Validation("embedding vector must not be empty".to_string()));
+	}
+	let mut sum_sq = 0.0f64;
+	for &value in vector {
+		if !value.is_finite() {
+			return Err(MemoryStoreError::Validation(
+				"embedding vector contains a non-finite value".to_string(),
+			));
+		}
+		let value = f64::from(value);
+		sum_sq += value * value;
+	}
+	let norm = sum_sq.sqrt();
+	if !norm.is_finite() || norm <= 1e-12 {
+		return Err(MemoryStoreError::Validation(
+			"embedding vector must have a finite non-zero norm".to_string(),
+		));
+	}
+	let normalized: Vec<f32> = vector
+		.iter()
+		.map(|&value| (f64::from(value) / norm) as f32)
+		.collect();
+	if normalized.iter().any(|value| !value.is_finite()) {
+		return Err(MemoryStoreError::Validation(
+			"embedding vector contains a non-finite value".to_string(),
+		));
+	}
+	Ok(normalized)
+}
+
+/// Cosine similarity between two finite, same-length vectors; `None` for
+/// mismatched lengths, non-finite components, or a zero norm.
+#[must_use]
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
+	if a.is_empty() || a.len() != b.len() {
+		return None;
+	}
+	let mut dot = 0.0f64;
+	let mut norm_a = 0.0f64;
+	let mut norm_b = 0.0f64;
+	for (&left, &right) in a.iter().zip(b) {
+		if !left.is_finite() || !right.is_finite() {
+			return None;
+		}
+		let (left, right) = (f64::from(left), f64::from(right));
+		dot += left * right;
+		norm_a += left * left;
+		norm_b += right * right;
+	}
+	let denom = norm_a.sqrt() * norm_b.sqrt();
+	if !denom.is_finite() || denom <= 1e-12 {
+		return None;
+	}
+	let score = dot / denom;
+	score.is_finite().then_some(score)
+}
+
+/// Reciprocal-rank fusion (`k = 60`) over the lexical and semantic ranked
+/// id lists. Scores accumulate `1 / (k + rank + 1)` per list; ties resolve
+/// by first appearance (lexical list first), then output is truncated to
+/// `limit`.
+#[must_use]
+pub fn rrf_merge(fts_ids: &[String], semantic_ids: &[String], limit: usize) -> Vec<String> {
+	if limit == 0 {
+		return Vec::new();
+	}
+	let mut scores: Vec<(String, f64, usize)> = Vec::new();
+	let mut add = |ids: &[String], out: &mut Vec<(String, f64, usize)>| {
+		for (rank, id) in ids.iter().enumerate() {
+			let gain = 1.0 / (RRF_K + rank as f64 + 1.0);
+			if let Some(entry) = out.iter_mut().find(|(existing, ..)| existing == id) {
+				entry.1 += gain;
+			} else {
+				let first_seen = out.len();
+				out.push((id.clone(), gain, first_seen));
+			}
+		}
+	};
+	add(fts_ids, &mut scores);
+	add(semantic_ids, &mut scores);
+	scores.sort_by(|a, b| {
+		b.1.partial_cmp(&a.1)
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| a.2.cmp(&b.2))
+	});
+	scores.truncate(limit);
+	scores.into_iter().map(|(id, ..)| id).collect()
+}
+
+fn decode_embedding(dim: i64, blob: &[u8]) -> Option<Vec<f32>> {
+	let dim = usize::try_from(dim).ok()?;
+	if dim == 0 || blob.len() != dim.checked_mul(4)? {
+		return None;
+	}
+	let mut vector = Vec::with_capacity(dim);
+	for chunk in blob.chunks_exact(4) {
+		let value = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+		if !value.is_finite() {
+			return None;
+		}
+		vector.push(value);
+	}
+	Some(vector)
+}
+
+fn embedding_document_text(record: &MemoryRecord) -> String {
+	let mut text = record.body.clone();
+	if let Some(context) = record.context.as_deref() {
+		text.push('\n');
+		text.push_str(context);
+	}
+	bound_chars(&text, EMBED_INPUT_CHARS)
+}
+
+fn recall_fts_in_txn(
+	connection: &Connection,
+	tokens: &[String],
+	cwd: Option<&str>,
+	limit: usize,
+) -> MemoryResult<Vec<MemoryRecord>> {
+	let (clause, mut values) = filter_clause(cwd);
+	let now = now_seconds();
+	values.insert(0, Value::Text(fts_query(tokens)));
+	values.push(Value::Integer(now));
+	let sql = format!(
+		"WITH hits AS ( SELECT rowid, bm25(memories_fts) AS rank FROM memories_fts WHERE \
+		 memories_fts MATCH ? ) SELECT {RECORD_COLUMNS} FROM memories JOIN hits ON hits.rowid = \
+		 memories.rowid WHERE {clause} AND consolidated_into IS NULL AND (ttl_secs IS NULL OR \
+		 created_at + ttl_secs > ? OR origin = 'asserted') ORDER BY hits.rank ASC, updated_at DESC, \
+		 memories.rowid ASC LIMIT {limit}"
+	);
+	let mut records = Vec::new();
+	let mut statement = connection.prepare(&sql)?;
+	let rows = statement.query_map(params_from_iter(values.iter()), row_to_record)?;
+	for row in rows {
+		records.push(row?);
+	}
+	Ok(records)
+}
+
+fn fts_or_empty(
+	connection: &Connection,
+	tokens: &[String],
+	cwd: Option<&str>,
+	limit: usize,
+) -> MemoryResult<Vec<MemoryRecord>> {
+	if tokens.is_empty() {
+		return Ok(Vec::new());
+	}
+	recall_fts_in_txn(connection, tokens, cwd, limit)
+}
+
+fn load_visible_embeddings_on(
+	connection: &Connection,
+	cwd: Option<&str>,
+	model: &str,
+) -> MemoryResult<Option<Vec<StoredEmbedding>>> {
+	let model = model.trim();
+	if model.is_empty() {
+		return Ok(None);
+	}
+	let (clause, clause_values) = filter_clause(cwd);
+	let now = now_seconds();
+	let stats_sql = format!(
+		"SELECT COUNT(*), COALESCE(SUM(LENGTH(e.embedding)), 0) FROM memory_embeddings e JOIN \
+		 memories m ON m.id = e.memory_id WHERE e.model = ? AND {clause} AND m.consolidated_into IS \
+		 NULL AND (m.ttl_secs IS NULL OR m.created_at + m.ttl_secs > ? OR m.origin = 'asserted')"
+	);
+	let mut stats_values = Vec::with_capacity(clause_values.len() + 2);
+	stats_values.push(Value::Text(model.to_string()));
+	stats_values.extend(clause_values.iter().cloned());
+	stats_values.push(Value::Integer(now));
+	let (count, total_bytes): (i64, i64) =
+		connection.query_row(&stats_sql, params_from_iter(stats_values.iter()), |row| {
+			Ok((row.get(0)?, row.get(1)?))
+		})?;
+	if count <= 0 {
+		return Ok(Some(Vec::new()));
+	}
+	if usize::try_from(count).unwrap_or(usize::MAX) > MAX_EMBEDDING_ROWS
+		|| usize::try_from(total_bytes).unwrap_or(usize::MAX) > MAX_EMBEDDING_BLOB_BYTES
+	{
+		return Ok(None);
+	}
+	let load_sql = format!(
+		"SELECT e.memory_id, e.dim, e.embedding FROM memory_embeddings e JOIN memories m ON m.id = \
+		 e.memory_id WHERE e.model = ? AND {clause} AND m.consolidated_into IS NULL AND (m.ttl_secs \
+		 IS NULL OR m.created_at + m.ttl_secs > ? OR m.origin = 'asserted') ORDER BY e.memory_id ASC"
+	);
+	let mut load_values = Vec::with_capacity(clause_values.len() + 2);
+	load_values.push(Value::Text(model.to_string()));
+	load_values.extend(clause_values);
+	load_values.push(Value::Integer(now));
+	let mut out = Vec::new();
+	let mut loaded_bytes = 0usize;
+	let mut statement = connection.prepare(&load_sql)?;
+	let rows = statement.query_map(params_from_iter(load_values.iter()), |row| {
+		Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Vec<u8>>(2)?))
+	})?;
+	for row in rows {
+		let (memory_id, dim, blob) = row?;
+		let Some(vector) = decode_embedding(dim, &blob) else {
+			continue;
+		};
+		loaded_bytes = loaded_bytes.saturating_add(blob.len());
+		if out.len() >= MAX_EMBEDDING_ROWS || loaded_bytes > MAX_EMBEDDING_BLOB_BYTES {
+			return Ok(None);
+		}
+		out.push(StoredEmbedding { memory_id, vector });
+	}
+	Ok(Some(out))
+}
+
 fn record_dedupe_key(scope: Scope, cwd: Option<&str>, body: &str, context: Option<&str>) -> String {
 	let mut hasher = Sha256::new();
 	hasher.update(scope.as_str().as_bytes());
@@ -1180,8 +1569,9 @@ fn bound_chars(text: &str, max_chars: usize) -> String {
 /// every operation; a failed open is not cached.
 #[derive(Clone)]
 pub struct SqliteMemoryPort {
-	agent_dir: PathBuf,
-	store:     Arc<Mutex<Option<Arc<MemoryStore>>>>,
+	agent_dir:  PathBuf,
+	store:      Arc<Mutex<Option<Arc<MemoryStore>>>>,
+	embeddings: Arc<dyn EmbeddingPort>,
 }
 
 impl fmt::Debug for SqliteMemoryPort {
@@ -1193,14 +1583,83 @@ impl fmt::Debug for SqliteMemoryPort {
 }
 
 impl SqliteMemoryPort {
+	/// Default with embeddings disabled: recall stays byte-identical lexical
+	/// FTS5 and retain never calls an embedding backend.
 	#[must_use]
 	pub fn new(agent_dir: PathBuf) -> Self {
-		Self { agent_dir, store: Arc::new(Mutex::new(None)) }
+		Self::with_embeddings(agent_dir, Arc::new(UnavailableEmbeddingPort))
+	}
+
+	/// Port with a host-provided [`EmbeddingPort`]. `info() == None` keeps
+	/// the disabled path identical to [`Self::new`].
+	#[must_use]
+	pub fn with_embeddings(agent_dir: PathBuf, embeddings: Arc<dyn EmbeddingPort>) -> Self {
+		Self { agent_dir, store: Arc::new(Mutex::new(None)), embeddings }
 	}
 
 	#[must_use]
 	pub fn agent_dir(&self) -> &Path {
 		&self.agent_dir
+	}
+
+	async fn recall_lexical(&self, cwd: Option<String>, query: String) -> Result<Vec<MemoryHit>> {
+		self
+			.run_blocking(move |store| {
+				let records = store
+					.recall(&query, cwd.as_deref(), Some(MAX_RECALL_LIMIT))
+					.map_err(port_error)?;
+				Ok(records.into_iter().map(record_to_hit).collect())
+			})
+			.await
+	}
+
+	/// Best-effort embedding of at most [`EMBED_BACKFILL_LIMIT`] visible,
+	/// still-unembedded records; returns whether at least one was stored.
+	async fn backfill_embeddings(
+		&self,
+		cwd: Option<String>,
+		model: String,
+		cancel: &CancelSignal,
+	) -> bool {
+		let missing = {
+			let cwd = cwd.clone();
+			let model = model.clone();
+			self
+				.run_blocking(move |store| {
+					store
+						.visible_missing_embeddings(cwd.as_deref(), &model, EMBED_BACKFILL_LIMIT)
+						.map_err(port_error)
+				})
+				.await
+		};
+		let Ok(missing) = missing else {
+			return false;
+		};
+		if missing.is_empty() || is_cancelled(cancel) {
+			return false;
+		}
+		let (ids, inputs): (Vec<String>, Vec<String>) = missing.into_iter().unzip();
+		let Ok(vectors) =
+			embed_with_timeout(&self.embeddings, EmbedKind::Document, inputs, cancel).await
+		else {
+			return false;
+		};
+		if vectors.len() != ids.len() {
+			return false;
+		}
+		let pairs: Vec<(String, Vec<f32>)> = ids.into_iter().zip(vectors).collect();
+		let stored = self
+			.run_blocking(move |store| {
+				let mut stored = 0usize;
+				for (id, vector) in &pairs {
+					if store.put_embedding(id, &model, vector).is_ok() {
+						stored += 1;
+					}
+				}
+				Ok(stored)
+			})
+			.await;
+		matches!(stored, Ok(count) if count > 0)
 	}
 
 	/// Open the store once per port and reuse it across calls: initial
@@ -1232,6 +1691,58 @@ impl SqliteMemoryPort {
 		.await
 		.map_err(|_| ApiError::internal("memory worker task failed"))?
 	}
+}
+
+/// Bounded call into the host [`EmbeddingPort`]: races the port's declared
+/// timeout and the caller's cancel signal. Callers treat any error as a
+/// graceful lexical fallback.
+async fn embed_with_timeout(
+	port: &Arc<dyn EmbeddingPort>,
+	kind: EmbedKind,
+	inputs: Vec<String>,
+	cancel: &CancelSignal,
+) -> Result<Vec<Vec<f32>>> {
+	if inputs.is_empty() {
+		return Ok(Vec::new());
+	}
+	if is_cancelled(cancel) {
+		return Err(ApiError::cancelled());
+	}
+	let timeout = Duration::from_millis(port.timeout_ms().max(1));
+	let mut cancel_wait = cancel.clone();
+	let mut cancel_arg = cancel.clone();
+	let future = port.embed(kind, &inputs, cancel_arg);
+	tokio::pin!(future);
+	let result = tokio::select! {
+		biased;
+		_ = wait_cancelled(&mut cancel_wait) => return Err(ApiError::cancelled()),
+		timed = tokio::time::timeout(timeout, future.as_mut()) => match timed {
+			Ok(result) => result?,
+			Err(_) => return Err(ApiError::new(ErrorCode::Timeout, "embedding request timed out")),
+		},
+	};
+	Ok(result)
+}
+
+/// Embed one query string as [`EmbedKind::Query`], returning `None` on any
+/// failure or an empty/non-finite vector so recall falls back to FTS5.
+async fn embed_query(
+	port: &Arc<dyn EmbeddingPort>,
+	query: &str,
+	cancel: &CancelSignal,
+) -> Option<Vec<f32>> {
+	let input = bound_chars(query.trim(), EMBED_INPUT_CHARS);
+	if input.is_empty() {
+		return None;
+	}
+	let mut vectors = embed_with_timeout(port, EmbedKind::Query, vec![input], cancel)
+		.await
+		.ok()?;
+	let vector = vectors.pop()?;
+	if vector.is_empty() || vector.iter().any(|value| !value.is_finite()) {
+		return None;
+	}
+	Some(vector)
 }
 
 fn port_error(error: MemoryStoreError) -> ApiError {
@@ -1292,9 +1803,10 @@ impl MemoryPort for SqliteMemoryPort {
 		}
 		let cwd = cwd_text(cwd);
 		let items: Vec<MemoryItem> = items.to_vec();
-		self
+		let (stored, pending) = self
 			.run_blocking(move |store| {
 				let mut stored = 0usize;
+				let mut pending: Vec<(String, String)> = Vec::new();
 				for item in &items {
 					let content = item.content.trim();
 					if content.is_empty() {
@@ -1309,7 +1821,7 @@ impl MemoryPort for SqliteMemoryPort {
 						Some(cwd) => (Scope::Project, Some(cwd)),
 						None => (Scope::User, None),
 					};
-					store
+					let record = store
 						.add(&AddInput {
 							scope,
 							cwd: cwd_value,
@@ -1321,11 +1833,37 @@ impl MemoryPort for SqliteMemoryPort {
 							dedupe: true,
 						})
 						.map_err(port_error)?;
+					pending.push((record.id.clone(), embedding_document_text(&record)));
 					stored += 1;
 				}
-				Ok(stored)
+				Ok((stored, pending))
 			})
-			.await
+			.await?;
+		// Embeddings are computed outside the SQLite write transaction and
+		// stored after the commit; failures never fail the retain call.
+		if !pending.is_empty()
+			&& !is_cancelled(&cancel)
+			&& let Some(info) = self.embeddings.info()
+		{
+			let inputs: Vec<String> = pending.iter().map(|(_, text)| text.clone()).collect();
+			let vectors = embed_with_timeout(&self.embeddings, EmbedKind::Document, inputs, &cancel)
+				.await
+				.unwrap_or_default();
+			if vectors.len() == pending.len() {
+				let model = info.model;
+				let pairs: Vec<(String, Vec<f32>)> =
+					pending.into_iter().map(|(id, _)| id).zip(vectors).collect();
+				let _ = self
+					.run_blocking(move |store| {
+						for (id, vector) in &pairs {
+							let _ = store.put_embedding(id, &model, vector);
+						}
+						Ok(())
+					})
+					.await;
+			}
+		}
+		Ok(stored)
 	}
 
 	async fn recall(
@@ -1339,14 +1877,61 @@ impl MemoryPort for SqliteMemoryPort {
 		}
 		let cwd = cwd_text(cwd);
 		let query = query.to_string();
-		self
+		// Disabled port: byte-identical lexical FTS5 path.
+		let Some(info) = self.embeddings.info() else {
+			return self.recall_lexical(cwd, query).await;
+		};
+		let model = info.model;
+		let Some(query_vector) = embed_query(&self.embeddings, &query, &cancel).await else {
+			return self.recall_lexical(cwd, query).await;
+		};
+		let records = {
+			let query = query.clone();
+			let cwd = cwd.clone();
+			let model = model.clone();
+			let query_vector = query_vector.clone();
+			self
+				.run_blocking(move |store| {
+					store
+						.recall_with_embedding(
+							&query,
+							cwd.as_deref(),
+							Some(MAX_RECALL_LIMIT),
+							&query_vector,
+							&model,
+						)
+						.map_err(port_error)
+				})
+				.await?
+		};
+		if !records.is_empty() {
+			return Ok(records.into_iter().map(record_to_hit).collect());
+		}
+		// Recall miss: bounded lazy backfill of visible unembedded records,
+		// then one retry. Embedding happens outside any SQLite transaction.
+		if is_cancelled(&cancel) {
+			return Ok(Vec::new());
+		}
+		let backfilled = self
+			.backfill_embeddings(cwd.clone(), model.clone(), &cancel)
+			.await;
+		if !backfilled {
+			return Ok(Vec::new());
+		}
+		let records = self
 			.run_blocking(move |store| {
-				let records = store
-					.recall(&query, cwd.as_deref(), Some(MAX_RECALL_LIMIT))
-					.map_err(port_error)?;
-				Ok(records.into_iter().map(record_to_hit).collect())
+				store
+					.recall_with_embedding(
+						&query,
+						cwd.as_deref(),
+						Some(MAX_RECALL_LIMIT),
+						&query_vector,
+						&model,
+					)
+					.map_err(port_error)
 			})
-			.await
+			.await?;
+		Ok(records.into_iter().map(record_to_hit).collect())
 	}
 
 	async fn get(
@@ -2080,6 +2665,440 @@ mod tests {
 			"memory index reads the summary artifact"
 		);
 		assert!(memory_index(&dir, &dir.join("other-workspace")).is_none());
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	struct FixedEmbeddingPort {
+		model:  String,
+		vector: Vec<f32>,
+		kinds:  Arc<Mutex<Vec<EmbedKind>>>,
+		inputs: Arc<Mutex<Vec<String>>>,
+		fail:   bool,
+	}
+
+	impl FixedEmbeddingPort {
+		fn new(vector: &[f32]) -> Self {
+			Self {
+				model:  "test-model".to_string(),
+				vector: vector.to_vec(),
+				kinds:  Arc::new(Mutex::new(Vec::new())),
+				inputs: Arc::new(Mutex::new(Vec::new())),
+				fail:   false,
+			}
+		}
+
+		fn failing(vector: &[f32]) -> Self {
+			Self { fail: true, ..Self::new(vector) }
+		}
+	}
+
+	#[async_trait::async_trait]
+	impl EmbeddingPort for FixedEmbeddingPort {
+		fn info(&self) -> Option<aragent_engine::EmbeddingInfo> {
+			Some(aragent_engine::EmbeddingInfo { model: self.model.clone(), dim: self.vector.len() })
+		}
+
+		async fn embed(
+			&self,
+			kind: EmbedKind,
+			inputs: &[String],
+			_cancel: CancelSignal,
+		) -> Result<Vec<Vec<f32>>> {
+			self
+				.kinds
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.extend(std::iter::repeat(kind).take(inputs.len()));
+			self
+				.inputs
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.extend(inputs.iter().cloned());
+			if self.fail {
+				return Err(ApiError::new(ErrorCode::Unavailable, "embedding backend down"));
+			}
+			Ok(inputs.iter().map(|_| self.vector.clone()).collect())
+		}
+	}
+
+	fn sql_insert_record_with_embedding(
+		connection: &Connection,
+		id: &str,
+		body: &str,
+		model: &str,
+		dim: i64,
+		blob: &[u8],
+	) {
+		connection
+			.execute(
+				"INSERT INTO memories (id, scope, cwd, session_id, body, context, origin, actor, \
+				 source, created_at, updated_at, dedupe_key) VALUES (?1, 'global', NULL, NULL, ?2, \
+				 NULL, 'asserted', NULL, 'test', 1, 1, NULL)",
+				params![id, body],
+			)
+			.expect("insert memory row");
+		connection
+			.execute(
+				"INSERT INTO memory_embeddings (memory_id, model, dim, embedding, created_at) VALUES \
+				 (?1, ?2, ?3, ?4, 1)",
+				params![id, model, dim, blob],
+			)
+			.expect("insert embedding row");
+	}
+
+	#[test]
+	fn normalize_embedding_normalizes_and_rejects_non_finite() {
+		let normalized = normalize_embedding(&[3.0, 4.0]).expect("normalize");
+		assert!((normalized[0] - 0.6).abs() < 1e-6, "{normalized:?}");
+		assert!((normalized[1] - 0.8).abs() < 1e-6, "{normalized:?}");
+		let norm: f64 = normalized
+			.iter()
+			.map(|v| f64::from(*v).powi(2))
+			.sum::<f64>()
+			.sqrt();
+		assert!((norm - 1.0).abs() < 1e-6, "unit norm, got {norm}");
+		for bad in [vec![], vec![0.0, 0.0], vec![f32::NAN, 1.0], vec![1.0, f32::INFINITY], vec![
+			f32::NEG_INFINITY,
+		]] {
+			let error = normalize_embedding(&bad).expect_err("must reject");
+			assert!(matches!(error, MemoryStoreError::Validation(_)), "{bad:?}: {error}");
+		}
+
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		let record = store
+			.add(&input(Scope::User, None, "embed me"))
+			.expect("add record");
+		let error = store
+			.put_embedding(&record.id, "test-model", &[f32::NAN, 1.0])
+			.expect_err("non-finite rejected");
+		assert!(matches!(error, MemoryStoreError::Validation(_)));
+		store
+			.put_embedding(&record.id, "test-model", &[3.0, 4.0])
+			.expect("put embedding");
+		let (dim, blob): (i64, Vec<u8>) = store
+			.lock()
+			.query_row(
+				"SELECT dim, embedding FROM memory_embeddings WHERE memory_id = ?1 AND model = \
+				 'test-model'",
+				params![record.id],
+				|row| Ok((row.get(0)?, row.get(1)?)),
+			)
+			.expect("stored embedding row");
+		assert_eq!(dim, 2);
+		assert_eq!(blob.len(), 8, "two f32 little-endian values");
+		let x = f32::from_le_bytes(blob[0..4].try_into().expect("x bytes"));
+		let y = f32::from_le_bytes(blob[4..8].try_into().expect("y bytes"));
+		assert!((x - 0.6).abs() < 1e-6, "x={x}");
+		assert!((y - 0.8).abs() < 1e-6, "y={y}");
+		let error = store
+			.put_embedding("ffffffffffffffffffffffffffffffff", "test-model", &[1.0])
+			.expect_err("missing record");
+		assert!(matches!(error, MemoryStoreError::NotFound(_)));
+		let error = store
+			.put_embedding(&record.id, "  ", &[1.0])
+			.expect_err("empty model");
+		assert!(matches!(error, MemoryStoreError::Validation(_)));
+	}
+
+	#[test]
+	fn cosine_similarity_and_rrf_merge_order() {
+		let same = cosine_similarity(&[1.0, 0.0], &[2.0, 0.0]).expect("cosine");
+		assert!((same - 1.0).abs() < 1e-9, "same={same}");
+		let orthogonal = cosine_similarity(&[1.0, 0.0], &[0.0, 1.0]).expect("cosine");
+		assert!(orthogonal.abs() < 1e-9, "orthogonal={orthogonal}");
+		let opposite = cosine_similarity(&[1.0, 0.0], &[-1.0, 0.0]).expect("cosine");
+		assert!((opposite + 1.0).abs() < 1e-9, "opposite={opposite}");
+		assert!(cosine_similarity(&[1.0, 0.0], &[1.0, 0.0, 0.0]).is_none());
+		assert!(cosine_similarity(&[], &[]).is_none());
+		assert!(cosine_similarity(&[0.0, 0.0], &[1.0, 0.0]).is_none());
+		assert!(cosine_similarity(&[f32::NAN, 1.0], &[1.0, 0.0]).is_none());
+
+		let ids = |names: &[&str]| {
+			names
+				.iter()
+				.map(|name| name.to_string())
+				.collect::<Vec<_>>()
+		};
+		let fts = ids(&["a", "b"]);
+		let semantic = ids(&["b", "c"]);
+		let merged = rrf_merge(&fts, &semantic, 10);
+		assert_eq!(merged, vec!["b", "a", "c"], "k=60 double-listed id wins: {merged:?}");
+		let limited = rrf_merge(&fts, &semantic, 2);
+		assert_eq!(limited, vec!["b", "a"], "limit truncates after ranking");
+		// Equal RRF scores resolve by first appearance (lexical list first).
+		let tied = rrf_merge(&ids(&["x"]), &ids(&["y"]), 10);
+		assert_eq!(tied, vec!["x", "y"]);
+		assert!(rrf_merge(&fts, &semantic, 0).is_empty());
+	}
+
+	#[test]
+	fn hybrid_recall_ranks_by_cosine_and_falls_back_to_fts() {
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		let alpha = store
+			.add(&input(Scope::User, None, "alpha rocket"))
+			.expect("add alpha");
+		let beta = store
+			.add(&input(Scope::User, None, "beta ocean"))
+			.expect("add beta");
+		// alpha: cos([1,0]) = 0.5; beta: cos([1,0]) = 1.0.
+		store
+			.put_embedding(&alpha.id, "m1", &[0.5, 0.866_025_4])
+			.expect("alpha embedding");
+		store
+			.put_embedding(&beta.id, "m1", &[1.0, 0.0])
+			.expect("beta embedding");
+
+		// Lexical miss ("zzz") still returns semantic hits ranked by cosine.
+		let hits = store
+			.recall_with_embedding("zzz", None, Some(5), &[1.0, 0.0], "m1")
+			.expect("hybrid recall");
+		let ids: Vec<&str> = hits.iter().map(|record| record.id.as_str()).collect();
+		assert_eq!(ids, vec![beta.id.as_str(), alpha.id.as_str()], "cosine order");
+
+		// Query along the y axis matches only alpha (beta has cos 0).
+		let hits = store
+			.recall_with_embedding("zzz", None, Some(5), &[0.0, 1.0], "m1")
+			.expect("hybrid recall y");
+		let ids: Vec<&str> = hits.iter().map(|record| record.id.as_str()).collect();
+		assert_eq!(ids, vec![alpha.id.as_str()]);
+
+		// Lexical hit plus semantic second list fuse with RRF.
+		let hits = store
+			.recall_with_embedding("alpha", None, Some(5), &[1.0, 0.0], "m1")
+			.expect("hybrid recall fused");
+		let ids: Vec<&str> = hits.iter().map(|record| record.id.as_str()).collect();
+		assert_eq!(
+			ids,
+			vec![alpha.id.as_str(), beta.id.as_str()],
+			"alpha in both lists outranks beta's semantic-only rank"
+		);
+
+		// Empty query vector falls back to the exact lexical query.
+		let lexical = store.recall("alpha", None, None).expect("lexical");
+		let fallback = store
+			.recall_with_embedding("alpha", None, None, &[], "m1")
+			.expect("fallback");
+		assert_eq!(fallback, lexical);
+	}
+
+	#[test]
+	fn embedding_load_caps_fall_back_to_fts() {
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		{
+			let mut guard = store.lock();
+			let transaction = guard.transaction().expect("txn");
+			let blob = 0.5f32.to_le_bytes().repeat(2);
+			for index in 0..(MAX_EMBEDDING_ROWS + 1) {
+				let id = format!("{:032x}", index + 1);
+				sql_insert_record_with_embedding(
+					&transaction,
+					&id,
+					&format!("row {index}"),
+					"m1",
+					2,
+					&blob,
+				);
+			}
+			transaction.commit().expect("commit");
+		}
+		assert!(
+			store
+				.load_visible_embeddings(None, "m1")
+				.expect("load")
+				.is_none(),
+			"row cap overflows to None"
+		);
+		let lexical = store.recall("row 5", None, Some(5)).expect("lexical");
+		let hybrid = store
+			.recall_with_embedding("row 5", None, Some(5), &[1.0, 0.0], "m1")
+			.expect("hybrid fallback");
+		assert_eq!(
+			hybrid
+				.iter()
+				.map(|record| record.id.clone())
+				.collect::<Vec<_>>(),
+			lexical
+				.iter()
+				.map(|record| record.id.clone())
+				.collect::<Vec<_>>(),
+			"row cap falls back to exact FTS order"
+		);
+
+		// Byte cap: one BLOB larger than 8 MiB overflows even with one row.
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		{
+			let guard = store.lock();
+			let blob = vec![0u8; MAX_EMBEDDING_BLOB_BYTES + 4];
+			let dim = i64::try_from(blob.len() / 4).expect("dim");
+			sql_insert_record_with_embedding(
+				&guard,
+				"00000000000000000000000000000001",
+				"alpha huge vector",
+				"m1",
+				dim,
+				&blob,
+			);
+		}
+		assert!(
+			store
+				.load_visible_embeddings(None, "m1")
+				.expect("load")
+				.is_none(),
+			"byte cap overflows to None"
+		);
+		let hybrid = store
+			.recall_with_embedding("alpha", None, None, &[1.0, 0.0], "m1")
+			.expect("hybrid byte-cap fallback");
+		assert_eq!(hybrid.len(), 1);
+	}
+
+	#[tokio::test]
+	async fn disabled_or_failing_port_recall_matches_lexical_fts() {
+		let dir = temp_dir();
+		let port = SqliteMemoryPort::new(dir.clone());
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let items = vec![
+			MemoryItem {
+				content: "The build uses cargo with locked dependencies".to_string(),
+				context: None,
+			},
+			MemoryItem { content: "Rocket launch checklist".to_string(), context: None },
+		];
+		assert_eq!(
+			port
+				.retain(None, &items, cancel.clone())
+				.await
+				.expect("retain"),
+			2
+		);
+		let store = port.open_store().expect("store");
+		let baseline = store
+			.recall("cargo", None, Some(MAX_RECALL_LIMIT))
+			.expect("baseline");
+		let baseline_ids: Vec<String> = baseline.iter().map(|record| record.id.clone()).collect();
+		let hits = port
+			.recall(None, "cargo", cancel.clone())
+			.await
+			.expect("disabled recall");
+		let hit_ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
+		assert_eq!(hit_ids, baseline_ids, "disabled port must keep FTS order");
+		{
+			let count: i64 = store
+				.lock()
+				.query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row.get(0))
+				.expect("embedding count");
+			assert_eq!(count, 0, "disabled port writes no embeddings");
+		}
+
+		// Unavailable port reports Unavailable directly.
+		let error = UnavailableEmbeddingPort
+			.embed(EmbedKind::Query, &["q".to_string()], cancel.clone())
+			.await
+			.expect_err("unavailable");
+		assert_eq!(error.code, ErrorCode::Unavailable);
+
+		// Failing backend falls back to lexical recall and retain still succeeds.
+		let failing_port = SqliteMemoryPort::with_embeddings(
+			dir.clone(),
+			Arc::new(FixedEmbeddingPort::failing(&[1.0, 0.0, 0.0])),
+		);
+		let hits = failing_port
+			.recall(None, "cargo", cancel.clone())
+			.await
+			.expect("failing recall");
+		let hit_ids: Vec<String> = hits.iter().map(|hit| hit.id.clone()).collect();
+		assert_eq!(hit_ids, baseline_ids, "failing backend keeps FTS order");
+		let stored = failing_port
+			.retain(None, &items, cancel.clone())
+			.await
+			.expect("retain succeeds despite embedding failure");
+		assert_eq!(stored, 2);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn retain_captures_ids_and_embeds_after_commit() {
+		let dir = temp_dir();
+		let embedding = Arc::new(FixedEmbeddingPort::new(&[1.0, 0.0, 0.0]));
+		let port = SqliteMemoryPort::with_embeddings(dir.clone(), embedding.clone());
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let items =
+			vec![MemoryItem { content: "build uses cargo".to_string(), context: None }, MemoryItem {
+				content: "deploy uses scripts".to_string(),
+				context: Some("ops".to_string()),
+			}];
+		assert_eq!(
+			port
+				.retain(None, &items, cancel.clone())
+				.await
+				.expect("retain"),
+			2
+		);
+		let store = port.open_store().expect("store");
+		let records = store.recall("build", None, None).expect("recall record");
+		assert_eq!(records.len(), 1);
+		let stored = store
+			.load_visible_embeddings(None, "test-model")
+			.expect("load embeddings")
+			.expect("under caps");
+		assert_eq!(stored.len(), 2, "both retained ids captured and embedded");
+		let ids: Vec<String> = stored.iter().map(|entry| entry.memory_id.clone()).collect();
+		assert!(ids.contains(&records[0].id), "embedding keyed by MemoryRecord.id: {ids:?}");
+		assert_eq!(stored[0].vector, vec![1.0, 0.0, 0.0]);
+		let kinds = embedding
+			.kinds
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone();
+		assert_eq!(kinds.len(), 2);
+		assert!(kinds.iter().all(|kind| *kind == EmbedKind::Document));
+		let hits = port
+			.recall(None, "build", cancel.clone())
+			.await
+			.expect("recall hybrid");
+		assert_eq!(hits.len(), 2, "hybrid recall returns lexical + semantic rows");
+		assert_eq!(hits[0].id, records[0].id);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn recall_miss_backfills_at_most_bounded_batch() {
+		let dir = temp_dir();
+		let embedding = Arc::new(FixedEmbeddingPort::new(&[1.0, 0.0, 0.0]));
+		let port = SqliteMemoryPort::with_embeddings(dir.clone(), embedding);
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		{
+			let store = port.open_store().expect("store");
+			for index in 0..(EMBED_BACKFILL_LIMIT + 2) {
+				store
+					.add(&input(Scope::User, None, &format!("note {index}")))
+					.expect("add");
+			}
+		}
+		let hits = port
+			.recall(None, "zebra", cancel.clone())
+			.await
+			.expect("recall miss");
+		assert_eq!(hits.len(), EMBED_BACKFILL_LIMIT, "backfill batch is bounded");
+		let store = port.open_store().expect("store");
+		let embedded: i64 = store
+			.lock()
+			.query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row.get(0))
+			.expect("embedding count");
+		assert_eq!(embedded, EMBED_BACKFILL_LIMIT as i64);
+		// A later recall now has semantic hits, so no extra backfill runs:
+		// the per-call batch stays bounded and repeat calls do not embed the
+		// remaining rows.
+		let hits = port
+			.recall(None, "zebra", cancel.clone())
+			.await
+			.expect("recall miss 2");
+		assert_eq!(hits.len(), EMBED_BACKFILL_LIMIT);
+		let embedded: i64 = store
+			.lock()
+			.query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row.get(0))
+			.expect("embedding count 2");
+		assert_eq!(embedded, EMBED_BACKFILL_LIMIT as i64);
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

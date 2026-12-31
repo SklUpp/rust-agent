@@ -2469,6 +2469,90 @@ impl MemoryPort for UnavailableMemoryPort {
 	}
 }
 
+/// Default bounded timeout for one [`EmbeddingPort::embed`] call.
+pub const DEFAULT_EMBED_TIMEOUT_MS: u64 = 10_000;
+
+/// Input kind for one embedding request. Symmetric models may ignore it;
+/// asymmetric retrieval models (e.g. `nomic-embed`) prepend a task prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbedKind {
+	Document,
+	Query,
+}
+
+impl EmbedKind {
+	#[must_use]
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Document => "document",
+			Self::Query => "query",
+		}
+	}
+
+	#[must_use]
+	pub fn parse(raw: &str) -> Option<Self> {
+		match raw {
+			"document" => Some(Self::Document),
+			"query" => Some(Self::Query),
+			_ => None,
+		}
+	}
+}
+
+/// Model identity of the vectors an [`EmbeddingPort`] produces. Rows in
+/// `memory_embeddings` are keyed by `(memory_id, model)`, so a model change
+/// never mixes incompatible vector spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingInfo {
+	pub model: String,
+	pub dim:   usize,
+}
+
+/// Host embedding seam for memory recall (`memory_embeddings` table).
+///
+/// Implementations MUST bound every call to at most [`Self::timeout_ms`]
+/// (the host enforces its own cap; callers wrap the call too), honor
+/// `cancel`, and return one finite vector per input in the same order.
+/// A disabled/unconfigured port reports `info() == None` and returns
+/// [`ErrorCode::Unavailable`]; hosts own endpoint and credentials, never
+/// tool arguments.
+#[async_trait]
+pub trait EmbeddingPort: Send + Sync {
+	/// Active model identity, or `None` when embeddings are disabled.
+	fn info(&self) -> Option<EmbeddingInfo> {
+		None
+	}
+
+	/// Upper bound in milliseconds for one [`Self::embed`] call.
+	fn timeout_ms(&self) -> u64 {
+		DEFAULT_EMBED_TIMEOUT_MS
+	}
+
+	async fn embed(
+		&self,
+		kind: EmbedKind,
+		inputs: &[String],
+		cancel: CancelSignal,
+	) -> Result<Vec<Vec<f32>>>;
+}
+
+/// Default `EmbeddingPort` for hosts with no embedding backend: disabled,
+/// every call reports [`ErrorCode::Unavailable`] so callers keep lexical FTS
+/// recall unchanged.
+pub struct UnavailableEmbeddingPort;
+
+#[async_trait]
+impl EmbeddingPort for UnavailableEmbeddingPort {
+	async fn embed(
+		&self,
+		_kind: EmbedKind,
+		_inputs: &[String],
+		_cancel: CancelSignal,
+	) -> Result<Vec<Vec<f32>>> {
+		Err(ApiError::new(ErrorCode::Unavailable, "embeddings are not configured in this host"))
+	}
+}
+
 /// Parameters for one `web_fetch` call: the selector-free URL, the parsed
 /// 1-based line ranges (`:N`, `:N-M`, `:N+K`, `:N-`, lists; tails resolved by
 /// the engine), and whether `:raw` was requested (the adapter returns the

@@ -187,6 +187,10 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("checkpoints.per_turn", checkpoints_per_turn);
 	present!("memory.enabled", memory_enabled);
 	present!("memory.recall_limit", memory_recall_limit);
+	present!("embeddings.backend", embeddings_backend);
+	present!("embeddings.base_url", embeddings_base_url);
+	present!("embeddings.model", embeddings_model);
+	present!("embeddings.allow_remote", embeddings_allow_remote);
 	present!("web.search_fallback_ddg", web_search_fallback_ddg);
 	present!("web.fetch_allow_local", web_fetch_allow_local);
 	present!("discovery.skills", discovery_skills);
@@ -390,6 +394,19 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(n) = patch.memory_recall_limit {
 		section(&mut root, "memory").insert("recall_limit".into(), int_usize(n));
+	}
+	if let Some(backend) = &patch.embeddings_backend {
+		section(&mut root, "embeddings")
+			.insert("backend".into(), toml::Value::String(backend.clone()));
+	}
+	if let Some(url) = &patch.embeddings_base_url {
+		section(&mut root, "embeddings").insert("base_url".into(), toml::Value::String(url.clone()));
+	}
+	if let Some(model) = &patch.embeddings_model {
+		section(&mut root, "embeddings").insert("model".into(), toml::Value::String(model.clone()));
+	}
+	if let Some(v) = patch.embeddings_allow_remote {
+		section(&mut root, "embeddings").insert("allow_remote".into(), toml::Value::Boolean(v));
 	}
 	if let Some(v) = patch.web_search_fallback_ddg {
 		section(&mut root, "web").insert("search_fallback_ddg".into(), toml::Value::Boolean(v));
@@ -857,6 +874,10 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("checkpoints.per_turn", serde_json::json!(config.checkpoints_per_turn));
 	put!("memory.enabled", serde_json::json!(config.memory_enabled));
 	put!("memory.recall_limit", serde_json::json!(config.memory_recall_limit));
+	put!("embeddings.backend", serde_json::json!(config.embeddings_backend));
+	put!("embeddings.base_url", serde_json::json!(config.embeddings_base_url));
+	put!("embeddings.model", serde_json::json!(config.embeddings_model));
+	put!("embeddings.allow_remote", serde_json::json!(config.embeddings_allow_remote));
 	put!("web.search_fallback_ddg", serde_json::json!(config.web_search_fallback_ddg));
 	put!("web.fetch_allow_local", serde_json::json!(config.web_fetch_allow_local));
 	put!("discovery.skills", serde_json::json!(config.discovery_skills));
