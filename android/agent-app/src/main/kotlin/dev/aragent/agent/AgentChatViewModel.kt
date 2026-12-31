@@ -170,40 +170,46 @@ internal fun resolvedThinkingLevel(
 
 
 
+/** Inputs for [stateAfterSendFailure] besides the current state. */
+internal data class SendFailureRestore(
+    val sessionId: String,
+    val queuedWhileRunning: Boolean,
+    val text: String,
+    val attachments: List<UiAttachment>,
+    val optimisticId: String,
+    val errorText: String,
+)
+
 /** Failed `turn.prompt` restore (pure): session-guarded draft/stats
  *  restore plus optimistic-bubble removal for a non-queued send. A
  *  session switch while the RPC was in flight leaves state
  *  untouched instead of restoring into the new session's composer. */
 internal fun stateAfterSendFailure(
     state: AgentChatUiState,
-    sessionId: String,
-    queuedWhileRunning: Boolean,
-    text: String,
-    attachments: List<UiAttachment>,
-    optimisticId: String,
-    errorText: String,
+    restore: SendFailureRestore,
 ): AgentChatUiState {
-    if (state.sessionId != sessionId) return state
+    if (state.sessionId != restore.sessionId) return state
     val restoredInput = when {
-        state.input.isBlank() -> text
-        state.input.trim() == text -> state.input
-        else -> "$text\n\n${state.input}"
+        state.input.isBlank() -> restore.text
+        state.input.trim() == restore.text -> state.input
+        else -> "${restore.text}\n\n${state.input}"
     }
-    val restoredStats = if (queuedWhileRunning) {
+    val restoredStats = if (restore.queuedWhileRunning) {
         state.sessionStats
     } else {
         state.sessionStats?.copy(
             userMessages = (state.sessionStats.userMessages - 1).coerceAtLeast(0),
         )
     }
-    val combinedAttachments = attachments + state.pendingAttachments
+    val combinedAttachments = restore.attachments + state.pendingAttachments
     val restoredAttachments = combinedAttachments.take(AttachmentLimitState.maxAttachments)
+    val errorText = restore.errorText
     val restoreError = if (combinedAttachments.size > AttachmentLimitState.maxAttachments) {
         "$errorText (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"
     } else {
         errorText
     }
-    return if (queuedWhileRunning) {
+    return if (restore.queuedWhileRunning) {
         state.copy(
             input = restoredInput,
             error = restoreError,
@@ -221,7 +227,7 @@ internal fun stateAfterSendFailure(
             pendingAttachments = restoredAttachments,
             sessionStats = restoredStats,
             timeline = state.timeline.filterNot {
-                it is ChatTimelineItem.Message && it.message.id == optimisticId
+                it is ChatTimelineItem.Message && it.message.id == restore.optimisticId
             },
         )
     }
@@ -260,51 +266,254 @@ internal fun orphanedStagedAttachmentsAfterDrop(
  *  previewable in the live session. Matching is by staged path,
  *  then index (kind/mime compatible), then name+kind+mime; local
  *  attachments the journal did not list are kept. Pure. */
+private fun Attachment.toChatAttachmentOrNull(): ChatAttachment? =
+    if (kind.isBlank() || mime.isBlank()) {
+        null
+    } else {
+        ChatAttachment(
+            kind = kind,
+            mime = mime,
+            name = name.orEmpty(),
+            dataBase64 = if (dataBase64 == ELIDED_ATTACHMENT_DATA) "" else dataBase64,
+            stagedPath = stagedPath.orEmpty(),
+        )
+    }
+
+private fun matchingAttachmentIndex(
+    existing: List<ChatAttachment>,
+    liveAtt: ChatAttachment,
+    index: Int,
+    used: Set<Int>,
+): Int? {
+    val stagedIndex = existing.indices.firstOrNull { i ->
+        i !in used && liveAtt.stagedPath.isNotBlank() && existing[i].stagedPath == liveAtt.stagedPath
+    }
+    val atIndex = existing.getOrNull(index)
+    val kindMimeMatches = atIndex?.kind == liveAtt.kind && atIndex?.mime == liveAtt.mime
+    val indexMatches = atIndex != null && index !in used && kindMimeMatches
+    return when {
+        stagedIndex != null -> stagedIndex
+        indexMatches -> index
+        else -> existing.indices.firstOrNull { i ->
+            i !in used && existing[i].kind == liveAtt.kind &&
+                existing[i].mime == liveAtt.mime && existing[i].name == liveAtt.name
+        }
+    }
+}
+
 internal fun mergedUserMessageAttachments(
     existing: List<ChatAttachment>,
     live: List<Attachment>,
 ): List<ChatAttachment> {
-    val liveChat = live.mapNotNull { att ->
-        if (att.kind.isBlank() || att.mime.isBlank()) {
-            null
-        } else {
-            ChatAttachment(
-                kind = att.kind,
-                mime = att.mime,
-                name = att.name.orEmpty(),
-                dataBase64 = if (att.dataBase64 == ELIDED_ATTACHMENT_DATA) "" else att.dataBase64,
-                stagedPath = att.stagedPath.orEmpty(),
+    val liveChat = live.mapNotNull { it.toChatAttachmentOrNull() }
+    return when {
+        existing.isEmpty() -> liveChat
+        liveChat.isEmpty() -> existing
+        else -> {
+            val used = mutableSetOf<Int>()
+            val merged = liveChat.mapIndexed { index, liveAtt ->
+                val matchIndex = matchingAttachmentIndex(existing, liveAtt, index, used)
+                val match = matchIndex?.let { used += it; existing[it] }
+                liveAtt.copy(
+                    name = liveAtt.name.ifBlank { match?.name.orEmpty() },
+                    dataBase64 = liveAtt.dataBase64.ifBlank { match?.dataBase64.orEmpty() },
+                    stagedPath = liveAtt.stagedPath.ifBlank { match?.stagedPath.orEmpty() },
+                )
+            }
+            merged + existing.filterIndexed { idx, _ -> idx !in used }
+        }
+    }
+}
+
+/** Pure approval-queue advance after an acknowledged resolve:
+ *  session-guarded, unknown ids leave state untouched. */
+internal fun approvalStateAfterResolved(
+    state: AgentChatUiState,
+    approval: UiApproval,
+    sessionId: String?,
+    drained: Boolean,
+): AgentChatUiState {
+    val effective = AskQueues.effectiveApprovals(state)
+    val known = effective.any { it.requestId == approval.requestId }
+    return if (sessionId != state.sessionId || !known) {
+        state
+    } else {
+        val queued = AskQueues.dequeueApproval(effective, approval.requestId)
+        state.copy(
+            pendingApprovals = queued,
+            approval = queued.firstOrNull(),
+            approvalSubmitting = if (drained) false else state.approvalSubmitting,
+        )
+    }
+}
+
+/** Pure approval-queue drop after a timeout probe proves the gate
+ *  gone: head removal clears submitting/timeout error, a queued
+ *  (non-head) removal leaves the active head untouched. */
+internal fun approvalStateAfterTimeoutReconcile(
+    state: AgentChatUiState,
+    requestId: String,
+    timeoutError: String,
+): AgentChatUiState {
+    val effective = AskQueues.effectiveApprovals(state)
+    if (effective.none { it.requestId == requestId }) return state
+    return if (state.approval?.requestId == requestId) {
+        val queued = AskQueues.dequeueApproval(effective, requestId)
+        state.copy(
+            pendingApprovals = queued,
+            approval = queued.firstOrNull(),
+            approvalSubmitting = false,
+            error = if (state.error == timeoutError) null else state.error,
+        )
+    } else {
+        state.copy(pendingApprovals = AskQueues.dequeueApproval(effective, requestId))
+    }
+}
+
+/** Pure ask-queue drop after a timeout probe proves the gate gone
+ *  (ask analogue of [approvalStateAfterTimeoutReconcile]). */
+internal fun askStateAfterTimeoutReconcile(
+    state: AgentChatUiState,
+    requestId: String,
+    timeoutError: String,
+): AgentChatUiState {
+    val effective = AskQueues.effectiveAsks(state)
+    if (effective.none { it.requestId == requestId }) return state
+    return if (state.ask?.requestId == requestId) {
+        val remaining = AskQueues.dequeueAsk(effective, requestId)
+        state.copy(
+            pendingAsks = remaining,
+            ask = remaining.firstOrNull(),
+            askSubmitting = false,
+            error = if (state.error == timeoutError) null else state.error,
+        )
+    } else {
+        state.copy(pendingAsks = AskQueues.dequeueAsk(effective, requestId))
+    }
+}
+
+/** Pure merge of probe-restored gates into the pending queues,
+ *  deduped by `request_id` against the committed state. */
+internal fun stateAfterRestoringMissingGates(
+    state: AgentChatUiState,
+    missingApprovals: List<UiApproval>,
+    missingAsks: List<UiAsk>,
+): AgentChatUiState {
+    var next = state
+    if (missingApprovals.isNotEmpty()) {
+        val existing = AskQueues.effectiveApprovals(next)
+        val fresh = missingApprovals.filter { gate ->
+            existing.none { it.requestId == gate.requestId }
+        }
+        if (fresh.isNotEmpty()) {
+            val merged = existing + fresh
+            next = next.copy(
+                pendingApprovals = merged,
+                approval = merged.firstOrNull(),
+                approvalSubmitting = if (next.approval == null) false else next.approvalSubmitting,
             )
         }
     }
-    if (existing.isEmpty()) return liveChat
-    if (liveChat.isEmpty()) return existing
-    val used = mutableSetOf<Int>()
-    val merged = liveChat.mapIndexed { index, liveAtt ->
-        var matchIndex = existing.indices.firstOrNull { i ->
-            i !in used && liveAtt.stagedPath.isNotBlank() && existing[i].stagedPath == liveAtt.stagedPath
+    if (missingAsks.isNotEmpty()) {
+        val existing = AskQueues.effectiveAsks(next)
+        val fresh = missingAsks.filter { gate ->
+            existing.none { it.requestId == gate.requestId }
         }
-        if (
-            matchIndex == null && index < existing.size && index !in used &&
-            existing[index].kind == liveAtt.kind && existing[index].mime == liveAtt.mime
-        ) {
-            matchIndex = index
+        if (fresh.isNotEmpty()) {
+            val head = next.ask
+            val merged = existing + fresh
+            next = next.copy(
+                pendingAsks = merged,
+                ask = merged.firstOrNull(),
+                askSubmitting = if (head == null) false else next.askSubmitting,
+            )
         }
-        if (matchIndex == null) {
-            matchIndex = existing.indices.firstOrNull { i ->
-                i !in used && existing[i].kind == liveAtt.kind &&
-                    existing[i].mime == liveAtt.mime && existing[i].name == liveAtt.name
-            }
-        }
-        val match = matchIndex?.let { used += it; existing[it] }
-        liveAtt.copy(
-            name = liveAtt.name.ifBlank { match?.name.orEmpty() },
-            dataBase64 = liveAtt.dataBase64.ifBlank { match?.dataBase64.orEmpty() },
-            stagedPath = liveAtt.stagedPath.ifBlank { match?.stagedPath.orEmpty() },
+    }
+    return next
+}
+
+/** Reconcile pending gates from an already-probed `session.status`. */
+internal fun restoreMissingGates(
+    state: MutableStateFlow<AgentChatUiState>,
+    sessionId: String,
+    status: SessionStatusResult,
+    toolArgs: (callId: String) -> String,
+    warn: (String) -> Unit,
+) {
+    val missingApprovals = status.pendingGates
+        .mapNotNull { gate -> if (gate.kind == "approval") restoredApproval(gate, toolArgs) else null }
+        .distinctBy { it.requestId }
+    val missingAsks = status.pendingGates
+        .mapNotNull { gate -> if (gate.kind == "ask") restoredAsk(gate) else null }
+        .distinctBy { it.requestId }
+    val before = state.value
+    val updated = state.updateAndGet { current ->
+        withHookWarningsFromStatus(
+            stateAfterRestoringMissingGates(current, missingApprovals, missingAsks),
+            status,
         )
     }
-    val extra = existing.filterIndexed { idx, _ -> idx !in used }
-    return merged + extra
+    val added = (AskQueues.effectiveApprovals(updated).size - AskQueues.effectiveApprovals(before).size) +
+        (AskQueues.effectiveAsks(updated).size - AskQueues.effectiveAsks(before).size)
+    if (added > 0) {
+        warn("session.status restored $added missing gate(s) session=$sessionId")
+    }
+}
+
+/** Rebuild a missing approval gate from `session.status.pending_gates`. */
+internal fun restoredApproval(
+    gate: PendingGateView,
+    toolArgs: (callId: String) -> String,
+): UiApproval? {
+    val prompt = gate.approval ?: return null
+    val args = (prompt.arguments as? JsonObject)?.toString().orEmpty().ifBlank {
+        toolArgs(prompt.callId)
+    }
+    return UiApproval(
+        requestId = gate.requestId,
+        tool = prompt.tool,
+        summary = prompt.summary,
+        callId = prompt.callId,
+        args = args,
+        // Probe-restored gates carry no engine timestamp (0 = unknown,
+        // hides the waiting-age tag) so stale ages are never invented.
+        requestedAtMs = 0L,
+        alwaysPatterns = prompt.alwaysPatterns,
+        origin = prompt.origin,
+        tier = prompt.tier,
+    )
+}
+
+/** Rebuild a missing ask gate from `session.status.pending_gates`. */
+internal fun restoredAsk(gate: PendingGateView): UiAsk? {
+    val prompt = gate.ask ?: return null
+    val questions = prompt.questions.map { question ->
+        UiAskQuestion(
+            id = question.id,
+            question = question.question,
+            header = question.header.orEmpty(),
+            hint = question.hint.orEmpty(),
+            options = question.options.map { option ->
+                UiAskOption(
+                    label = option.label,
+                    description = option.description.orEmpty(),
+                    preview = option.preview.orEmpty(),
+                )
+            },
+            multi = question.multi,
+            recommended = question.recommended?.toInt(),
+        )
+    }
+    return if (questions.isEmpty()) {
+        null
+    } else {
+        UiAsk(
+            requestId = gate.requestId,
+            callId = prompt.callId,
+            questions = questions,
+            requestedAtMs = 0L,
+        )
+    }
 }
 
 /** Applies a `queue.drop` success for [promptId]: the chip always leaves
@@ -2945,12 +3154,14 @@ class AgentChatViewModel(
                 val updated = _state.updateAndGet { state ->
                     stateAfterSendFailure(
                         state = state,
-                        sessionId = sessionId,
-                        queuedWhileRunning = queuedWhileRunning,
-                        text = text,
-                        attachments = attachments,
-                        optimisticId = optimisticId,
-                        errorText = responseError(response),
+                        restore = SendFailureRestore(
+                            sessionId = sessionId,
+                            queuedWhileRunning = queuedWhileRunning,
+                            text = text,
+                            attachments = attachments,
+                            optimisticId = optimisticId,
+                            errorText = responseError(response),
+                        ),
                     )
                 }
                 // Files past the restore cap (or left unrestored by

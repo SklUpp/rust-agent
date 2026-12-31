@@ -195,35 +195,24 @@ class Att44Batch4Test {
             sessionStats = UiSessionStats(userMessages = 3),
             timeline = listOf(optimistic, other),
         )
-        // Session switched while the RPC was in flight: untouched.
-        assertSame(
-            state,
-            stateAfterSendFailure(state, "s2", queuedWhileRunning = false, "hi", emptyList(), "user-p1", "boom"),
-        )
-        // Queued steer failure: running turn + stats untouched, draft restored on top.
-        val queued = stateAfterSendFailure(
-            state,
-            "s1",
-            queuedWhileRunning = true,
+        fun restore(sessionId: String, queuedWhileRunning: Boolean) = SendFailureRestore(
+            sessionId = sessionId,
+            queuedWhileRunning = queuedWhileRunning,
             text = "hi",
             attachments = emptyList(),
             optimisticId = "user-p1",
             errorText = "boom",
         )
+        // Session switched while the RPC was in flight: untouched.
+        assertSame(state, stateAfterSendFailure(state, restore("s2", false)))
+        // Queued steer failure: running turn + stats untouched, draft restored on top.
+        val queued = stateAfterSendFailure(state, restore("s1", true))
         assertTrue(queued.running)
         assertEquals("hi\n\ntyped later", queued.input)
         assertEquals(3L, queued.sessionStats?.userMessages)
         assertEquals(2, queued.timeline.size)
         // Fresh send failure: optimistic bubble drops, stats roll back.
-        val fresh = stateAfterSendFailure(
-            state,
-            "s1",
-            queuedWhileRunning = false,
-            text = "hi",
-            attachments = emptyList(),
-            optimisticId = "user-p1",
-            errorText = "boom",
-        )
+        val fresh = stateAfterSendFailure(state, restore("s1", false))
         assertTrue(!fresh.running)
         assertEquals(UiPhase.Ready, fresh.phase)
         assertEquals(listOf(other), fresh.timeline)

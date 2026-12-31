@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.aragent.core.diagnostics.DiagLog
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -57,53 +58,57 @@ internal class RouterCredentials(
         mutex.withLock {
             val trimmed = value.trim()
             if (trimmed.isEmpty()) {
-                try {
-                    store.edit { it.remove(KEY_OPENCODE_GO) }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: IOException) {
-                    DiagLog.w(
-                        "credentials",
-                        "credential_clear_persist_failed",
-                        "credential clear persist failed",
-                        mapOf("err" to error.javaClass.simpleName),
-                        error,
-                    )
-                    throw error
-                }
-                memory.remove(KEY_OPENCODE_GO.name)
+                clearOpenCodeKeyLocked()
             } else {
-                val encrypted = try {
-                    encrypt(trimmed)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    DiagLog.e(
-                        "credentials",
-                        "opencode_key_encrypt_failed",
-                        "OpenCode key seal failed",
-                        mapOf("err" to error.javaClass.simpleName),
-                        error,
-                    )
-                    throw error
-                }
-                try {
-                    store.edit { it[KEY_OPENCODE_GO] = encrypted }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: IOException) {
-                    DiagLog.w(
-                        "credentials",
-                        "credential_persist_failed",
-                        "credential persist failed for ${KEY_OPENCODE_GO.name}",
-                        mapOf("err" to error.javaClass.simpleName),
-                        error,
-                    )
-                    throw error
-                }
-                memory[KEY_OPENCODE_GO.name] = trimmed
+                persistOpenCodeKeyLocked(sealOpenCodeKey(trimmed), trimmed)
             }
         }
+    }
+
+    private suspend fun clearOpenCodeKeyLocked() {
+        try {
+            store.edit { it.remove(KEY_OPENCODE_GO) }
+        } catch (error: IOException) {
+            DiagLog.w(
+                "credentials",
+                "credential_clear_persist_failed",
+                "credential clear persist failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
+            throw error
+        }
+        memory.remove(KEY_OPENCODE_GO.name)
+    }
+
+    private fun sealOpenCodeKey(trimmed: String): String =
+        try {
+            encrypt(trimmed)
+        } catch (error: GeneralSecurityException) {
+            DiagLog.e(
+                "credentials",
+                "opencode_key_encrypt_failed",
+                "OpenCode key seal failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
+            throw error
+        }
+
+    private suspend fun persistOpenCodeKeyLocked(encrypted: String, trimmed: String) {
+        try {
+            store.edit { it[KEY_OPENCODE_GO] = encrypted }
+        } catch (error: IOException) {
+            DiagLog.w(
+                "credentials",
+                "credential_persist_failed",
+                "credential persist failed for ${KEY_OPENCODE_GO.name}",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
+            throw error
+        }
+        memory[KEY_OPENCODE_GO.name] = trimmed
     }
 
     /**

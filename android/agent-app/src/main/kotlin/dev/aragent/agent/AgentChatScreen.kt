@@ -2337,12 +2337,12 @@ private fun ChatContent(
                 dismissedCompactionWarnKey = null
             }
         }
-        if (
-            contextPercent != null &&
-            shouldShowCompactionBanner(contextPercent) &&
-            dismissedCompactionWarnKey != compactionWarnKey &&
-            contextWarnBannerVisible
-        ) {
+        val compactionBannerShouldShow =
+            contextPercent != null && shouldShowCompactionBanner(contextPercent)
+        val compactionBannerNotDismissed = dismissedCompactionWarnKey != compactionWarnKey
+        val showCompactionWarnBanner =
+            compactionBannerShouldShow && compactionBannerNotDismissed && contextWarnBannerVisible
+        if (showCompactionWarnBanner) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -3054,6 +3054,7 @@ private fun TimelineNotice(message: ChatMessage) {
 
 
 @Composable
+@Suppress("FunctionNaming")
 private fun InterruptedBanner(
     state: AgentChatUiState,
     onDismiss: () -> Unit,
@@ -3116,6 +3117,7 @@ private fun CorruptBanner(state: AgentChatUiState) {
  *  the next-session note while the change is pending, and Dismiss /
  *  Disable hooks actions wired to the ViewModel contract. */
 @Composable
+@Suppress("FunctionNaming")
 private fun HookWarningsBanner(
     warnings: List<HookWarningUi>,
     pendingNextSession: Boolean,
