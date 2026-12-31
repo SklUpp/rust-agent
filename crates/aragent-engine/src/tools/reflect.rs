@@ -18,7 +18,7 @@ impl Tool for ReflectTool {
 	}
 
 	fn description(&self) -> &str {
-		"Synthesize an answer from long-term memory"
+		"Answer from long-term memory"
 	}
 
 	fn schema(&self) -> Value {

@@ -18,7 +18,7 @@ impl Tool for RetainTool {
 	}
 
 	fn description(&self) -> &str {
-		"Store important facts in long-term memory"
+		"Store facts in long-term memory"
 	}
 
 	fn schema(&self) -> Value {

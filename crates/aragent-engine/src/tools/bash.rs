@@ -40,7 +40,7 @@ impl Tool for BashTool {
 	}
 
 	fn description(&self) -> &str {
-		"Run a shell command in the workspace. pty/async are unsupported and rejected when true."
+		"Run a shell command in the workspace; pty/async rejected."
 	}
 
 	fn schema(&self) -> Value {
@@ -49,7 +49,7 @@ impl Tool for BashTool {
 			"properties": {
 				"command": {"type": "string"},
 				"timeout": {"type": "number", "description": "seconds; 0=off (1..=3600), default 300"},
-				"cwd": {"type": "string", "description": "dir for this call only; persistent cwd unchanged"},
+				"cwd": {"type": "string", "description": "per-call dir; cwd unchanged"},
 				"pty": {"type": "boolean", "description": "unsupported; rejected when true"},
 				"async": {"type": "boolean", "description": "unsupported; rejected when true"}
 			},

@@ -88,8 +88,8 @@ impl Tool for ApplyPatchTool {
 		json!({
 			"type": "object",
 			"properties": {
-				"input": {"type": "string", "description": "Envelope ({input} canonical; {patch} alias); exactly one."},
-				"patch": {"type": "string", "description": "Alias for input; exactly one of input/patch."}
+				"input": {"type": "string", "description": "Envelope; exactly one of input/patch."},
+				"patch": {"type": "string", "description": "Alias for input."}
 			},
 			"additionalProperties": false
 		})

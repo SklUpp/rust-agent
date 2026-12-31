@@ -27,7 +27,7 @@ impl Tool for GlobTool {
 	}
 
 	fn description(&self) -> &str {
-		"Find files matching a glob pattern"
+		"Find files by glob pattern"
 	}
 
 	fn schema(&self) -> Value {
@@ -35,7 +35,7 @@ impl Tool for GlobTool {
 			"type": "object",
 			"properties": {
 				"pattern": {"type": "string", "description": "glob pattern"},
-				"path": {"type": "string", "description": "glob, file, or dir; semicolon-separated roots (\"src; tests\")"},
+				"path": {"type": "string", "description": "glob/file/dir roots (semicolon-separated)"},
 				"hidden": {"type": "boolean", "description": "include hidden files (default true)"},
 				"gitignore": {"type": "boolean", "description": "respect .gitignore (default true)"},
 				"limit": {"type": "number", "description": "max results"}

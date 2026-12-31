@@ -29,7 +29,7 @@ impl Tool for WriteTool {
 	}
 
 	fn description(&self) -> &str {
-		"Atomically write a UTF-8 text file inside the workspace."
+		"Atomically write a UTF-8 file in the workspace."
 	}
 
 	fn schema(&self) -> Value {

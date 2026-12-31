@@ -399,7 +399,7 @@ impl Tool for FindTool {
 	}
 
 	fn description(&self) -> &str {
-		"Find files/code by keyword (lexical + RepoMap ranking); respects .gitignore."
+		"Find files/code by keyword; respects .gitignore."
 	}
 
 	fn schema(&self) -> Value {

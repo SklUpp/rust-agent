@@ -69,7 +69,7 @@ impl Tool for AstGrepTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search code with AST patterns (structural grep)"
+		"Structural AST code search"
 	}
 
 	fn schema(&self) -> Value {
@@ -77,7 +77,7 @@ impl Tool for AstGrepTool {
 			"type": "object",
 			"properties": {
 				"pat": {"type": "string", "description": "AST pattern"},
-				"path": {"type": "string", "description": "file, dir, glob, or file:// URL; semicolon-separated roots; default workspace root"},
+				"path": {"type": "string", "description": "file/dir/glob/file:// roots (semicolon-separated); default workspace"},
 				"skip": {"type": "number", "description": "matches to skip"}
 			},
 			"required": ["pat"],

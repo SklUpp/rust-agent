@@ -146,7 +146,7 @@ impl Tool for EditTool {
 						"additionalProperties": false
 					}
 				},
-				"input": {"type": "string", "description": "Hashline payload ([PATH#TAG] sections); requires Hashline mode."}
+				"input": {"type": "string", "description": "Hashline payload ([PATH#TAG] sections)"}
 			},
 			"additionalProperties": false
 		})

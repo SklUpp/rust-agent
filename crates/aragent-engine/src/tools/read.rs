@@ -1043,11 +1043,11 @@ impl Tool for ReadTool {
 			"properties": {
 				"path": {
 					"type": "string",
-					"description": "path or URL (artifact://<id>); selectors path:N, N-M, N-, N+K, N..M, -N (tail), :raw, :raw:N-M, :outline, comma list; semicolon-separated paths"
+					"description": "path/URL (artifact://<id>); selectors :N, N-M, N-, N+K, N..M, -N (tail), :raw, :outline, comma list"
 				},
 				"offset": {
 					"type": "integer",
-					"description": "1-based start (0 invalid); negative = tail"
+					"description": "1-based start; negative = tail"
 				},
 				"limit": {"type": "integer", "minimum": 1},
 				"summarize": {

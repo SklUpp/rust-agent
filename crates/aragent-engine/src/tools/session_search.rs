@@ -69,7 +69,7 @@ impl Tool for SessionSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search session journals; returns matching events with snippets"
+		"Search session journals for matching events."
 	}
 
 	fn schema(&self) -> Value {

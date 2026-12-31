@@ -130,7 +130,7 @@ impl Tool for GrepTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search for a regex pattern across regular files"
+		"Regex search across files"
 	}
 
 	fn schema(&self) -> Value {
@@ -138,7 +138,7 @@ impl Tool for GrepTool {
 			"type": "object",
 			"properties": {
 				"pattern": {"type": "string", "description": "regex pattern"},
-				"path": {"type": "string", "description": "glob, file, or dir; semicolon-separated roots (\"src; tests\")"},
+				"path": {"type": "string", "description": "glob/file/dir roots (semicolon-separated)"},
 				"case": {"type": "boolean", "description": "case-sensitive search"},
 				"skip": {"type": "number", "description": "matched files to skip"},
 				"context": {"type": "number", "description": "context lines around match (-C)"},

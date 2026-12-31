@@ -40,7 +40,7 @@ impl Tool for RecallTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search memory for relevant prior context"
+		"Search memory for prior context"
 	}
 
 	fn schema(&self) -> Value {

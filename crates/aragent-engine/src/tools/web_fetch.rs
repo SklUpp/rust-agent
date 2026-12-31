@@ -22,20 +22,6 @@ const PASSAGE_MAX_CHARS: usize = 2000;
 /// Best-scoring passages kept; emitted in document order.
 const RANK_TOP_N: usize = 5;
 /// Boilerplate tokens penalized by the query-less fallback.
-const BOILERPLATE_TOKENS: &[&str] = &[
-	"advertisement",
-	"cookie",
-	"cookies",
-	"copyright",
-	"login",
-	"menu",
-	"navigation",
-	"newsletter",
-	"privacy",
-	"signin",
-	"subscribe",
-	"terms",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Passage {
@@ -86,7 +72,7 @@ impl Tool for WebFetchTool {
 				},
 				"query": {
 					"type": "string",
-					"description": "Search query"
+					"description": "In-page passage ranking query"
 				}
 			},
 			"required": ["url"],
@@ -364,8 +350,52 @@ fn render_fetch_body(
 		}
 		return Ok((out, false, None));
 	}
-	let (body, notes) = render_ranked_body(text, query)?;
-	Ok((body, false, notes))
+	// Ranked excerpts only for an explicit query with BM25 hits;
+	// query-less and no-match fetches keep the documented default
+	// 300-line preview (ATT-40 Этап 4 fallback).
+	let preview = || {
+		let (out, truncated) = preview_lines(text, FETCH_DEFAULT_MAX_LINES);
+		Ok((out, truncated, None))
+	};
+	let mut query_terms = query.map(tokenize_terms).unwrap_or_default();
+	query_terms.sort();
+	query_terms.dedup();
+	if query_terms.is_empty() {
+		return preview();
+	}
+	let passages = split_passages(text);
+	let scores = bm25_scores(&passages, &query_terms);
+	if scores.iter().all(|score| *score <= 0.0) {
+		return preview();
+	}
+	let mut order: Vec<usize> = (0..passages.len())
+		.filter(|&index| scores[index] > 0.0)
+		.collect();
+	order.sort_by(|&a, &b| {
+		scores[b]
+			.partial_cmp(&scores[a])
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| a.cmp(&b))
+	});
+	order.truncate(RANK_TOP_N);
+	order.sort_unstable();
+	if order.is_empty() {
+		return preview();
+	}
+	let truncated = order.len() < passages.len();
+	let ranges = order
+		.iter()
+		.map(|&index| {
+			let passage = &passages[index];
+			LineRange::new(passage.start, Some(passage.end))
+		})
+		.collect::<Result<Vec<_>>>()?;
+	let merged = merge_line_ranges(&ranges)?;
+	let sliced = slice_read_ranges(text, &merged)?;
+	let (out, _notice) = render_numbered_ranges(&sliced);
+	let selectors = merged.iter().map(LineRange::selector).collect::<Vec<_>>();
+	let notes = vec![format!("passages: {}", selectors.join(", "))];
+	Ok((out, truncated, Some(notes)))
 }
 
 /// Split a document into line-range passages on blank lines and Markdown
@@ -377,15 +407,38 @@ fn split_passages(text: &str) -> Vec<Passage> {
 	let mut buffer = String::new();
 	let mut chars = 0usize;
 	let mut prev_blank = true;
+	let mut in_fence = false;
 	for (index, raw_line) in text.lines().enumerate() {
 		let line = raw_line.trim();
-		if line.is_empty() {
+		// Fenced code lines never form heading/blank boundaries
+		// (a `# comment` inside ``` is not a Markdown heading).
+		let was_in_fence = in_fence;
+		if line.starts_with("```") {
+			in_fence = !in_fence;
+		}
+		if line.is_empty() && !was_in_fence {
 			prev_blank = true;
 			continue;
 		}
 		let line_chars = line.chars().count();
-		let is_heading = line.starts_with('#');
-		let boundary = start.is_some()
+		// Single over-cap lines split into char windows for ranking;
+		// rendering still emits whole lines (bound_output caps).
+		if line_chars > PASSAGE_MAX_CHARS && !was_in_fence {
+			push_passage(&mut passages, &mut start, end, &mut buffer, &mut chars);
+			for window in char_windows(line, PASSAGE_MAX_CHARS) {
+				passages.push(Passage {
+					start: index + 1,
+					end:   index + 1,
+					text:  window.to_string(),
+					chars: window.chars().count(),
+				});
+			}
+			prev_blank = false;
+			continue;
+		}
+		let is_heading = !was_in_fence && line.starts_with('#');
+		let boundary = !was_in_fence
+			&& start.is_some()
 			&& (is_heading
 				|| (prev_blank && chars >= PASSAGE_MIN_CHARS)
 				|| chars + line_chars > PASSAGE_MAX_CHARS);
@@ -405,6 +458,25 @@ fn split_passages(text: &str) -> Vec<Passage> {
 	}
 	push_passage(&mut passages, &mut start, end, &mut buffer, &mut chars);
 	passages
+}
+
+/// Consecutive `max_chars`-bounded char windows of `text`.
+fn char_windows(text: &str, max_chars: usize) -> Vec<&str> {
+	let mut windows = Vec::new();
+	let mut window_start = 0usize;
+	let mut count = 0usize;
+	for (byte_index, _) in text.char_indices() {
+		if count == max_chars {
+			windows.push(&text[window_start..byte_index]);
+			window_start = byte_index;
+			count = 0;
+		}
+		count += 1;
+	}
+	if window_start < text.len() {
+		windows.push(&text[window_start..]);
+	}
+	windows
 }
 
 fn push_passage(
@@ -435,56 +507,6 @@ fn tokenize_terms(text: &str) -> Vec<String> {
 		.filter(|token| !token.is_empty())
 		.map(str::to_lowercase)
 		.collect()
-}
-
-/// Total byte span of Markdown `[text](href)` links in `text`.
-fn link_chars(text: &str) -> usize {
-	let mut total = 0usize;
-	let mut rest = text;
-	while let Some(start) = rest.find('[') {
-		let from_start = &rest[start..];
-		if let Some(mid) = from_start.find("](")
-			&& let Some(end) = from_start[mid + 2..].find(')')
-		{
-			let link_len = mid + 2 + end + 1;
-			total += link_len;
-			rest = &from_start[link_len..];
-			continue;
-		}
-		rest = &rest[start + 1..];
-	}
-	total
-}
-
-fn fallback_passage_score(passage: &Passage) -> f64 {
-	let heading_bonus = if passage
-		.text
-		.lines()
-		.any(|line| line.trim_start().starts_with('#'))
-	{
-		3.0
-	} else {
-		0.0
-	};
-	let length_score = (passage.chars as f64 / PASSAGE_MAX_CHARS as f64).min(1.0);
-	let short_penalty = if passage.chars < PASSAGE_MIN_CHARS {
-		(PASSAGE_MIN_CHARS - passage.chars) as f64 / PASSAGE_MIN_CHARS as f64 * 0.5
-	} else {
-		0.0
-	};
-	let chars = passage.chars.max(1) as f64;
-	let link_density = (link_chars(&passage.text) as f64 / chars).min(1.0);
-	let terms = tokenize_terms(&passage.text);
-	let boilerplate_density = if terms.is_empty() {
-		0.0
-	} else {
-		let hits = terms
-			.iter()
-			.filter(|term| BOILERPLATE_TOKENS.contains(&term.as_str()))
-			.count();
-		hits as f64 / terms.len() as f64
-	};
-	heading_bonus + length_score - short_penalty - 2.0 * link_density - 4.0 * boilerplate_density
 }
 
 fn bm25_scores(passages: &[Passage], query_terms: &[String]) -> Vec<f64> {
@@ -524,60 +546,6 @@ fn bm25_scores(passages: &[Passage], query_terms: &[String]) -> Vec<f64> {
 		}
 	}
 	scores
-}
-
-/// Pick up to [`RANK_TOP_N`] passage indices, returned in document order.
-fn select_passage_indices(passages: &[Passage], query: Option<&str>) -> Vec<usize> {
-	if passages.is_empty() {
-		return Vec::new();
-	}
-	let mut query_terms = query.map(tokenize_terms).unwrap_or_default();
-	query_terms.sort();
-	query_terms.dedup();
-	let bm25 = if query_terms.is_empty() {
-		vec![0.0; passages.len()]
-	} else {
-		bm25_scores(passages, &query_terms)
-	};
-	let use_bm25 = bm25.iter().any(|score| *score > 0.0);
-	let scores = if use_bm25 {
-		bm25
-	} else {
-		passages.iter().map(fallback_passage_score).collect()
-	};
-	let mut order: Vec<usize> = (0..passages.len())
-		.filter(|&index| !use_bm25 || scores[index] > 0.0)
-		.collect();
-	order.sort_by(|&a, &b| {
-		scores[b]
-			.partial_cmp(&scores[a])
-			.unwrap_or(std::cmp::Ordering::Equal)
-			.then_with(|| a.cmp(&b))
-	});
-	order.truncate(RANK_TOP_N);
-	order.sort_unstable();
-	order
-}
-
-fn render_ranked_body(text: &str, query: Option<&str>) -> Result<(String, Option<Vec<String>>)> {
-	let passages = split_passages(text);
-	let indices = select_passage_indices(&passages, query);
-	if indices.is_empty() {
-		return Ok((String::new(), None));
-	}
-	let ranges = indices
-		.iter()
-		.map(|&index| {
-			let passage = &passages[index];
-			LineRange::new(passage.start, Some(passage.end))
-		})
-		.collect::<Result<Vec<_>>>()?;
-	let merged = merge_line_ranges(&ranges)?;
-	let sliced = slice_read_ranges(text, &merged)?;
-	let (out, _notice) = render_numbered_ranges(&sliced);
-	let selectors = merged.iter().map(LineRange::selector).collect::<Vec<_>>();
-	let notes = vec![format!("passages: {}", selectors.join(", "))];
-	Ok((out, Some(notes)))
 }
 
 #[cfg(test)]
@@ -889,29 +857,77 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn queryless_fallback_deprioritizes_navigation_and_link_blocks() {
-		let nav_line = "- [Home](https://example.com/home) | [About](https://example.com/about) \
-		                | [Privacy](https://example.com/privacy) | [Terms](https://example.com/terms) \
-		                | [Login](https://example.com/login)";
-		let nav = [nav_line; 4].join("\n");
-		let mut body = vec![nav];
-		for index in 0..6 {
-			body.push(long_paragraph(&format!("prose{index}"), "content words here"));
-		}
-		let body = body.join("\n\n");
-		let passages = split_passages(&body);
-		assert!(passages.len() > RANK_TOP_N, "expected more passages than top-N");
-		let nav_index = 0;
+	async fn queryless_fetch_uses_documented_preview() {
+		// ATT-40 Этап 4: no query -> first-300-lines preview keeps the
+		// document start (no ranking, no passages notes).
+		let body = (0..6)
+			.map(|index| long_paragraph(&format!("prose{index}"), "content words here"))
+			.join("\n\n");
+		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
+		let ctx = test_ctx(fetch);
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("prose0:"), "preview keeps document start: {content}");
+		assert!(content.contains("prose5:"), "short doc previews whole: {content}");
 		assert!(
-			fallback_passage_score(&passages[nav_index]) < fallback_passage_score(&passages[1]),
-			"navigation block must score below prose"
+			result.details.expect("details").get("notes").is_none(),
+			"preview path has no ranker notes"
 		);
-		let selected = select_passage_indices(&passages, None);
-		assert_eq!(selected.len(), RANK_TOP_N);
-		assert!(!selected.contains(&nav_index), "navigation block must be deprioritized");
-		let mut sorted = selected.clone();
-		sorted.sort_unstable();
-		assert_eq!(selected, sorted, "selection must be in document order");
+	}
+
+	#[tokio::test]
+	async fn query_no_match_falls_back_to_preview() {
+		let body = long_paragraph("p1", "alpha beta");
+		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
+		let ctx = test_ctx(fetch);
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "zzznomatch"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("p1:"), "no-match falls back to preview: {content}");
+		assert!(result.details.expect("details").get("notes").is_none());
+	}
+
+	#[tokio::test]
+	async fn ranked_fetch_reports_truncation_when_passages_dropped() {
+		let body = [
+			long_paragraph("p1", "shared alpha"),
+			long_paragraph("p2", "beta gamma"),
+			long_paragraph("p3", "delta epsilon"),
+			long_paragraph("p4", "shared omega"),
+		]
+		.join("\n\n");
+		let fetch = Arc::new(FakeFetch::new(response(&body, "text/plain")));
+		let ctx = test_ctx(fetch);
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		assert!(result.truncated, "dropped passages must report truncation");
+	}
+
+	#[test]
+	fn long_single_line_splits_into_capped_windows() {
+		let line = "word ".repeat(900);
+		let passages = split_passages(&line);
+		assert!(passages.len() >= 3, "expected windows, got {}", passages.len());
+		assert!(
+			passages
+				.iter()
+				.all(|passage| passage.chars <= PASSAGE_MAX_CHARS),
+			"every window within cap"
+		);
+	}
+
+	#[test]
+	fn fenced_code_lines_do_not_split_passages() {
+		let text = "intro words here\n\n```\n# not a heading\ncode();\n```\n\noutro words here";
+		let passages = split_passages(text);
+		assert_eq!(passages.len(), 1, "fenced # must not fragment: {passages:?}");
 	}
 
 	#[tokio::test]
