@@ -494,14 +494,33 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 /// (`**` crosses segments, `*` stays within a segment).
 fn glob_matches(pattern: &str, path: &str) -> bool {
 	fn segment_matches(pattern: &str, text: &str) -> bool {
-		if pattern == "*" {
-			return true;
+		// Wildcard match with last-star backtracking: `*` spans any
+		// run (including empty), `?` exactly one byte. The earlier
+		// head/tail recursion never retried a wider `*` span, so
+		// patterns like `a*b*c` failed on `axxb*c`-shaped texts.
+		let (p, t) = (pattern.as_bytes(), text.as_bytes());
+		let (mut pi, mut ti) = (0usize, 0usize);
+		let (mut star_p, mut star_t) = (usize::MAX, 0usize);
+		while ti < t.len() {
+			if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+				pi += 1;
+				ti += 1;
+			} else if pi < p.len() && p[pi] == b'*' {
+				star_p = pi;
+				star_t = ti;
+				pi += 1;
+			} else if star_p != usize::MAX {
+				pi = star_p + 1;
+				star_t += 1;
+				ti = star_t;
+			} else {
+				return false;
+			}
 		}
-		let Some(star) = pattern.find('*') else {
-			return pattern.eq_ignore_ascii_case(text);
-		};
-		let (head, tail) = pattern.split_at(star);
-		text.starts_with(head) && segment_matches(&tail[1..], &text[head.len()..])
+		while pi < p.len() && p[pi] == b'*' {
+			pi += 1;
+		}
+		pi == p.len()
 	}
 	fn go(patterns: &[&str], parts: &[&str]) -> bool {
 		if patterns.is_empty() {
@@ -516,7 +535,10 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 		}
 		segment_matches(patterns[0], parts[0]) && go(&patterns[1..], &parts[1..])
 	}
-	let patterns: Vec<&str> = pattern.split('/').collect();
+	// Empty segments carry no meaning (`/a/b` anchoring, `a//b`):
+	// keeping the leading "" made every anchored pattern fail its
+	// first segment against a real path component.
+	let patterns: Vec<&str> = pattern.split('/').filter(|part| !part.is_empty()).collect();
 	let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
 	// Relative patterns match at any depth (like the built-in
 	// `.aragent/hooks/**` anywhere rule); a leading `/` anchors.
@@ -528,17 +550,14 @@ fn glob_matches(pattern: &str, path: &str) -> bool {
 }
 
 /// True when `path` matches any configured protected glob
-/// (`permissions.protected_paths`). Falls back to the built-in
-/// defaults when the list is empty.
+/// (`permissions.protected_paths`). An empty list matches nothing:
+/// explicit `protected_paths = []` is a user opt-out of the
+/// configured floor (unset layers already substituted the defaults
+/// at config load; the hard rail stays in [`protected_write`]).
 #[must_use]
 pub fn is_configured_protected_path(path: &str, globs: &[String]) -> bool {
 	let normalized = normalize_subject_path(path);
-	let effective: &[String] = if globs.is_empty() {
-		&crate::config::default_protected_paths()
-	} else {
-		globs
-	};
-	effective.iter().any(|glob| glob_matches(glob, &normalized))
+	globs.iter().any(|glob| glob_matches(glob, &normalized))
 }
 
 /// Single source of truth for the protected-path rail: a write to
@@ -583,12 +602,10 @@ pub fn protected_write(subjects: &[CallSubject]) -> bool {
 }
 
 /// [`protected_write`] with configured globs (`permissions.protected_paths`):
-/// empty list falls back to the built-in defaults.
+/// an explicit empty list disables the configured floor (the hard
+/// [`protected_write`] rail is evaluated separately by callers).
 #[must_use]
 pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool {
-	if globs.is_empty() {
-		return protected_write(subjects);
-	}
 	subjects.iter().any(|subject| {
 		subject.capability == Capability::FsWrite
 			&& subject
@@ -606,8 +623,26 @@ pub fn protected_write_with(subjects: &[CallSubject], globs: &[String]) -> bool 
 #[must_use]
 pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	fn tokens(text: &str) -> Vec<String> {
+		// Drop whitespace adjacent to '=' so `of = /dev/sda` and
+		// `of=/dev/sda` tokenize identically.
+		let compact: Vec<char> = {
+			let chars: Vec<char> = text.chars().collect();
+			chars
+				.iter()
+				.enumerate()
+				.filter(|(index, c)| {
+					**c != ' '
+						|| !(chars
+							.get(index.wrapping_sub(1))
+							.is_some_and(|prev| *prev == '=')
+							|| chars.get(index + 1).is_some_and(|next| *next == '='))
+				})
+				.map(|(_, c)| *c)
+				.collect()
+		};
+		let compact = compact.into_iter().collect::<String>();
 		let mut out: Vec<String> = Vec::new();
-		for raw in text.split(|c: char| {
+		for raw in compact.split(|c: char| {
 			!(c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | ':' | '(' | ')' | '{' | '}'))
 		}) {
 			if raw.is_empty() {
@@ -1748,5 +1783,41 @@ mod tests {
 		};
 		assert_eq!(overridden.action_for_known("custom_tool", true), PolicyAction::Ask);
 		assert_eq!(overridden.action_for_known("custom_tool", false), PolicyAction::Ask);
+	}
+
+	#[test]
+	fn glob_anchored_star_backtrack_and_question_mark() {
+		// Anchored (leading '/') patterns match from the root; the
+		// leading empty segment must not break the first compare.
+		assert!(glob_matches("/repo/.github/workflows/**", "/repo/.github/workflows/ci.yml"));
+		assert!(!glob_matches("/repo/.github/workflows/**", "/other/.github/workflows/ci.yml"));
+		// '*' backtracks to a wider span when the first try fails.
+		assert!(glob_matches("a*b*c", "axxbzxc"));
+		assert!(glob_matches("*.toml", "deny.toml"));
+		assert!(!glob_matches("*.toml", "conf/application.toml.bak"));
+		// '?' matches exactly one character.
+		assert!(glob_matches("file?.txt", "file1.txt"));
+		assert!(!glob_matches("file?.txt", "file12.txt"));
+		// Relative patterns still match at any depth.
+		assert!(glob_matches(".aragent/hooks/**", "ws/.aragent/hooks/x.json"));
+	}
+
+	#[test]
+	fn explicit_empty_protected_paths_disables_configured_floor_only() {
+		assert!(!is_configured_protected_path(".github/workflows/ci.yml", &[]));
+		let subjects = call_subjects("write", &json!({"path": ".github/workflows/ci.yml"}));
+		assert!(!protected_write_with(&subjects, &[]));
+		// The hard rail is untouched by the configured list.
+		assert!(protected_write(&subjects));
+		assert!(protected_write_with(&subjects, &[".github/workflows/**".to_string()]));
+	}
+
+	#[test]
+	fn deny_matches_fork_bomb_single_token_and_dd_spaced_equals() {
+		let defaults = crate::config::default_deny_commands();
+		assert!(deny_command_matches(":(){ :|:& };:", &defaults));
+		assert!(deny_command_matches("dd if=/dev/zero of = /dev/sda bs=4M", &defaults));
+		assert!(deny_command_matches("sudo dd of=/dev/mmcblk0 if=img bs=4M", &defaults));
+		assert!(!deny_command_matches("cat mkfs.rs", &defaults));
 	}
 }

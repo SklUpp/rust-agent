@@ -73,6 +73,7 @@ pub fn default_deny_commands() -> Vec<String> {
 		"halt",
 		"poweroff",
 		":() {",
+		":(){",
 	]
 	.iter()
 	.map(|s| (*s).to_string())
@@ -708,8 +709,11 @@ pub fn parse_config_text(text: &str) -> Result<ParsedConfig, toml::de::Error> {
 
 	if permissions_failure.is_some() {
 		// Fail closed: permissions keys revert to defaults no
-		// matter what the broken section claimed.
-		patch.permissions_mode = Some(default.permissions_mode);
+		// matter what the broken section claimed — except the mode,
+		// which forces Prompt (ask on every call) instead of the
+		// Yolo default: a broken permissions section must never
+		// silently widen into allow-everything.
+		patch.permissions_mode = Some(crate::policy::PermissionMode::Prompt);
 		patch.permissions_tool_overrides = Some(default.permissions_tool_overrides.clone());
 		patch.permissions_deny_commands = Some(default.permissions_deny_commands.clone());
 		patch.permissions_protected_paths = Some(default.permissions_protected_paths.clone());
@@ -1198,6 +1202,15 @@ mod tests {
 		let user = parse_config_text("[execution]\nmax_steps = 9\n").expect("parse");
 		config.apply_patch(&user.patch);
 		assert_eq!(config.execution_max_steps, 9);
+	}
+
+	#[test]
+	fn broken_permissions_section_fails_closed_to_prompt_not_yolo() {
+		// ATT-33: a malformed [permissions] section must not widen
+		// into the Yolo default; the forced fail-closed mode is Prompt.
+		let parsed = parse_config_text("[permissions]\nmode = \"bogus\"\n").expect("parse");
+		assert!(parsed.permissions_failure.is_some());
+		assert_eq!(parsed.patch.permissions_mode, Some(crate::policy::PermissionMode::Prompt));
 	}
 }
 
