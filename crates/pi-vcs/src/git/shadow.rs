@@ -508,7 +508,7 @@ impl ShadowRepo {
 			let Some(path_esc) = parts.next() else {
 				continue;
 			};
-			let Ok(oid) = gix::ObjectId::from_hex(oid_hex) else {
+			let Ok(oid) = gix::ObjectId::from_hex(oid_hex.as_bytes()) else {
 				continue;
 			};
 			let Some(path) = percent_decode(path_esc) else {
@@ -550,7 +550,7 @@ impl ShadowRepo {
 			},
 			Err(error) => return Err(error.into()),
 		};
-		gix::ObjectId::from_hex(content.trim())
+		gix::ObjectId::from_hex(content.trim().as_bytes())
 			.map_err(|err| Error::backend("shadow ref", format!("{token}: {err}")))
 	}
 
@@ -882,8 +882,7 @@ fn walk_workspace(
 		.and_then(|_| fs::File::open(&ignore_file).ok())
 		.and_then(|mut file| {
 			let mut text = Vec::new();
-			file
-				.by_ref()
+			std::io::Read::by_ref(&mut file)
 				.take(1024 * 1024)
 				.read_to_end(&mut text)
 				.ok()?;
@@ -952,7 +951,7 @@ fn walk_workspace(
 				},
 			}
 			let target = match fs::read_link(&path) {
-				Ok(target) => os_path_bytes(&target),
+				Ok(target) => os_path_bytes(target.as_os_str()),
 				Err(_) => {
 					stats.skipped_unreadable = stats.skipped_unreadable.saturating_add(1);
 					continue;
@@ -1295,7 +1294,7 @@ fn mark_reachable(repo: &gix::Repository, roots: &BTreeSet<String>, marked: &mut
 		if !marked.insert(hex.clone()) {
 			continue;
 		}
-		let Ok(id) = gix::ObjectId::from_hex(hex.as_str()) else {
+		let Ok(id) = gix::ObjectId::from_hex(hex.as_bytes()) else {
 			continue;
 		};
 		let Ok(object) = repo.find_object(id) else {
@@ -1523,7 +1522,7 @@ fn json_escape(input: &str) -> String {
 			'\r' => out.push_str("\\r"),
 			'\t' => out.push_str("\\t"),
 			ch if (ch as u32) < 0x20 => {
-				let _ = write!(out, "\\u{:04x}", ch as u32);
+				out.push_str(&format!("\\u{:04x}", ch as u32));
 			},
 			ch => out.push(ch),
 		}
