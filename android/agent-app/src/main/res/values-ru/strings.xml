@@ -106,6 +106,7 @@
     <string name="compaction_feedback_dismiss">Скрыть уведомление о сжатии</string>
     <string name="compaction_not_applied">Контекст не удалось сжать: нечего резать или сводка пуста. Повторите после накопления контекста.</string>
     <string name="rate_limit_title">Лимит запросов | повтор через %1$d с</string>
+    <string name="retry_wait_description">Повтор %1$d через %2$d с (%3$s)</string>
     <string name="rate_limit_switch_model_description">Сменить модель</string>
     <string name="rate_limit_dismiss_description">Скрыть</string>
     <string name="sessions_title">Сессии</string>

@@ -3440,7 +3440,9 @@ class AgentChatViewModel(
                 fallbackTs = nowMs(),
             )
             assignedId = result.second
-            state.copy(timeline = result.first)
+            // A resumed attempt supersedes any retry-wait display:
+            // deltas bypass applyEvent's fold in production dispatch.
+            state.copy(timeline = result.first, retryWait = null)
         }
         currentAssistantMessageId = assignedId
     }
@@ -3456,7 +3458,9 @@ class AgentChatViewModel(
                 fallbackTs = nowMs(),
             )
             assignedId = result.second
-            state.copy(timeline = result.first)
+            // Reasoning resuming after a retry cutoff supersedes the
+            // retry-wait row (same reason as appendAssistantDelta).
+            state.copy(timeline = result.first, retryWait = null)
         }
         currentAssistantMessageId = assignedId
     }
