@@ -3,6 +3,7 @@ use std::{
 	future::Future,
 	path::Path,
 	pin::Pin,
+	time::{Duration, Instant, SystemTime},
 };
 
 use pi_ast::{
@@ -22,10 +23,47 @@ const DEFAULT_FIND_LIMIT: usize = 20;
 const MAX_FIND_LIMIT: usize = 50;
 /// Walker listing cap (candidate universe before scoring).
 const MAX_FIND_CANDIDATES: usize = 2000;
-/// Candidate files actually read for content/RepoMap scoring.
+/// Candidate files actually read for content/RepoMap scoring in legacy
+/// (strong path-match) mode.
 const MAX_FIND_SCAN_FILES: usize = 64;
 /// Lines read per scanned candidate (head window).
 const MAX_FIND_SCAN_LINES: usize = 200;
+/// Phase A: scored candidates kept as the primary scan set. Remaining
+/// files follow in deterministic path order during an expanded scan.
+const PHASE_A_KEEP: usize = 128;
+/// Top path score at/above which filename confidence is treated as
+/// strong and the legacy scan cap applies. Below it Phase B expands.
+const STRONG_PATH_SCORE: u32 = 50;
+/// Phase B budgets (C6): bounded total bytes/time and per-file bytes.
+const DEFAULT_SCAN_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_SCAN_PER_FILE_BYTES: usize = 1024 * 1024;
+const DEFAULT_SCAN_TIME: Duration = Duration::from_millis(1500);
+const GIT_TRACKED_BONUS: i32 = 15;
+const SOURCE_EXT_BONUS: i32 = 10;
+const TEXT_EXT_BONUS: i32 = 4;
+const LOCKFILE_PENALTY: i32 = 30;
+const GENERATED_PENALTY: i32 = 20;
+const MINIFIED_PENALTY: i32 = 15;
+
+/// Bounded Phase B content-scan budget. The tool uses
+/// [`ScanBudget::standard`]; tests inject tiny budgets through
+/// `execute_with_budget` to exercise exhaustion deterministically.
+#[derive(Debug, Clone, Copy)]
+struct ScanBudget {
+	total_bytes:    usize,
+	total_time:     Duration,
+	per_file_bytes: usize,
+}
+
+impl ScanBudget {
+	fn standard() -> Self {
+		Self {
+			total_bytes:    DEFAULT_SCAN_TOTAL_BYTES,
+			total_time:     DEFAULT_SCAN_TIME,
+			per_file_bytes: DEFAULT_SCAN_PER_FILE_BYTES,
+		}
+	}
+}
 const MAX_FIND_SNIPPET_CHARS: usize = 160;
 const MAX_FIND_KEYWORDS: usize = 16;
 const MAX_RECENT_SCOPE: usize = 100;
@@ -185,8 +223,94 @@ fn parse_args(args: &Value) -> Result<FindArgs> {
 struct Candidate {
 	path:           String,
 	original_index: usize,
+	/// Keyword score only (path + content + RepoMap). Metadata never
+	/// makes a file a match on its own; it only orders the scan.
 	score:          u32,
-	best_match:     Option<(usize, String)>,
+	meta_score:     i32,
+	best_match:     Option<(usize, usize, String)>,
+}
+
+impl Candidate {
+	fn priority(&self) -> i64 {
+		i64::from(self.score) + i64::from(self.meta_score)
+	}
+}
+
+fn recent_bonus(age: Duration) -> i32 {
+	if age <= Duration::from_secs(7 * 24 * 60 * 60) {
+		8
+	} else if age <= Duration::from_secs(30 * 24 * 60 * 60) {
+		4
+	} else if age <= Duration::from_secs(90 * 24 * 60 * 60) {
+		2
+	} else {
+		0
+	}
+}
+
+/// Phase A metadata score: git-tracked and source files scan earlier,
+/// lockfile/generated/minified files later, recently modified files
+/// slightly earlier. `tracked`/`age` are `None` when git metadata or a
+/// filesystem root is unavailable, and then contribute nothing.
+fn metadata_score(path: &str, tracked: Option<&HashSet<String>>, age: Option<Duration>) -> i32 {
+	const SOURCE_EXTS: &[&str] = &[
+		"rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "kts", "scala", "cs",
+		"c", "h", "cc", "cpp", "cxx", "hpp", "rb", "php", "swift", "sh", "bash", "zsh", "pl", "pm",
+		"r", "dart", "ex", "exs", "erl", "hs", "ml", "lua", "vue", "svelte",
+	];
+	const TEXT_EXTS: &[&str] = &[
+		"md", "markdown", "txt", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss",
+		"csv", "ini", "cfg", "conf",
+	];
+	const LOCKFILE_NAMES: &[&str] = &[
+		"cargo.lock",
+		"package-lock.json",
+		"yarn.lock",
+		"pnpm-lock.yaml",
+		"poetry.lock",
+		"pipfile.lock",
+		"composer.lock",
+		"gemfile.lock",
+		"go.sum",
+	];
+	let file_name = path.rsplit('/').next().unwrap_or(path);
+	let lower_name = file_name.to_ascii_lowercase();
+	let lower_path = path.to_ascii_lowercase();
+	let ext = lower_name.rsplit_once('.').map_or("", |(_, e)| e);
+	let mut score = 0i32;
+	if tracked.is_some_and(|set| set.contains(path)) {
+		score += GIT_TRACKED_BONUS;
+	}
+	if SOURCE_EXTS.contains(&ext) {
+		score += SOURCE_EXT_BONUS;
+	} else if TEXT_EXTS.contains(&ext) {
+		score += TEXT_EXT_BONUS;
+	}
+	if LOCKFILE_NAMES.contains(&lower_name.as_str()) || ext == "lock" {
+		score -= LOCKFILE_PENALTY;
+	}
+	if lower_path.contains("generated")
+		|| lower_name.contains("_pb2.")
+		|| lower_name.contains(".pb.")
+	{
+		score -= GENERATED_PENALTY;
+	}
+	if lower_name.contains(".min.") {
+		score -= MINIFIED_PENALTY;
+	}
+	if let Some(age) = age {
+		score += recent_bonus(age);
+	}
+	score
+}
+
+/// Largest char boundary at or below `cap` (capped at `text.len()`).
+fn floor_char_boundary(text: &str, cap: usize) -> usize {
+	let mut end = cap.min(text.len());
+	while end > 0 && !text.is_char_boundary(end) {
+		end -= 1;
+	}
+	end
 }
 
 fn score_path(path: &str, keywords: &[String]) -> u32 {
@@ -324,15 +448,17 @@ fn clip_snippet(line: &str) -> String {
 	collapsed.chars().take(MAX_FIND_SNIPPET_CHARS).collect()
 }
 
-fn scan_content(text: &str, keywords: &[String]) -> (u32, Option<(usize, String)>) {
+fn scan_content(text: &str, keywords: &[String]) -> (u32, Option<(usize, usize, String)>) {
 	let mut score = 0u32;
-	let mut best: Option<(usize, usize, String)> = None;
+	let mut best: Option<(usize, usize, usize, String)> = None;
 	for (index, line) in text.lines().enumerate() {
 		let lower = line.to_ascii_lowercase();
 		let mut hits = 0usize;
+		let mut first_col = usize::MAX;
 		for keyword in keywords {
-			if lower.contains(keyword.as_str()) {
+			if let Some(pos) = lower.find(keyword.as_str()) {
 				hits += 1;
+				first_col = first_col.min(lower[..pos].chars().count() + 1);
 			}
 		}
 		if hits == 0 {
@@ -345,10 +471,15 @@ fn scan_content(text: &str, keywords: &[String]) -> (u32, Option<(usize, String)
 			.as_ref()
 			.is_none_or(|(best_hits, ..)| hits > *best_hits);
 		if replace {
-			best = Some((hits, index + 1, clip_snippet(line)));
+			let column = if first_col == usize::MAX {
+				1
+			} else {
+				first_col
+			};
+			best = Some((hits, index + 1, column, clip_snippet(line)));
 		}
 	}
-	(score, best.map(|(_, line, snippet)| (line, snippet)))
+	(score, best.map(|(_, line, column, snippet)| (line, column, snippet)))
 }
 
 fn repo_map_boosts(scanned: &[(String, String)], keywords: &[String]) -> HashMap<String, u32> {
@@ -439,145 +570,233 @@ impl Tool for FindTool {
 		ctx: &'a ToolContext<'a>,
 		args: Value,
 	) -> Pin<Box<dyn Future<Output = Result<ToolExecution>> + Send + 'a>> {
-		Box::pin(async move {
-			if is_cancelled(&ctx.cancel) {
-				return Err(ApiError::cancelled());
-			}
-			let max = ctx.limits.max_output_bytes;
-			let parsed = parse_args(&args)?;
-			let listed = ctx
-				.file_search
-				.list_files(
-					parsed.pattern.as_deref(),
-					parsed.path.as_deref(),
-					parsed.hidden,
-					true,
-					MAX_FIND_CANDIDATES,
-					ctx.cancel.clone(),
-				)
-				.await?;
-			let allowed: Option<HashSet<String>> = match &parsed.scope {
-				FindScope::All => None,
-				FindScope::Git(scope) => {
-					Some(ctx.git.files_for_scope(scope).await?.into_iter().collect())
-				},
-			};
-			let mut candidates: Vec<Candidate> = Vec::new();
-			for path in listed.paths {
-				if path.ends_with('/') || path.is_empty() {
-					continue;
-				}
-				if let Some(allowed) = &allowed
-					&& !allowed.contains(&path)
-				{
-					continue;
-				}
-				let score = score_path(&path, &parsed.keywords);
-				let original_index = candidates.len();
-				candidates.push(Candidate { path, original_index, score, best_match: None });
-			}
-			let candidate_count = candidates.len();
-			candidates.sort_by(|a, b| {
-				b.score
-					.cmp(&a.score)
-					.then_with(|| a.original_index.cmp(&b.original_index))
-			});
-			let scan_count = candidates.len().min(MAX_FIND_SCAN_FILES);
-			let mut scanned: Vec<(String, String)> = Vec::new();
-			for candidate in candidates.iter_mut().take(scan_count) {
-				if is_cancelled(&ctx.cancel) {
-					return Err(ApiError::cancelled());
-				}
-				let text = match ctx
-					.workspace
-					.read_text_cancelled(
-						&candidate.path,
-						Some(1),
-						Some(MAX_FIND_SCAN_LINES),
-						ctx.cancel.clone(),
-					)
-					.await
-				{
-					Ok(text) => text,
-					Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-					Err(_) => continue,
-				};
-				let (content_score, best_match) = scan_content(&text, &parsed.keywords);
-				candidate.score = candidate.score.saturating_add(content_score);
-				candidate.best_match = best_match;
-				scanned.push((candidate.path.clone(), text));
-			}
-			let boosts = repo_map_boosts(&scanned, &parsed.keywords);
-			let boosted = boosts.len();
-			if !boosts.is_empty() {
-				for candidate in &mut candidates {
-					if let Some(boost) = boosts.get(&candidate.path) {
-						candidate.score = candidate.score.saturating_add(*boost);
-					}
-				}
-			}
-			candidates.sort_by(|a, b| {
-				b.score
-					.cmp(&a.score)
-					.then_with(|| a.path.cmp(&b.path))
-					.then_with(|| a.original_index.cmp(&b.original_index))
-			});
-			let formatted: Vec<String> = candidates
-				.iter()
-				.filter(|candidate| candidate.score > 0)
-				.take(parsed.limit)
-				.map(|candidate| match &candidate.best_match {
-					Some((line, snippet)) => {
-						format!("{}:{}: {}", candidate.path, line, snippet)
-					},
-					None => candidate.path.clone(),
-				})
-				.collect();
-			let count = formatted.len();
-			let capped_warning = (candidates.len() > scan_count).then(|| {
-				format!(
-					"content scan capped at {scan_count}/{} files; use grep for exhaustive search",
-					candidates.len()
-				)
-			});
-			let body = if formatted.is_empty() {
-				format!("No matches for '{}'", parsed.query)
-			} else {
-				formatted.join("\n")
-			};
-			let body = match capped_warning {
-				Some(warning) => format!("{body}\n\nnote: {warning}"),
-				None => body,
-			};
-			let (content, truncated) = crate::output_sink::bound_output(
-				&body,
-				&crate::output_sink::OutputLimits::from_budget(max),
-				ctx.artifact_store.as_ref(),
-				&ctx.session_id,
-				ctx.cancel.clone(),
-				true,
-			)
-			.await;
-			let details = to_value(&FindDetails {
-				query:      Some(parsed.query),
-				scope:      Some(parsed.scope.label()),
-				pattern:    parsed.pattern,
-				path:       parsed.path,
-				candidates: Some(candidate_count),
-				scanned:    Some(scan_count),
-				boosted:    Some(boosted),
-				count:      Some(count),
-				results:    (!formatted.is_empty()).then_some(formatted),
-				truncated:  Some(truncated),
-			});
-			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
-		})
+		Box::pin(execute_with_budget(ctx, args, ScanBudget::standard()))
 	}
+}
+
+async fn execute_with_budget(
+	ctx: &ToolContext<'_>,
+	args: Value,
+	budget: ScanBudget,
+) -> Result<ToolExecution> {
+	if is_cancelled(&ctx.cancel) {
+		return Err(ApiError::cancelled());
+	}
+	let started = Instant::now();
+	let max = ctx.limits.max_output_bytes;
+	let parsed = parse_args(&args)?;
+	let listed = ctx
+		.file_search
+		.list_files(
+			parsed.pattern.as_deref(),
+			parsed.path.as_deref(),
+			parsed.hidden,
+			true,
+			MAX_FIND_CANDIDATES,
+			ctx.cancel.clone(),
+		)
+		.await?;
+	let allowed: Option<HashSet<String>> = match &parsed.scope {
+		FindScope::All => None,
+		FindScope::Git(scope) => Some(ctx.git.files_for_scope(scope).await?.into_iter().collect()),
+	};
+	let tracked: Option<HashSet<String>> = match &parsed.scope {
+		FindScope::All => match ctx.git.repo_info().await {
+			Ok(Some(_)) => ctx
+				.git
+				.tracked_and_changed_files()
+				.await
+				.ok()
+				.map(|files| files.into_iter().collect()),
+			_ => None,
+		},
+		FindScope::Git(_) => None,
+	};
+	let mut candidates: Vec<Candidate> = Vec::new();
+	for path in listed.paths {
+		if path.ends_with('/') || path.is_empty() {
+			continue;
+		}
+		if let Some(allowed) = &allowed
+			&& !allowed.contains(&path)
+		{
+			continue;
+		}
+		let score = score_path(&path, &parsed.keywords);
+		let meta_score = metadata_score(&path, tracked.as_ref(), None);
+		let original_index = candidates.len();
+		candidates.push(Candidate { path, original_index, score, meta_score, best_match: None });
+	}
+	if let Some(root) = ctx.workspace.root().map(Path::to_path_buf) {
+		for candidate in &mut candidates {
+			if let Ok(metadata) = tokio::fs::metadata(root.join(&candidate.path)).await
+				&& let Ok(mtime) = metadata.modified()
+				&& let Ok(age) = SystemTime::now().duration_since(mtime)
+			{
+				candidate.meta_score += recent_bonus(age);
+			}
+		}
+	}
+	let candidate_count = candidates.len();
+	// Phase A ordering: keyword path score plus metadata, with
+	// deterministic path/index tie-breaks. The first
+	// PHASE_A_KEEP entries are the primary candidate set.
+	candidates.sort_by(|a, b| {
+		b.priority()
+			.cmp(&a.priority())
+			.then_with(|| a.path.cmp(&b.path))
+			.then_with(|| a.original_index.cmp(&b.original_index))
+	});
+	let top_path_score = candidates.first().map_or(0, |c| c.score);
+	let weak_path_match = top_path_score < STRONG_PATH_SCORE;
+	// Phase B scan order: scored order first; in weak mode the
+	// remainder (beyond the Phase A keep set) follows in
+	// deterministic path order up to the budget. Strong mode
+	// keeps the legacy MAX_FIND_SCAN_FILES cap.
+	let scan_order: Vec<usize> = if weak_path_match {
+		let mut order: Vec<usize> = (0..candidates.len()).collect();
+		if order.len() > PHASE_A_KEEP {
+			order[PHASE_A_KEEP..].sort_by(|&a, &b| {
+				candidates[a].path.cmp(&candidates[b].path).then_with(|| {
+					candidates[a]
+						.original_index
+						.cmp(&candidates[b].original_index)
+				})
+			});
+		}
+		order
+	} else {
+		(0..candidates.len().min(MAX_FIND_SCAN_FILES)).collect()
+	};
+	let mut scanned: Vec<(String, String)> = Vec::new();
+	let mut scanned_attempted = 0usize;
+	let mut scanned_bytes = 0usize;
+	let mut byte_limit_hit = false;
+	let mut time_limit_hit = false;
+	for &index in &scan_order {
+		if is_cancelled(&ctx.cancel) {
+			return Err(ApiError::cancelled());
+		}
+		if started.elapsed() >= budget.total_time {
+			time_limit_hit = true;
+			break;
+		}
+		if scanned_bytes >= budget.total_bytes {
+			byte_limit_hit = true;
+			break;
+		}
+		scanned_attempted += 1;
+		let path = candidates[index].path.clone();
+		let text = match ctx
+			.workspace
+			.read_text_cancelled(&path, Some(1), Some(MAX_FIND_SCAN_LINES), ctx.cancel.clone())
+			.await
+		{
+			Ok(text) => text,
+			Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+			Err(_) => continue,
+		};
+		let remaining = budget.total_bytes - scanned_bytes;
+		let cap = remaining.min(budget.per_file_bytes);
+		let end = floor_char_boundary(&text, cap);
+		let truncated = &text[..end];
+		scanned_bytes += truncated.len();
+		if truncated.contains('\0') {
+			continue;
+		}
+		let (content_score, best_match) = scan_content(truncated, &parsed.keywords);
+		candidates[index].score = candidates[index].score.saturating_add(content_score);
+		candidates[index].best_match = best_match;
+		if scanned.len() < REPOMAP_MAX_FILES {
+			scanned.push((path, truncated.to_string()));
+		}
+	}
+	let byte_limit_hit = byte_limit_hit
+		|| (scanned_attempted < scan_order.len() && scanned_bytes >= budget.total_bytes);
+	let boosts = repo_map_boosts(&scanned, &parsed.keywords);
+	let boosted = boosts.len();
+	if !boosts.is_empty() {
+		for candidate in &mut candidates {
+			if let Some(boost) = boosts.get(&candidate.path) {
+				candidate.score = candidate.score.saturating_add(*boost);
+			}
+		}
+	}
+	candidates.sort_by(|a, b| {
+		b.score
+			.cmp(&a.score)
+			.then_with(|| b.meta_score.cmp(&a.meta_score))
+			.then_with(|| a.path.cmp(&b.path))
+			.then_with(|| a.original_index.cmp(&b.original_index))
+	});
+	let formatted: Vec<String> = candidates
+		.iter()
+		.filter(|candidate| candidate.score > 0)
+		.take(parsed.limit)
+		.map(|candidate| match &candidate.best_match {
+			Some((line, column, snippet)) => {
+				format!("{}:{}:{}: {}", candidate.path, line, column, snippet)
+			},
+			None => candidate.path.clone(),
+		})
+		.collect();
+	let count = formatted.len();
+	let coverage_note =
+		(weak_path_match || byte_limit_hit || time_limit_hit || scanned_attempted < candidate_count)
+			.then(|| {
+				let mut note = format!(
+					"scanned {scanned_attempted} of {candidate_count} total files; content scan capped \
+					 at {scanned_attempted}/{candidate_count} files"
+				);
+				if byte_limit_hit {
+					note.push_str("; byte limit hit");
+				}
+				if time_limit_hit {
+					note.push_str("; time limit hit");
+				}
+				if byte_limit_hit || time_limit_hit || scanned_attempted < candidate_count {
+					note.push_str("; use grep for exhaustive search");
+				} else {
+					note.push_str("; coverage complete");
+				}
+				note
+			});
+	let body = if formatted.is_empty() {
+		format!("No matches for '{}'", parsed.query)
+	} else {
+		formatted.join("\n")
+	};
+	let body = match coverage_note {
+		Some(warning) => format!("{body}\n\nnote: {warning}"),
+		None => body,
+	};
+	let (content, truncated) = crate::output_sink::bound_output(
+		&body,
+		&crate::output_sink::OutputLimits::from_budget(max),
+		ctx.artifact_store.as_ref(),
+		&ctx.session_id,
+		ctx.cancel.clone(),
+		true,
+	)
+	.await;
+	let details = to_value(&FindDetails {
+		query:      Some(parsed.query),
+		scope:      Some(parsed.scope.label()),
+		pattern:    parsed.pattern,
+		path:       parsed.path,
+		candidates: Some(candidate_count),
+		scanned:    Some(scanned_attempted),
+		boosted:    Some(boosted),
+		count:      Some(count),
+		results:    (!formatted.is_empty()).then_some(formatted),
+		truncated:  Some(truncated),
+	});
+	Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 }
 
 #[cfg(test)]
 mod tests {
-	use std::sync::Arc;
+	use std::{sync::Arc, time::Duration};
 
 	use serde_json::json;
 
@@ -836,7 +1055,9 @@ mod tests {
 		let content = result.content.expect("content");
 		assert!(
 			content.contains(&format!(
-				"\n\nnote: content scan capped at {MAX_FIND_SCAN_FILES}/{} files",
+				"\n\nnote: scanned {MAX_FIND_SCAN_FILES} of {} total files; content scan capped at \
+				 {MAX_FIND_SCAN_FILES}/{} files",
+				MAX_FIND_SCAN_FILES + 1,
 				MAX_FIND_SCAN_FILES + 1
 			)),
 			"{content}"
@@ -844,6 +1065,143 @@ mod tests {
 		assert!(!content.contains("note:."), "stray dot in capped note: {content}");
 	}
 
+	#[test]
+	fn metadata_score_prefers_tracked_source_and_recent_over_lockfile() {
+		let tracked: HashSet<String> = ["src/main.rs".to_string()].into_iter().collect();
+		let day = Duration::from_secs(24 * 60 * 60);
+		let tracked_source = metadata_score("src/main.rs", Some(&tracked), Some(day));
+		let untracked_source = metadata_score("src/other.rs", Some(&tracked), Some(day));
+		let old_source = metadata_score("src/other.rs", Some(&tracked), Some(day * 365));
+		let lockfile = metadata_score("Cargo.lock", Some(&tracked), Some(day));
+		let plain_source = metadata_score("src/app.js", None, None);
+		let minified = metadata_score("src/app.min.js", None, None);
+		assert!(tracked_source > untracked_source, "{tracked_source} vs {untracked_source}");
+		assert!(untracked_source > old_source, "{untracked_source} vs {old_source}");
+		assert!(plain_source > lockfile, "{plain_source} vs {lockfile}");
+		assert!(plain_source > minified, "{plain_source} vs {minified}");
+	}
+
+	#[tokio::test]
+	async fn weak_path_match_expanded_scan_finds_content_in_180th_file() {
+		let owned: Vec<(String, String)> = (0..220)
+			.map(|i| {
+				let content = if i == 179 {
+					"the zebraquark lives here\n".to_string()
+				} else {
+					"ordinary filler text\n".to_string()
+				};
+				(format!("file{i:03}.txt"), content)
+			})
+			.collect();
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		for (path, content) in &owned {
+			workspace
+				.files
+				.lock()
+				.expect("files lock")
+				.insert(path.clone(), content.clone());
+		}
+		let paths: Vec<String> = owned.iter().map(|(path, _)| path.clone()).collect();
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let result = FindTool
+			.execute(&ctx, json!({"query": "zebraquark", "limit": 10}))
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(content.contains("file179.txt:1:5:"), "{content}");
+		assert!(content.contains("zebraquark"), "{content}");
+		assert!(
+			content.contains("scanned 220 of 220 total files"),
+			"coverage must be reported: {content}"
+		);
+		assert!(content.contains("coverage complete"), "{content}");
+		let details = result.details.expect("details");
+		assert_eq!(details["candidates"], json!(220));
+		assert_eq!(details["scanned"], json!(220));
+		assert_eq!(details["count"], json!(1));
+	}
+
+	#[tokio::test]
+	async fn byte_budget_exhaustion_reports_coverage() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("f0.txt", "needle plus plenty more text here\n"),
+			("f1.txt", "needle plus plenty more text here\n"),
+			("f2.txt", "needle plus plenty more text here\n"),
+			("f3.txt", "needle plus plenty more text here\n"),
+			("f4.txt", "needle plus plenty more text here\n"),
+		]));
+		let paths: Vec<String> = (0..5).map(|i| format!("f{i}.txt")).collect();
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let budget = ScanBudget {
+			total_bytes:    10,
+			total_time:     Duration::from_secs(30),
+			per_file_bytes: 1024,
+		};
+		let result = execute_with_budget(&ctx, json!({"query": "needle"}), budget)
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(
+			content.contains(
+				"scanned 1 of 5 total files; content scan capped at 1/5 files; byte limit hit"
+			),
+			"{content}"
+		);
+		assert!(!content.contains(";;"), "double punctuation: {content}");
+		let details = result.details.expect("details");
+		assert_eq!(details["candidates"], json!(5));
+		assert_eq!(details["scanned"], json!(1));
+	}
+
+	#[tokio::test]
+	async fn time_budget_exhaustion_reports_coverage() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("f0.txt", "needle here\n"),
+			("f1.txt", "needle here\n"),
+			("f2.txt", "needle here\n"),
+		]));
+		let paths: Vec<String> = (0..3).map(|i| format!("f{i}.txt")).collect();
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let budget = ScanBudget {
+			total_bytes:    1024 * 1024,
+			total_time:     Duration::ZERO,
+			per_file_bytes: 1024,
+		};
+		let result = execute_with_budget(&ctx, json!({"query": "needle"}), budget)
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(content.contains("No matches"), "{content}");
+		assert!(
+			content.contains(
+				"scanned 0 of 3 total files; content scan capped at 0/3 files; time limit hit"
+			),
+			"{content}"
+		);
+		let details = result.details.expect("details");
+		assert_eq!(details["scanned"], json!(0));
+	}
+
+	#[tokio::test]
+	async fn binary_and_unlisted_files_are_not_returned() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[
+			("bin.txt", "\0needle binary\n"),
+			("plain.txt", "nothing here\n"),
+			("ignored.txt", "needle ignored\n"),
+		]));
+		// The walker (list_files) excludes ignored.txt, so it never
+		// becomes a candidate; bin.txt is listed but skipped as binary.
+		let paths = vec!["bin.txt".to_string(), "plain.txt".to_string()];
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let result = FindTool
+			.execute(&ctx, json!({"query": "needle"}))
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(content.contains("No matches"), "{content}");
+		assert!(!content.contains("bin.txt"), "binary must not match: {content}");
+		assert!(!content.contains("ignored.txt"), "unlisted must not match: {content}");
+	}
 	#[test]
 	fn schema_is_closed_and_validation_rejects_bad_args() {
 		let tool = FindTool;
