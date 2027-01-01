@@ -212,6 +212,22 @@ mod tests {
 		);
 	}
 
+	#[test]
+	fn tighten_timeout_ms_keeps_earlier_deadline() {
+		let mut token = CancelToken::new(Some(60_000));
+		let original = token.deadline.expect("deadline armed");
+		token.tighten_timeout_ms(Some(60_000));
+		assert_eq!(token.deadline, Some(original), "a later candidate must not extend the deadline");
+		token.tighten_timeout_ms(None);
+		assert_eq!(token.deadline, Some(original), "None must be a no-op");
+		let mut short = CancelToken::new(Some(60_000));
+		short.tighten_timeout_ms(Some(1));
+		assert!(
+			short.deadline.expect("armed") < original,
+			"an earlier candidate must tighten the deadline"
+		);
+	}
+
 	#[tokio::test]
 	async fn wait_returns_first_abort_reason() {
 		let flag = Arc::new(Flag::default());

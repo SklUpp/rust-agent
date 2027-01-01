@@ -11,8 +11,9 @@ use std::{
 };
 
 use pi_shell::{
-	Shell, ShellRunOptions,
+	Shell, ShellExecuteOptions, ShellRunOptions,
 	cancel::CancelToken,
+	execute_shell,
 	process::{Process, ProcessStatus},
 };
 
@@ -37,8 +38,8 @@ fn read_pid(path: &Path) -> i32 {
 async fn wait_until_dead(pid: i32) -> bool {
 	let deadline = Instant::now() + Duration::from_secs(5);
 	while Instant::now() < deadline {
-		let alive = Process::from_pid(pid)
-			.is_some_and(|process| process.status() == ProcessStatus::Running);
+		let alive =
+			Process::from_pid(pid).is_some_and(|process| process.status() == ProcessStatus::Running);
 		if !alive {
 			return true;
 		}
@@ -75,8 +76,8 @@ async fn timed_out_command_kills_term_ignoring_grandchild() {
 	let result = shell
 		.run(
 			ShellRunOptions {
-				command:    format!("sh {} {}", quote(&script), quote(&pidfile)),
-				cwd:        Some(root.to_string_lossy().into_owned()),
+				command: format!("sh {} {}", quote(&script), quote(&pidfile)),
+				cwd: Some(root.to_string_lossy().into_owned()),
 				timeout_ms: Some(1200),
 				..Default::default()
 			},
@@ -89,10 +90,7 @@ async fn timed_out_command_kills_term_ignoring_grandchild() {
 	assert!(result.timed_out, "expected a timeout, got {result:?}");
 	let pid = read_pid(&pidfile);
 	let _cleanup = PidCleanup(pid);
-	assert!(
-		wait_until_dead(pid).await,
-		"grandchild {pid} survived the TERM -> KILL escalation"
-	);
+	assert!(wait_until_dead(pid).await, "grandchild {pid} survived the TERM -> KILL escalation");
 
 	let _ = std::fs::remove_dir_all(&root);
 }
@@ -110,7 +108,7 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 		.run(
 			ShellRunOptions {
 				command: format!("cd {} && export PI_SURVIVES=1", quote(&nested)),
-				cwd:     Some(root_string.clone()),
+				cwd: Some(root_string.clone()),
 				..Default::default()
 			},
 			None,
@@ -123,10 +121,7 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 	let before = root.join("before.txt");
 	shell
 		.run(
-			ShellRunOptions {
-				command: format!("pwd > {}", quote(&before)),
-				..Default::default()
-			},
+			ShellRunOptions { command: format!("pwd > {}", quote(&before)), ..Default::default() },
 			None,
 			CancelToken::default(),
 		)
@@ -142,8 +137,8 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 	let timed_out = shell
 		.run(
 			ShellRunOptions {
-				command:    "sh -c 'sleep 60'".to_string(),
-				cwd:        Some(nested_string.clone()),
+				command: "sh -c 'sleep 60'".to_string(),
+				cwd: Some(nested_string.clone()),
 				timeout_ms: Some(300),
 				..Default::default()
 			},
@@ -153,10 +148,7 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 		.await
 		.expect("timed-out run");
 	assert!(timed_out.timed_out, "expected a timeout, got {timed_out:?}");
-	assert!(
-		timed_out.session_reset,
-		"a timed-out command must discard the session generation"
-	);
+	assert!(timed_out.session_reset, "a timed-out command must discard the session generation");
 
 	let after = root.join("after.txt");
 	let env_after = root.join("env-after.txt");
@@ -168,7 +160,7 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 					quote(&after),
 					quote(&env_after)
 				),
-				cwd:     Some(root_string.clone()),
+				cwd: Some(root_string.clone()),
 				..Default::default()
 			},
 			None,
@@ -190,4 +182,20 @@ async fn timed_out_command_discards_session_state_for_next_call() {
 	);
 
 	let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execute_shell_honours_options_timeout_ms() {
+	let result = execute_shell(
+		ShellExecuteOptions {
+			command: "sleep 30".to_string(),
+			timeout_ms: Some(300),
+			..Default::default()
+		},
+		None,
+		CancelToken::default(),
+	)
+	.await
+	.expect("oneshot execute");
+	assert!(result.timed_out, "expected a timeout on the oneshot path, got {result:?}");
 }

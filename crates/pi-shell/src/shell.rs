@@ -387,8 +387,11 @@ impl Shell {
 pub async fn execute_shell(
 	options: ShellExecuteOptions,
 	on_chunk: Option<Sender<String>>,
-	cancel_token: CancelToken,
+	mut cancel_token: CancelToken,
 ) -> Result<ShellExecuteResult> {
+	// Per-call timeout: the oneshot path honours it through the cancel
+	// token deadline, same as `Shell::run`'s persistent path.
+	cancel_token.tighten_timeout_ms(options.timeout_ms);
 	let minimizer = options
 		.minimizer
 		.as_ref()
@@ -423,8 +426,10 @@ pub struct StreamSinks {
 pub async fn execute_shell_streams(
 	options: ShellExecuteOptions,
 	streams: StreamSinks,
-	cancel_token: CancelToken,
+	mut cancel_token: CancelToken,
 ) -> Result<ShellExecuteResult> {
+	// Same per-call timeout arming as `execute_shell`/`Shell::run`.
+	cancel_token.tighten_timeout_ms(options.timeout_ms);
 	let config = ShellConfig {
 		session_env:   options.session_env,
 		snapshot_path: options.snapshot_path,
