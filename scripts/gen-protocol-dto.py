@@ -620,16 +620,27 @@ def generate() -> str:
     enum_defs = parse_enums(domain_text, ENUM_NAMES)
     enum_names: frozenset[str] = frozenset(enum_defs)
 
+    # Nested protocol view structs (`mcp.*` roster views) are emitted
+    # as roots too: they are referenced by `*Result` structs but live in
+    # protocol.rs, which the domain-only nested discovery below would
+    # otherwise degrade to JsonElement (the `SessionLimits` precedent
+    # stays JsonElement until a client needs it as a typed DTO).
+    view_roots = [
+        s
+        for n, s in protocol.items()
+        if n.endswith("View") and n not in {p.name for p in params + results}
+    ]
     # Discover nested domain structs and enums transitively, in
     # first-use order. Roots: params/results fields plus the
     # TimelineItem/AgentEvent event DTOs (always emitted).
     known: dict[str, Struct] = {s.name: s for s in params + results}
     known.update(domain)
+    known.update({s.name: s for s in view_roots})
     nested_order: list[str] = []
     enum_order: list[str] = []
     seen_structs: set[str] = set()
     seen_enums: set[str] = set()
-    worklist: list[list[Field]] = [st.fields for st in params + results]
+    worklist: list[list[Field]] = [st.fields for st in params + results + view_roots]
     for root in ENUM_ROOTS:
         if root in enum_defs and root not in seen_enums:
             seen_enums.add(root)
@@ -668,7 +679,7 @@ def generate() -> str:
         else:
             block = render_unit_enum(ed)
         blocks.append(block)
-    for st in params + results:
+    for st in params + results + view_roots:
         block, fb = render_struct(st, known, enum_names, enum_defs)
         fallback_used = fallback_used or fb
         blocks.append(block)

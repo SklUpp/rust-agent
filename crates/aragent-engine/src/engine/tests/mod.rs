@@ -10,6 +10,7 @@ mod compaction;
 mod context_blocks;
 mod harness;
 mod hooks;
+mod mcp;
 mod resolver;
 mod staging;
 mod subagents;

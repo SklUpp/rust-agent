@@ -764,6 +764,26 @@ data class HooksTrustParams(
 )
 
 @Serializable
+object McpListParams
+
+@Serializable
+data class McpSetEnabledParams(
+    val server: String,
+    val enabled: Boolean
+)
+
+@Serializable
+data class McpTrustParams(
+    val server: String,
+    @SerialName("expected_hash") val expectedHash: String
+)
+
+@Serializable
+data class McpRefreshParams(
+    val server: String? = null
+)
+
+@Serializable
 data class SessionCompactResult(
     @SerialName("session_id") val sessionId: String,
     // Whether a compaction summary was journaled (history shrank).
@@ -865,4 +885,43 @@ object EmptyResult
 @Serializable
 data class PolicySetResult(
     val mode: String
+)
+
+@Serializable
+data class McpListResult(
+    val servers: List<McpServerView> = emptyList()
+)
+
+@Serializable
+data class McpServerView(
+    val id: String,
+    val transport: String = "",
+    val url: String? = null,
+    val command: String? = null,
+    val enabled: Boolean = false,
+    val trusted: Boolean = false,
+    @SerialName("trust_hash") val trustHash: String? = null,
+    val status: String = "",
+    val tools: List<McpToolView> = emptyList(),
+    val error: String? = null,
+    @SerialName("rug_pull") val rugPull: Boolean = false,
+    val warnings: List<McpWarningView> = emptyList()
+)
+
+@Serializable
+data class McpToolView(
+    val name: String,
+    @SerialName("exposed_name") val exposedName: String = "",
+    val description: String = "",
+    val enabled: Boolean = false,
+    val denied: Boolean = false
+)
+
+@Serializable
+data class McpWarningView(
+    val code: String,
+    val server: String = "",
+    val message: String = "",
+    val hash: String? = null,
+    @SerialName("expected_hash") val expectedHash: String? = null
 )

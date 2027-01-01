@@ -481,6 +481,12 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 			vec![subject(tool, Some("memory".to_string()), None, Capability::Memory)]
 		},
 		"task" => vec![subject(tool, None, None, Capability::Meta)],
+		// Dynamic MCP tools are gated by exposed tool name (prefix
+		// match in `action_for`); the capability is MCP so hosts can
+		// special-case external-server calls in policy/approval.
+		tool if tool.starts_with("mcp__") => {
+			vec![subject(tool, Some("mcp".to_string()), None, Capability::Mcp)]
+		},
 		_ => vec![subject(
 			tool,
 			None,
@@ -1329,6 +1335,10 @@ impl ToolPolicy {
 }
 
 impl Policy for ToolPolicy {
+	fn mode(&self) -> PermissionMode {
+		ToolPolicy::mode(self)
+	}
+
 	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
 		self.apply_mode(mode);
 		Ok(())
@@ -1450,6 +1460,12 @@ impl Policy for ToolPolicy {
 				continue;
 			}
 			seen.push(subject.tool.as_str());
+			// MCP proxies live only in per-actor registries (never the
+			// shared registry), so judge them known whenever the name
+			// is a strictly valid exposed name — trust/enable/deny/
+			// rug-pull gating happens before policy in the scheduler;
+			// overrides and the Prompt-mode Ask floor still apply.
+			let known = known || crate::tools::is_valid_mcp_exposed_name(&subject.tool);
 			acc = acc.restrictive(config.action_for_known(&subject.tool, known));
 			if acc == PolicyAction::Deny {
 				break;
@@ -2160,6 +2176,15 @@ mod tests {
 			PolicyConfig::default().action_for_known("read", registry.by_name("read").is_some()),
 			PolicyAction::Allow
 		);
+	}
+
+	#[test]
+	fn mcp_subjects_use_mcp_capability() {
+		let subjects = call_subjects("mcp__fs__read", &json!({"path": "a.txt"}));
+		assert_eq!(subjects.len(), 1);
+		assert_eq!(subjects[0].capability, Capability::Mcp);
+		assert_eq!(subjects[0].scheme.as_deref(), Some("mcp"));
+		assert_eq!(subjects[0].canonical_path, None);
 	}
 
 	#[test]

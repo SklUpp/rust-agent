@@ -442,6 +442,109 @@ pub struct PolicySetResult {
 	pub mode: String,
 }
 
+/// `mcp.list` result: every configured MCP server with its trust,
+/// enablement, tool roster and warnings (ATT-45 8.2/8.3). Field
+/// order is the wire order; snake_case names match the Android
+/// DTO generator's camel-case mapping (`trust_hash` → `trustHash`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpListResult {
+	#[serde(default)]
+	pub servers: Vec<McpServerView>,
+}
+
+/// One configured MCP server as shown by `mcp.list`. `status` is the
+/// wire key the UI normalizes (`ready`/`disabled`/`untrusted`/
+/// `error`/`pending_restart`); `rug_pull` marks a tool-set hash
+/// change after trust.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpServerView {
+	pub id:         String,
+	#[serde(default)]
+	pub transport:  String,
+	#[serde(default)]
+	pub url:        Option<String>,
+	#[serde(default)]
+	pub command:    Option<String>,
+	#[serde(default)]
+	pub enabled:    bool,
+	#[serde(default)]
+	pub trusted:    bool,
+	#[serde(default)]
+	pub trust_hash: Option<String>,
+	#[serde(default)]
+	pub status:     String,
+	#[serde(default)]
+	pub tools:      Vec<McpToolView>,
+	#[serde(default)]
+	pub error:      Option<String>,
+	#[serde(default)]
+	pub rug_pull:   bool,
+	#[serde(default)]
+	pub warnings:   Vec<McpWarningView>,
+}
+
+/// One tool advertised by an MCP server (`mcp.list` roster). `name`
+/// is the raw server-side name; `exposed_name` is the engine tool
+/// name (`mcp__<server>__<tool>`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpToolView {
+	pub name:         String,
+	#[serde(default)]
+	pub exposed_name: String,
+	#[serde(default)]
+	pub description:  String,
+	#[serde(default)]
+	pub enabled:      bool,
+	#[serde(default)]
+	pub denied:       bool,
+}
+
+/// One MCP warning banner entry (`mcp_untrusted`, `mcp_rug_pull`, …).
+/// `hash`/`expected_hash` carry the observed/trusted snapshot hashes
+/// when the warning is hash-related.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct McpWarningView {
+	pub code:          String,
+	#[serde(default)]
+	pub server:        String,
+	#[serde(default)]
+	pub message:       String,
+	#[serde(default)]
+	pub hash:          Option<String>,
+	#[serde(default)]
+	pub expected_hash: Option<String>,
+}
+
+/// `mcp.list` params: intentionally empty (roster has no options).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpListParams {}
+
+/// `mcp.set_enabled` params.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpSetEnabledParams {
+	pub server:  String,
+	pub enabled: bool,
+}
+
+/// `mcp.trust` params: `expected_hash` must equal the server's
+/// current snapshot hash exactly (the port enforces the match).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpTrustParams {
+	pub server:        String,
+	pub expected_hash: String,
+}
+
+/// `mcp.refresh` params: `server` absent refreshes every server.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpRefreshParams {
+	#[serde(default)]
+	pub server: Option<String>,
+}
+
 pub fn invalid_method(method: &str) -> ApiError {
 	ApiError::new(ErrorCode::InvalidRequest, format!("unknown method: {method}"))
 }
