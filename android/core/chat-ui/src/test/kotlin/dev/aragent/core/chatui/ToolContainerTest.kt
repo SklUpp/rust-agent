@@ -207,6 +207,22 @@ class ToolContainerTest {
         assertFalse(scrollCanShowBottomFade(scrollValue = 0, scrollMaxValue = 0))
     }
 
+    @Test
+    fun scrollTopFadeOnlyAfterScrollingAwayFromTop() {
+        assertFalse(scrollCanShowTopFade(scrollValue = 0, scrollMaxValue = 100))
+        assertTrue(scrollCanShowTopFade(scrollValue = 1, scrollMaxValue = 100))
+        assertTrue(scrollCanShowTopFade(scrollValue = 100, scrollMaxValue = 100))
+        assertFalse(scrollCanShowTopFade(scrollValue = 0, scrollMaxValue = 0))
+        assertFalse(scrollCanShowTopFade(scrollValue = 10, scrollMaxValue = 0))
+    }
+
+    @Test
+    fun fullViewTopFadeVisibleAfterFirstRowScrolls() {
+        assertFalse(fullViewTopFadeVisible(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0))
+        assertTrue(fullViewTopFadeVisible(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 1))
+        assertTrue(fullViewTopFadeVisible(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
+    }
+
     // ---- nested scroll consume/yield decision ----
 
     @Test

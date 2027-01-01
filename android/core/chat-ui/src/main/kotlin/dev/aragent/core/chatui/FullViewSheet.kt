@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -237,9 +238,10 @@ private fun FullViewDialogContent(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        // Persistent inset keeps the first output row
-                        // clear of the input/output divider.
-                        .padding(top = spacing.md, bottom = spacing.sm),
+                        // Small gap below the input/output divider
+                        // (8dp); scrolled content fades under the
+                        // divider inside the code/markdown bodies.
+                        .padding(top = spacing.sm, bottom = spacing.sm),
                 ) {
                     FullViewActiveBody(
                         activeTab = activeTab,
@@ -305,12 +307,20 @@ private fun FullViewActiveBody(
 ) {
     if (markdown) {
         val spacing = LocalAragentSpacingTokens.current
+        val scrollState = rememberScrollState()
+        val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
         // SelectionContainer parity with the code body: text in the
         // sheet stays selectable/copyable in both render modes.
         SelectionContainer {
             Box(
                 modifier = modifier
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
+                    // Top fade (draw-only) mirroring the tool-card
+                    // bodies: scrolled text darkens into the edge
+                    // it passes under.
+                    .scrollTopFade(topFadeColor) {
+                        scrollCanShowTopFade(scrollState.value, scrollState.maxValue)
+                    }
                     .padding(horizontal = spacing.md),
             ) {
                 MarkdownText(
@@ -507,14 +517,25 @@ internal fun FullViewCodeBodyFromLines(
     )
     val gutterWidth = rememberFullViewGutterWidth(startLine, lines.size)
     val hScroll = rememberScrollState()
+    val listState = rememberLazyListState()
+    val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
     val nowrapContentWidth = rememberFullViewNowrapWidth(lines, gutterWidth, wrap)
     Box(
-        modifier = modifier.then(
-            if (wrap) Modifier else Modifier.horizontalScroll(hScroll),
-        ),
+        modifier = modifier
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll))
+            // Top fade (draw-only): scrolled rows darken into the
+            // output body's top edge, mirroring the bottom fade
+            // pattern of the tool-card bodies.
+            .scrollTopFade(topFadeColor) {
+                fullViewTopFadeVisible(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                )
+            },
     ) {
         SelectionContainer {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
                     .padding(horizontal = spacing.md),

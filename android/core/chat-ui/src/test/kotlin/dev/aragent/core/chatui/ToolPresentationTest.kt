@@ -1167,15 +1167,18 @@ class ToolPresentationTest {
     }
 
     @Test
-    fun taskHeaderShowsRoleTitleAndShortPrompt() {
+    fun taskHeaderShowsGenericSubagentTitleAndShortPrompt() {
+        // Title is always the generic word: the concrete type
+        // (Explorer/Reviewer) lives only in the right-side meta pill.
+        assertEquals("Subagent", toolDisplayName("task"))
         val explorer = presentation(
             "task",
             """{"agent_type":"explorer","prompt":"find the parser"}""",
             output = "Report",
         )
-        assertEquals("Explorer", explorer.headerName)
+        assertEquals("Subagent", explorer.headerName)
         assertEquals(listOf("find the parser"), explorer.headerSegments)
-        assertEquals("Explorer find the parser", explorer.header)
+        assertEquals("Subagent find the parser", explorer.header)
         assertEquals("find the parser", explorer.collapsedInput)
         assertEquals(emptyList<String>(), explorer.factsLines)
 
@@ -1183,7 +1186,7 @@ class ToolPresentationTest {
             "task",
             """{"agent_type":"Reviewer","prompt":"review\n the   diff"}""",
         )
-        assertEquals("Reviewer", reviewer.headerName)
+        assertEquals("Subagent", reviewer.headerName)
         assertEquals(listOf("review the diff"), reviewer.headerSegments)
 
         val longPrompt = "a".repeat(80)
@@ -1194,8 +1197,127 @@ class ToolPresentationTest {
         assertEquals(listOf("a".repeat(51) + "…"), truncated.headerSegments)
 
         val unknownRole = presentation("task", """{"prompt":"no role"}""")
-        assertEquals("Task", unknownRole.headerName)
+        assertEquals("Subagent", unknownRole.headerName)
         assertEquals(listOf("no role"), unknownRole.headerSegments)
+    }
+
+    // ---- memory projection: structured rows, no raw ids/JSON ----
+
+    @Test
+    fun memoryRecallOutputProjectsStructuredRowsWithoutIds() {
+        val uuid = "3f8a2c1e-1234-4abc-9def-0123456789ab"
+        val p = presentation(
+            "recall",
+            """{"query":"parser"}""",
+            output = "Found 2 memories:\n" +
+                "- [$uuid] [project] Parser lives in src/Parser.kt\n" +
+                "  context: user asked about parsing\n" +
+                "- [other-id] [global] Prefer typed errors",
+        )
+        val display = p.memoryDisplay
+        assertEquals("Found 2 memories:", display?.headline)
+        assertEquals(2, display?.items?.size)
+        assertEquals("project", display?.items?.firstOrNull()?.scope)
+        assertEquals("Parser lives in src/Parser.kt", display?.items?.firstOrNull()?.body)
+        assertEquals("user asked about parsing", display?.items?.firstOrNull()?.context)
+        assertEquals("global", display?.items?.getOrNull(1)?.scope)
+        assertEquals("Prefer typed errors", display?.items?.getOrNull(1)?.body)
+        assertFalse(p.header.contains(uuid))
+        assertFalse(p.primaryText.contains(uuid))
+        assertFalse(p.primaryText.contains("other-id"))
+        assertTrue(p.factsLines.none { it.contains(uuid) })
+        assertEquals(
+            "Found 2 memories:\n" +
+                "- [project] Parser lives in src/Parser.kt\n" +
+                "  context: user asked about parsing\n" +
+                "- [global] Prefer typed errors",
+            p.primaryText,
+        )
+        assertEquals(listOf("parser"), p.headerSegments)
+    }
+
+    @Test
+    fun memoryReflectOutputProjectsStructuredRows() {
+        val p = presentation(
+            "reflect",
+            """{"query":"what do I know"}""",
+            output = "Based on recalled memories:\n\n- [id-1] [user] Likes dark mode\n  context: theme prefs",
+        )
+        assertEquals("Based on recalled memories:", p.memoryDisplay?.headline)
+        assertEquals(1, p.memoryDisplay?.items?.size)
+        assertEquals("user", p.memoryDisplay?.items?.firstOrNull()?.scope)
+        assertEquals("Likes dark mode", p.memoryDisplay?.items?.firstOrNull()?.body)
+        assertEquals("theme prefs", p.memoryDisplay?.items?.firstOrNull()?.context)
+        assertFalse(p.primaryText.contains("id-1"))
+    }
+
+    @Test
+    fun memoryNoHitsProjectsHeadlineOnly() {
+        val p = presentation(
+            "recall",
+            """{"query":"nothing"}""",
+            output = "No relevant memories found.",
+        )
+        assertEquals("No relevant memories found.", p.memoryDisplay?.headline)
+        assertEquals(emptyList<MemoryItemDisplay>(), p.memoryDisplay?.items)
+        assertEquals("No relevant memories found.", p.primaryText)
+    }
+
+    @Test
+    fun memoryRetainItemsArgsProjectWithoutJsonLeak() {
+        val p = presentation(
+            "retain",
+            """{"items":[{"content":"remember this","context":"why it matters"},{"content":"second fact"}]}""",
+            output = "2 memories stored.",
+        )
+        assertEquals("2 memories stored.", p.memoryDisplay?.headline)
+        assertEquals(2, p.memoryDisplay?.items?.size)
+        assertEquals("remember this", p.memoryDisplay?.items?.firstOrNull()?.body)
+        assertEquals("why it matters", p.memoryDisplay?.items?.firstOrNull()?.context)
+        assertEquals("second fact", p.memoryDisplay?.items?.getOrNull(1)?.body)
+        assertEquals("", p.collapsedInput)
+        assertFalse(p.header.contains("items"))
+        assertFalse(p.header.contains("content"))
+        assertFalse(p.primaryText.contains("{"))
+        assertTrue(p.factsLines.none { it.contains("remember this") })
+        assertEquals(
+            "2 memories stored.\n- remember this\n  context: why it matters\n- second fact",
+            p.primaryText,
+        )
+    }
+
+    @Test
+    fun memoryEditProjectsOpAndContentWithoutIds() {
+        val uuid = "3f8a2c1e-1234-4abc-9def-0123456789ab"
+        val p = presentation(
+            "memory_edit",
+            """{"op":"update","id":"$uuid","content":"new body text"}""",
+            output = "Memory $uuid updated.",
+        )
+        assertEquals("Memory updated.", p.memoryDisplay?.headline)
+        assertEquals(1, p.memoryDisplay?.items?.size)
+        assertEquals("new body text", p.memoryDisplay?.items?.firstOrNull()?.body)
+        assertEquals("update", p.memoryDisplay?.items?.firstOrNull()?.state)
+        assertFalse(p.header.contains(uuid))
+        assertFalse(p.primaryText.contains(uuid))
+        assertTrue(p.factsLines.none { it.contains(uuid) || it.contains("new body") })
+        assertEquals("Memory updated.\n- new body text", p.primaryText)
+    }
+
+    @Test
+    fun memoryUnparseablePayloadsFallBackToRawText() {
+        val rawOutput = "something else\n- not a memory row"
+        val unparseable = presentation("recall", """{"query":"q"}""", output = rawOutput)
+        assertNull(unparseable.memoryDisplay)
+        assertEquals(rawOutput, unparseable.primaryText)
+
+        val malformedItems = presentation(
+            "retain",
+            """{"items":[{"context":"only context"}]}""",
+            output = "1 memory stored.",
+        )
+        assertNull(malformedItems.memoryDisplay)
+        assertEquals("1 memory stored.", malformedItems.primaryText)
     }
 
     @Test
@@ -1209,7 +1331,7 @@ class ToolPresentationTest {
                 running = true,
             ),
         )
-        assertEquals("Explorer", streaming.headerName)
+        assertEquals("Subagent", streaming.headerName)
         assertEquals("find the par", streaming.collapsedInput)
     }
 

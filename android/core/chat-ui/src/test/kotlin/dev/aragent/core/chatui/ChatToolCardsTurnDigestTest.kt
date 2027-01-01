@@ -461,6 +461,31 @@ class ChatToolCardsTurnDigestTest {
         assertEquals("7.5s", turnPillLabelOf(withParam))
     }
 
+    @Test
+    fun digestTimePillUsesLiveAggregateWhileRunningAndSettledSumAfter() {
+        val settledTools = listOf(
+            tool(id = "1", name = "read", durationMs = 2_000L),
+            tool(id = "2", name = "bash", durationMs = 3_000L),
+        )
+        val settled = summarizeTurnDigest(settledTools)
+        assertEquals("5s", digestTimePillLabel(settledTools, settled, nowMs = null))
+
+        val runningTools = settledTools + tool(
+            id = "3",
+            name = "bash",
+            running = true,
+            startedAt = 10_000L,
+        )
+        val running = summarizeTurnDigest(runningTools)
+        assertTrue(running.isRunning)
+        // Ticker at 13s: settled 5s + running elapsed 3s.
+        assertEquals("8s", digestTimePillLabel(runningTools, running, nowMs = 13_000L))
+
+        val noDurationTools = listOf(tool(id = "1", name = "read", startedAt = 1_000L, finishedAt = 9_000L))
+        val noDuration = summarizeTurnDigest(noDurationTools)
+        assertNull(digestTimePillLabel(noDurationTools, noDuration, nowMs = null))
+    }
+
     // ---- slice 3.1: semantic summary, error badge, inline errors ----
 
     @Test

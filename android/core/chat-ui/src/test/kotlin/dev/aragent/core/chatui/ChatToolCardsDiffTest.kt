@@ -1,5 +1,8 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -32,6 +35,42 @@ class ChatToolCardsDiffTest {
         assertEquals(14.dp, grepGutterWidthDp(digitWidthDp = 7.dp, maxGutterChars = 2))
         assertEquals(35.dp, grepGutterWidthDp(digitWidthDp = 7.dp, maxGutterChars = 5))
         assertEquals(14.dp, grepGutterWidthDp(digitWidthDp = 7.dp, maxGutterChars = 0))
+    }
+
+    @Test
+    fun changedLineWhitespaceVisualizesLeadingTrailingTabsAndBreaks() {
+        assertEquals("····foo¶", visualizeChangedLineWhitespace("    foo"))
+        assertEquals("foo···¶", visualizeChangedLineWhitespace("foo   "))
+        assertEquals("→→foo¶", visualizeChangedLineWhitespace("\t\tfoo"))
+        assertEquals("foo→bar¶", visualizeChangedLineWhitespace("foo\tbar"))
+        // Internal spaces stay readable; only edges visualize.
+        assertEquals("··foo bar··¶", visualizeChangedLineWhitespace("  foo bar  "))
+        // Empty and whitespace-only changed lines stay visible.
+        assertEquals("¶", visualizeChangedLineWhitespace(""))
+        assertEquals("···¶", visualizeChangedLineWhitespace("   "))
+        assertEquals("→¶", visualizeChangedLineWhitespace("\t"))
+    }
+
+    @Test
+    fun diffWhitespaceAppliesOnlyToChangedRowsAndPreservesSpans() {
+        val styled = AnnotatedString(
+            "  foo  ",
+            listOf(AnnotatedString.Range(SpanStyle(color = Color.Red), 2, 5)),
+        )
+        val context = visualizeDiffWhitespace(styled, DiffKind.Context)
+        assertEquals("  foo  ", context.text)
+        assertEquals(Color.Red, context.spanStyles.single().item.color)
+
+        val added = visualizeDiffWhitespace(styled, DiffKind.Added)
+        assertEquals("··foo··¶", added.text)
+        val span = added.spanStyles.single()
+        assertEquals(2, span.start)
+        assertEquals(5, span.end)
+        assertEquals(Color.Red, span.item.color)
+
+        val removedEmpty = visualizeDiffWhitespace(AnnotatedString(""), DiffKind.Removed)
+        assertEquals("¶", removedEmpty.text)
+        assertTrue(removedEmpty.spanStyles.isEmpty())
     }
 
     @Test

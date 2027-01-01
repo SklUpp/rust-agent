@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 
 
 /** Workspace root for display-relative paths in tool headers; "" = unknown. */
@@ -30,6 +31,182 @@ internal fun askSelectedOptionTexts(presentation: ToolPresentation): Set<String>
 internal fun formatAskAnswers(answers: List<String>): List<String> =
     answers.map { it.trim() }.filter { it.isNotEmpty() }
         .mapIndexed { index, answer -> "${index + 1}. $answer" }
+
+private val MEMORY_TOOL_NAMES_DISPLAY: Set<String> =
+    setOf("memory", "recall", "retain", "reflect", "memory_edit")
+
+private val MEMORY_FOUND_HEADLINE_REGEX = Regex("""^Found \d+ memor(?:y|ies):$""")
+private val MEMORY_STORED_HEADLINE_REGEX = Regex("""^\d+ memor(?:y|ies) stored\.$""")
+private val MEMORY_ITEM_LINE_REGEX = Regex("""^-\s+\[([^\]]+)\]\s+\[([^\]]+)\]\s+(.*)$""")
+private val MEMORY_EDIT_HEADLINE_REGEX = Regex("""^Memory\s+\S+\s+(updated|forgotten|invalidated)\b.*$""")
+private const val MEMORY_CONTEXT_PREFIX = "context:"
+private val MEMORY_NO_HITS_LINES: Set<String> = setOf(
+    "No relevant memories found.",
+    "No relevant information found to reflect on.",
+)
+private const val MEMORY_REFLECT_HEADLINE = "Based on recalled memories:"
+
+/** Structured memory projection for one memory-family call, or null
+ *  when the payload does not parse (callers keep the raw-text
+ *  fallback). Sources, in order: engine recall/reflect output lines
+ *  (`- [<id>] [<scope>] body` plus indented `context:` continuations,
+ *  ids dropped), `retain` `items` args (`content`/`context` per
+ *  item), and `memory_edit` args/output (op as state, new content as
+ *  body, ids stripped from the status headline). */
+internal fun memoryDisplayOf(
+    toolName: String,
+    args: Map<String, JsonValue>?,
+    outputText: String,
+): MemoryDisplay? {
+    if (toolName !in MEMORY_TOOL_NAMES_DISPLAY) return null
+    return when (toolName) {
+        "retain" -> memoryDisplayFromItems(args, outputText)
+        "memory_edit" -> memoryDisplayFromEdit(args, outputText)
+        else -> memoryDisplayFromOutput(outputText)
+            ?: memoryDisplayFromItems(args, outputText)
+            ?: memoryDisplayFromEdit(args, outputText)
+    }
+}
+
+private fun isMemoryOutputHeadline(headline: String): Boolean =
+    headline in MEMORY_NO_HITS_LINES || headline == MEMORY_REFLECT_HEADLINE ||
+        MEMORY_FOUND_HEADLINE_REGEX.matches(headline)
+
+/** Item rows after the headline at [headlineIndex]; null when any
+ *  non-blank line is neither an item row nor a `context:`
+ *  continuation (strict: the caller falls back to raw text). */
+private fun memoryItemsFromLines(
+    lines: List<String>,
+    headlineIndex: Int,
+): List<MemoryItemDisplay>? {
+    val items = ArrayList<MemoryItemDisplay>()
+    var parsed = true
+    var index = headlineIndex + 1
+    while (parsed && index < lines.size) {
+        val line = lines[index].trim()
+        val itemMatch = MEMORY_ITEM_LINE_REGEX.matchEntire(line)
+        val context = line.removePrefix(MEMORY_CONTEXT_PREFIX).trim()
+        parsed = when {
+            line.isEmpty() -> true
+            itemMatch != null && itemMatch.groupValues[3].isNotBlank() -> {
+                items += MemoryItemDisplay(
+                    body = itemMatch.groupValues[3].trim(),
+                    scope = itemMatch.groupValues[2].trim().takeIf { it.isNotEmpty() },
+                )
+                true
+            }
+            items.isNotEmpty() && line.startsWith(MEMORY_CONTEXT_PREFIX) &&
+                context.isNotEmpty() -> {
+                items[items.lastIndex] = items.last().copy(context = context)
+                true
+            }
+            else -> false
+        }
+        index++
+    }
+    return if (parsed) items else null
+}
+
+/** Recall/reflect engine output -> display. Strict: any non-blank
+ *  line that is neither the headline, an item row, nor a `context:`
+ *  continuation rejects the whole payload (raw fallback). */
+internal fun memoryDisplayFromOutput(outputText: String): MemoryDisplay? {
+    val lines = splitVerbatimLines(outputText)
+    val headlineIndex = lines.indexOfFirst { it.isNotBlank() }
+    val headline = lines.getOrNull(headlineIndex)?.trim()
+    val items = if (headline != null && isMemoryOutputHeadline(headline)) {
+        memoryItemsFromLines(lines, headlineIndex)
+    } else {
+        null
+    }
+    val hasItems = !items.isNullOrEmpty() ||
+        headline in MEMORY_NO_HITS_LINES ||
+        (headline != null && MEMORY_FOUND_HEADLINE_REGEX.matches(headline))
+    return if (headline != null && items != null && hasItems) {
+        MemoryDisplay(headline = headline, items = items)
+    } else {
+        null
+    }
+}
+
+/** One raw `items` entry -> display row; null when malformed. */
+private fun memoryItemOf(raw: JsonValue): MemoryItemDisplay? = when (raw) {
+    is JsonValue.Obj -> raw.stringFieldOf("content", "body", "text")
+        ?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { body ->
+            MemoryItemDisplay(
+                body = body,
+                context = raw.stringFieldOf("context")?.trim()?.takeIf { it.isNotEmpty() },
+                scope = raw.stringFieldOf("scope")?.trim()?.takeIf { it.isNotEmpty() },
+                state = raw.stringFieldOf("state", "status")?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        }
+    is JsonValue.Str -> raw.value.trim().takeIf { it.isNotEmpty() }
+        ?.let { MemoryItemDisplay(body = it) }
+    is JsonValue.Scalar -> raw.value.trim().takeIf { it.isNotEmpty() }
+        ?.let { MemoryItemDisplay(body = it) }
+    is JsonValue.Arr -> null
+}
+
+/** `retain` args `items` (`{content, context}` objects, or bare
+ *  strings) -> display rows; the engine `N memories stored.`
+ *  headline is kept when present. Malformed entries reject the
+ *  whole payload so the card never shows partial raw JSON. */
+internal fun memoryDisplayFromItems(
+    args: Map<String, JsonValue>?,
+    outputText: String = "",
+): MemoryDisplay? {
+    val rawItems = (args?.get("items") as? JsonValue.Arr)?.items
+    val parsed = rawItems?.takeIf { it.isNotEmpty() }?.map(::memoryItemOf)
+    val headline = splitVerbatimLines(outputText).firstOrNull { it.isNotBlank() }
+        ?.trim()?.takeIf { MEMORY_STORED_HEADLINE_REGEX.matches(it) }.orEmpty()
+    return if (parsed != null && parsed.none { it == null }) {
+        MemoryDisplay(headline = headline, items = parsed.filterNotNull())
+    } else {
+        null
+    }
+}
+
+/** `memory_edit` args/output -> display: op word as the item state,
+ *  new `content` as the body, and the engine status sentence with
+ *  record ids (including any replacement id) stripped. */
+internal fun memoryDisplayFromEdit(
+    args: Map<String, JsonValue>?,
+    outputText: String,
+): MemoryDisplay? {
+    val op = verbatimStringArg(args, "op")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val content = verbatimStringArg(args, "content", "body", "text")
+        ?.trim()?.takeIf { it.isNotEmpty() }
+    val headline = splitVerbatimLines(outputText)
+        .firstNotNullOfOrNull { line ->
+            MEMORY_EDIT_HEADLINE_REGEX.matchEntire(line.trim())
+                ?.let { "Memory ${it.groupValues[1]}." }
+        }.orEmpty()
+    if (op == null && content == null && headline.isEmpty()) return null
+    val items = if (content == null) {
+        emptyList()
+    } else {
+        listOf(MemoryItemDisplay(body = content, state = op))
+    }
+    return MemoryDisplay(headline = headline, items = items)
+}
+
+/** Plain-text form of a [MemoryDisplay] for `primaryText` (full view
+ *  and card-level copy sources): headline, then one `- [scope] body`
+ *  row per item with indented `context:` lines. No ids, no JSON. */
+internal fun memoryDisplayPlainText(display: MemoryDisplay): String = buildString {
+    if (display.headline.isNotBlank()) append(display.headline)
+    display.items.forEach { item ->
+        if (isNotEmpty()) append('\n')
+        append("- ")
+        item.scope?.takeIf { it.isNotBlank() }?.let { append("[$it] ") }
+        append(item.body)
+        item.context?.takeIf { it.isNotBlank() }?.let {
+            append("\n  context: ")
+            append(it)
+        }
+    }
+}
 
 /** Parse one embedded diff line (`-N:text` plain preview, `-N|text`
  *  numbered, unnumbered `+text`, or the standalone `…` hunk separator)
@@ -139,6 +316,29 @@ internal fun stripStagedAstEditInstructionLines(text: String): String {
     return kept.dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }.joinToString("\n")
 }
 
+/** One projected memory record for card rendering: [body] is the
+ *  readable memory text; [context] is optional supporting context;
+ *  [scope] / [state] render as chips. Raw record ids are never
+ *  projected (see [memoryDisplayOf]). */
+@Immutable
+internal data class MemoryItemDisplay(
+    val body: String,
+    val context: String? = null,
+    val scope: String? = null,
+    val state: String? = null,
+)
+
+/** Structured memory projection of one memory-family tool call
+ *  (recall / reflect / retain / memory_edit): a readable [headline]
+ *  (record count or status sentence, ids stripped) plus per-record
+ *  rows. Null in [ToolPresentation.memoryDisplay] means unparseable:
+ *  the card falls back to the raw output text. */
+@Immutable
+internal data class MemoryDisplay(
+    val headline: String = "",
+    val items: List<MemoryItemDisplay> = emptyList(),
+)
+
 /** One structured `web_search` source from engine `details.sources`. */
 @Immutable
 internal data class WebSource(
@@ -232,6 +432,11 @@ internal data class ToolPresentation(
     /** Structured web_search sources from engine `details.sources` (see
      *  [webSourcesOf]); empty when absent, malformed, or non-web_search. */
     val sources: List<WebSource> = emptyList(),
+    /** Structured memory projection (see [memoryDisplayOf]); null for
+     *  non-memory tools and unparseable memory payloads, where the
+     *  card keeps the raw [primaryText] fallback. When present,
+     *  [primaryText] is the plain-text projection of this display. */
+    val memoryDisplay: MemoryDisplay? = null,
     /** Grep matches grouped by file (expanded view); empty for non-grep
      *  tools or unparseable output. */
     val grepGroups: List<GrepFileGroup> = emptyList(),
@@ -709,6 +914,9 @@ internal fun buildToolPresentation(
     val grepParsed = if (toolName == "grep") grepGroupsOf(outputText) else null
     val astGrepParsed = if (toolName == "ast_grep") astGrepGroupsOf(outputText) else null
     val webSources = if (toolName == "web_search") webSourcesOf(detailsRoot) else emptyList()
+    // Structured memory projection (recall/reflect/retain/memory_edit);
+    // raw ids and raw `items` JSON never reach the fields below.
+    val memoryDisplay = memoryDisplayOf(toolName, args, outputText)
     // Header match count is a grep-only segment; ast_grep stays a
     // single `pattern in path` token (its count lives in the body).
     val grepMatchCountForHeader = grepParsed?.groups?.sumOf { it.matches.size } ?: 0
@@ -754,13 +962,18 @@ internal fun buildToolPresentation(
     } else {
         allDiffLines
     }
+    // Memory cards render the structured projection; primaryText
+    // carries its plain-text form so copy/full-view stay readable
+    // (raw engine output remains in outputText for the copy menu).
+    val presentedPrimaryText = memoryDisplay?.let(::memoryDisplayPlainText)
+        ?: singleDiffPrimaryText
     return ToolPresentation(
         header = header,
         inputText = inputText,
         outputText = outputText,
         diffLines = presentedDiffLines,
         detailsDiffPresent = detailsDiffPresent,
-        primaryText = singleDiffPrimaryText,
+        primaryText = presentedPrimaryText,
         collapsedInput = collapsedInput,
         argsText = argsText,
         targetLine = targetLine,
@@ -788,6 +1001,7 @@ internal fun buildToolPresentation(
         todoBeforeDoneTitles = todoBeforeDoneTitles,
         images = toolImagesFromDetails(detailsRoot),
         sources = webSources,
+        memoryDisplay = memoryDisplay,
         grepGroups = grepParsed?.groups ?: astGrepParsed?.groups ?: emptyList(),
         // ast_grep groups reuse the grep slots; its query is a pattern
         // (regex fragment), never a literal highlight query.
@@ -830,6 +1044,10 @@ internal fun toolDisplayName(toolName: String): String {
         return when (lowered) {
             "ast_grep" -> "AST grep"
             "ast_edit" -> "AST edit"
+            // Generic subagent word everywhere: the concrete type
+            // (Explorer/Reviewer) lives only in the right-side meta
+            // pill (see taskMetaPill), never in a title.
+            "task" -> "Subagent"
             "think" -> "Note"
             "xd-resolve" -> "Apply AST"
             "xd-reject" -> "Discard AST"
@@ -1121,7 +1339,7 @@ internal fun headerPartsPresentation(
         // [todoHeaderProgress]); the current item lives in the body.
         "todo" -> HeaderParts(displayName)
         "think" -> HeaderParts(displayName)
-        "task" -> taskHeaderParts(args, tool, displayName, collapsedInput)
+        "task" -> taskHeaderParts(collapsedInput)
         "web_search" -> {
             val failed = tool.isError || toolDetailsFailed(tool)
             val detailCount = detailsRoot
@@ -1447,6 +1665,19 @@ private fun collapsedInputLine(
         "git" -> verbatimStringArg(args, "op")
             ?: partialStringField(tool.args, "op")
             ?: partialStringField(tool.argsPreview, "op")
+        // Memory family: query/op words only. Raw `items` JSON, record
+        // ids and edit content never reach the collapsed header; the
+        // structured body projection carries the readable text.
+        "recall", "reflect" -> verbatimStringArg(args, "query")
+            ?: partialStringField(tool.args, "query")
+            ?: partialStringField(tool.argsPreview, "query")
+        "retain" -> ""
+        "memory_edit" -> verbatimStringArg(args, "op")
+            ?: partialStringField(tool.args, "op")
+            ?: partialStringField(tool.argsPreview, "op")
+        "memory" -> verbatimStringArg(args, "query", "op")
+            ?: partialStringField(tool.args, "query", "op")
+            ?: partialStringField(tool.argsPreview, "query", "op")
         else -> toolTargetSummary(toolName, args)
             ?: args?.entries?.firstOrNull()?.let { "${it.key}: ${inlineValue(it.value)}" }
             ?: partialStringField(tool.args, "path", "pattern", "query", "pat")
@@ -1454,23 +1685,8 @@ private fun collapsedInputLine(
     return raw?.replace('\n', ' ')?.trim().orEmpty()
 }
 
-/** `task` subagent role title from `agent_type` (`explorer` ->
- *  `Explorer`, `reviewer` -> `Reviewer`); null when absent/unknown
- *  (caller keeps the generic `Task` display name). */
-private fun taskRoleTitle(args: Map<String, JsonValue>?, tool: ToolRun): String? {
-    val role = verbatimStringArg(args, "agent_type")
-        ?: partialStringField(tool.args, "agent_type")
-        ?: partialStringField(tool.argsPreview, "agent_type")
-        ?: return null
-    return when (role.trim().lowercase()) {
-        "explorer" -> "Explorer"
-        "reviewer" -> "Reviewer"
-        else -> null
-    }
-}
-
 /** Short single-line prompt preview for a `task` call: the header
- *  carries role + prompt in slot 2, never the raw args JSON. */
+ *  carries the generic title + prompt in slot 2, never the raw args JSON. */
 private fun taskPromptShort(args: Map<String, JsonValue>?, tool: ToolRun): String {
     val raw = verbatimStringArg(args, "prompt")
         ?: partialStringField(tool.args, "prompt")
@@ -1479,19 +1695,17 @@ private fun taskPromptShort(args: Map<String, JsonValue>?, tool: ToolRun): Strin
     return endTruncate(raw.replace(WHITESPACE_RUN_REGEX, " ").trim())
 }
 
-/** Header parts for a `task` call: role title + short prompt in slot 2. */
-private fun taskHeaderParts(
-    args: Map<String, JsonValue>?,
-    tool: ToolRun,
-    displayName: String,
-    collapsedInput: String,
-): HeaderParts {
-    val title = taskRoleTitle(args, tool) ?: displayName
+/** Header parts for a `task` call: the generic `Subagent` title plus
+ *  the short prompt in slot 2. The concrete subagent type
+ *  (`Explorer` / `Reviewer` from `agent_type`) renders ONLY as the
+ *  right-side meta pill (see `taskMetaPill`), never duplicated in
+ *  the title; unknown/missing types keep the same generic title. */
+private fun taskHeaderParts(collapsedInput: String): HeaderParts {
     val prompt = collapsedInput.trim().takeIf { it.isNotEmpty() }
     return if (prompt == null) {
-        HeaderParts(title)
+        HeaderParts("Subagent")
     } else {
-        HeaderParts(title, listOf(prompt), " ", listOf(HeaderTokenKind.Value))
+        HeaderParts("Subagent", listOf(prompt), " ", listOf(HeaderTokenKind.Value))
     }
 }
 
@@ -1697,6 +1911,10 @@ private fun factsPresentation(
         // Ask carries no N/multi facts; the first question is the
         // collapsed facts container itself.
         "ask" -> emptyList()
+        // Memory family carries no bare-value facts: ids, edit
+        // content and raw `items` would leak through the generic
+        // fallback below (the structured body carries the text).
+        "memory", "recall", "retain", "reflect", "memory_edit" -> emptyList()
         "edit", "apply_patch", "ast_edit", "write", "think", "task" -> emptyList()
         else -> {
             val declared = headerDeclaredArgKeys(toolName, args, collapsedInput)
@@ -1848,6 +2066,69 @@ internal fun diffDisplayRows(
         i = j
     }
     return rows
+}
+
+private const val DIFF_WHITESPACE_SPACE_GLYPH = '·'
+private const val DIFF_WHITESPACE_TAB_GLYPH = '→'
+private const val DIFF_WHITESPACE_LINE_BREAK_GLYPH = '¶'
+
+/** Visualize whitespace of one CHANGED diff line as midline glyphs:
+ *  leading and trailing spaces become `·`, tabs (anywhere) become
+ *  `→`, and a trailing `¶` marks the line break (an empty changed
+ *  line renders as just `¶`, so blank additions/removals stay
+ *  visible). Internal spaces are left alone for readability. The
+ *  transform is 1:1 per character (plus the final `¶`), so syntax
+ *  span offsets stay valid. Pure; context lines never pass here. */
+internal fun visualizeChangedLineWhitespace(text: String): String {
+    if (text.isEmpty()) return DIFF_WHITESPACE_LINE_BREAK_GLYPH.toString()
+    val chars = text.toCharArray()
+    var leadingEnd = 0
+    while (leadingEnd < chars.size && (chars[leadingEnd] == ' ' || chars[leadingEnd] == '\t')) {
+        leadingEnd++
+    }
+    var trailingStart = chars.size
+    while (trailingStart > 0 && (chars[trailingStart - 1] == ' ' || chars[trailingStart - 1] == '\t')) {
+        trailingStart--
+    }
+    for (index in chars.indices) {
+        when {
+            chars[index] == '\t' -> chars[index] = DIFF_WHITESPACE_TAB_GLYPH
+            chars[index] == ' ' && (index < leadingEnd || index >= trailingStart) ->
+                chars[index] = DIFF_WHITESPACE_SPACE_GLYPH
+        }
+    }
+    return String(chars) + DIFF_WHITESPACE_LINE_BREAK_GLYPH
+}
+
+/** Span-preserving [visualizeChangedLineWhitespace] for one diff row:
+ *  [DiffKind.Context] rows return unchanged; Added/Removed rows get
+ *  glyph replacements with every existing span kept at its original
+ *  offsets (the appended `¶` carries no span and inherits the row
+ *  color). Span styles beyond the original length are clipped. */
+internal fun visualizeDiffWhitespace(text: AnnotatedString, kind: DiffKind): AnnotatedString {
+    val visualized = if (kind == DiffKind.Context) {
+        text.text
+    } else {
+        visualizeChangedLineWhitespace(text.text)
+    }
+    return if (kind == DiffKind.Context || visualized == text.text) {
+        text
+    } else {
+        AnnotatedString(
+            visualized,
+            text.spanStyles.clippedTo(text.length),
+            text.paragraphStyles.clippedTo(text.length),
+        )
+    }
+}
+
+/** Ranges of this list clipped to `[0, maxLength)`; empty results
+ *  (zero-width at the cut) are dropped. */
+private fun <T> List<AnnotatedString.Range<T>>.clippedTo(
+    maxLength: Int,
+): List<AnnotatedString.Range<T>> = mapNotNull { range ->
+    val end = minOf(range.end, maxLength)
+    if (range.start < end) AnnotatedString.Range(range.item, range.start, end) else null
 }
 
 /** Display number for a folded-diff row: the entry aligned with the

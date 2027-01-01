@@ -2239,6 +2239,15 @@ fun ToolExecutionCard(
                         OutputWarnFooter(presentation.warnings)
                     }
                 }
+                presentation.memoryDisplay != null -> {
+                    // Structured memory rows (see MemoryDisplayView);
+                    // unparseable payloads keep the raw fallback below.
+                    MemoryDisplayView(
+                        display = presentation.memoryDisplay,
+                        wrap = wrap,
+                    )
+                    OutputWarnFooter(presentation.warnings)
+                }
                 presentation.primaryText.isNotEmpty() -> {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         taskReportBody(
@@ -2982,6 +2991,74 @@ private fun TodoBodyView(
 internal fun grepGutterWidthDp(digitWidthDp: Dp, maxGutterChars: Int): Dp =
     digitWidthDp * maxOf(2, maxGutterChars)
 
+/** Structured memory body: headline plus one readable row per memory
+ *  record — scope/state chips (meta pills), body text, and muted
+ *  context. Raw record ids and raw `items` JSON never render here
+ *  (see [memoryDisplayOf]); unparseable payloads never reach this
+ *  view (the generic raw-text branch handles them). */
+@Composable
+@Suppress("FunctionNaming")
+private fun MemoryDisplayView(
+    display: MemoryDisplay,
+    wrap: Boolean,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val syntax = LocalToolSyntaxColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        if (display.headline.isNotBlank()) {
+            Text(
+                text = display.headline,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                softWrap = wrap,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        display.items.forEach { item ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+            ) {
+                val chips = buildList {
+                    item.scope?.takeIf { it.isNotBlank() }?.let {
+                        add(MetaPillSegment(text = it, icon = MetaPillIcon.Memory))
+                    }
+                    item.state?.takeIf { it.isNotBlank() }?.let {
+                        add(MetaPillSegment(text = it))
+                    }
+                }
+                if (chips.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        chips.forEach { chip -> ToolMetaPill(spec = chip) }
+                    }
+                }
+                Text(
+                    text = item.body,
+                    style = AragentMono.label,
+                    color = syntax.output,
+                    softWrap = wrap,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                item.context?.takeIf { it.isNotBlank() }?.let { context ->
+                    Text(
+                        text = context,
+                        style = AragentMono.label,
+                        color = syntax.meta,
+                        softWrap = wrap,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Grep expanded body: per-file header with match count, matches under
  *  it with the literal query substring highlighted, head-capped at
  *  [TOOL_INLINE_MATCH_CAP] matches (per-file headers preserved; groups
@@ -2990,7 +3067,6 @@ internal fun grepGutterWidthDp(digitWidthDp: Dp, maxGutterChars: Int): Dp =
  *  ([shouldHideGrepGroupHeader]). Trailer lines render after. Two
  *  columns per match (gutter + weighted code) so wrapped
  *  continuations align under the code, not the gutter. */
-
 @Composable
 private fun GrepGroupsView(
     groups: List<GrepFileGroup>,
@@ -3510,10 +3586,21 @@ fun DiffLinesView(
                             DiffKind.Context -> null
                         }
                         val highlightedLine = highlightedLines.getOrNull(row.sourceIndex)
-                        val rowText = if (highlightedLine != null && highlightedLine.length > 1) {
+                        // Changed (Added/Removed) rows visualize
+                        // whitespace glyphs span-preservingly (see
+                        // visualizeDiffWhitespace); context rows stay
+                        // byte-identical to the highlighted text.
+                        val baseRowText = if (highlightedLine != null && highlightedLine.length > 1) {
                             highlightedLine.subSequence(1, highlightedLine.length)
+                        } else if (line.text.isEmpty() && line.kind != DiffKind.Context) {
+                            // Empty changed line: the glyph helper
+                            // renders it as a lone line-break mark.
+                            AnnotatedString("")
                         } else {
                             AnnotatedString(line.text.ifEmpty { " " })
+                        }
+                        val rowText = remember(line, highlightedLine) {
+                            visualizeDiffWhitespace(baseRowText, line.kind)
                         }
                         Row(
                             modifier = Modifier

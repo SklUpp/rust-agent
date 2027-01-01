@@ -182,7 +182,11 @@ private const val SYNTAX_NUMBER_ALPHA = 0.72f
 private const val SYNTAX_COMMENT_ALPHA = 0.48f
 
 /** Bottom gradient fade height on clipped scrollable bodies (wave 1.2). */
-private val TOOL_SCROLL_BOTTOM_FADE_HEIGHT: Dp = 20.dp
+internal val TOOL_SCROLL_BOTTOM_FADE_HEIGHT: Dp = 20.dp
+
+/** Top gradient fade height, mirroring the bottom fade: scrolled
+ *  content fades into the compartment edge it passes under. */
+internal val TOOL_SCROLL_TOP_FADE_HEIGHT: Dp = 20.dp
 
 /** Input bottom padding for `:outline` reads. */
 private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
@@ -395,6 +399,43 @@ internal fun readShouldHideGutter(target: String?, lines: List<String>): Boolean
 /** True while the body can still scroll forward. */
 internal fun scrollCanShowBottomFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
     scrollMaxValue > 0 && scrollValue < scrollMaxValue
+
+/** True while the body has scrolled back from its top (content is
+ *  passing under the top edge, mirroring [scrollCanShowBottomFade]). */
+internal fun scrollCanShowTopFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
+    scrollMaxValue > 0 && scrollValue > 0
+
+/** True while a full-view code body has scrolled away from its first
+ *  row (content passing under the top edge). Pure; unit-tested. */
+internal fun fullViewTopFadeVisible(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+): Boolean = firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset > 0
+
+/** Draw-only top fade over scrolled content (mirrors the bottom fade
+ *  in [ToolScrollableContent]): when [visible] reads true in the draw
+ *  phase, paints a [TOOL_SCROLL_TOP_FADE_HEIGHT] gradient from
+ *  [fadeColor] to transparent over the top edge. No layout or
+ *  hit-testing change. */
+internal fun Modifier.scrollTopFade(
+    fadeColor: Color,
+    visible: () -> Boolean,
+): Modifier = drawWithContent {
+    drawContent()
+    if (visible()) {
+        val fadeHeightPx = TOOL_SCROLL_TOP_FADE_HEIGHT.toPx()
+        val fadeBottom = minOf(fadeHeightPx, size.height)
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(fadeColor, Color.Transparent),
+                startY = 0f,
+                endY = fadeBottom,
+            ),
+            topLeft = Offset(0f, 0f),
+            size = Size(size.width, fadeBottom),
+        )
+    }
+}
 
 /** Collapsed multi-file Read preview: first path plus `+<N-1>`. Pure. */
 internal fun collapsedReadHeader(paths: List<String>): String? = when {
@@ -968,9 +1009,10 @@ private fun ToolOutputCompartment(
                 } else {
                     spacing.md
                 },
-                // Keep the first output row clear of the input
-                // divider instead of hugging it.
-                top = spacing.md,
+                // Small gap below the input divider (8dp): scrolled
+                // content fades under the divider via the top fade
+                // in ToolScrollableContent instead of a large inset.
+                top = spacing.sm,
                 bottom = spacing.sm,
             ),
             onOverflowChange = onOverflowChange,
@@ -1046,6 +1088,7 @@ private fun ToolScrollableContent(
     wrap: Boolean,
     modifier: Modifier = Modifier,
     bottomFadeColor: Color? = null,
+    topFadeColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onOverflowChange: ((Boolean) -> Unit)? = null,
     overlay: @Composable BoxScope.(Boolean) -> Unit = {},
@@ -1061,6 +1104,7 @@ private fun ToolScrollableContent(
     }
     val scrolling = verticalState.isScrollInProgress || horizontalState.isScrollInProgress
     val fadeColor = bottomFadeColor ?: MaterialTheme.colorScheme.background
+    val topFade = topFadeColor ?: fadeColor
     val direction = LocalLayoutDirection.current
     val topInset = contentPadding.calculateTopPadding()
     val bottomInset = contentPadding.calculateBottomPadding()
@@ -1068,15 +1112,34 @@ private fun ToolScrollableContent(
         start = contentPadding.calculateStartPadding(direction),
         end = contentPadding.calculateEndPadding(direction),
     )
-    val viewportMaxHeight = (maxHeight - topInset - bottomInset)
+    // The top inset lives inside the scrolled content (not on the
+    // viewport box) so scrolled rows pass under the compartment's
+    // top edge and fade there; the bottom inset stays outside.
+    val viewportMaxHeight = (maxHeight - bottomInset)
         .coerceAtLeast(0.dp)
     Box(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = topInset, bottom = bottomInset)
+                .padding(bottom = bottomInset)
                 .drawWithContent {
                     drawContent()
+                    // Top fade while scrolled away from the top
+                    // (draw-only, mirroring the bottom fade below):
+                    // content darkens into the edge it passes under.
+                    if (scrollCanShowTopFade(verticalState.value, verticalState.maxValue)) {
+                        val fadeHeightPx = TOOL_SCROLL_TOP_FADE_HEIGHT.toPx()
+                        val fadeBottom = minOf(fadeHeightPx, size.height)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(topFade, Color.Transparent),
+                                startY = 0f,
+                                endY = fadeBottom,
+                            ),
+                            topLeft = Offset(0f, 0f),
+                            size = Size(size.width, fadeBottom),
+                        )
+                    }
                     // Bottom fade while forward-scrollable (draw-only);
                     // independent of the scrollbar fade alpha below.
                     if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
@@ -1141,13 +1204,21 @@ private fun ToolScrollableContent(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontalPadding),
+                            .padding(
+                                start = horizontalPadding.calculateStartPadding(direction),
+                                end = horizontalPadding.calculateEndPadding(direction),
+                                top = topInset,
+                            ),
                         content = content,
                     )
                 } else {
                     Box(modifier = Modifier.horizontalScroll(horizontalState)) {
                         Column(
-                            modifier = Modifier.padding(horizontalPadding),
+                            modifier = Modifier.padding(
+                                start = horizontalPadding.calculateStartPadding(direction),
+                                end = horizontalPadding.calculateEndPadding(direction),
+                                top = topInset,
+                            ),
                             content = content,
                         )
                     }

@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -23,6 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
@@ -493,11 +497,21 @@ internal fun digestFailedCountLabel(tools: List<ToolRun>): String? =
         .takeIf { it > 0 }
         ?.let { "×$it" }
 
-/** Turn-duration pill label: null while running (the live exec pill
- *  ticks; a second ticking pill would flicker). Pure helper kept for
- *  its tests; the semantic header no longer renders a duration chip. */
+/** Settled turn-duration pill label: null while running (the live
+ *  aggregate ticks instead, see [digestTimePillLabel]). */
 internal fun turnPillLabelOf(digest: TurnDigest): String? =
     if (digest.isRunning) null else digest.durationMs?.let { formatDuration(it) }
+
+/** Aggregate time-pill label for the digest header contour: the live
+ *  aggregate ([aggregatePillLabel] — settled durations plus running
+ *  elapsed when [nowMs] is supplied from the ticker) while running,
+ *  else the settled turn duration. Null when no duration is known.
+ *  Pure; unit-tested. */
+internal fun digestTimePillLabel(
+    tools: List<ToolRun>,
+    digest: TurnDigest,
+    nowMs: Long?,
+): String? = aggregatePillLabel(tools, nowMs) ?: turnPillLabelOf(digest)
 
 /** Localized label set shared by the digest header and tool rows so
  *  a reused digest presentation renders identically to the card's
@@ -645,17 +659,48 @@ fun TurnDigestHeaderRow(
     val expandStateDescription = stringResource(
         if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
     )
+    // Aggregate time restored as a small pill embedded in the header
+    // contour's bottom-right edge (left of the chevron column):
+    // visible in both collapsed and expanded states because the
+    // header row always renders. The digest rows are separate
+    // LazyColumn items in the host, so the contour wraps this header
+    // row; expanded rows render below it outside the contour.
+    // Running groups tick via the shared ticker (derivedStateOf, so
+    // only this label recomposes per tick); the pill is static (no
+    // animation), and its colors are theme tokens.
+    val ticker = LocalTickerMs.current
+    val tickEnabled = remember(tools) { aggregateElapsedTickEnabled(tools) }
+    val timePillLabel: String? by remember(tools, digest, tickEnabled) {
+        derivedStateOf {
+            val nowMs = if (tickEnabled) {
+                ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
+            } else {
+                null
+            }
+            digestTimePillLabel(tools, digest, nowMs)
+        }
+    }
+    val contourShape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = spacing.md, end = spacing.sm),
+            .padding(start = spacing.md, end = spacing.sm)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, contourShape)
+            .clip(contourShape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = dimens.touchTarget)
                 .clickable(onClick = onToggle)
-                .semantics { stateDescription = expandStateDescription },
+                .semantics { stateDescription = expandStateDescription }
+                // Inner horizontal inset inside the contour; the
+                // bottom strip reserves room for the time pill so it
+                // never overlaps the badges/chevron row.
+                .padding(
+                    horizontal = spacing.sm,
+                    bottom = if (timePillLabel != null) spacing.lg else 0.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
@@ -716,6 +761,37 @@ fun TurnDigestHeaderRow(
                 ChevronGlyph(expanded = expanded)
             }
         }
+        timePillLabel?.let { label ->
+            // Draw-only overlay (no pointer input): clicks still
+            // reach the header toggle underneath.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = dimens.touchTarget + spacing.xs,
+                        bottom = spacing.xxs,
+                    ),
+            ) {
+                DigestTimePill(label = label)
+            }
+        }
+    }
+}
+
+/** Aggregate time pill on the digest header contour: the shared meta
+ *  pill visuals ringed by the contour outline color so it reads as
+ *  embedded in the contour border. Non-clickable text. */
+@Composable
+@Suppress("FunctionNaming")
+private fun DigestTimePill(label: String) {
+    val spacing = LocalAragentSpacingTokens.current
+    val shape = RoundedCornerShape(spacing.dense)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+    ) {
+        ToolMetaPill(spec = MetaPillSegment(text = label))
     }
 }
 
