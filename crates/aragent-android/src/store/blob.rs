@@ -262,6 +262,7 @@ impl BlobStore {
 		referenced: &HashSet<String>,
 		budget_bytes: u64,
 	) -> Result<usize> {
+		let scan_start = self.total_size.load(Ordering::Relaxed);
 		let entries = fs::read_dir(&self.root).map_err(io_error)?;
 		let now = SystemTime::now();
 		self.sweep_orphan_trash(now);
@@ -298,13 +299,13 @@ impl BlobStore {
 			aged.push((modified, entry.path(), name.to_string(), meta.len()));
 		}
 		if disk_total <= budget_bytes {
-			self.total_size.store(disk_total, Ordering::Relaxed);
+			self.resync_scanned_total(disk_total, scan_start);
 			return Ok(0);
 		}
 		// Resync the drifted tracker once before deleting. Per-deletion
 		// `subtract_size` then preserves increments from concurrent puts
 		// that land after the scan; a final `store` would discard them.
-		self.total_size.store(disk_total, Ordering::Relaxed);
+		self.resync_scanned_total(disk_total, scan_start);
 		aged.sort_by_key(|(modified, ..)| *modified);
 		let mut deleted = 0usize;
 		let mut total = disk_total;

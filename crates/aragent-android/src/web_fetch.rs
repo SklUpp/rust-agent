@@ -611,6 +611,7 @@ mod tests {
 			"192.169.0.1",
 			"2606:2800:220:1:248:1893:25c8:1946",
 			"2001:4860:4860::8888",
+			"2001:30::1",
 		];
 		for text in allowed {
 			let ip: IpAddr = text.parse().expect("test ip");

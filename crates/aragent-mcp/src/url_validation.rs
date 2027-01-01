@@ -541,6 +541,18 @@ mod tests {
 			check("https://[2001:20::1]/mcp", &dev),
 			Err(UrlValidationError::NonRoutableRejected)
 		);
+		// /28 boundary values: 2001:10::/28 is 2001:10::..2001:1f:ffff::,
+		// ORCHIDv2 2001:20::/28 is 2001:20::..2001:2f:ffff::; 2001:30:: is
+		// public address space.
+		assert_eq!(
+			check("https://[2001:1f:ffff::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert_eq!(
+			check("https://[2001:2f:ffff::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert!(check("https://[2001:30::1]/mcp", &dev).is_ok());
 	}
 
 	#[test]

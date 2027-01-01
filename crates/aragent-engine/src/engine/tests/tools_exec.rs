@@ -1748,6 +1748,24 @@ async fn execute_search_tools_global_limit_skip_and_details() {
 }
 
 #[tokio::test]
+async fn glob_exact_limit_fill_is_not_flagged_as_truncated() {
+	let mut actor = test_actor(&[("a.txt", "a\n"), ("b.txt", "b\n")]);
+	let (_tx, cancel) = watch::channel(false);
+	let glob = actor
+		.execute_tool("glob", &json!({"pattern": "*.txt", "limit": 2}), &cancel)
+		.await
+		.expect("glob exact fill executes");
+	assert!(glob.ok);
+	let text = glob.content.expect("glob exact fill content");
+	assert!(text.contains("a.txt") && text.contains("b.txt"), "both files listed: {text}");
+	let details = glob.details.expect("glob exact fill details");
+	assert_eq!(details["count"], json!(2), "details: {details}");
+	assert_eq!(details["total"], json!(2), "details: {details}");
+	assert_eq!(details["truncated"], json!(false), "details: {details}");
+	assert_eq!(details["limitReached"], json!(false), "details: {details}");
+}
+
+#[tokio::test]
 async fn file_root_grep_skip_and_overlapping_glob_limits_are_global() {
 	let mut actor = test_actor(&[
 		("src/x/a.txt", "foo 1\n"),

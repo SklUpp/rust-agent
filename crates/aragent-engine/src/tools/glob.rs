@@ -80,19 +80,17 @@ impl Tool for GlobTool {
 				.unwrap_or(DEFAULT_GLOB_LIMIT)
 				.clamp(1, MAX_GLOB_LIMIT);
 			let mut files: Vec<String> = Vec::new();
-			// A root that returns its full requested count may have
-			// further matches beyond it (the port reports no
-			// limit-reached flag), so the cap is possibly hit.
-			let mut any_cap_hit = false;
+			// Always ask for one match beyond the global limit: a root
+			// returning `limit + 1` distinct paths cannot be fully absorbed
+			// by the at-most-`limit` already-collected set, so collecting it
+			// proves real overflow instead of flagging an exact fill. Roots
+			// keep being probed after the limit is filled until one proves
+			// overflow (or all roots are exhausted).
+			let requested = limit.saturating_add(1);
 			for root in split_path_list(optional_str(&args, "path")?) {
-				if files.len() >= limit {
+				if files.len() > limit {
 					break;
 				}
-				// Intentional over-fetch: ask for the global limit plus
-				// already-collected paths (at most < 3 * limit after clamping)
-				// so overlapping roots (e.g. "src;.") can still fill the budget
-				// after duplicates are removed below.
-				let requested = limit.saturating_add(files.len());
 				let found = ctx
 					.file_search
 					.list_files(
@@ -104,7 +102,6 @@ impl Tool for GlobTool {
 						ctx.cancel.clone(),
 					)
 					.await?;
-				any_cap_hit |= found.paths.len() >= requested;
 				for file in found.paths {
 					if !files.contains(&file) {
 						files.push(file);
@@ -113,7 +110,7 @@ impl Tool for GlobTool {
 			}
 			let pre_truncate_len = files.len();
 			files.truncate(limit);
-			let limit_reached = any_cap_hit || files.len() < pre_truncate_len;
+			let limit_reached = pre_truncate_len > limit;
 			let count = files.len();
 			let joined = if files.is_empty() {
 				"No files found matching pattern".to_string()
