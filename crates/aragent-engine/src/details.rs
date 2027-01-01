@@ -36,10 +36,23 @@ pub(crate) struct ThinkDetails {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct GlobDetails {
+	/// File lines actually present in the bounded content returned
+	/// to the model — the meta-pill count, so the pill always matches
+	/// the lines the model (and the card body) can see. Equals
+	/// `total` when nothing was elided.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) count: Option<usize>,
+	pub(crate) count:         Option<usize>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub(crate) limit: Option<usize>,
+	pub(crate) limit:         Option<usize>,
+	/// Total matches after dedupe, capped at `limit`, before output
+	/// bounding elided any lines (`count` when untruncated).
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) total:         Option<usize>,
+	/// True when output bounding clamped or elided any file line.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) truncated:     Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none", rename = "limitReached")]
+	pub(crate) limit_reached: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -489,6 +502,21 @@ mod tests {
 		assert!(value.get("label").is_some_and(Value::is_null));
 		assert_eq!(value.as_object().expect("object").len(), 1);
 		assert_eq!(to_value(&AstEditStagedDetails::default()), json!({}));
+	}
+
+	#[test]
+	fn glob_details_carry_visible_count_total_and_flags() {
+		let glob = GlobDetails {
+			count:         Some(41),
+			limit:         Some(200),
+			total:         Some(200),
+			truncated:     Some(true),
+			limit_reached: Some(false),
+		};
+		assert_eq!(
+			to_value(&glob),
+			json!({"count": 41, "limit": 200, "total": 200, "truncated": true, "limitReached": false})
+		);
 	}
 
 	#[test]

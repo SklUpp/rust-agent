@@ -21,24 +21,44 @@ class AragentIconsTest {
     private class PointSink(val out: MutableList<Pair<Float, Float>>) {
         var curX = 0f
         var curY = 0f
+        var startX = 0f
+        var startY = 0f
+        private var lastCtrlX = 0f
+        private var lastCtrlY = 0f
+        private var hasLastCtrl = false
 
         fun point(x: Float, y: Float) {
             curX = x
             curY = y
             out += x to y
+            hasLastCtrl = false
+        }
+
+        fun movePoint(x: Float, y: Float) {
+            point(x, y)
+            startX = curX
+            startY = curY
         }
 
         fun relative(dx: Float, dy: Float) = point(curX + dx, curY + dy)
 
         fun control(x: Float, y: Float) {
             out += x to y
+            lastCtrlX = x
+            lastCtrlY = y
+            hasLastCtrl = true
         }
+
+        /** Reflective-curve first control: mirror of the previous
+         *  segment's second control about the current point. */
+        fun reflectedControl(): Pair<Float, Float> =
+            if (hasLastCtrl) (2 * curX - lastCtrlX) to (2 * curY - lastCtrlY) else curX to curY
     }
 
     /** Absolute `PathNode` kinds: true when handled. */
     private fun applyAbsolute(segment: PathNode, sink: PointSink): Boolean {
         when (segment) {
-            is PathNode.MoveTo -> sink.point(segment.x, segment.y)
+            is PathNode.MoveTo -> sink.movePoint(segment.x, segment.y)
             is PathNode.LineTo -> sink.point(segment.x, segment.y)
             is PathNode.HorizontalTo -> sink.point(segment.x, sink.curY)
             is PathNode.VerticalTo -> sink.point(sink.curX, segment.y)
@@ -51,7 +71,16 @@ class AragentIconsTest {
                 sink.control(segment.x1, segment.y1)
                 sink.point(segment.x2, segment.y2)
             }
-            is PathNode.Close -> Unit
+            is PathNode.ReflectiveCurveTo -> {
+                // Node pairs are (second control, endpoint); the first
+                // control is the reflection of the previous one.
+                val reflected = sink.reflectedControl()
+                sink.control(reflected.first, reflected.second)
+                sink.control(segment.x1, segment.y1)
+                sink.point(segment.x2, segment.y2)
+            }
+            is PathNode.ArcTo -> sink.point(segment.arcStartX, segment.arcStartY)
+            is PathNode.Close -> sink.point(sink.startX, sink.startY)
             else -> return false
         }
         return true
@@ -60,7 +89,11 @@ class AragentIconsTest {
     /** `Relative*` `PathNode` kinds: true when handled. */
     private fun applyRelative(segment: PathNode, sink: PointSink): Boolean {
         when (segment) {
-            is PathNode.RelativeMoveTo -> sink.relative(segment.dx, segment.dy)
+            is PathNode.RelativeMoveTo -> {
+                sink.relative(segment.dx, segment.dy)
+                sink.startX = sink.curX
+                sink.startY = sink.curY
+            }
             is PathNode.RelativeLineTo -> sink.relative(segment.dx, segment.dy)
             is PathNode.RelativeHorizontalTo -> sink.point(sink.curX + segment.dx, sink.curY)
             is PathNode.RelativeVerticalTo -> sink.point(sink.curX, sink.curY + segment.dy)
@@ -73,6 +106,18 @@ class AragentIconsTest {
                 sink.control(sink.curX + segment.dx1, sink.curY + segment.dy1)
                 sink.relative(segment.dx2, segment.dy2)
             }
+            is PathNode.RelativeReflectiveCurveTo -> {
+                val reflected = sink.reflectedControl()
+                sink.control(reflected.first, reflected.second)
+                sink.control(sink.curX + segment.dx1, sink.curY + segment.dy1)
+                sink.relative(segment.dx2, segment.dy2)
+            }
+            is PathNode.RelativeReflectiveQuadTo -> {
+                val reflected = sink.reflectedControl()
+                sink.control(reflected.first, reflected.second)
+                sink.relative(segment.dx, segment.dy)
+            }
+            is PathNode.RelativeArcTo -> sink.relative(segment.arcStartDx, segment.arcStartDy)
             else -> return false
         }
         return true
@@ -86,8 +131,8 @@ class AragentIconsTest {
             is VectorPath -> {
                 val sink = PointSink(out)
                 for (segment in node.pathData) {
-                    if (!applyAbsolute(segment, sink)) {
-                        applyRelative(segment, sink)
+                    if (!applyAbsolute(segment, sink) && !applyRelative(segment, sink)) {
+                        throw AssertionError("Unhandled PathNode ${segment.javaClass.simpleName}")
                     }
                 }
             }
@@ -98,6 +143,42 @@ class AragentIconsTest {
 
     private fun pointsOf(icon: ImageVector): List<Pair<Float, Float>> =
         mutableListOf<Pair<Float, Float>>().also { collectPoints(icon.root, it) }
+
+    private fun singletonInstance(cls: Class<*>): Any? {
+        val field = cls.declaredFields.firstOrNull { it.name == "INSTANCE" } ?: return null
+        field.isAccessible = true
+        return field.get(null)
+    }
+
+    /** Reflectively walks nested [AragentIcons] objects collecting
+     *  every `ImageVector` getter (lazy properties compile to
+     *  getters, not fields), so new glyphs are covered automatically. */
+    private fun collectIcons(
+        target: Any?,
+        prefix: String,
+        out: MutableList<Pair<String, ImageVector>>,
+    ) {
+        val cls = target!!.javaClass
+        for (method in cls.declaredMethods) {
+            if (method.name.startsWith("get") &&
+                method.parameterCount == 0 &&
+                method.returnType == ImageVector::class.java
+            ) {
+                method.isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                out += (prefix + method.name.removePrefix("get")) to
+                    (method.invoke(target) as ImageVector)
+            }
+        }
+        for (field in cls.declaredFields) {
+            if (field.type.name.startsWith(ARAGENT_ICONS_PREFIX)) {
+                val nested = singletonInstance(field.type)
+                if (nested != null) {
+                    collectIcons(nested, prefix + field.type.simpleName + ".", out)
+                }
+            }
+        }
+    }
 
     @Test
     fun languageMeridianStaysInsideViewportAndRing() {
@@ -128,4 +209,45 @@ class AragentIconsTest {
         val outOfViewport = points.filter { (x, y) -> x !in 0f..24f || y !in 0f..24f }
         assertTrue("points outside 24x24 viewport: $outOfViewport", outOfViewport.isEmpty())
     }
+
+    @Test
+    fun allIconsStayInsideViewport() {
+        // Every vertex (endpoints and Bezier control points, including
+        // reflective-curve reflections and arc endpoints) of every
+        // glyph must lie in the 24x24 viewport. The count floor makes
+        // a silently missed nested group fail instead of passing empty.
+        val icons = mutableListOf<Pair<String, ImageVector>>()
+        collectIcons(AragentIcons, "", icons)
+        assertTrue(
+            "expected at least $EXPECTED_MIN_ICON_COUNT icons, found ${icons.size}",
+            icons.size >= EXPECTED_MIN_ICON_COUNT,
+        )
+        val failures = mutableListOf<String>()
+        for ((name, icon) in icons) {
+            if (icon.viewportWidth != VIEWPORT_SIZE || icon.viewportHeight != VIEWPORT_SIZE) {
+                failures += "$name viewport ${icon.viewportWidth}x${icon.viewportHeight}"
+            }
+            val points = pointsOf(icon)
+            if (points.isEmpty()) {
+                failures += "$name has no path points"
+                continue
+            }
+            val outOfViewport =
+                points.filter { (x, y) -> x !in 0f..VIEWPORT_SIZE || y !in 0f..VIEWPORT_SIZE }
+            if (outOfViewport.isNotEmpty()) {
+                failures += "$name points outside viewport: $outOfViewport"
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
 }
+
+/** Qualified prefix of [AragentIcons] nested-object class names. */
+private const val ARAGENT_ICONS_PREFIX = "dev.aragent.core.ui.AragentIcons"
+
+/** Viewport edge (in viewport units) every [AragentIcons] glyph uses. */
+private const val VIEWPORT_SIZE = 24f
+
+/** Icon count in `AragentIcons.kt` at audit time; raise when adding
+ *  glyphs so a missed nested group cannot pass unnoticed. */
+private const val EXPECTED_MIN_ICON_COUNT = 80

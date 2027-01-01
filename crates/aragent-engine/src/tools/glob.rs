@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use crate::{
 	args::{
-		ensure_only_keys, optional_bool, optional_str, optional_usize, required_nonempty_str,
-		split_path_list,
+		ensure_only_keys, floor_char_boundary, optional_bool, optional_str, optional_usize,
+		required_nonempty_str, split_path_list,
 	},
 	details::{GlobDetails, to_value},
 	domain::{ApiError, Result},
@@ -80,6 +80,10 @@ impl Tool for GlobTool {
 				.unwrap_or(DEFAULT_GLOB_LIMIT)
 				.clamp(1, MAX_GLOB_LIMIT);
 			let mut files: Vec<String> = Vec::new();
+			// A root that returns its full requested count may have
+			// further matches beyond it (the port reports no
+			// limit-reached flag), so the cap is possibly hit.
+			let mut any_cap_hit = false;
 			for root in split_path_list(optional_str(&args, "path")?) {
 				if files.len() >= limit {
 					break;
@@ -88,6 +92,7 @@ impl Tool for GlobTool {
 				// already-collected paths (at most < 3 * limit after clamping)
 				// so overlapping roots (e.g. "src;.") can still fill the budget
 				// after duplicates are removed below.
+				let requested = limit.saturating_add(files.len());
 				let found = ctx
 					.file_search
 					.list_files(
@@ -95,23 +100,30 @@ impl Tool for GlobTool {
 						root.as_deref(),
 						include_hidden,
 						gitignore,
-						limit.saturating_add(files.len()),
+						requested,
 						ctx.cancel.clone(),
 					)
 					.await?;
+				any_cap_hit |= found.paths.len() >= requested;
 				for file in found.paths {
 					if !files.contains(&file) {
 						files.push(file);
 					}
 				}
 			}
+			let pre_truncate_len = files.len();
 			files.truncate(limit);
+			let limit_reached = any_cap_hit || files.len() < pre_truncate_len;
 			let count = files.len();
 			let joined = if files.is_empty() {
 				"No files found matching pattern".to_string()
 			} else {
 				files.join("\n")
 			};
+			// No limit note line is appended to the content: glob
+			// consumers count every content line as a path, so a note
+			// would inflate their counts. The cap travels in details
+			// (`limitReached`) below instead.
 			let (content, truncated) = crate::output_sink::bound_output(
 				&joined,
 				&crate::output_sink::OutputLimits::from_budget(max),
@@ -121,15 +133,75 @@ impl Tool for GlobTool {
 				true,
 			)
 			.await;
-			let details = to_value(&GlobDetails { count: Some(count), limit: Some(limit) });
+			// Parity: the meta pill reports `count`, so `count` must be
+			// the file lines actually visible after byte bounding —
+			// the same lines the model received — not the pre-bound
+			// total (kept as `total`; the elision marker and spill
+			// footer in the content carry the elided remainder).
+			let visible = if truncated {
+				shown_file_lines(&content, &files)
+			} else {
+				count
+			};
+			let details = to_value(&GlobDetails {
+				count:         Some(visible),
+				limit:         Some(limit),
+				total:         Some(count),
+				truncated:     Some(truncated),
+				limit_reached: Some(limit_reached),
+			});
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
 	}
 }
 
+/// Count of `files` lines actually present in bounded `content`: a
+/// file line survives bounding verbatim, or in its per-line-clamped
+/// form for paths over the output-sink line cap. Elision markers,
+/// spill footers, and recovered section labels are not file lines
+/// and never match.
+fn shown_file_lines(content: &str, files: &[String]) -> usize {
+	// Mirrors output_sink per-line clamp (512-byte cap, floor-boundary
+	// prefix plus this marker); keep in sync with `output_sink.rs`.
+	const MAX_LINE_BYTES: usize = 512;
+	const LINE_TRUNCATED_MARKER: &str = "… [line truncated]";
+	let forms: std::collections::HashSet<String> = files
+		.iter()
+		.map(|file| {
+			if file.len() <= MAX_LINE_BYTES {
+				file.clone()
+			} else {
+				format!("{}{LINE_TRUNCATED_MARKER}", &file[..floor_char_boundary(file, MAX_LINE_BYTES)])
+			}
+		})
+		.collect();
+	content.lines().filter(|line| forms.contains(*line)).count()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn shown_counts_only_file_lines_in_bounded_content() {
+		let files: Vec<String> =
+			["src/a.rs".into(), "src/b.rs".into(), "src/c.rs".into(), "src/d.rs".into()];
+		// Head/tail kept, middle elided: marker and spill footer lines
+		// must not inflate the shown count.
+		let content = "src/a.rs\nsrc/b.rs\n... [10 bytes, 1 lines elided] ...\nsrc/d.rs\n[raw \
+		               output: artifact://x:raw:1-4]";
+		assert_eq!(shown_file_lines(content, &files), 3);
+		assert_eq!(shown_file_lines("No files found matching pattern", &[]), 0);
+		assert_eq!(shown_file_lines("src/a.rs\nsrc/b.rs", &files), 2);
+	}
+
+	#[test]
+	fn shown_counts_per_line_clamped_paths() {
+		let long = format!("{}tail.rs", "d".repeat(600));
+		let clamped = format!("{}… [line truncated]", "d".repeat(512));
+		let content = format!("{clamped}\nshort.rs");
+		assert_eq!(shown_file_lines(&content, &[long, "short.rs".into()]), 2);
+	}
 
 	#[test]
 	fn hidden_schema_documents_default_true() {

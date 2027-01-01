@@ -3,7 +3,6 @@
   <ManuallySuppressedIssues/>
   <CurrentIssues>
     <ID>ComplexCondition:AgentChatViewModel.kt$AgentChatViewModel$cost.input == null &amp;&amp; cost.output == null &amp;&amp; cost.cacheRead == null &amp;&amp; cost.cacheWrite == null</ID>
-    <ID>ComplexCondition:AgentChatViewModel.kt$AgentChatViewModel$pendingOverflowSessionId != null &amp;&amp; _state.value.running &amp;&amp; !_state.value.sessionBusy &amp;&amp; _state.value.approval == null &amp;&amp; _state.value.ask == null &amp;&amp; _state.value.connected &amp;&amp; inFlightTurnRpcs == 0 &amp;&amp; overflowProbeEligible( nowMs(), lastLivePollEventMs, lastOverflowProbeMs, OVERFLOW_STALE_RUNNING_QUIET_MS, )</ID>
     <ID>ComplexCondition:AgentChatViewModel.kt$AgentChatViewModel$sessionId.isBlank() || snapshot.connecting || snapshot.sessionBusy || !snapshot.connected</ID>
     <ID>ComplexCondition:AgentChatViewModel.kt$AgentChatViewModel$sessionId.isBlank() || snapshot.connecting || snapshot.sessionBusy || !snapshot.connected || snapshot.sessionInfo.corrupt</ID>
     <ID>ComplexCondition:AgentChatViewModel.kt$AgentChatViewModel$staleConfirmed &amp;&amp; pendingOverflowResyncSessionId == pendingOverflowSessionId &amp;&amp; _state.value.sessionId == pendingOverflowSessionId &amp;&amp; _state.value.connected &amp;&amp; inFlightTurnRpcs == 0</ID>
@@ -53,7 +52,6 @@
     <ID>CyclomaticComplexMethod:JsonAccess.kt$internal fun partialStringField(raw: String, vararg keys: String): String?</ID>
     <ID>CyclomaticComplexMethod:MarkdownCache.kt$private fun stableBoundary(input: String, from: Int): Int</ID>
     <ID>CyclomaticComplexMethod:MarkdownParser.kt$fun parseMarkdownBlocks(input: String): List&lt;MarkdownBlock&gt;</ID>
-    <ID>CyclomaticComplexMethod:ProtocolEventDecoder.kt$ProtocolEventDecoder$fun applyEvents(events: List&lt;JsonObject&gt;, batchEpoch: Long): Boolean</ID>
     <ID>CyclomaticComplexMethod:ReadWritePresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
     <ID>CyclomaticComplexMethod:ReadWritePresentation.kt$internal fun readBodyLineOf( args: Map&lt;String, JsonValue&gt;?, pathHint: String?, collapsedInput: String, outputText: String, strippedText: String, ): String</ID>
     <ID>CyclomaticComplexMethod:ReadWritePresentation.kt$internal fun writeFilesOf( args: Map&lt;String, JsonValue&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;WriteFileDisplay&gt;</ID>
@@ -87,7 +85,6 @@
     <ID>DestructuringDeclarationWithTooManyEntries:GrepWebPresentation.kt$val (file, no, marker, text) = match.destructured</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun ChatContent( state: AgentChatUiState, viewModel: AgentChatViewModel, menuActions: MessageMenuActions, onOpenSidebar: () -&gt; Unit, statusBar: @Composable () -&gt; Unit, onOpenModelPicker: () -&gt; Unit = {}, onOpenSessionInfo: () -&gt; Unit = {}, otherSheetOpen: Boolean = false, )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun CorruptBanner(state: AgentChatUiState)</ID>
-    <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun InterruptedBanner(state: AgentChatUiState)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun PendingAttachmentStrip( attachments: List&lt;UiAttachment&gt;, onRemove: (Int) -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TimelineNotice(message: ChatMessage)</ID>
     <ID>FunctionNaming:AgentChatScreen.kt$@Composable private fun TodoFloatingBar(items: List&lt;TodoUiItem&gt;, sessionKey: String = "", modifier: Modifier = Modifier)</ID>
@@ -96,7 +93,6 @@
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun FoldedAskRow( ask: UiAsk, onClick: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable internal fun WaitingAgeTag(requestedAtMs: Long)</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun AskOptionRow( multi: Boolean, selected: Boolean, enabled: Boolean, title: String, onSelect: () -&gt; Unit, description: String? = null, preview: String? = null, detail: (@Composable () -&gt; Unit)? = null, )</ID>
-    <ID>FunctionNaming:AgentSheets.kt$@Composable private fun CollapsedPromptStrip( icon: ImageVector, iconTint: Color, title: String, onExpand: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun CopyableInfoRow( label: String, value: String, copyValue: String?, copyDescription: String, monospace: Boolean = false, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun DeleteSessionDialog( session: UiSession, canDelete: Boolean, onConfirm: () -&gt; Unit, onDismiss: () -&gt; Unit, )</ID>
     <ID>FunctionNaming:AgentSheets.kt$@Composable private fun EmptySheetMessage( title: String, body: String, )</ID>
@@ -117,13 +113,10 @@
     <ID>FunctionNaming:ChatComposerCore.kt$@Composable private fun AtFileAutocompleteBar( suggestions: List&lt;String&gt;, onSelect: (String) -&gt; Unit, )</ID>
     <ID>FunctionNaming:ComposerPanel.kt$@Composable private fun QueuedPromptChip( text: String, onRemove: (() -&gt; Unit)?, )</ID>
     <ID>FunctionNaming:ChatComposerCore.kt$@Composable private fun SlashAutocompleteBar( suggestions: List&lt;ChatSlashCommand&gt;, onSelect: (ChatSlashCommand) -&gt; Unit, )</ID>
-    <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable internal fun ChatAttachmentThumbnails(attachments: List&lt;ChatAttachment&gt;)</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable private fun AssistantStatusPill(message: ChatMessage)</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@Composable private fun ThinkingBlock( message: ChatMessage, selectable: Boolean = true, parts: List&lt;String&gt; = listOf(message.thinking), active: Boolean = message.streaming &amp;&amp; message.text.isBlank(), )</ID>
     <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, isActionTargeted: Boolean = false, )</ID>
-    <ID>FunctionNaming:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, isActionTargeted: Boolean = false, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
-    <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ApprovalArgsPreview( toolName: String, args: String, label: String, copyDescription: String, modifier: Modifier = Modifier, )</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ChevronGlyph(expanded: Boolean, modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun TodoStatusIcon(status: String, modifier: Modifier = Modifier)</ID>
     <ID>FunctionNaming:ChatToolCards.kt$@Composable fun ToolResultImages(images: List&lt;ToolImageBlock&gt;)</ID>
@@ -194,9 +187,7 @@
     <ID>LongMethod:BlockContainers.kt$@Composable fun ScrollableBlockBody( modifier: Modifier = Modifier, expanded: Boolean = true, maxHeight: Dp = LocalBlockMaxHeight.current, initialScrollToBottom: Boolean = false, followTail: Boolean = false, nestedScrollGate: Boolean = true, fadeColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh, softFollow: Boolean = false, stateKey: Any? = null, content: @Composable ColumnScope.() -&gt; Unit, )</ID>
     <ID>LongMethod:ChatTimelineComponents.kt$@Composable private fun ThinkingBlock( message: ChatMessage, selectable: Boolean = true, parts: List&lt;String&gt; = listOf(message.thinking), active: Boolean = message.streaming &amp;&amp; message.text.isBlank(), )</ID>
     <ID>LongMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun AssistantMessageCard( message: ChatMessage, onCopyRequest: (ChatMessage) -&gt; Unit = {}, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, /** Merged consecutive-thinking parts (one stripe segment each in the * expanded body); null falls back to the single [ChatMessage.thinking]. */ thinkingParts: List&lt;String&gt;? = null, /** Bright/active thinking rendering while any part streams; callers * with a merged group pass `parts.any { streaming }` via the merged * message's streaming flag (default derivation here). */ thinkingActive: Boolean = message.streaming, isActionTargeted: Boolean = false, )</ID>
-    <ID>LongMethod:ChatTimelineComponents.kt$@OptIn(ExperimentalFoundationApi::class) @Composable fun UserMessageBubble( message: ChatMessage, onContextRequest: (ChatMessage) -&gt; Unit = {}, menuActions: MessageMenuActions? = null, isActionTargeted: Boolean = false, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable @OptIn(ExperimentalLayoutApi::class) private fun TodoBodyView( presentation: ToolPresentation, color: Color, dialogTitle: String, )</ID>
-    <ID>LongMethod:ChatToolCards.kt$@Composable fun ApprovalArgsPreview( toolName: String, args: String, label: String, copyDescription: String, modifier: Modifier = Modifier, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable fun DiffLinesView( lines: List&lt;DiffLine&gt;, modifier: Modifier = Modifier, foldContext: Boolean = true, gapExpanded: Map&lt;Int, Int&gt; = emptyMap(), onGapExpanded: ((Int) -&gt; Unit)? = null, softWrap: Boolean = true, lineNumbers: List&lt;String?&gt;? = null, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@Composable private fun GrepGroupsView( groups: List&lt;GrepFileGroup&gt;, trailer: List&lt;String&gt;, query: String?, color: Color, searchPath: String? = null, )</ID>
     <ID>LongMethod:ChatToolCards.kt$@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class) @Composable fun ToolExecutionCard( tool: ToolRun, @Suppress("UNUSED_PARAMETER") showTimestamp: Boolean = true, /** Legacy turn-stop hook, retained for caller compatibility only: * the card never renders a stop button (the turn-level stop lives * in the chrome/status bar). */ @Suppress("UNUSED_PARAMETER") onStopTurn: (() -&gt; Unit)? = null, /** Legacy list-context flag, retained for caller compatibility: * every tool card now renders the flat expanded-body model (see * [UnifiedBlockCard] `flat`), inside or outside an actions list. */ @Suppress("UNUSED_PARAMETER") inList: Boolean = false, )</ID>
@@ -217,7 +208,6 @@
     <ID>LongMethod:StatusComponents.kt$@Composable fun ErrorBannerCard( errorText: String, onDismiss: () -&gt; Unit, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: (() -&gt; Unit)? = null, )</ID>
     <ID>LongMethod:Templates.kt$@Composable fun AragentCopyButton( text: String, modifier: Modifier = Modifier, variant: AragentCopyButtonVariant = AragentCopyButtonVariant.Icon, contentDescription: String? = null, copiedDescription: String? = null, enabled: Boolean = true, tint: Color? = null, contentColor: Color? = null, labelStyle: TextStyle? = null, resetDelayMs: Long = 2_000L, )</ID>
     <ID>LongMethod:TimelineProjector.kt$TimelineProjector$fun mapTimelineItems( items: List&lt;TimelineItem&gt;, interruptedTurns: List&lt;String&gt;, snapshotLastSeq: Long? = null, snapshotLastEventTs: Long? = null, ): ReplayTimelineResult</ID>
-    <ID>LongMethod:TimelineProjector.kt$internal fun buildTimelineRows( turns: List&lt;Turn&gt;, running: Boolean, ): List&lt;TimelineRow&gt;</ID>
     <ID>LongMethod:TimelineProjector.kt$private fun summarizeTurn(entries: List&lt;ChatTimelineItem&gt;, backend: UiTurnSummary? = null): ChatTurnSummary?</ID>
     <ID>LongMethod:TodoPresentation.kt$internal fun todoCountsOf( root: JsonValue.Obj?, bodyText: String, beforeDoneTitles: Set&lt;String&gt;, ): TodoCounts?</ID>
     <ID>LongMethod:TodoPresentation.kt$internal fun todoExpandedText( root: JsonValue.Obj?, args: Map&lt;String, JsonValue&gt;?, rawArgs: String, ): String?</ID>
@@ -270,7 +260,6 @@
     <ID>LoopWithTooManyJumpStatements:DetailsFacts.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:JsonAccess.kt$while</ID>
     <ID>LoopWithTooManyJumpStatements:MarkdownParser.kt$while</ID>
-    <ID>LoopWithTooManyJumpStatements:ProtocolEventDecoder.kt$ProtocolEventDecoder$for</ID>
     <ID>LoopWithTooManyJumpStatements:PythonProvisioning.kt$PythonProvisioning$while</ID>
     <ID>LoopWithTooManyJumpStatements:ReadWritePresentation.kt$for</ID>
     <ID>LoopWithTooManyJumpStatements:RewindController.kt$RewindController$while</ID>
@@ -886,7 +875,6 @@
     <ID>MagicNumber:JsonAccess.kt$4</ID>
     <ID>MagicNumber:JsonAccess.kt$6</ID>
     <ID>MagicNumber:JsonAccess.kt$60</ID>
-    <ID>MagicNumber:MarkdownCache.kt$3</ID>
     <ID>MagicNumber:MarkdownCache.kt$BoundedMarkdownCache$0.75f</ID>
     <ID>MagicNumber:MarkdownCache.kt$BoundedMarkdownCache$16</ID>
     <ID>MagicNumber:ModelPickerSheet.kt$3</ID>
@@ -929,11 +917,6 @@
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs)</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth()</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$"${responseError(response)} (some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments})"</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$"some attachments could not be restored: limit ${AttachmentLimitState.maxAttachments}"</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$_state.update { it.copy(approval = null, pendingApprovals = emptyList(), approvalReceipt = null, approvalSubmitting = false, ask = null, askSubmitting = false) }</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$error</ID>
-    <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$val</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId</ID>
     <ID>MaxLineLength:AgentSheets.kt$.</ID>
     <ID>MaxLineLength:AgentSheets.kt$CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)</ID>
@@ -945,17 +928,11 @@
     <ID>MaxLineLength:AgentSheets.kt$InfoRow(label = stringResource(R.string.chat_stats_total_tokens), value = formatCompactCount(it))</ID>
     <ID>MaxLineLength:AgentSheets.kt$imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore</ID>
     <ID>MaxLineLength:AndroidAgentRuntime.kt$AndroidAgentRuntime$RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = openCodeKeyValue)</ID>
-    <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$fun</ID>
     <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)</ID>
-    <ID>MaxLineLength:AskCoordinatorTest.kt$AskCoordinatorTest$assertEquals(listOf(first, second, third), enqueueApproval(enqueueApproval(enqueueApproval(emptyList(), first), second), third))</ID>
     <ID>MaxLineLength:ChatTimelineComponents.kt$.</ID>
-    <ID>MaxLineLength:ChatTimelineComponents.kt$contentDescription = stringResource(if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more)</ID>
-    <ID>MaxLineLength:ChatTimelineComponents.kt$imageVector = if (textExpanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore</ID>
-    <ID>MaxLineLength:ChatTimelineComponents.kt$val</ID>
     <ID>MaxLineLength:ChatToolCards.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
     <ID>MaxLineLength:ChatToolCards.kt$if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.mapIndexed { index, line -&gt; DiffDisplayRow.Line(line, index) }</ID>
     <ID>MaxLineLength:ChatToolCards.kt$label = stringResource(R.string.tool_truncated_earlier_lines, allLines.size - TOOL_INLINE_LINE_CAP, TOOL_INLINE_LINE_CAP, allLines.size)</ID>
-    <ID>MaxLineLength:ChatToolCards.kt$modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm)</ID>
     <ID>MaxLineLength:ChatToolCardsTurnDigestTest.kt$ChatToolCardsTurnDigestTest$val nested = """{"xdev":{"inner":{"action":"apply","sourceToolName":"ast_edit","sourceResultDetails":{"applied":["a.kt","b.kt"],"failed":["c.kt: stale"]}}}}"""</ID>
     <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$detailsJson</ID>
     <ID>MaxLineLength:ChatUiMachinesTest.kt$ChatUiMachinesTest$detailsJson = """{"files":["src/A.kt","src/B.kt"],"diff":"src/A.kt\n-1|old\n+1|new\n\nsrc/B.kt\n-2|gone\n+2|fresh\n+3|extra"}"""</ID>
@@ -1044,7 +1021,6 @@
     <ID>NestedBlockDepth:ChatToolCards.kt$internal fun aggregateDurationMs(tools: List&lt;ToolRun&gt;, nowMs: Long? = null): Long?</ID>
     <ID>NestedBlockDepth:JsonAccess.kt$internal fun partialStringField(raw: String, vararg keys: String): String?</ID>
     <ID>NestedBlockDepth:MarkdownParser.kt$fun parseMarkdownBlocks(input: String): List&lt;MarkdownBlock&gt;</ID>
-    <ID>NestedBlockDepth:ProtocolEventDecoder.kt$ProtocolEventDecoder$fun applyEvents(events: List&lt;JsonObject&gt;, batchEpoch: Long): Boolean</ID>
     <ID>NestedBlockDepth:ReadWritePresentation.kt$internal fun editFilesOf( tool: ToolRun, args: Map&lt;String, JsonValue&gt;?, overallDiffLines: List&lt;DiffLine&gt;?, detailsRoot: JsonValue.Obj?, ): List&lt;EditFileDisplay&gt;</ID>
     <ID>NestedBlockDepth:ReadWritePresentation.kt$private fun readTargetRangesOf(obj: JsonValue.Obj): List&lt;IntRange&gt;</ID>
     <ID>NestedBlockDepth:TimelineProjector.kt$private fun summarizeTurn(entries: List&lt;ChatTimelineItem&gt;, backend: UiTurnSummary? = null): ChatTurnSummary?</ID>
@@ -1059,7 +1035,6 @@
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$private fun applyEvent(event: AgentEvent): Boolean</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun fetchModelOptions(): Result&lt;List&lt;ChatModelOption&gt;&gt;</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun fetchSessions()</ID>
-    <ID>ReturnCount:AgentChatViewModel.kt$AgentChatViewModel$private suspend fun sessionStatusConfirmsStaleRunning(sessionId: String): Boolean</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$internal fun applyTurnFinishedSummary( turnSummaries: List&lt;UiTurnSummary&gt;, summary: TurnSummary?, ): List&lt;UiTurnSummary&gt;</ID>
     <ID>ReturnCount:AgentChatViewModel.kt$internal fun naturalModelCompare(a: String, b: String): Int</ID>
     <ID>ReturnCount:AgentService.kt$AgentService$override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int</ID>

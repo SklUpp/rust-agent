@@ -1742,6 +1742,9 @@ async fn execute_search_tools_global_limit_skip_and_details() {
 	let details = glob.details.expect("glob details");
 	assert_eq!(details["count"], json!(2), "details: {details}");
 	assert_eq!(details["limit"], json!(2), "details: {details}");
+	assert_eq!(details["total"], json!(2), "details: {details}");
+	assert_eq!(details["truncated"], json!(false), "details: {details}");
+	assert_eq!(details["limitReached"], json!(true), "details: {details}");
 }
 
 #[tokio::test]
@@ -1792,6 +1795,45 @@ async fn file_root_grep_skip_and_overlapping_glob_limits_are_global() {
 	}
 	let details = glob.details.expect("glob overlapping roots details");
 	assert_eq!(details["count"], json!(5), "details: {details}");
+	// Exactly filling the limit without any root hitting its requested
+	// count is not a truncation: no limitReached flag.
+	assert_eq!(details["total"], json!(5), "details: {details}");
+	assert_eq!(details["truncated"], json!(false), "details: {details}");
+	assert_eq!(details["limitReached"], json!(false), "details: {details}");
+}
+
+#[tokio::test]
+async fn glob_bounded_output_reports_visible_count_below_total() {
+	// 200 matches at ~270 bytes each overflow the 50 KiB inline
+	// budget, so bounding elides the middle: the meta-pill `count`
+	// must drop to the model-visible file lines (below `total`), and
+	// the details must say the output was truncated.
+	let names: Vec<String> = (0..200)
+		.map(|index| format!("{}{index:03}.txt", "x".repeat(260)))
+		.collect();
+	let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "body\n")).collect();
+	let mut actor = test_actor(&files);
+	let (_tx, cancel) = watch::channel(false);
+
+	let glob = actor
+		.execute_tool("glob", &json!({"pattern": "*.txt"}), &cancel)
+		.await
+		.expect("glob executes");
+	assert!(glob.ok);
+	assert!(glob.truncated, "bounded glob must be marked truncated");
+	let glob_text = glob.content.expect("glob content");
+	assert!(glob_text.contains("lines elided"), "elision marker: {glob_text}");
+	let path_set: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+	let visible = glob_text
+		.lines()
+		.filter(|line| path_set.contains(line))
+		.count();
+	let details = glob.details.expect("glob details");
+	assert_eq!(details["total"], json!(200), "details: {details}");
+	assert_eq!(details["truncated"], json!(true), "details: {details}");
+	assert_eq!(details["count"], json!(visible), "details: {details}");
+	assert!(visible > 0 && visible < 200, "visible {visible} must be a strict subset");
+	assert_eq!(details["limitReached"], json!(true), "details: {details}");
 }
 
 #[tokio::test]
