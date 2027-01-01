@@ -498,8 +498,18 @@ fn looks_like_secret_value(text: &str) -> bool {
 			return true;
 		}
 	}
-	if let Some(pos) = trimmed.find("sk-") {
-		if trimmed.len() - pos - 3 >= 10 {
+	// `sk-` only at a token boundary and with a real body: flags like
+	// `--task-timeout-ms` or paths containing `...sk-...` are not keys.
+	let bytes = trimmed.as_bytes();
+	for (pos, _) in trimmed.match_indices("sk-") {
+		let boundary = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+		let body = &trimmed[pos + 3..];
+		if boundary
+			&& body.len() >= 10
+			&& body
+				.bytes()
+				.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+		{
 			return true;
 		}
 	}
@@ -755,6 +765,29 @@ fn looks_like_server_map(value: &Value) -> bool {
 		return false;
 	};
 	map.values().all(|entry| entry.is_object())
+}
+
+/// Whether a table looks like a server entry (string `url` or
+/// `command`) rather than a container of servers.
+fn looks_like_server_entry(value: &Value) -> bool {
+	let Value::Object(map) = value else {
+		return false;
+	};
+	map.get("url").is_some_and(Value::is_string) || map.get("command").is_some_and(Value::is_string)
+}
+
+/// Whether a global `[mcp]` table shape is present (as opposed to a
+/// bare server literally named `mcp`).
+fn looks_like_global_mcp(value: &Value) -> bool {
+	let Value::Object(map) = value else {
+		return false;
+	};
+	map.keys().any(|key| {
+		matches!(
+			normalized_key(key).as_str(),
+			"maxschematokens" | "allowtools" | "denytools" | "allowlocal" | "servers"
+		)
+	})
 }
 
 /// Scan a server-name → entry map with per-entry schema context.
@@ -1337,6 +1370,28 @@ mod tests {
 		let bearer_header =
 			br#"{"mcpServers":{"s":{"url":"https://x.example/mcp","headers":{"X-Trace":"Bearer abc"}}}}"#;
 		assert!(matches!(parse_mcp_json(bearer_header), Err(ConfigError::SecretMaterial(_))));
+	}
+
+	#[test]
+	fn rejects_url_query_credentials_and_keeps_benign_queries() {
+		let query = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp?token=abc"}}}"#;
+		assert!(matches!(parse_mcp_json(query), Err(ConfigError::SecretMaterial(_))));
+		let benign = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp?mode=debug&page=2"}}}"#;
+		assert!(parse_mcp_json(benign).is_ok());
+	}
+
+	#[test]
+	fn bare_server_named_mcp_and_container_ids_parse() {
+		let bare_mcp = br#"{"mcp":{"url":"https://x.example/mcp","token_env":"T"}}"#;
+		assert!(parse_mcp_json(bare_mcp).is_ok());
+		let bare_mcp_secret = br#"{"mcp":{"url":"https://x.example/mcp","api_key":"k"}}"#;
+		assert!(matches!(parse_mcp_json(bare_mcp_secret), Err(ConfigError::SecretMaterial(_))));
+		let container_ids =
+			br#"{"mcpServers":{"url":{"url":"https://x.example/mcp","token_env":"T"},"command":{"command":"srv","token_env":"T"}}}"#;
+		assert!(parse_mcp_json(container_ids).is_ok());
+		let toml_dotted =
+			"mcp_servers.fs.url = \"https://x.example/mcp\"\nmcp_servers.fs.token_env = \"T\"\n";
+		assert!(parse_mcp_toml_full(toml_dotted).is_ok());
 	}
 
 	#[test]
