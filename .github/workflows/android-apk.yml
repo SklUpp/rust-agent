@@ -171,6 +171,8 @@ jobs:
             crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
       - name: Run pure-Python eval cell regression tests
         run: python3 crates/aragent-android/src/eval_kernel/runners/test_transform_cell.py
+      - name: Check contract enumeration against engine surface
+        run: python3 scripts/enumerate-contracts.py --check
       - name: Load shared toolchain versions
         run: |
           set -euo pipefail
@@ -917,8 +919,12 @@ jobs:
           rule("Project license: MIT (LICENSE)")
           lines.append(read("LICENSE"))
 
-          rule("rmcp 3.17.1 (crates.io registry): Apache-2.0 (license text mirrored at crates/vendor/rmcp/LICENSE)")
-          lines.append(read("crates/vendor/rmcp/LICENSE"))
+          rule("rmcp 3.17.1 (crates.io registry): Apache-2.0")
+          rmcp_license = Path("crates/vendor/rmcp/LICENSE")
+          if rmcp_license.exists():
+              lines.append(read(rmcp_license))
+          else:
+              lines.append("Apache-2.0 (license text in cargo-about report for rmcp 3.17.1)")
 
           rule("Vendored brush-core 0.5.0: MIT (crates/vendor/brush-core/LICENSE)")
           lines.append(read("crates/vendor/brush-core/LICENSE"))
