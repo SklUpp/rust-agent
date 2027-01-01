@@ -192,6 +192,7 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("hooks.enabled", hooks_enabled);
 	present!("hooks.trust", hooks_trust);
 	present!("hooks.soft_mode", hooks_soft_mode);
+	present!("hooks.soft_double_remind", hooks_soft_double_remind);
 	present!("hooks.shell_timeout_ms", hooks_shell_timeout_ms);
 	keys
 }
@@ -458,6 +459,9 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(v) = patch.hooks_soft_mode {
 		section(&mut root, "hooks").insert("soft_mode".into(), toml::Value::Boolean(v));
+	}
+	if let Some(v) = patch.hooks_soft_double_remind {
+		section(&mut root, "hooks").insert("soft_double_remind".into(), toml::Value::Boolean(v));
 	}
 	if let Some(n) = patch.hooks_shell_timeout_ms {
 		section(&mut root, "hooks").insert("shell_timeout_ms".into(), int(n));
@@ -974,6 +978,7 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("hooks.enabled", serde_json::json!(config.hooks_enabled));
 	put!("hooks.trust", serde_json::json!(config.hooks_trust));
 	put!("hooks.soft_mode", serde_json::json!(config.hooks_soft_mode));
+	put!("hooks.soft_double_remind", serde_json::json!(config.hooks_soft_double_remind));
 	put!("hooks.shell_timeout_ms", serde_json::json!(config.hooks_shell_timeout_ms));
 	serde_json::json!(map)
 }
