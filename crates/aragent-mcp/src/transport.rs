@@ -8,11 +8,17 @@
 //! verified against reqwest 0.13.5); [`decide_redirect`] surfaces the
 //! same decision so it is unit-testable without a live server.
 
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::Url;
 
-use crate::url_validation::{UrlPolicy, validate_url};
+use crate::url_validation::{UrlPolicy, validate_resolved_addrs, validate_url};
+
+/// Hard upper bound on followed redirects, whatever the caller
+/// configured. A larger value here lets a hostile server bounce the
+/// client through an unbounded chain.
+pub const MAX_REDIRECT_HOPS: usize = 5;
 
 /// Redirect bounds + the SSRF policy applied to every hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +77,7 @@ pub fn decide_redirect(
 	next: &Url,
 	config: &RedirectPolicyConfig,
 ) -> RedirectDecision {
-	if previous.len() > config.max_hops {
+	if previous.len() > config.max_hops.min(MAX_REDIRECT_HOPS) {
 		return RedirectDecision {
 			action:                  RedirectAction::Error,
 			strip_sensitive_headers: cross_origin(previous.last(), next),
@@ -115,14 +121,97 @@ pub fn mcp_redirect_policy(config: RedirectPolicyConfig) -> reqwest::redirect::P
 	})
 }
 
+/// DNS resolver that validates every resolution result against the
+/// SSRF [`UrlPolicy`] before reqwest connects. Applied by
+/// `build_http_client` to the initial request *and* every redirect
+/// hop (same client), closing the DNS-rebinding hole in purely
+/// syntactic URL checks: a hostname resolving to loopback/private/
+/// link-local/metadata addresses fails closed. Resolution errors
+/// and empty answers are also failures.
+#[derive(Clone)]
+pub struct ValidatingResolver {
+	policy: UrlPolicy,
+	inner:  Arc<dyn Resolve>,
+}
+
+impl ValidatingResolver {
+	/// Production resolver: tokio DNS lookup (bounded by a 5s
+	/// timeout) plus policy validation of every returned address.
+	pub fn new(policy: UrlPolicy) -> Self {
+		Self { policy, inner: Arc::new(TokioLookupResolver) }
+	}
+
+	/// Resolver with an injected inner resolver (tests, custom DNS).
+	pub fn with_inner(policy: UrlPolicy, inner: Arc<dyn Resolve>) -> Self {
+		Self { policy, inner }
+	}
+}
+
+impl Resolve for ValidatingResolver {
+	fn resolve(&self, name: Name) -> Resolving {
+		let inner = Arc::clone(&self.inner);
+		let policy = self.policy.clone();
+		Box::pin(async move {
+			let addrs: Vec<SocketAddr> = inner.resolve(name).await?.collect();
+			validate_resolved_addrs(&addrs, &policy)
+				.map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
+			Ok(Box::new(addrs.into_iter()) as Addrs)
+		})
+	}
+}
+
+/// Default inner resolver: `tokio::net::lookup_host` with a timeout.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TokioLookupResolver;
+
+impl Resolve for TokioLookupResolver {
+	fn resolve(&self, name: Name) -> Resolving {
+		let host = name.as_str().to_owned();
+		Box::pin(async move {
+			let lookup = tokio::net::lookup_host((host.as_str(), 0));
+			let addrs: Vec<SocketAddr> =
+				match tokio::time::timeout(Duration::from_secs(5), lookup).await {
+					Ok(Ok(iter)) => iter.collect(),
+					Ok(Err(error)) => {
+						return Err(Box::new(error) as Box<dyn std::error::Error + Send + Sync>);
+					},
+					Err(_) => {
+						return Err(Box::new(std::io::Error::new(
+							std::io::ErrorKind::TimedOut,
+							"DNS lookup timed out",
+						)) as Box<dyn std::error::Error + Send + Sync>);
+					},
+				};
+			Ok(Box::new(addrs.into_iter()) as Addrs)
+		})
+	}
+}
+
+fn ensure_crypto_provider() {
+	use std::sync::Once;
+	static ONCE: Once = Once::new();
+	ONCE.call_once(|| {
+		// This crate links rustls with the ring provider (workspace
+		// definition); install it process-wide on first use so a
+		// host depending only on aragent-mcp does not panic with
+		// "no process-level CryptoProvider available". An
+		// already-installed provider (host-pinned) wins silently.
+		let provider = rustls::crypto::ring::default_provider();
+		let _ = provider.install_default();
+	});
+}
+
 /// Build the reqwest client the rmcp Streamable HTTP transport uses.
 /// `pool_max_idle_per_host(0)` matches rmcp's own default client
-/// (avoids delayed-ACK stalls on unconsumed responses).
+/// (avoids delayed-ACK stalls on unconsumed responses). DNS results
+/// are policy-validated (`ValidatingResolver`) on every hop.
 pub fn build_http_client(
 	redirect: &RedirectPolicyConfig,
 ) -> Result<reqwest::Client, reqwest::Error> {
+	ensure_crypto_provider();
 	reqwest::Client::builder()
 		.redirect(mcp_redirect_policy(redirect.clone()))
+		.dns_resolver(ValidatingResolver::new(redirect.url_policy.clone()))
 		.pool_max_idle_per_host(0)
 		.build()
 }
@@ -193,5 +282,74 @@ mod tests {
 		let decision = decide_redirect(307, &prev, &url("http://mcp.example.com/mcp"), &cfg);
 		assert_eq!(decision.action, RedirectAction::Follow);
 		assert!(decision.strip_sensitive_headers);
+	}
+
+	#[test]
+	fn redirect_hops_are_clamped_to_max() {
+		let cfg = RedirectPolicyConfig { max_hops: 99, ..config() };
+		let chain: Vec<Url> = (0..7)
+			.map(|i| url(&format!("https://mcp.example.com/{i}")))
+			.collect();
+		let decision = decide_redirect(307, &chain, &url("https://mcp.example.com/next"), &cfg);
+		assert_eq!(decision.action, RedirectAction::Error);
+	}
+
+	#[derive(Clone)]
+	struct FakeResolver {
+		result: Result<Vec<SocketAddr>, String>,
+	}
+
+	impl Resolve for FakeResolver {
+		fn resolve(&self, _name: Name) -> Resolving {
+			let result = self.result.clone();
+			Box::pin(async move {
+				match result {
+					Ok(addrs) => Ok(Box::new(addrs.into_iter()) as Addrs),
+					Err(message) => {
+						Err(Box::new(std::io::Error::new(std::io::ErrorKind::Other, message))
+							as Box<dyn std::error::Error + Send + Sync>)
+					},
+				}
+			})
+		}
+	}
+
+	fn fake_resolver(policy: UrlPolicy, addrs: &[&str]) -> ValidatingResolver {
+		let parsed = addrs.iter().map(|s| s.parse().unwrap()).collect();
+		ValidatingResolver::with_inner(policy, Arc::new(FakeResolver { result: Ok(parsed) }))
+	}
+
+	#[tokio::test]
+	async fn validating_resolver_rejects_bad_dns_answers() {
+		// reqwest::dns::Name is not Clone; parse a fresh one per call.
+		fn name() -> Name {
+			"rebinding.example".parse().unwrap()
+		}
+		// Loopback answer without opt-in: rejected.
+		let strict = fake_resolver(UrlPolicy::default(), &["127.0.0.1:443"]);
+		assert!(strict.resolve(name()).await.is_err());
+		// Same answer allowed with loopback opt-in.
+		let dev = fake_resolver(UrlPolicy::allow_loopback_dev(), &["127.0.0.1:443"]);
+		assert!(dev.resolve(name()).await.is_ok());
+		// Private / metadata / one-bad-of-many answers: rejected even in dev.
+		for bad in [
+			&["10.1.2.3:443"][..],
+			&["169.254.169.254:80"][..],
+			&["93.184.216.34:443", "192.168.0.1:443"][..],
+			&[][..],
+		] {
+			let resolver = fake_resolver(UrlPolicy::allow_loopback_dev(), bad);
+			assert!(resolver.resolve(name()).await.is_err(), "{bad:?}");
+		}
+		// Public answer passes under the strict policy.
+		let public = fake_resolver(UrlPolicy::default(), &["93.184.216.34:443"]);
+		let addrs: Vec<SocketAddr> = public.resolve(name()).await.unwrap().collect();
+		assert_eq!(addrs.len(), 1);
+		// Resolution failure is fail-closed.
+		let failing = ValidatingResolver::with_inner(
+			UrlPolicy::default(),
+			Arc::new(FakeResolver { result: Err("nxdomain".to_owned()) }),
+		);
+		assert!(failing.resolve(name()).await.is_err());
 	}
 }

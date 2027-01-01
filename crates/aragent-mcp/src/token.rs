@@ -14,6 +14,8 @@ pub enum TokenError {
 	MissingEnvValue,
 	#[error("token provider failed")]
 	ProviderFailed,
+	#[error("server requires a bearer token (token_env configured) but none was supplied")]
+	TokenRequired,
 }
 
 /// A bearer token whose value is never printed, logged, or included
@@ -36,6 +38,16 @@ impl SecretToken {
 		self.0
 	}
 }
+
+/// Equality compares token values internally; it never prints them
+/// (the `Debug` impl above stays redacted).
+impl PartialEq for SecretToken {
+	fn eq(&self, other: &Self) -> bool {
+		self.0 == other.0
+	}
+}
+
+impl Eq for SecretToken {}
 
 impl std::fmt::Debug for SecretToken {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -105,17 +117,24 @@ impl TokenProvider for CallbackTokenProvider {
 	}
 }
 
-/// Resolve the token for a server: `Ok(None)` when no provider is
-/// configured or the provider has none for this server.
+/// Resolve the token for a server, fail-closed: when the config
+/// names a `token_env`, a token is mandatory — a missing provider
+/// or a provider returning `Ok(None)` is an error, never a silent
+/// unauthenticated connect. With no `token_env`, `Ok(None)` (no
+/// auth header) is legitimate.
 pub fn resolve_token(
 	server_name: &str,
 	token_env: Option<&str>,
 	provider: Option<&dyn TokenProvider>,
 ) -> Result<Option<SecretToken>, TokenError> {
-	match provider {
-		Some(provider) => provider.token_for(server_name, token_env),
-		None => Ok(None),
+	let resolved = match provider {
+		Some(provider) => provider.token_for(server_name, token_env)?,
+		None => None,
+	};
+	if token_env.is_some() && resolved.is_none() {
+		return Err(TokenError::TokenRequired);
 	}
+	Ok(resolved)
 }
 
 #[cfg(test)]
@@ -126,13 +145,16 @@ mod tests {
 	fn env_provider_reads_named_variable_only() {
 		// Unique var name; tests in one binary share the process env.
 		let var = "ARAGENT_MCP_TEST_TOKEN_DO_NOT_USE";
-		std::env::set_var(var, "s3cr3t-value");
+		// SAFETY: this test is the only writer of this uniquely
+		// named variable in the test binary.
+		unsafe { std::env::set_var(var, "s3cr3t-value") };
 		let provider = EnvTokenProvider;
 		let token = provider.token_for("srv", Some(var)).unwrap().unwrap();
 		assert_eq!(token.expose(), "s3cr3t-value");
 		// Debug must never leak the value.
 		assert!(!format!("{token:?}").contains("s3cr3t"));
-		std::env::remove_var(var);
+		// SAFETY: same as the set_var above.
+		unsafe { std::env::remove_var(var) };
 		assert_eq!(provider.token_for("srv", Some(var)), Err(TokenError::MissingEnvValue));
 		assert!(provider.token_for("srv", None).unwrap().is_none());
 	}
@@ -151,9 +173,19 @@ mod tests {
 	}
 
 	#[test]
-	fn no_provider_means_no_token() {
+	fn token_required_when_token_env_configured() {
+		// No provider at all + token_env set: fail closed.
+		assert_eq!(resolve_token("srv", Some("WHATEVER"), None), Err(TokenError::TokenRequired));
+		// Provider present but has no token for this server: also closed.
+		let provider = CallbackTokenProvider::new(|_| Ok(None));
+		assert_eq!(
+			resolve_token("srv", Some("WHATEVER"), Some(&provider)),
+			Err(TokenError::TokenRequired)
+		);
+		// No token_env configured: unauthenticated is legitimate.
+		assert!(resolve_token("srv", None, None).unwrap().is_none());
 		assert!(
-			resolve_token("srv", Some("WHATEVER"), None)
+			resolve_token("srv", None, Some(&provider))
 				.unwrap()
 				.is_none()
 		);

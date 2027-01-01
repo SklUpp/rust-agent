@@ -200,7 +200,7 @@ jobs:
           echo "OK: aragent-engine dependency graph is portable"
       - name: Test agent engine crates
         run: |
-          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android -p aragent-cli
+          cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp
       - name: Smoke aragent-cli binary
         run: cargo run --locked -p aragent-cli -- --version
       - name: Build aragent-cli binary artifact
@@ -257,9 +257,9 @@ jobs:
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
       - name: Check Rust formatting
-        run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -- --check
+        run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp -- --check
       - name: Run clippy (deny groups only)
-        run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli --all-targets
+        run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp --all-targets
 
   kotlin-lint:
     name: Kotlin format and lint
@@ -910,7 +910,7 @@ jobs:
           rule("Project license: MIT (LICENSE)")
           lines.append(read("LICENSE"))
 
-          rule("Vendored rmcp 3.9.0: Apache-2.0 (crates/vendor/rmcp/LICENSE)")
+          rule("rmcp 3.17.1 (crates.io registry): Apache-2.0 (license text mirrored at crates/vendor/rmcp/LICENSE)")
           lines.append(read("crates/vendor/rmcp/LICENSE"))
 
           rule("Vendored brush-core 0.5.0: MIT (crates/vendor/brush-core/LICENSE)")

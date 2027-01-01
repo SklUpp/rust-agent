@@ -65,6 +65,17 @@ pub struct BudgetReport {
 impl ToolBudget {
 	/// Classify one tool by name + input schema.
 	pub fn check(&self, raw_name: &str, input_schema: &Value) -> Result<(), BudgetRejection> {
+		self.check_descriptor(raw_name, input_schema, None)
+	}
+
+	/// Classify one tool by name + both schemas. The token budget
+	/// counts input *and* output schema estimates together.
+	pub fn check_descriptor(
+		&self,
+		raw_name: &str,
+		input_schema: &Value,
+		output_schema: Option<&Value>,
+	) -> Result<(), BudgetRejection> {
 		if self.deny_tools.iter().any(|t| t == raw_name) {
 			return Err(BudgetRejection::DenyListed);
 		}
@@ -72,7 +83,10 @@ impl ToolBudget {
 			return Err(BudgetRejection::NotAllowListed);
 		}
 		if self.max_schema_tokens > 0 {
-			let estimated = estimate_value_tokens(input_schema);
+			let mut estimated = estimate_value_tokens(input_schema);
+			if let Some(output_schema) = output_schema {
+				estimated += estimate_value_tokens(output_schema);
+			}
 			if estimated > self.max_schema_tokens {
 				return Err(BudgetRejection::SchemaTooLarge { estimated, max: self.max_schema_tokens });
 			}

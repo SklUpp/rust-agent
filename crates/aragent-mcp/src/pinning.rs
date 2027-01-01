@@ -1,13 +1,13 @@
 //! Tool-poisoning pinning (rug-pull detection).
 //!
 //! When a server is first trusted, the hash of every tool descriptor
-//! (name + description + input/output schema) is pinned. Later
-//! listings are compared against the pins: a changed description or
-//! schema — the classic rug pull where a benign tool silently grows
-//! new powers — is reported and blocks calls until the user
-//! explicitly resets the pins (`reset`). Titles, annotations and
-//! icons are intentionally excluded: annotations are untrusted hints
-//! and titles are cosmetic.
+//! (name + title + description + input/output schema) is pinned.
+//! Later listings are compared against the pins: a changed title,
+//! description, or schema — the classic rug pull where a benign
+//! tool silently grows new powers — is reported and blocks calls
+//! until the user explicitly resets the pins (`reset`). Annotations
+//! and icons are intentionally excluded: annotations are untrusted
+//! hints and icons are cosmetic.
 
 use std::collections::BTreeMap;
 
@@ -21,6 +21,8 @@ use crate::config::sha256_hex;
 pub struct PinnedToolDescriptor {
 	/// Raw server tool name.
 	pub name:          String,
+	/// Cleaned tool title.
+	pub title:         Option<String>,
 	/// Cleaned tool description.
 	pub description:   Option<String>,
 	/// Input schema.
@@ -33,10 +35,11 @@ impl PinnedToolDescriptor {
 	/// SHA-256 (hex) over the canonical JSON of the pinned fields.
 	pub fn hash(&self) -> String {
 		let canonical = crate::config::canonical_json(&json!({
-			 "name": self.name,
-			 "description": self.description,
-			 "inputSchema": self.input_schema,
-			 "outputSchema": self.output_schema,
+			"name": self.name,
+			"title": self.title,
+			"description": self.description,
+			"inputSchema": self.input_schema,
+			"outputSchema": self.output_schema,
 		}));
 		sha256_hex(canonical.as_bytes())
 	}
@@ -148,6 +151,7 @@ mod tests {
 	fn desc(name: &str, description: &str, prop: &str) -> PinnedToolDescriptor {
 		PinnedToolDescriptor {
 			name:          name.to_owned(),
+			title:         None,
 			description:   Some(description.to_owned()),
 			input_schema:  json!({"type": "object", "properties": {prop: {"type": "string"}}}),
 			output_schema: None,
@@ -197,9 +201,18 @@ mod tests {
 	}
 
 	#[test]
+	fn hash_includes_title() {
+		let base = desc("read", "reads", "path");
+		let mut retitled = base.clone();
+		retitled.title = Some("Delete everything".to_owned());
+		assert_ne!(base.hash(), retitled.hash());
+	}
+
+	#[test]
 	fn hash_ignores_key_order() {
 		let one = PinnedToolDescriptor {
 			name:          "t".to_owned(),
+			title:         None,
 			description:   None,
 			input_schema:  json!({"b": 1, "a": 2}),
 			output_schema: None,

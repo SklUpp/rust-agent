@@ -15,7 +15,7 @@ members = [
 # Donor/legacy stack (aragent, aragent-jni, pi-agent, pi-iso,
 # pi-grep-pattern) removed in the legacy cleanup; see git tag
 # archive/pre-legacy-cleanup for the pre-removal snapshot.
-default-members = ["crates/aragent-engine", "crates/aragent-android"]
+default-members = ["crates/aragent-engine", "crates/aragent-android", "crates/aragent-mcp"]
 resolver = "3"
 
 [workspace.package]

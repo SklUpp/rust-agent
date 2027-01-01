@@ -109,6 +109,44 @@ pub fn clean_external_text(input: &str) -> CleanedText {
 	CleanedText { text, removed_controls }
 }
 
+/// Recursively clean every string (values *and* object keys) in a
+/// JSON value — used for tool schemas and `structuredContent`, where
+/// server-controlled strings hide in nested properties, titles,
+/// defaults, enum values, etc. Returns the cleaned value and the
+/// total number of removed control characters. On a key collision
+/// after cleaning, the later entry wins (serde_json map order).
+pub fn clean_json_strings(value: &serde_json::Value) -> (serde_json::Value, usize) {
+	match value {
+		serde_json::Value::String(text) => {
+			let cleaned = clean_external_text(text);
+			(serde_json::Value::String(cleaned.text), cleaned.removed_controls)
+		},
+		serde_json::Value::Array(items) => {
+			let mut removed = 0usize;
+			let mut out = Vec::with_capacity(items.len());
+			for item in items {
+				let (cleaned, count) = clean_json_strings(item);
+				removed += count;
+				out.push(cleaned);
+			}
+			(serde_json::Value::Array(out), removed)
+		},
+		serde_json::Value::Object(map) => {
+			let mut removed = 0usize;
+			let mut out = serde_json::Map::with_capacity(map.len());
+			for (key, child) in map {
+				let cleaned_key = clean_external_text(key);
+				removed += cleaned_key.removed_controls;
+				let (cleaned_child, count) = clean_json_strings(child);
+				removed += count;
+				out.insert(cleaned_key.text, cleaned_child);
+			}
+			(serde_json::Value::Object(out), removed)
+		},
+		other => (other.clone(), 0),
+	}
+}
+
 /// Clean external text and tag it via `tagger`.
 pub fn tag_external_text(
 	server: &str,
@@ -148,6 +186,24 @@ mod tests {
 		let cleaned = clean_external_text(input);
 		assert_eq!(cleaned.text, input);
 		assert_eq!(cleaned.removed_controls, 0);
+	}
+
+	#[test]
+	fn cleans_nested_json_strings_and_keys() {
+		let value = serde_json::json!({
+			"type": "object",
+			"properties": {
+				"path\u{202E}": {"description": "hidden\u{E0041} text", "default": "a\u{200B}b"},
+			},
+			"required": ["pa\u{2066}th"],
+			"count": 3,
+		});
+		let (cleaned, removed) = clean_json_strings(&value);
+		assert!(removed >= 4, "removed={removed}");
+		assert_eq!(cleaned["properties"]["path"]["description"], "hidden text");
+		assert_eq!(cleaned["properties"]["path"]["default"], "ab");
+		assert_eq!(cleaned["required"][0], "path");
+		assert_eq!(cleaned["count"], 3);
 	}
 
 	#[test]

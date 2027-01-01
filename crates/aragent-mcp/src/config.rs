@@ -125,16 +125,96 @@ pub enum ConfigError {
 		 allow_tools/deny_tools: string arrays, allow_local: bool)"
 	)]
 	InvalidGlobalConfig,
+	#[error("server is disabled in config")]
+	ServerDisabled,
+	#[error("server URL must not embed credentials (userinfo); use token_env or Keystore")]
+	UrlUserinfoRejected,
+	#[error("invalid env entry (bad name, forbidden name, or oversized value)")]
+	InvalidEnvName,
+}
+
+/// Bound + unicode-clean a config key/name before echoing it in an
+/// error (keys are attacker-controlled in a hostile config file).
+fn bounded_key(key: &str) -> String {
+	let cleaned = crate::content::clean_external_text(key).text;
+	cleaned.chars().take(64).collect()
 }
 
 fn default_enabled() -> bool {
 	true
 }
 
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+enum StdioEnvWire {
+	Names(Vec<String>),
+	Values(BTreeMap<String, String>),
+}
+
+fn deserialize_stdio_env<'de, D>(deserializer: D) -> Result<StdioEnv, D::Error>
+where
+	D: serde::Deserializer<'de>,
+{
+	match StdioEnvWire::deserialize(deserializer)? {
+		StdioEnvWire::Names(inherit) => Ok(StdioEnv { inherit, values: BTreeMap::new() }),
+		StdioEnvWire::Values(values) => Ok(StdioEnv { inherit: Vec::new(), values }),
+	}
+}
+
+impl std::fmt::Debug for McpServerConfig {
+	/// Redacting Debug: the URL is shown as scheme+host only (no
+	/// userinfo, query, or path), header/env values are never
+	/// printed — only their names/keys.
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		let redacted_url = self.url.as_ref().map(|raw| match url::Url::parse(raw) {
+			Ok(parsed) => {
+				format!("{}://{}…", parsed.scheme(), parsed.host_str().unwrap_or("<no-host>"))
+			},
+			Err(_) => "<invalid-url>".to_owned(),
+		});
+		f.debug_struct("McpServerConfig")
+			.field("name", &self.name)
+			.field("url", &redacted_url)
+			.field("command", &self.command)
+			.field("args", &self.args)
+			.field("env_inherit", &self.env.inherit)
+			.field("env_value_keys", &self.env.values.keys().collect::<Vec<_>>())
+			.field("header_names", &self.headers.keys().collect::<Vec<_>>())
+			.field("token_env", &self.token_env)
+			.field("enabled", &self.enabled)
+			.finish()
+	}
+}
+
+/// Stdio environment specification. Two config forms are accepted:
+/// an array of host variable *names* to inherit
+/// (`"env": ["LOG_LEVEL"]`, values read from the host environment at
+/// spawn time) and the standard `.mcp.json` object form
+/// (`"env": {"LOG_LEVEL": "debug"}`) whose literal values are passed
+/// to the child. Secret-like keys are rejected by the config scan
+/// either way; client bearer tokens never belong here (use
+/// `token_env`/Keystore).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdioEnv {
+	/// Host env var names to inherit into the stdio child.
+	#[serde(default)]
+	pub inherit: Vec<String>,
+	/// Literal env values for the stdio child (object form).
+	#[serde(default)]
+	pub values:  BTreeMap<String, String>,
+}
+
+impl StdioEnv {
+	/// Whether no env entries are configured.
+	pub fn is_empty(&self) -> bool {
+		self.inherit.is_empty() && self.values.is_empty()
+	}
+}
+
 /// One configured MCP server. Serde field names are snake_case
 /// (`token_env`, alias `tokenEnv`); `.mcp.json` documents use the
 /// standard `{"mcpServers": { "<name>": { ... } }}` wrapper.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
 	/// Server name (the map key in a config file; authoritative).
 	#[serde(default)]
@@ -149,11 +229,10 @@ pub struct McpServerConfig {
 	/// Arguments for the stdio executable.
 	#[serde(default)]
 	pub args:      Vec<String>,
-	/// Names of host environment variables to inherit into the stdio
-	/// child. Names only — values are read from the host environment
-	/// at spawn time, never stored in config.
-	#[serde(default)]
-	pub env:       Vec<String>,
+	/// Stdio child environment (inherit-names array form or literal
+	/// object form; see [`StdioEnv`]).
+	#[serde(default, deserialize_with = "deserialize_stdio_env")]
+	pub env:       StdioEnv,
 	/// Custom HTTP headers (Authorization/Cookie/etc. are rejected).
 	#[serde(default)]
 	pub headers:   BTreeMap<String, String>,
@@ -182,9 +261,13 @@ impl McpServerConfig {
 			_ => {},
 		}
 		if let Some(url) = &self.url {
-			let parsed = url::Url::parse(url).map_err(|e| ConfigError::InvalidUrl(e.to_string()))?;
+			let parsed =
+				url::Url::parse(url).map_err(|_| ConfigError::InvalidUrl("unparseable".to_owned()))?;
 			if parsed.scheme() != "http" && parsed.scheme() != "https" {
 				return Err(ConfigError::InvalidUrl("unsupported scheme".to_owned()));
+			}
+			if !parsed.username().is_empty() || parsed.password().is_some() {
+				return Err(ConfigError::UrlUserinfoRejected);
 			}
 		}
 		if let Some(command) = &self.command {
@@ -198,8 +281,18 @@ impl McpServerConfig {
 			}
 		}
 		for header in self.headers.keys() {
-			if is_forbidden_key(header) {
-				return Err(ConfigError::SecretMaterial(header.clone()));
+			if is_forbidden_key(header) || is_secret_like_header(header) {
+				return Err(ConfigError::SecretMaterial(bounded_key(header)));
+			}
+		}
+		for name in &self.env.inherit {
+			if !is_valid_env_var_name(name) || is_forbidden_key(name) {
+				return Err(ConfigError::InvalidEnvName);
+			}
+		}
+		for (name, value) in &self.env.values {
+			if !is_valid_env_var_name(name) || is_forbidden_key(name) || value.len() > 4096 {
+				return Err(ConfigError::InvalidEnvName);
 			}
 		}
 		Ok(())
@@ -318,6 +411,12 @@ fn is_forbidden_key(key: &str) -> bool {
 	matches!(
 		normalized.as_str(),
 		"authorization"
+			| "proxyauthorization"
+			| "xauth"
+			| "xauthtoken"
+			| "bearer"
+			| "bearertoken"
+			| "idtoken"
 			| "token"
 			| "accesstoken"
 			| "authtoken"
@@ -331,6 +430,23 @@ fn is_forbidden_key(key: &str) -> bool {
 			| "setcookie"
 			| "privatekey"
 	) || normalized.ends_with("apikey")
+		|| normalized.ends_with("token")
+}
+
+/// Secret-like header names beyond exact keys: any `X-…` header
+/// mentioning auth/token/key/secret/credential, and any header
+/// containing those words. Such headers exist to carry credentials
+/// (which reqwest would forward verbatim across cross-origin
+/// redirects — only its built-in sensitive list is stripped), so
+/// plaintext config may never define them.
+fn is_secret_like_header(name: &str) -> bool {
+	let normalized = normalized_key(name);
+	if normalized.starts_with('x') && normalized.len() > 1 {
+		return ["auth", "token", "key", "secret", "credential", "session"]
+			.iter()
+			.any(|needle| normalized.contains(needle));
+	}
+	normalized.contains("auth") || normalized.contains("credential") || normalized.contains("secret")
 }
 
 /// Reject any config key that would carry secret material. Runs on
@@ -340,8 +456,8 @@ fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
 	match value {
 		Value::Object(map) => {
 			for (key, child) in map {
-				if is_forbidden_key(key) {
-					return Err(ConfigError::SecretMaterial(key.clone()));
+				if is_forbidden_key(key) || is_secret_like_header(key) {
+					return Err(ConfigError::SecretMaterial(bounded_key(key)));
 				}
 				reject_secret_material(child)?;
 			}
@@ -368,7 +484,7 @@ fn servers_from_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>,
 	let mut out = BTreeMap::new();
 	for (name, entry) in map {
 		let mut config: McpServerConfig = serde_json::from_value(entry)
-			.map_err(|_| ConfigError::InvalidServerEntry(name.clone()))?;
+			.map_err(|_| ConfigError::InvalidServerEntry(bounded_key(&name)))?;
 		config.name = name.clone();
 		config.validate()?;
 		out.insert(name, config);
@@ -556,7 +672,7 @@ mod tests {
 			url:       Some("https://x.example/mcp".to_owned()),
 			command:   Some("srv-bin".to_owned()),
 			args:      Vec::new(),
-			env:       Vec::new(),
+			env:       StdioEnv::default(),
 			headers:   BTreeMap::new(),
 			token_env: None,
 			enabled:   true,
@@ -568,6 +684,49 @@ mod tests {
 		config.token_env = None;
 		config.name = "bad name".to_owned();
 		assert!(matches!(config.validate(), Err(ConfigError::Naming(_))));
+	}
+
+	#[test]
+	fn env_object_form_and_array_form_both_parse() {
+		let object_form = br#"{"mcpServers":{"s":{"command":"srv","env":{"LOG_LEVEL":"debug"}}}}"#;
+		let servers = parse_mcp_json(object_form).unwrap();
+		assert_eq!(servers["s"].env.values["LOG_LEVEL"], "debug");
+		assert!(servers["s"].env.inherit.is_empty());
+		let array_form = br#"{"mcpServers":{"s":{"command":"srv","env":["LOG_LEVEL"]}}}"#;
+		let servers = parse_mcp_json(array_form).unwrap();
+		assert_eq!(servers["s"].env.inherit, ["LOG_LEVEL"]);
+		// Invalid env names are rejected at validate time.
+		let bad_name = br#"{"mcpServers":{"s":{"command":"srv","env":{"9BAD":"x"}}}}"#;
+		assert_eq!(parse_mcp_json(bad_name), Err(ConfigError::InvalidEnvName));
+		// The array form must not smuggle a secret-named variable.
+		let secret_name = br#"{"mcpServers":{"s":{"command":"srv","env":["MY_API_KEY"]}}}"#;
+		assert_eq!(parse_mcp_json(secret_name), Err(ConfigError::InvalidEnvName));
+	}
+
+	#[test]
+	fn rejects_userinfo_and_secret_like_headers() {
+		let userinfo = br#"{"mcpServers":{"s":{"url":"https://user:pass@x.example/mcp"}}}"#;
+		assert_eq!(parse_mcp_json(userinfo), Err(ConfigError::UrlUserinfoRejected));
+		for header in ["Proxy-Authorization", "X-Auth-Token", "X-Custom-Session", "Bearer"] {
+			let doc = format!(
+				r#"{{"mcpServers":{{"s":{{"url":"https://x.example/mcp","headers":{{"{header}":"v"}}}}}}}}"#
+			);
+			assert!(
+				matches!(parse_mcp_json(doc.as_bytes()), Err(ConfigError::SecretMaterial(_))),
+				"{header}"
+			);
+		}
+		// Debug never leaks URL credentials or header values.
+		let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+			"name": "s",
+			"url": "https://user:pass@x.example/mcp?token=abc",
+			"headers": {"X-Trace": "v"},
+		}))
+		.unwrap();
+		let debug = format!("{config:?}");
+		assert!(!debug.contains("pass"), "{debug}");
+		assert!(!debug.contains("token=abc"), "{debug}");
+		assert!(!debug.contains("\"v\""), "{debug}");
 	}
 
 	#[test]

@@ -6,14 +6,19 @@ use crate::{
 	token::TokenError, url_validation::UrlValidationError,
 };
 
-/// Truncate a third-party error string for display/logging.
-pub(crate) fn bounded(mut message: String) -> String {
+/// Unicode-clean and truncate a third-party error string for
+/// display/logging. Server-controlled text can hide invisible
+/// instructions in error messages too, so cleaning comes first.
+pub(crate) fn bounded(message: String) -> String {
 	const MAX_CHARS: usize = 512;
-	if message.chars().count() > MAX_CHARS {
-		message = message.chars().take(MAX_CHARS).collect();
-		message.push('…');
+	let cleaned = crate::content::clean_external_text(&message).text;
+	if cleaned.chars().count() > MAX_CHARS {
+		let mut out: String = cleaned.chars().take(MAX_CHARS).collect();
+		out.push('…');
+		out
+	} else {
+		cleaned
 	}
-	message
 }
 
 /// Errors surfaced by the MCP facade.

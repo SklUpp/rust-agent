@@ -66,5 +66,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
-# brush-core and rmcp are [patch.crates-io] path overrides, not registry or
-# git sources; path dependencies bypass this check and are audited in-tree.
+# brush-core is a [patch.crates-io] path override, not a registry or git
+# source; path dependencies bypass this check and are audited in-tree.
+# rmcp 3.17.1 is a plain crates.io registry dependency (the vendored
+# 3.9.0 sources under crates/vendor/rmcp are no longer patched in).

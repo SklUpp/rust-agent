@@ -27,6 +27,11 @@ rmcp = { version = "3.17.1", default-features = false, features = [
    "reqwest-tls-no-provider",
 ] }
 reqwest.workspace = true
+# Ring crypto provider for the rustls-no-provider stack above: this
+# crate installs it process-wide on first client build
+# (transport::ensure_crypto_provider) so standalone HTTPS hosts do
+# not panic with "no process-level CryptoProvider available".
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

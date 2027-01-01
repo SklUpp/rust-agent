@@ -41,13 +41,14 @@ pub use client::{
 	negotiate_protocol_version, preferred_protocol_versions,
 };
 pub use config::{
-	ConfigError, ConfigTrust, McpConfigFile, McpGlobalConfig, McpServerConfig, TrustVerdict,
-	canonical_json, parse_mcp_json, parse_mcp_toml, parse_mcp_toml_full, server_snapshot_hash,
-	sha256_hex, snapshot_hash_from_bytes, snapshot_hash_from_toml, snapshot_hash_from_value,
+	ConfigError, ConfigTrust, McpConfigFile, McpGlobalConfig, McpServerConfig, StdioEnv,
+	TrustVerdict, canonical_json, parse_mcp_json, parse_mcp_toml, parse_mcp_toml_full,
+	server_snapshot_hash, sha256_hex, snapshot_hash_from_bytes, snapshot_hash_from_toml,
+	snapshot_hash_from_value,
 };
 pub use content::{
 	CleanedText, DefaultTaintTagger, TaggedText, Taint, TaintTagger, clean_external_text,
-	tag_external_text,
+	clean_json_strings, tag_external_text,
 };
 pub use error::McpError;
 pub use naming::{
@@ -59,7 +60,10 @@ pub use token::{
 	CallbackTokenProvider, EnvTokenProvider, SecretToken, TokenError, TokenProvider, resolve_token,
 };
 pub use transport::{
-	RedirectAction, RedirectDecision, RedirectPolicyConfig, build_http_client, decide_redirect,
-	mcp_redirect_policy,
+	MAX_REDIRECT_HOPS, RedirectAction, RedirectDecision, RedirectPolicyConfig, TokioLookupResolver,
+	ValidatingResolver, build_http_client, decide_redirect, mcp_redirect_policy,
 };
-pub use url_validation::{UrlPolicy, UrlValidationError, validate_server_url, validate_url};
+pub use url_validation::{
+	UrlPolicy, UrlValidationError, validate_resolved_addr, validate_resolved_addrs,
+	validate_server_url, validate_url,
+};

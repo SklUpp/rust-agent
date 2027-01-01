@@ -1,20 +1,21 @@
 //! SSRF policy for MCP server URLs (streamable HTTP).
 //!
-//! Validation is syntactic: it classifies IP literals and well-known
-//! hostnames. It does not resolve DNS, so a public hostname that
-//! resolves to a private address (DNS rebinding) is a residual risk
-//! the transport layer would have to close with a resolving-client
-//! hook; the redirect policy re-validates every hop with this same
-//! check, which at least stops redirects to literal private targets.
+//! Two layers: this module classifies URL literals/hostnames
+//! syntactically, and the transport's validating resolver
+//! (`transport::ValidatingResolver`) re-checks every *resolved*
+//! socket address at connect time — including on redirect hops,
+//! which reuse the same HTTP client — so a public hostname that
+//! resolves to a loopback/private/metadata address is rejected
+//! (DNS-rebinding defence). Resolution failure is fail-closed.
 //!
 //! Defaults are fail-closed: loopback requires an explicit opt-in
 //! (`allow_loopback`), plain HTTP requires `allow_insecure_http`,
 //! and private / link-local / cloud-metadata / non-routable targets
 //! are always rejected.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use url::Url;
+use url::{Host, Url};
 
 /// Ports blocked by default on top of the address-class rules:
 /// infrastructure services an MCP endpoint never needs (SSH, Telnet,
@@ -198,38 +199,49 @@ pub fn validate_url(url: &Url, policy: &UrlPolicy) -> Result<(), UrlValidationEr
 	if !url.username().is_empty() || url.password().is_some() {
 		return Err(UrlValidationError::UserinfoRejected);
 	}
-	let host = url.host_str().ok_or(UrlValidationError::MissingHost)?;
+	let host = url.host().ok_or(UrlValidationError::MissingHost)?;
 	if let Some(port) = url.port_or_known_default() {
 		if policy.blocked_ports.contains(&port) {
 			return Err(UrlValidationError::BlockedPort(port));
 		}
 	}
 
-	if let Ok(ip) = host.parse::<IpAddr>() {
-		let class = match ip {
-			IpAddr::V4(v4) => classify_ipv4(v4),
-			IpAddr::V6(v6) => classify_ipv6(v6),
-		};
-		return match class {
-			HostClass::Public => {
-				if scheme == "http" && !policy.allow_insecure_http {
-					Err(UrlValidationError::InsecureHttpRejected)
-				} else {
-					Ok(())
-				}
-			},
-			HostClass::Loopback => {
-				if policy.allow_loopback {
-					Ok(())
-				} else {
-					Err(UrlValidationError::LoopbackNotAllowed)
-				}
-			},
-			other => Err(reject_for_class(other)),
-		};
+	// `url.host()` (not `host_str()`) so IPv6 literals arrive as
+	// parsed addresses instead of bracketed strings.
+	match host {
+		Host::Ipv4(v4) => return check_ip_class(classify_ipv4(*v4), scheme, policy),
+		Host::Ipv6(v6) => return check_ip_class(classify_ipv6(*v6), scheme, policy),
+		Host::Domain(domain) => {
+			return check_hostname(domain, scheme, policy);
+		},
 	}
+}
 
-	// Hostname path.
+fn check_ip_class(
+	class: HostClass,
+	scheme: &str,
+	policy: &UrlPolicy,
+) -> Result<(), UrlValidationError> {
+	match class {
+		HostClass::Public => {
+			if scheme == "http" && !policy.allow_insecure_http {
+				Err(UrlValidationError::InsecureHttpRejected)
+			} else {
+				Ok(())
+			}
+		},
+		HostClass::Loopback => {
+			if policy.allow_loopback {
+				Ok(())
+			} else {
+				Err(UrlValidationError::LoopbackNotAllowed)
+			}
+		},
+		other => Err(reject_for_class(other)),
+	}
+}
+
+fn check_hostname(host: &str, scheme: &str, policy: &UrlPolicy) -> Result<(), UrlValidationError> {
 	let host_lower = host.to_ascii_lowercase();
 	if host_lower == "localhost" || host_lower.ends_with(".localhost") {
 		return if policy.allow_loopback {
@@ -249,6 +261,45 @@ pub fn validate_url(url: &Url, policy: &UrlPolicy) -> Result<(), UrlValidationEr
 	}
 	if scheme == "http" && !policy.allow_insecure_http {
 		return Err(UrlValidationError::InsecureHttpRejected);
+	}
+	Ok(())
+}
+
+/// Validate one resolved socket address against the policy (used by
+/// the transport's validating resolver for DNS results and every
+/// redirect hop). Loopback requires `allow_loopback`; private,
+/// link-local, metadata, and non-routable classes are always
+/// rejected; public addresses pass.
+pub fn validate_resolved_addr(ip: IpAddr, policy: &UrlPolicy) -> Result<(), UrlValidationError> {
+	let class = match ip {
+		IpAddr::V4(v4) => classify_ipv4(v4),
+		IpAddr::V6(v6) => classify_ipv6(v6),
+	};
+	match class {
+		HostClass::Public => Ok(()),
+		HostClass::Loopback => {
+			if policy.allow_loopback {
+				Ok(())
+			} else {
+				Err(UrlValidationError::LoopbackNotAllowed)
+			}
+		},
+		other => Err(reject_for_class(other)),
+	}
+}
+
+/// Validate a whole resolution result: empty is an error, and every
+/// address must pass (fail-closed — a mixed public/private answer
+/// is treated as hostile).
+pub fn validate_resolved_addrs(
+	addrs: &[SocketAddr],
+	policy: &UrlPolicy,
+) -> Result<(), UrlValidationError> {
+	if addrs.is_empty() {
+		return Err(UrlValidationError::NonRoutableRejected);
+	}
+	for addr in addrs {
+		validate_resolved_addr(addr.ip(), policy)?;
 	}
 	Ok(())
 }
@@ -369,5 +420,37 @@ mod tests {
 			Err(UrlValidationError::SingleLabelHostRejected)
 		);
 		assert!(check("not a url", &dev).is_err());
+	}
+
+	#[test]
+	fn resolved_addresses_are_classified_fail_closed() {
+		use std::net::SocketAddr;
+
+		let strict = UrlPolicy::default();
+		let dev = UrlPolicy::allow_loopback_dev();
+		let addr = |s: &str| s.parse::<SocketAddr>().unwrap();
+		// Public passes under both policies.
+		assert!(validate_resolved_addrs(&[addr("93.184.216.34:443")], &strict).is_ok());
+		// Loopback resolution requires the explicit opt-in.
+		assert_eq!(
+			validate_resolved_addrs(&[addr("127.0.0.1:443")], &strict),
+			Err(UrlValidationError::LoopbackNotAllowed)
+		);
+		assert!(validate_resolved_addrs(&[addr("127.0.0.1:443"), addr("[::1]:443")], &dev).is_ok());
+		// Private / metadata resolutions are rejected even with loopback on,
+		// and one bad address poisons the whole answer.
+		assert_eq!(
+			validate_resolved_addrs(&[addr("10.0.0.1:443")], &dev),
+			Err(UrlValidationError::PrivateAddressRejected)
+		);
+		assert_eq!(
+			validate_resolved_addrs(&[addr("169.254.169.254:80")], &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert_eq!(
+			validate_resolved_addrs(&[addr("93.184.216.34:443"), addr("192.168.1.1:443")], &dev),
+			Err(UrlValidationError::PrivateAddressRejected)
+		);
+		assert!(validate_resolved_addrs(&[], &dev).is_err());
 	}
 }

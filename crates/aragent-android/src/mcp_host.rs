@@ -285,6 +285,7 @@ fn initial_status(config: &McpServerConfig, verdict: &TrustVerdict) -> &'static 
 fn to_pinned(tool: &ToolDescriptor) -> PinnedToolDescriptor {
 	PinnedToolDescriptor {
 		name:          tool.raw_name.clone(),
+		title:         tool.title.clone(),
 		description:   tool.description.clone(),
 		input_schema:  tool.input_schema.clone(),
 		output_schema: tool.output_schema.clone(),
@@ -770,7 +771,7 @@ impl McpHost {
 		let Some(client) = self.take_client(id) else {
 			return;
 		};
-		match client.list_tools().await {
+		match client.list_tools_all().await {
 			Ok(tools) => {
 				self.put_client(id, client);
 				self.ingest(id, &tools);
@@ -870,7 +871,7 @@ impl McpHost {
 		let Some(client) = self.take_client(server) else {
 			return Err(McpHostError::Connect("server is not connected".to_owned()));
 		};
-		let tools = match client.list_tools().await {
+		let tools = match client.list_tools_all().await {
 			Ok(tools) => tools,
 			Err(error) => {
 				drop(client);
