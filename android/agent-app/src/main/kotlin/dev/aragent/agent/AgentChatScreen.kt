@@ -2890,6 +2890,9 @@ private fun ConfigPendingBadgesBlock(badges: ConfigPendingBadges) {
             if (badges.nextSession.isNotEmpty()) {
                 PendingConfigBadgeText(R.string.config_pending_next_session)
             }
+            if (badges.restart.isNotEmpty()) {
+                PendingConfigBadgeText(R.string.config_pending_restart)
+            }
         }
     }
 }

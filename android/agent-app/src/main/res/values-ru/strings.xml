@@ -99,6 +99,7 @@
     <string name="timeline_notice_description">%1$s: %2$s</string>
     <string name="config_pending_compaction">Применится после сжатия</string>
     <string name="config_pending_next_session">Применится после перезапуска сессии</string>
+    <string name="config_pending_restart">Применится после перезапуска приложения</string>
     <string name="context_warn_title">Контекст на %1$d%% полон — агент начнёт забывать детали</string>
     <string name="context_warn_info_description">Детали контекста сессии</string>
     <string name="context_compact_action">Сжать контекст</string>

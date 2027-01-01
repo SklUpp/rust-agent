@@ -45,6 +45,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
@@ -922,13 +924,17 @@ data class UiRetryWait(
 data class ConfigPendingBadges(
     val atCompaction: List<String> = emptyList(),
     val nextSession: List<String> = emptyList(),
+    /** Restart-scoped keys (web.*, embeddings.*): effective only
+     *  after the app process restarts; survive every session-level
+     *  boundary. */
+    val restart: List<String> = emptyList(),
     /** Turn footer the badge block anchors under (chat order); null
      *  = accepted before any footer existed, renders after the first
      *  footer that appears. */
     val anchorTurnId: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = atCompaction.isEmpty() && nextSession.isEmpty()
+        get() = atCompaction.isEmpty() && nextSession.isEmpty() && restart.isEmpty()
 }
 
 /** Boundary at which pending config keys become effective. */
@@ -954,6 +960,7 @@ internal fun configPendingBadgesFromReport(report: JsonObject?): ConfigPendingBa
     return ConfigPendingBadges(
         atCompaction = payload["at_compaction_keys"].configKeyList(),
         nextSession = payload["next_session_keys"].configKeyList(),
+        restart = payload["restart_keys"].configKeyList(),
     )
 }
 
@@ -969,8 +976,10 @@ internal fun mergeConfigPendingBadges(
     val incoming = configPendingBadgesFromReport(report)
     val atCompaction = (current.atCompaction + incoming.atCompaction).distinct()
     val nextSession = (current.nextSession + incoming.nextSession).distinct()
+    val restart = (current.restart + incoming.restart).distinct()
     val unchanged = incoming.isEmpty ||
-        (atCompaction == current.atCompaction && nextSession == current.nextSession)
+        (atCompaction == current.atCompaction && nextSession == current.nextSession &&
+            restart == current.restart)
     if (unchanged) return current
     // NOTE (follow-up): the host report is a per-patch delta (keys
     // only), so reverting a key to its latched value keeps its badge
@@ -978,6 +987,7 @@ internal fun mergeConfigPendingBadges(
     return ConfigPendingBadges(
         atCompaction = atCompaction,
         nextSession = nextSession,
+        restart = restart,
         anchorTurnId = anchorTurnId ?: current.anchorTurnId,
     )
 }
@@ -990,7 +1000,12 @@ internal fun configPendingAfterBoundary(
     ConfigReloadBoundary.Compaction,
     ConfigReloadBoundary.Rewind,
     -> if (current.atCompaction.isEmpty()) current else current.copy(atCompaction = emptyList())
-    ConfigReloadBoundary.SessionReopen -> ConfigPendingBadges()
+    // Session reopen does not restart the process: restart-scoped
+    // keys stay pending.
+    ConfigReloadBoundary.SessionReopen -> current.copy(
+        atCompaction = emptyList(),
+        nextSession = emptyList(),
+    )
 }
 
 /** Event-driven pending transitions: a durable `session.compacted` or
@@ -1396,6 +1411,11 @@ class AgentChatViewModel(
     /** Latest-wins fence for permission-mode pushes: a stale
      *  `policy.set` completion must not overwrite a newer selection. */
     private var permissionModeGeneration = 0L
+
+    /** Serializes permission-mode pushes (runtime `policy.set` +
+     *  `config.patch`): a stale selection must never touch the
+     *  engine or config.toml after a newer one was requested. */
+    private val permissionModeMutex = Mutex()
     private val pollWake = Channel<Unit>(Channel.CONFLATED)
     private var activeTurnStarted = false
     private var lastReplayedSessionId: String? = null
@@ -2236,18 +2256,23 @@ class AgentChatViewModel(
             return
         }
         val generation = ++permissionModeGeneration
-        val previous = _state.value.permissionMode
         viewModelScope.launch {
-            val applied = runtime.setPermissionMode(requested)
-            if (generation != permissionModeGeneration) return@launch
-            if (applied) {
-                _state.update { it.copy(permissionMode = requested) }
-            } else {
-                _state.update {
-                    it.copy(
-                        permissionMode = previous,
-                        error = "permission mode '$requested' was not applied by the engine",
-                    )
+            permissionModeMutex.withLock {
+                // Serialized: a superseded selection never reaches the
+                // runtime (policy.set + config.patch) at all.
+                if (generation != permissionModeGeneration) return@withLock
+                val previous = _state.value.permissionMode
+                val applied = runtime.setPermissionMode(requested)
+                if (generation != permissionModeGeneration) return@withLock
+                if (applied) {
+                    _state.update { it.copy(permissionMode = requested) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            permissionMode = previous,
+                            error = "permission mode '$requested' was not applied by the engine",
+                        )
+                    }
                 }
             }
         }
@@ -2285,7 +2310,7 @@ class AgentChatViewModel(
         // Display fallbacks (RPC failure / invalid config value)
         // are never pushed back over config.toml.
         if (runtime.permissionModeConfigKnown()) {
-            runtime.setPermissionMode(mode)
+            permissionModeMutex.withLock { runtime.setPermissionMode(mode) }
         }
         // One-time migration of the legacy prefs mode into
         // config.toml (source of truth since AppConfig); no-op
@@ -2810,8 +2835,18 @@ class AgentChatViewModel(
                 // unsuppress so the live stream resumes.
                 if (rewound) runCatching { rewindController.drain(runtime) }
                 rewindController.end(sessionId)
+                if (!rewound) resyncAfterRewindFailure(sessionId)
                 releaseSessionBusy(busy)
             }
+        }
+    }
+
+    /** Failed rewind: events dropped while suppressed are unrecoverable
+     *  by seq-gap; resync the authoritative snapshot so a still-active
+     *  turn resumes visibly (no-op when the session changed). */
+    private suspend fun resyncAfterRewindFailure(sessionId: String) {
+        if (_state.value.sessionId == sessionId) {
+            resyncSessionFromPoll(sessionId, "rewind failure")
         }
     }
 

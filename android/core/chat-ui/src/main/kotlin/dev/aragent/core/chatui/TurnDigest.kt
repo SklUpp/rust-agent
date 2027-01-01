@@ -407,7 +407,12 @@ internal fun summarizeTurnDigestWithPresentations(
         val failureKey = name + "|" + failureTarget
         // A Denied outcome is neither a failure to queue nor a
         // success that fixes one: it leaves the ledger untouched.
-        if (!tool.running && !denied) {
+        // A tool whose presentation was skipped due to size cannot
+        // resolve its Collapsed target (empty key would collide with
+        // every same-named tool); keep its ledger state untouched.
+        val unresolvedCollapsed =
+            presentation == null && spec.failureTarget == ToolFailureTarget.Collapsed
+        if (!tool.running && !denied && !unresolvedCollapsed) {
             errorsFixed += accumulateFailureFix(
                 tool = tool,
                 failureKey = failureKey,

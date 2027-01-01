@@ -31,11 +31,11 @@ domain: cross-platform
 | Батч | Скоуп | Статус |
 |---|---|---|
 | 0 | Pre-flight аудит 8 зон (только чтение) | done 2027-01-01 |
-| 1 | Rust P0: skills symlink, config patch completeness, binary patch cap, SSE cap, hashline checked_sub, hooks payload/trust, router-port SSRF | pending |
-| 2 | Android P0: UTF-8 CoderResult, rememberSaveable, clearLogs path, R8 DTO keeps, WebView hardening | pending |
-| 3 | Rust P1: CI pi-shell, shadow walk/mutate/gitignore, artifacts next_id, web_search entities, engine batch/folds, deny matcher, memory_store, eval_kernel RAII | pending |
-| 4 | Android P1: cancelled Ask, FAB dock, image previews, customThinkingLevel SoT, hook_warnings проводка, гонки, AragentIcons | pending |
-| 5 | P2: perf/resources/diag/полировка | pending |
+| 1 | Rust P0: skills symlink, config patch completeness, binary patch cap, SSE cap, hashline checked_sub, hooks payload/trust, router-port SSRF | done (CI 53072811518) |
+| 2 | Android P0: UTF-8 CoderResult, rememberSaveable, clearLogs path, R8 DTO keeps, WebView hardening | done (CI 53072811518) |
+| 3 | Rust P1: CI pi-shell, shadow walk/mutate/gitignore, artifacts next_id, web_search entities, engine batch/folds, deny matcher, memory_store, eval_kernel RAII | done (CI 53072811518) |
+| 4 | Android P1: cancelled Ask, FAB dock, image previews, customThinkingLevel SoT, hook_warnings проводка, гонки, AragentIcons | done (CI 53072811518) |
+| 5 | P2: perf/resources/diag/полировка | done (финальный CI после фикс-коммитов) |
 
 ## Жёсткие границы (не делать)
 
@@ -64,84 +64,84 @@ domain: cross-platform
 
 ## Батч 1 — Rust P0
 
-- [ ] 1.1 `skills.rs scan_root`: symlink_metadata до canonicalize,
+- [x] 1.1 `skills.rs scan_root`: symlink_metadata до canonicalize,
   шаги цикла не рокируются (dev,ino)/canonical-dirs; тест на петлю.
-- [ ] 1.2 `config_store.rs`+`bridge.rs`: секции embeddings/hooks в
+- [x] 1.2 `config_store.rs`+`bridge.rs`: секции embeddings/hooks в
   patch_to_toml (источник — CONFIG_META); 4 shake/413 ключа в
   patch_keys/patch_table/effective_to_json; отклонять
   permissions_failure до записи; set_raw с актуальным workspace
   trusted без сброса AddOnly; round-trip тест всех ключей.
-- [ ] 1.3 `patch.rs decode_binary_block`: cap до аллокации; тест.
-- [ ] 1.4 `framing.rs push_event_data`: cap в обычном SSE-режиме; тест.
-- [ ] 1.5 `recovery.rs validate_duplicate_context`: checked_sub; тест.
-- [ ] 1.6 hooks payload вне workspace (cacheDir, O_EXCL, 0600, RAII
+- [x] 1.3 `patch.rs decode_binary_block`: cap до аллокации; тест.
+- [x] 1.4 `framing.rs push_event_data`: cap в обычном SSE-режиме; тест.
+- [x] 1.5 `recovery.rs validate_duplicate_context`: checked_sub; тест.
+- [x] 1.6 hooks payload вне workspace (cacheDir, O_EXCL, 0600, RAII
   cleanup), изолированный exec без persistent shell с сохранением
   env/timeouts/cancel, on_error=block при ошибке записи,
   read_whole/TooLarge для hooks.json и скриптов, read_trust под lock,
   trust-хэш покрывает локальные скрипты; тесты.
-- [ ] 1.7 (Batch 0.3) web_fetch: блокировать loopback-порт Go-роутера
+- [x] 1.7 (Batch 0.3) web_fetch: блокировать loopback-порт Go-роутера
   независимо от `web.fetch_allow_local` (порт пробрасывается в
   fetcher из bridge); тест на `127.0.0.1:<router-port>`.
 
 ## Батч 2 — Android P0
 
-- [ ] 2.1 `validateStagedTextFile`/`isTextLikeBytes`: CoderResult
+- [x] 2.1 `validateStagedTextFile`/`isTextLikeBytes`: CoderResult
   проверки, pending только неполный хвост ≤3B; тесты UTF-8 split,
   битый 0xFF 0xFE, не-UTF8 без NUL.
-- [ ] 2.2 `writeFullContent` → Boolean showWriteFull + прочие
+- [x] 2.2 `writeFullContent` → Boolean showWriteFull + прочие
   находки Batch 0 по rememberSaveable.
-- [ ] 2.3 `DiagnosticsExporter.clearLogs`: filesDir/router/logs;
+- [x] 2.3 `DiagnosticsExporter.clearLogs`: filesDir/router/logs;
   тест паритета с DiagnosticsZipWriter.
-- [ ] 2.4 (Batch 0.4/0.6) R8: стандартные keep для
+- [x] 2.4 (Batch 0.4/0.6) R8: стандартные keep для
   kotlinx.serialization (`@Serializable` Companion/KSerializer);
   WebView: явные `allowUniversalAccessFromFileURLs=false` +
   `allowFileAccessFromFileURLs=false`.
 
 ## Батч 3 — Rust P1
 
-- [ ] 3.1 CI: `-p pi-shell` в rust-host-tests.
-- [ ] 3.2 shadow walk pruning по is_ignored для директорий; mutate
+- [x] 3.1 CI: `-p pi-shell` в rust-host-tests.
+- [x] 3.2 shadow walk pruning по is_ignored для директорий; mutate
   delete_checkpoints без агрессивного .lock-удаления (или по
   возрасту под lock); gitignore-матчер (ignore/gix-ignore из
   Cargo.lock если есть); set_config_file атомарно; checkout_tree
   reject_checkout_symlink_ancestors при удалении; тесты.
-- [ ] 3.3 artifacts: персистентный next_id (.next_id, не эвиктится,
+- [x] 3.3 artifacts: персистентный next_id (.next_id, не эвиктится,
   только dispose_session); unpin validate_artifact_id (ASCII
   digits, "+1" reject); put_reserved без thread+sleep, cancel в
   цикле 64KiB; тесты.
-- [ ] 3.4 web_search decode_html_entities без `;` — дублирование; тесты.
-- [ ] 3.5 engine: wrap-up refund с жёстким лимитом повторов;
+- [x] 3.4 web_search decode_html_entities без `;` — дублирование; тесты.
+- [x] 3.5 engine: wrap-up refund с жёстким лимитом повторов;
   run_tool_batch cancelled Shared slot_executed=false;
   execute_read_only_run_concurrent свои call_id/progress;
   run_turn без shadow-чекпоинтов для subagent-сессий;
   supervise_subagent dispose git/eval_kernel;
   folds: ContextCompacted не перезаписывает turns.last.model,
   TtsrInjection не проецируется в UI-user (history не трогать).
-- [ ] 3.6 policy deny_command_matches: `=` не резать; простые
+- [x] 3.6 policy deny_command_matches: `=` не резать; простые
   команды по `; && || | \n`; `dd of=` = имя команды + аргумент
   с префиксом of=; `of=/dev/` один токен-префикс; тесты.
-- [ ] 3.7 memory_store: RRF порог шума + NaN-проверка нормы;
+- [x] 3.7 memory_store: RRF порог шума + NaN-проверка нормы;
   backfill батч ≤16/бюджет 2–3с/cancel; memory_edit(Update)
   валидация importance до записи + одна транзакция + embedding
   пересчёт; reflect гибрид/лимит/приоритет query; open_at pragma
   auto_vacuum read-before-update + VACUUM с SQLITE_FULL-обработкой.
-- [ ] 3.8 eval_kernel: AbortOnDrop RAII для spawn_escalation;
+- [x] 3.8 eval_kernel: AbortOnDrop RAII для spawn_escalation;
   _pool_map max_workers cap.
-- [ ] 3.9 (Batch 0.6) pi-sys: PDEATHSIG(SIGKILL) в pre_exec для
+- [x] 3.9 (Batch 0.6) pi-sys: PDEATHSIG(SIGKILL) в pre_exec для
   не-detached дочерних процессов (detach_reparent — без изменений).
 
 ## Батч 4 — Android P1
 
-- [ ] 4.1 Cancelled turn чистит ask/pendingAsks.
-- [ ] 4.2 Todo/баннеры из overlay в нижний док Column; FAB в Box
+- [x] 4.1 Cancelled turn чистит ask/pendingAsks.
+- [x] 4.2 Todo/баннеры из overlay в нижний док Column; FAB в Box
   LazyColumn; высота дока ограничена.
-- [ ] 4.3 Превью >128KiB: dataBase64 из liveAttachments +
+- [x] 4.3 Превью >128KiB: dataBase64 из liveAttachments +
   decodeStagedThumbnail fallback.
-- [ ] 4.4 customThinkingLevel: config SoT (patch при nonNull);
+- [x] 4.4 customThinkingLevel: config SoT (patch при nonNull);
   ModelPickerRow ветка else получает thinking-параметры.
-- [ ] 4.5 hook_warnings/hook_pending_next_session: DTO → state →
+- [x] 4.5 hook_warnings/hook_pending_next_session: DTO → state →
   компактный баннер с действиями.
-- [ ] 4.6 Гонки: ContextMasked чистит configPending.atCompaction;
+- [x] 4.6 Гонки: ContextMasked чистит configPending.atCompaction;
   badgeAnchorTurnId lastOrNull; recoverGatesOnForeground только
   при подтверждённом idle+sync; sessionId-гарды в send/cancel;
   rewindFromMessage не сбрасывает running при ранней ошибке;
@@ -150,22 +150,22 @@ domain: cross-platform
   удаление осиротевших stagedPath при drop/trim;
   (Batch 0.1) overflow-пробы/resync в poll-цикле гейтить по
   `foreground` (фон: только pollWake + существующий recover).
-- [ ] 4.7 AragentIcons Language dy1 +4.5 → −4.5 (если Batch 0
+- [x] 4.7 AragentIcons Language dy1 +4.5 → −4.5 (если Batch 0
   подтвердит); HelpOutline по Batch 0.
 
 ## Батч 5 — P2
 
-- [ ] 5.1 BlobStore evict только при переполнении бюджета.
-- [ ] 5.2 TurnDigest без синхронного парсинга >64KiB на Main;
+- [x] 5.1 BlobStore evict только при переполнении бюджета.
+- [x] 5.2 TurnDigest без синхронного парсинга >64KiB на Main;
   previewGrepTrailer в GrepGroupsView + grepTrailer в FullView.
-- [ ] 5.3 ToolContainer: percent==null не рисовать как 0.
-- [ ] 5.4 AgentService DiagLog.flush перед killProcess; AIDL
+- [x] 5.3 ToolContainer: percent==null не рисовать как 0.
+- [x] 5.4 AgentService DiagLog.flush перед killProcess; AIDL
   setVerboseUntil (без переписывания протокола роутера).
-- [ ] 5.5 knownToolCalls бюджет args; startup-GC staged_attachments;
+- [x] 5.5 knownToolCalls бюджет args; startup-GC staged_attachments;
   RouterCredentials ошибка Keystore в DiagLog + проброс в UI;
   clearOpenCodeKey рестартит :router; RouterScreenLog → DiagLog;
   watchdog-фикс Batch 0.
-- [ ] 5.6 Точечные: log.rs reopen с бэкоффом; turn_loop не ретраить
+- [x] 5.6 Точечные: log.rs reopen с бэкоффом; turn_loop не ретраить
   exact_cycle после emitted; workspace read_ranges без хвоста до
   EOF; pi-vcs cli stdin конкурентно в select!; cli first_user_text
   cap; web_fetch host:port паритет с internal_url; find.rs
@@ -181,3 +181,23 @@ domain: cross-platform
 
 Таблица: Батч | Пункт | Статус (Fixed / Already Fixed / Deferred +
 причина) | Изменённые файлы | Регрессионный тест.
+
+## Результаты исполнения (2027-01-01)
+
+- Коммиты: 49f374c8 (план+Батч 0), 6411a343 (Батч 1+1.7),
+  87bdd4ac/7aa1a2f2/f392766e (Батч 2), 0fa9264c/c3358ef1/059502a1/
+  5045ddb7/b47b1a31/f0027568/be7e8754/9dd03ec9/da6531ac/0b4db406/
+  2d3baa9e (Батч 3+5), db7314ac/5eb7be89 (Батч 4 UI/security),
+  fe91de63/4744fed7/89ebaeec/af27c04f/dfb4d78f (Батч 4 VM+5
+  Kotlin), cdb21007/5c579482 (detekt-рефакторы), 79b13edd (auto_vacuum
+  before WAL), 974b39b8 (verbose bridge, tool-args budget, compaction
+  confirm), фикс-коммиты ревью (sudo -n, brush PDEATHSIG default path,
+  restart badge, grep trailer, digest ledger, watchdogActive,
+  ProviderException catch, read_ranges tail, exact_cycle gate).
+- Ревью: per-agent ревью всех агентов + ReviewAtt44WholeBlock /
+  ReviewAtt44B4Vm / ReviewAtt44B5Kotlin; все находки P1/P2 закрыты.
+- Deferred: Go router runtime verbose API отсутствует (hard boundary
+  #7) — verbose применяется к :server, в UI-подсказке отдельная
+  пометка не добавлялась; `restart_keys` теперь рендерится бейджем.
+- Гейты: локально rustfmt/ktlint/detekt(exit 0)/gofmt/gen-dto/
+  contracts/check-docs/diff-check; cargo test/gradle — CI.

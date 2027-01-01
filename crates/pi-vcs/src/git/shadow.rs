@@ -975,7 +975,9 @@ impl Drop for RestoreGuard<'_> {
 }
 
 struct OpLock {
-	file: fs::File,
+	// Held only for the lifetime of the lock guard; the fd is the
+	// flock anchor and is never read directly.
+	_file: fs::File,
 }
 
 impl OpLock {
@@ -993,7 +995,7 @@ impl OpLock {
 		file.try_lock().map_err(|error| {
 			Error::backend("shadow op_lock", format!("lock exists ({}): {error}", path.display()))
 		})?;
-		Ok(Self { file })
+		Ok(Self { _file: file })
 	}
 }
 

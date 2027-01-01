@@ -1810,7 +1810,10 @@ mod tests {
 		};
 		let error = decode_binary_block(&block, &[]).expect_err("oversize header must reject");
 		assert!(
-			matches!(error, ApplyFailure::Invalid(message) if message.contains("binary patch size")),
+			matches!(
+				&error,
+				ApplyFailure::Invalid(message) if message.contains("binary patch size")
+			),
 			"got {error:?}"
 		);
 	}

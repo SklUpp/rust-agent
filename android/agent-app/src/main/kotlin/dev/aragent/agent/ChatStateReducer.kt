@@ -223,6 +223,12 @@ internal fun withSelectedModel(
         it.modelId == selected || it.label == selected ||
             "${it.provider}/${it.modelId}" == selected
     }
+    if (option == null && state.modelOptions.isEmpty()) {
+        // Options not fetched yet (cold start with router still
+        // warming): keep the user's thinking selection instead of
+        // collapsing it to the ladder default.
+        return state.copy(model = selected)
+    }
     val levels = option?.effectiveThinkingLevels().orEmpty()
     val normalizedCustom = normalizeCustomThinkingLevel(state.customThinkingLevel)
     val customKept = keptCustomLevel(normalizedCustom, levels)

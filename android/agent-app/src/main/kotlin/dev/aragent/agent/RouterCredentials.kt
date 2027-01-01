@@ -2,6 +2,7 @@ package dev.aragent.agent
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.ProviderException
 import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -85,6 +86,24 @@ internal class RouterCredentials(
         try {
             encrypt(trimmed)
         } catch (error: GeneralSecurityException) {
+            DiagLog.e(
+                "credentials",
+                "opencode_key_encrypt_failed",
+                "OpenCode key seal failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
+            throw error
+        } catch (error: ProviderException) {
+            DiagLog.e(
+                "credentials",
+                "opencode_key_encrypt_failed",
+                "OpenCode key seal failed",
+                mapOf("err" to error.javaClass.simpleName),
+                error,
+            )
+            throw error
+        } catch (error: SecurityException) {
             DiagLog.e(
                 "credentials",
                 "opencode_key_encrypt_failed",

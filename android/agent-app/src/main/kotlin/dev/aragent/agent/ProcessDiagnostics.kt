@@ -62,6 +62,12 @@ object ProcessDiagnostics {
     @Volatile
     private var watchdogRunnable: Runnable? = null
 
+    /** Whether the 2s ticker may re-post itself; cleared by
+     *  [pauseWatchdog] so an in-flight tick stops the chain, set by
+     *  [resumeWatchdog]/[startWatchdog]. */
+    @Volatile
+    private var watchdogActive: Boolean = false
+
     @Volatile
     private var appContext: Context? = null
 
@@ -296,11 +302,14 @@ object ProcessDiagnostics {
                         pingPending.set(false)
                     }
                 }
-                handler.postDelayed(this, PING_INTERVAL_MS)
+                if (watchdogActive) {
+                    handler.postDelayed(this, PING_INTERVAL_MS)
+                }
             }
         }
         watchdogHandler = handler
         watchdogRunnable = runnable
+        watchdogActive = true
         handler.postDelayed(runnable, PING_INTERVAL_MS)
     }
 
@@ -308,6 +317,7 @@ object ProcessDiagnostics {
      *  stall tracker ignores background pings anyway, so the wakeups
      *  were pure cost). Re-posted by [resumeWatchdog] on foreground. */
     private fun pauseWatchdog() {
+        watchdogActive = false
         val handler = watchdogHandler ?: return
         val runnable = watchdogRunnable ?: return
         handler.removeCallbacks(runnable)
@@ -318,6 +328,7 @@ object ProcessDiagnostics {
     private fun resumeWatchdog() {
         val handler = watchdogHandler ?: return
         val runnable = watchdogRunnable ?: return
+        watchdogActive = true
         handler.removeCallbacks(runnable)
         handler.postDelayed(runnable, PING_INTERVAL_MS)
     }

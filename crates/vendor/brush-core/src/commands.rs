@@ -690,6 +690,9 @@ pub(crate) fn execute_external_command(
 			} else if let Some(pgid) = process_group_id {
 				cmd.process_group(pgid);
 			}
+			// Non-detached commands still die with the harness parent
+			// (detached sessions above intentionally survive it).
+			cmd.arm_pdeathsig();
 		}
 	}
 

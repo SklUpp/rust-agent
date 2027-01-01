@@ -2514,13 +2514,25 @@ fun ToolExecutionCard(
             ) { multiDiffPath = null }
         }
         if (showGrepFull && presentation.grepGroups.size > 1) {
-            val tabs = presentation.grepGroups.map { group ->
+            val lastGroupIndex = presentation.grepGroups.lastIndex
+            val tabs = presentation.grepGroups.mapIndexed { groupIndex, group ->
+                val body = group.matches.joinToString("\n") { match ->
+                    "${match.lineNo}${match.marker} ${match.text}"
+                }
+                // ast_grep `meta:` trailer lines were dropped from the
+                // inline preview; keep them attached to the last file's
+                // tab so the multi-file full view does not lose them.
+                val withTrailer = if (groupIndex == lastGroupIndex &&
+                    presentation.grepTrailer.isNotEmpty()
+                ) {
+                    body + "\n" + presentation.grepTrailer.joinToString("\n")
+                } else {
+                    body
+                }
                 FullViewTab(
                     title = group.file.substringAfterLast('/'),
                     fullPath = group.file.withoutWorkspaceRoot(LocalWorkspaceRoot.current),
-                    content = group.matches.joinToString("\n") { match ->
-                        "${match.lineNo}${match.marker} ${match.text}"
-                    },
+                    content = withTrailer,
                 )
             }
             FullViewSheet(

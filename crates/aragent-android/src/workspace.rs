@@ -601,15 +601,9 @@ impl AppPrivateWorkspace {
 			}
 			slices.push(ReadRangeSlice { range, content });
 		}
-		while !eof {
-			if cancel.is_some_and(is_cancelled) {
-				return Err(ApiError::cancelled());
-			}
-			match next_line_bounded(&mut reader, 0).map_err(io_error)? {
-				Some(_) => line_no += 1,
-				None => eof = true,
-			}
-		}
+		// Oversized files (> MAX_READ_BYTES): do not drain the rest of
+		// the file to EOF just to compute total_lines — report the
+		// prefix scanned up to the last requested range instead.
 		Ok(ReadRangesResult { total_lines: line_no.saturating_sub(1), slices })
 	}
 }

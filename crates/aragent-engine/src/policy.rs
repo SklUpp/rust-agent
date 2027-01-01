@@ -799,8 +799,12 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 					// `time -p` has no argument flag for this purpose.
 					let flag_takes_arg = match wrapper {
 						"timeout" => matches!(flag.as_str(), "-k" | "-s"),
+						"nice" | "xargs" => flag.as_str() == "-n",
 						"time" => false,
-						_ => matches!(flag.as_str(), "-u" | "-g" | "-h" | "-p" | "-n"),
+						// sudo/doas `-n` is non-interactive (no
+						// argument): `sudo -n dd …` must still reach
+						// the dd check.
+						_ => matches!(flag.as_str(), "-u" | "-g" | "-h" | "-p"),
 					};
 					if flag_takes_arg && index < tokens.len() {
 						index += 1;
@@ -2135,6 +2139,7 @@ mod tests {
 		assert!(deny_command_matches("sudo dd if=img of=disk.img", &defaults));
 		assert!(deny_command_matches("dd if=/dev/zero of = disk.img", &defaults));
 		assert!(deny_command_matches("timeout -k 5 5 dd if=img of=disk.img", &defaults));
+		assert!(deny_command_matches("sudo -n dd if=img of=disk.img", &defaults));
 		assert!(deny_command_matches("dd if=img of\t=/dev/sda", &defaults));
 		// `of=/dev/` needs one token with that prefix: the separate
 		// prose tokens `of` and `/dev/null` must not match.

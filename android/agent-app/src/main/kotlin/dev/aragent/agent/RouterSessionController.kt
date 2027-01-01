@@ -1,5 +1,6 @@
 package dev.aragent.agent
 
+import android.security.keystore.ProviderException
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.normalizeCustomThinkingLevel
@@ -158,6 +159,16 @@ internal class RouterSessionController(
                 onOpenCodeKeyUpdateFailed(error, generation, failureEvent, failureMessage, fallbackError)
                 return@launch
             } catch (error: GeneralSecurityException) {
+                onOpenCodeKeyUpdateFailed(error, generation, failureEvent, failureMessage, fallbackError)
+                return@launch
+            } catch (error: ProviderException) {
+                // AndroidKeyStore reports provider failures as an
+                // unchecked ProviderException; without this clause the
+                // error path would crash the UI process instead of
+                // surfacing "save failed".
+                onOpenCodeKeyUpdateFailed(error, generation, failureEvent, failureMessage, fallbackError)
+                return@launch
+            } catch (error: SecurityException) {
                 onOpenCodeKeyUpdateFailed(error, generation, failureEvent, failureMessage, fallbackError)
                 return@launch
             }
