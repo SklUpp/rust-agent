@@ -1359,9 +1359,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 60 keys: the META registry must cover every AppConfig
+		// 61 keys: the META registry must cover every AppConfig
 		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 60);
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 61);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;

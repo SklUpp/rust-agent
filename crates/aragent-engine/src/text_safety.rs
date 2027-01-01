@@ -158,8 +158,10 @@ mod tests {
 	fn strips_tag_zero_width_and_bidi_controls() {
 		// Tag chars U+E0001/U+E0041, ZWSP/ZWNJ/ZWJ/word joiner, BOM,
 		// soft hyphen, bidi embedding/override/isolate controls.
-		let dirty = "a\u{E0001}b\u{E0041}c\u{200B}d\u{200C}e\u{200D}f\u{2060}g\u{FEFF}h\u{00AD}i\\
-		             u{202A}j\u{202E}k\u{2066}l\u{2069}\u{200F}\u{200E}\u{2061}\u{2064}m";
+		let dirty = concat!(
+			"a\u{E0001}b\u{E0041}c\u{200B}d\u{200C}e\u{200D}f\u{2060}g\u{FEFF}h\u{00AD}i",
+			"\u{202A}j\u{202E}k\u{2066}l\u{2069}\u{200F}\u{200E}\u{2061}\u{2064}m",
+		);
 		assert_eq!(strip_external_invisible(dirty).as_ref(), "abcdefghijklm");
 		// Range endpoints are covered too.
 		assert_eq!(strip_external_invisible("\u{E0000}x\u{E007F}").as_ref(), "x");

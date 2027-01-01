@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::*;
+use super::{staging::rewind_test_actor, *};
 
 fn tool_result(seq: u64, name: &str, ok: bool, external_content: bool) -> JournalEvent {
 	JournalEvent {
@@ -113,4 +113,57 @@ async fn rewind_before_fetch_untaints_and_rewind_after_keeps_taint() {
 		.await
 		.expect("rewind chat_only");
 	assert!(!actor.external_content_tainted, "discarded fetch must untaint");
+
+	// Rewind to a boundary after the fetch keeps the fetched row in the
+	// journal prefix, so the session stays tainted.
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut kept = rewind_test_actor("s-taint-kept", Arc::clone(&events));
+	kept
+		.append_event(EventKind::UserMessage {
+			turn_id: "t1".to_string(),
+			data:    UserMessageData {
+				text:        "first".to_string(),
+				prompt_id:   Some("p1".to_string()),
+				attachments: Vec::new(),
+			},
+		})
+		.await
+		.expect("append user");
+	kept
+		.append_event(EventKind::ToolResult {
+			turn_id: "t1".to_string(),
+			data:    ToolResultData {
+				call_id:             "call-1".to_string(),
+				name:                Some("web_fetch".to_string()),
+				ok:                  true,
+				content:             Some("fetched page".to_string()),
+				error:               None,
+				truncated:           false,
+				external_content:    true,
+				edit_context_before: None,
+				edit_context_after:  None,
+				details:             None,
+				duration_ms:         None,
+				step_index:          0,
+			},
+		})
+		.await
+		.expect("append fetch result");
+	kept
+		.append_event(EventKind::UserMessage {
+			turn_id: "t2".to_string(),
+			data:    UserMessageData {
+				text:        "second".to_string(),
+				prompt_id:   Some("p2".to_string()),
+				attachments: Vec::new(),
+			},
+		})
+		.await
+		.expect("append second user");
+	assert!(kept.external_content_tainted);
+	kept
+		.apply_rewind(3, RewindMode::ChatOnly)
+		.await
+		.expect("rewind after fetch");
+	assert!(kept.external_content_tainted, "kept fetch must keep taint");
 }
