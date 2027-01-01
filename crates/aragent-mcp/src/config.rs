@@ -571,13 +571,100 @@ mod tests {
 	}
 
 	#[test]
+	fn parses_full_toml_mcp_servers_with_budget() {
+		let text = "[mcp]\nmax_schema_tokens = 4096\nallow_tools = [\"read\"]\ndeny_tools = \
+		           [\"write\"]\nallow_local = true\n\n[mcp_servers.fs]\nurl = \
+		           \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n\n[mcp_servers.local]\n\
+		           command = \"srv-bin\"\nargs = [\"--stdio\"]\n";
+		let full = parse_mcp_toml_full(text).unwrap();
+		assert_eq!(full.servers.len(), 2);
+		assert_eq!(full.servers["fs"].url.as_deref(), Some("https://fs.example/mcp"));
+		assert!(full.servers["local"].is_stdio());
+		assert_eq!(full.budget.max_schema_tokens, 4096);
+		assert_eq!(full.budget.allow_tools, ["read"]);
+		assert_eq!(full.budget.deny_tools, ["write"]);
+		assert!(full.budget.allow_local);
+		let budget = full.budget.to_tool_budget();
+		assert_eq!(budget.max_schema_tokens, 4096);
+		assert_eq!(budget.allow_tools, ["read"]);
+		assert_eq!(budget.deny_tools, ["write"]);
+		// Legacy entry point sees the same servers.
+		assert_eq!(parse_mcp_toml(text).unwrap(), full.servers);
+	}
+
+	#[test]
+	fn parses_full_toml_mcp_servers_container_servers_and_bare() {
 		let nested =
 			"[mcp]\nallow_local = true\n\n[mcp.servers.fs]\nurl = \"https://fs.example/mcp\"\n";
+		let full = parse_mcp_toml_full(nested).unwrap();
+		assert_eq!(full.servers["fs"].url.as_deref(), Some("https://fs.example/mcp"));
+		assert!(full.budget.allow_local);
+
+		let servers = "[servers.fs]\nurl = \"https://fs.example/mcp\"\n";
+		let full = parse_mcp_toml_full(servers).unwrap();
+		assert_eq!(full.servers["fs"].url.as_deref(), Some("https://fs.example/mcp"));
+
+		// Bare map next to a global-config [mcp] table: unrelated app
+		// sections are ignored instead of parsed as servers.
+		let bare = "[model]\nname = \"demo\"\n\n[mcp]\nmax_schema_tokens = 128\n\n[fs]\nurl = \
+		            \"https://fs.example/mcp\"\n";
+		let full = parse_mcp_toml_full(bare).unwrap();
+		assert_eq!(full.servers.len(), 1);
+		assert_eq!(full.servers["fs"].url.as_deref(), Some("https://fs.example/mcp"));
+		assert_eq!(full.budget.max_schema_tokens, 128);
+
+		// Pure bare map (no containers at all) still parses.
+		let bare_only = "[fs]\nurl = \"https://fs.example/mcp\"\n";
+		assert_eq!(parse_mcp_toml(bare_only).unwrap().len(), 1);
+	}
+
+	#[test]
+	fn full_toml_budget_defaults_and_type_errors() {
 		let full =
 			parse_mcp_toml_full("[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\n").unwrap();
+		assert_eq!(full.budget, McpGlobalConfig::default());
+		assert_eq!(full.budget.max_schema_tokens, 0);
+		assert!(full.budget.allow_tools.is_empty());
+		assert!(full.budget.deny_tools.is_empty());
+		assert!(!full.budget.allow_local);
+
+		for bad in [
+			"[mcp]\nmax_schema_tokens = \"big\"\n",
+			"[mcp]\nmax_schema_tokens = -1\n",
+			"[mcp]\nallow_tools = [\"ok\", 3]\n",
+			"[mcp]\ndeny_tools = \"read\"\n",
+			"[mcp]\nallow_local = \"yes\"\n",
+		] {
 			assert_eq!(parse_mcp_toml_full(bad), Err(ConfigError::InvalidGlobalConfig), "{bad}");
+		}
+	}
+
+	#[test]
+	fn full_toml_rejects_secret_material_everywhere() {
+		for leaky in [
+			"[mcp]\ntoken = \"leak-me-not\"\n\n[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\n",
+			"[mcp]\napi_key = \"leak-me-not\"\n",
+			"[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\napi_key = \"leak-me-not\"\n",
 			"[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\ntoken_env = \
 			 \"FS_TOKEN\"\n[mcp_servers.fs.headers]\nauthorization = \"Bearer x\"\n",
+		] {
+			let error = parse_mcp_toml_full(leaky).unwrap_err();
+			assert!(
+				matches!(error, ConfigError::SecretMaterial(_)),
+				"expected secret rejection, got {error:?}"
+			);
+			assert!(
+				!error.to_string().contains("leak-me-not"),
+				"error must not echo secret values: {error}"
+			);
+		}
+		// token_env *names* and non-secret globals stay allowed.
+		let ok = "[mcp]\nallow_local = false\n\n[mcp_servers.fs]\nurl = \
+		          \"https://x.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		assert!(parse_mcp_toml_full(ok).is_ok());
+	}
+
+	#[test]
 	fn trust_registry_verdicts() {
 		let mut trust = ConfigTrust::new();
 		assert_eq!(trust.verdict("s", "h1"), TrustVerdict::Unknown);
