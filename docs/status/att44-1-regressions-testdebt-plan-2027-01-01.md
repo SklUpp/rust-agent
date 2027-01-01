@@ -13,8 +13,9 @@ domain: cross-platform
 - База: HEAD `5fa2399a` (полный патч ATT-44 `b95c0e0b..5fa2399a`, 47
   коммитов, CI `53094954614` 21/21 success).
 - Источник: промпт владельца ATT-44.1 (2027-01-01).
-- Исполнено: HEAD `3b781879`, полный CI `53103166345` (workflow_dispatch,
-  completed success, 21/21 job зелёные).
+- Исполнено: HEAD `7f8f2be2`, полный CI `53106137843` (workflow_dispatch,
+  completed success, 21/21 job зелёные); до P2-фикса `policy.rs` —
+  `3b781879`/`53103166345` success.
 
 ## Границы
 
@@ -121,17 +122,18 @@ domain: cross-platform
   green), `ktlint --editorconfig .editorconfig` (exit 0),
   `detekt-cli-1.23.8` с baseline (exit 0), `gofmt` (clean),
   `gen-protocol-dto --check` OK, `enumerate-contracts --check` OK,
-  `check-docs.py` OK (97 docs), `git diff --check` OK.
-- CI: `workflow_dispatch` `53103166345` на `3b781879` — completed
-  success, 21/21 job зелёные (Detect changed areas, Go router, License,
-  Python/QuickJS eval runtime, native git, Kotlin format/lint, Kotlin
-  compile, Rust format/clippy, Rust host tests (a)/(b), Agent engine
-  host tests, JVM unit tests all modules, Android lint, Build
-  libaragent_android.so, aragent-cli, Build Aragent APK; `watch_rc=0`).
-- Независимое ревью: `ReviewAtt441Deepseek`, `ReviewAtt441Vm`,
-  `ReviewAtt441Memory`; после P2 (`bash -c -o pipefail`/`--rcfile`
-  байпас в `policy.rs`) и P3 (формулировка 2.5, тест `beforeState`)
-  — повторный вердикт фиксируется в финальном коммите.
+  `check-docs.py` OK (97 docs), `git diff --check` OK (повторно после
+  P2/P3 фикса `7f8f2be2` — rustfmt/ktlint/detekt/docs/diff OK).
+- CI: `workflow_dispatch` `53106137843` на `7f8f2be2` — completed
+  success, 21/21 job зелёные (`watch_rc=0`); исходный прогон
+  `53103166345` на `3b781879` тоже success.
+- Независимое ревью: `ReviewAtt441Deepseek` (исходный + recheck после
+  P2), `ReviewAtt441Vm`, `ReviewAtt441Memory` — SHIP после P2/P3
+  фиксов `3b781879` и `7f8f2be2` (P2 `policy.rs`: пропуск аргумента
+  флагов `-o`/`--rcfile`/`--init-file`/`-w`/`-x` до `-c`; P3:
+  формулировка 2.5, тест `beforeState` guard).
+- Собственный аудит кода по плану (read-only): все 13 пунктов и
+  границы подтверждены по file:line; границы не нарушены.
 - Остаточные (б) вне скоупа: stale-put возможен в `backfill`/`retain`
   (существовало до `bef27135`), Pi P3 race `pre_exec` — не блокеры;
   P3 ревью: тесты 1.2 (`spawn_process` прямо в async) и 1.5
