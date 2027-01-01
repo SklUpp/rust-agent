@@ -74,8 +74,10 @@ class MessageActionBarTest {
 
     @Test
     fun plainTextFencesFollowCommonMarkIndentRulesAndStripOpenerIndent() {
-        val indentedCode = "    ```\n    code\n    ```"
-        assertEquals(indentedCode, markdownToPlainText(indentedCode))
+        // 4-space indentation is not a CommonMark fence, so the inner
+        // markdown is still flattened instead of being kept as code.
+        val indented = "    ```\n    **bold**\n    ```"
+        assertEquals("    \n    bold", markdownToPlainText(indented))
         val fence = "  ```kotlin\n  val x = 1\n  ```"
         assertEquals("val x = 1", markdownToPlainText(fence))
     }
