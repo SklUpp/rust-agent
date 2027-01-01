@@ -57,6 +57,8 @@
     <string name="chat_interrupted_dismiss">Dismiss</string>
     <string name="chat_hooks_disable">Disable hooks</string>
     <string name="chat_hooks_trust">Trust hooks</string>
+    <string name="chat_hooks_trust_failed">Failed to trust project hooks</string>
+    <string name="chat_hooks_toggle_failed">Failed to update the hooks setting</string>
     <string name="hooks_pending_next_session">Applies in the next session</string>
     <string name="model_none">none</string>
     <string name="model_pill_description">Model: %1$s</string>

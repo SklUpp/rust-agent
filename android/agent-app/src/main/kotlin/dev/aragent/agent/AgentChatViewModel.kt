@@ -259,6 +259,28 @@ internal fun orphanedStagedAttachmentsAfterDrop(
     }
 }
 
+/** Staged files to delete after a failed `turn.prompt` (pure): same
+ *  session — orphans past the restore cap among the failed send's
+ *  attachments plus whatever was pending at failure; after a session
+ *  switch — only the failed send's own attachments, never the pending
+ *  list captured at failure (it belongs to the now-active session's
+ *  composer/draft store and must survive). Paths still kept in the
+ *  composer are never reported. */
+internal fun stagedAttachmentsAfterSendFailure(
+    attachments: List<UiAttachment>,
+    pendingBefore: List<UiAttachment>,
+    keptPending: List<UiAttachment>,
+    sessionMatched: Boolean,
+): List<UiAttachment> {
+    val keptPaths = keptPending
+        .mapNotNull { it.stagedPath.takeIf { path -> path.isNotBlank() } }
+        .toSet()
+    val candidates = if (sessionMatched) attachments + pendingBefore else attachments
+    return candidates.filter {
+        it.stagedPath.isNotBlank() && it.stagedPath !in keptPaths
+    }
+}
+
 /** Merges journaled live attachments with the VM's local copies
  *  (optimistic bubble / queued chip, which hold the staged
  *  references): an empty `dataBase64` — the staged case, where the
@@ -907,6 +929,70 @@ internal fun withHookWarningsFromStatus(
     }
 }
 
+/** Applies one answered `session.status` probe (pure): hook warnings
+ *  sync only when the probed session is still the active one; a null
+ *  result (timeout/RPC failure) leaves state untouched. */
+internal fun stateAfterSessionStatusProbe(
+    state: AgentChatUiState,
+    sessionId: String,
+    result: SessionStatusResult?,
+): AgentChatUiState =
+    if (result != null && state.sessionId == sessionId) {
+        withHookWarningsFromStatus(state, result)
+    } else {
+        state
+    }
+
+/** Session-guarded hook-action failure surface (pure): a failed
+ *  `hooks.trust` / `hooks.set_enabled` RPC sets the error for
+ *  [sessionId] and leaves the hook-warning banner untouched; a stale
+ *  completion for a switched-away session applies nothing. */
+internal fun hookActionErrorState(
+    state: AgentChatUiState,
+    sessionId: String,
+    message: String,
+): AgentChatUiState =
+    if (state.sessionId == sessionId) state.copy(error = message) else state
+
+/** Pre-reopen fence for `hooks.trust` (pure): while a turn runs, a
+ *  session op is in flight, or a turn RPC is outstanding, the banner
+ *  stays — the live actor still holds the untrusted snapshot. */
+internal fun hookTrustReopenEligible(
+    state: AgentChatUiState,
+    inFlightTurnRpcs: Int,
+): Boolean = !state.running && !state.sessionBusy && inFlightTurnRpcs == 0
+
+/** Post-reopen banner decision (pure): cleared only when the reopened
+ *  session is still [sessionId] and reported no error; a failed reopen
+ *  leaves the banner visible. */
+internal fun hookTrustReopenClearedBanner(
+    state: AgentChatUiState,
+    sessionId: String,
+): Boolean = state.sessionId == sessionId && state.error == null
+
+/** Staged files orphaned by the cancel reconcile (pure): vanished
+ *  known chips' attachments plus the pre-reconcile pending list, past
+ *  the per-message cap. Suppressed entirely when the reconcile landed
+ *  on a different session than [sessionId] — the candidates belong to
+ *  the old session's queue/draft and must never be deleted from under
+ *  the new session. */
+internal fun stagedAttachmentsAfterCancelReconcile(
+    beforeState: AgentChatUiState,
+    updatedSessionId: String?,
+    sessionId: String,
+    serverQueue: List<UiQueuedPrompt>,
+    knownPromptIds: Set<String>,
+    maxAttachments: Int,
+): List<UiAttachment> {
+    if (updatedSessionId != sessionId) return emptyList()
+    val vanished = beforeState.queuedPrompts.filter { chip ->
+        chip.promptId in knownPromptIds &&
+            serverQueue.none { it.promptId == chip.promptId }
+    }
+    return (vanished.flatMap { it.attachments } + beforeState.pendingAttachments)
+        .drop(maxAttachments)
+}
+
 /** Ephemeral (`turn.retry_wait`) retry status; [deadlineMs] anchors the
  *  planned sleep to local receipt time so countdowns ignore clock skew. */
 data class UiRetryWait(
@@ -1377,23 +1463,6 @@ class AgentChatViewModel(
         attachments.forEach { attachment ->
             attachment.stagedPath.takeIf { it.isNotBlank() }?.let(runtime::deleteStagedAttachment)
         }
-    }
-
-    /** Deletes staged files of [candidates] that no longer appear in
-     *  the committed [kept] pending list (post-update derivation, so
-     *  no external var is mutated inside the CAS transform). */
-    private fun deleteStagedAttachmentsNotKept(
-        candidates: List<UiAttachment>,
-        kept: List<UiAttachment>,
-    ) {
-        val keptPaths = kept
-            .mapNotNull { it.stagedPath.takeIf { path -> path.isNotBlank() } }
-            .toSet()
-        deleteStagedAttachments(
-            candidates.filter {
-                it.stagedPath.isNotBlank() && it.stagedPath !in keptPaths
-            },
-        )
     }
 
     /** Removing a session's draft also drops its staged files; session
@@ -2133,20 +2202,43 @@ class AgentChatViewModel(
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch {
             val androidRuntime = runtime as? AndroidAgentRuntime
-            val applied = if (androidRuntime != null) {
-                androidRuntime.setHooksEnabled(sessionId, enabled)
-            } else {
-                val response = sendRequest(
-                    "hooks.set_enabled",
-                    buildJsonObject {
-                        put("session_id", sessionId)
-                        put("enabled", enabled)
-                    },
+            val applied = try {
+                if (androidRuntime != null) {
+                    androidRuntime.setHooksEnabled(sessionId, enabled)
+                } else {
+                    val response = sendRequest(
+                        "hooks.set_enabled",
+                        buildJsonObject {
+                            put("session_id", sessionId)
+                            put("enabled", enabled)
+                        },
+                    )
+                    response.boolOrNull("ok") == true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DiagLog.w(
+                    "viewmodel",
+                    "hooks_set_enabled_failed",
+                    "hooks.set_enabled failed: ${failure.message}",
+                    mapOf("err" to failure.javaClass.simpleName),
+                    failure,
                 )
-                response.boolOrNull("ok") == true
+                false
             }
-            if (applied && _state.value.sessionId == sessionId) {
-                dismissHookWarnings()
+            if (applied) {
+                if (_state.value.sessionId == sessionId) {
+                    dismissHookWarnings()
+                }
+            } else {
+                _state.update { state ->
+                    hookActionErrorState(
+                        state,
+                        sessionId,
+                        resources.getString(R.string.chat_hooks_toggle_failed),
+                    )
+                }
             }
         }
     }
@@ -2161,18 +2253,41 @@ class AgentChatViewModel(
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch {
             val androidRuntime = runtime as? AndroidAgentRuntime
-            val applied = if (androidRuntime != null) {
-                androidRuntime.trustProjectHooks(sessionId)
-            } else {
-                val response = sendRequest(
-                    "hooks.trust",
-                    buildJsonObject { put("session_id", sessionId) },
+            val applied = try {
+                if (androidRuntime != null) {
+                    androidRuntime.trustProjectHooks(sessionId)
+                } else {
+                    val response = sendRequest(
+                        "hooks.trust",
+                        buildJsonObject { put("session_id", sessionId) },
+                    )
+                    response.boolOrNull("ok") == true
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DiagLog.w(
+                    "viewmodel",
+                    "hooks_trust_failed",
+                    "hooks.trust failed: ${failure.message}",
+                    mapOf("err" to failure.javaClass.simpleName),
+                    failure,
                 )
-                response.boolOrNull("ok") == true
+                false
             }
-            if (!applied || _state.value.sessionId != sessionId) return@launch
+            if (!applied) {
+                _state.update { state ->
+                    hookActionErrorState(
+                        state,
+                        sessionId,
+                        resources.getString(R.string.chat_hooks_trust_failed),
+                    )
+                }
+                return@launch
+            }
+            if (_state.value.sessionId != sessionId) return@launch
             val snapshot = _state.value
-            if (snapshot.running || snapshot.sessionBusy || inFlightTurnRpcs != 0) return@launch
+            if (!hookTrustReopenEligible(snapshot, inFlightTurnRpcs)) return@launch
             val busy = acquireSessionBusy()
             try {
                 openSessionInternal(sessionId)
@@ -2181,7 +2296,7 @@ class AgentChatViewModel(
                 // failed reopen (ok:false / empty snapshot) returns
                 // normally with state.error set — keep the banner.
                 val current = _state.value
-                if (current.sessionId == sessionId && current.error == null) {
+                if (hookTrustReopenClearedBanner(current, sessionId)) {
                     dismissHookWarnings()
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -2690,6 +2805,12 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
             ).dismissSessionsDestination()
         }
+        // session.open carries no hook warnings; sync them from one
+        // fire-and-forget status probe (non-blocking: the open itself
+        // already landed) so an untrusted hooks.json warns right away
+        // instead of waiting for a poll-loop probe. A failed/inconclusive
+        // probe leaves the cleared surface as-is.
+        viewModelScope.launch { sessionStatusProbe(header.sessionId) }
         fetchSessions()
     }
 
@@ -3257,8 +3378,17 @@ class AgentChatViewModel(
                 }
                 // Files past the restore cap (or left unrestored by
                 // the session guard) are orphans; derive them from
-                // the committed state, not inside the transform.
-                deleteStagedAttachmentsNotKept(attachments + pendingBefore, updated.pendingAttachments)
+                // the committed state, not inside the transform. After
+                // a session switch only the failed send's own files
+                // orphan — pendingBefore belongs to the new session.
+                deleteStagedAttachments(
+                    stagedAttachmentsAfterSendFailure(
+                        attachments = attachments,
+                        pendingBefore = pendingBefore,
+                        keptPending = updated.pendingAttachments,
+                        sessionMatched = updated.sessionId == sessionId,
+                    ),
+                )
             }
         }
     }
@@ -3393,22 +3523,6 @@ class AgentChatViewModel(
         }
     }
 
-    /** Staged attachments the cancel reconcile's cap will drop:
-     *  vanished known chips' attachments plus the autocomplete
-     *  pending list, past the per-message cap. Pure over [state]. */
-    private fun cancelDroppedAttachments(
-        state: AgentChatUiState,
-        serverQueue: List<UiQueuedPrompt>,
-        knownPromptIds: Set<String>,
-    ): List<UiAttachment> {
-        val vanished = state.queuedPrompts.filter { chip ->
-            chip.promptId in knownPromptIds &&
-                serverQueue.none { it.promptId == chip.promptId }
-        }
-        return (vanished.flatMap { it.attachments } +
-            state.pendingAttachments).drop(AttachmentLimitState.maxAttachments)
-    }
-
     /** Abort-drop reconciliation (OMP `clearQueue({forInterrupt})`
      * restores the dropped user messages to the editor, agent-session.ts:
      * 6834-6848): the cancel path drops the engine queue server-side, so
@@ -3460,19 +3574,23 @@ class AgentChatViewModel(
                     }
                     .orEmpty()
                 val beforeState = _state.value
-                val droppedAttachments = if (beforeState.sessionId == sessionId) {
-                    cancelDroppedAttachments(beforeState, serverQueue, knownPromptIds)
-                } else {
-                    emptyList()
-                }
-                _state.updateAndGet { state ->
+                val updated = _state.updateAndGet { state ->
                     if (state.sessionId != sessionId) {
                         state
                     } else {
                         reconciledQueueAfterCancel(state, serverQueue, knownPromptIds)
                     }
                 }
-                deleteStagedAttachments(droppedAttachments)
+                deleteStagedAttachments(
+                    stagedAttachmentsAfterCancelReconcile(
+                        beforeState = beforeState,
+                        updatedSessionId = updated.sessionId,
+                        sessionId = sessionId,
+                        serverQueue = serverQueue,
+                        knownPromptIds = knownPromptIds,
+                        maxAttachments = AttachmentLimitState.maxAttachments,
+                    ),
+                )
             }
         }
     }
@@ -3719,6 +3837,9 @@ class AgentChatViewModel(
                 pendingAttachments = emptyList(),
             ).dismissSessionsDestination()
         }
+        // Same post-open hook sync as openSessionInternal (the create
+        // response carries no hook warnings either).
+        viewModelScope.launch { sessionStatusProbe(sessionId) }
     }
 
     /** Idle fence shared by every immediate overflow resync: the mark
@@ -3728,20 +3849,8 @@ class AgentChatViewModel(
      *  flight — a mid-turn resync would clear the running flags over
      *  a snapshot with no partial deltas and freeze the stream; the
      *  stale-running quiet-window probe handles the `running` case. */
-    private fun canResyncOverflowNow(sessionId: String?): Boolean {
-        val state = _state.value
-        return foreground &&
-            sessionId != null &&
-            sessionId == state.sessionId &&
-            !state.sessionBusy &&
-            !state.running &&
-            inFlightTurnRpcs == 0 &&
-            state.approval == null &&
-            state.pendingApprovals.isEmpty() &&
-            state.ask == null &&
-            state.pendingAsks.isEmpty() &&
-            state.connected
-    }
+    private fun canResyncOverflowNow(sessionId: String?): Boolean =
+        overflowResyncEligible(_state.value, foreground, inFlightTurnRpcs, sessionId)
 
     /**
      * Poll-loop resync serialized against user RPCs: sessionBusy fences
@@ -3807,15 +3916,7 @@ class AgentChatViewModel(
         } else {
             response.resultOrNull<SessionStatusResult>()
         }
-        if (result != null) {
-            _state.update { state ->
-                if (state.sessionId == sessionId) {
-                    withHookWarningsFromStatus(state, result)
-                } else {
-                    state
-                }
-            }
-        }
+        _state.update { state -> stateAfterSessionStatusProbe(state, sessionId, result) }
         return result
     }
 
@@ -5157,6 +5258,29 @@ internal const val OVERFLOW_DEADLINE_MS = 120_000L
 
 internal fun overflowDeadlineReached(nowMs: Long, pendingOverflowSinceMs: Long?): Boolean =
     pendingOverflowSinceMs != null && nowMs - pendingOverflowSinceMs >= OVERFLOW_DEADLINE_MS
+
+/** Idle fence for an immediate overflow resync (pure): foreground
+ *  only — background probes never hit the runtime — plus the
+ *  active-session, no-session-op, no-running-turn, no-turn-RPC,
+ *  no-gate, and connected fences. */
+internal fun overflowResyncEligible(
+    state: AgentChatUiState,
+    foreground: Boolean,
+    inFlightTurnRpcs: Int,
+    sessionId: String?,
+): Boolean {
+    if (!foreground) return false
+    return sessionId != null &&
+        sessionId == state.sessionId &&
+        !state.sessionBusy &&
+        !state.running &&
+        inFlightTurnRpcs == 0 &&
+        state.approval == null &&
+        state.pendingApprovals.isEmpty() &&
+        state.ask == null &&
+        state.pendingAsks.isEmpty() &&
+        state.connected
+}
 
 /** Effect of one live event on the replay watermark. Only watermarked
  *  (durable) seqs participate: non-durable events carry no seq and are
