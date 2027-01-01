@@ -186,21 +186,21 @@ domain: cross-platform
 |---|---|---|---|---|
 | 0.1 | diag-watchdog в фоне; overflow-пробы при !foreground | Fixed | `ProcessDiagnostics.kt` (watchdogActive), `AgentChatViewModel.kt` (foreground-гейт) | `e201df3c`/`dfb4d78f`; CI |
 | 0.2 | rememberSaveable String (writeFullContent) | Fixed | `ChatToolCards.kt` (Boolean `showWriteFull`, текст из presentation) | `7aa1a2f2`; compile-only (UI) |
-| 0.3 | SSRF: диапазоны/redirect/rebinding | Already Fixed | — (подтверждено Batch 0) | `6411a343` юнит-тесты `ip_is_loopback_*` |
+| 0.3 | SSRF: диапазоны/redirect/rebinding | Already Fixed | — (подтверждено Batch 0) | `6411a343`: `ip_classifier_blocks_private_loopback_metadata_cgnat_and_mapped_forms`, `resolved_address_validation_rejects_any_blocked_answer`, `host_name_rules_block_localhost_variants_only` |
 | 0.3 | Порт роутера при `allow_local` | Fixed (1.7) | `web_fetch.rs`, `bridge.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
 | 0.4 | Go router Host/Origin middleware | Fixed (5.6) | `router-android/router.go` | `TestLoopbackHostOriginMiddleware` (`go test` в CI) |
 | 0.4 | WebView file/content access | Fixed (2.4) | `RouterScreen.kt` | compile; `RouterScreen` настройки |
-| 0.5 | Trust хук-скриптов вне `.aragent/hooks/` | Fixed (1.6) | `crates/aragent-engine/src/hooks.rs`, `crates/aragent-android/src/hooks.rs` | `external_workspace_script_edit_invalidates_trust`, `local_script_paths_normalizes_forms_and_covers_external_*` |
+| 0.5 | Trust хук-скриптов вне `.aragent/hooks/` | Fixed (1.6) | `crates/aragent-engine/src/hooks.rs`, `crates/aragent-android/src/hooks.rs` | `external_workspace_script_edit_invalidates_trust_hash`, `local_script_paths_normalizes_forms_and_covers_external_scripts` |
 | 0.6 | FGS type 14–16, смерть :server | Already Fixed | — (Batch 0: OK) | — |
-| 0.6 | PDEATHSIG (eval_kernel, pi-shell) | Fixed (3.8/3.9) | `eval_kernel/kernel.rs`, `pi-sys/src/process.rs`, `vendor/brush-core` | `escalation_guard_drop_flags_done_and_cancels_pending*`, `await parent_death_pre...`; CI Linux/Android |
+| 0.6 | PDEATHSIG (eval_kernel, pi-shell) | Fixed (3.8/3.9) | `eval_kernel/kernel.rs`, `pi-sys/src/process.rs`, `vendor/brush-core` | `escalation_guard_drop_flags_done_and_cancels_pending_sigkill`; хелперы `configure_parent_death_std/tokio` (`parent_death_pre_exec`) — юнит-теста в pi-sys нет; CI compile Linux/Android |
 | 0.6 | R8 keeps kotlinx.serialization | Fixed (2.4) | `android/agent-app/proguard-rules.pro` | release build в CI (APK) |
 | 0.7 | busy_timeout; shadow GC | Already Fixed | — (Batch 0: OK) | — |
 | 0.8 | `AragentIcons` Language sign / HelpOutline | Fixed (4.7) | `AragentIcons.kt` | `AragentIconsTest.kt` (`languageMeridianStaysInsideViewportAndRing`) |
-| 1.1 | skills symlink_metadata до canonicalize + цикл-гард | Fixed | `crates/aragent-android/src/skills.rs` | `symlink_loop_does_not_recurse_and_real_skill_is_listed` |
-| 1.2 | config patch: секции из CONFIG_META, 4 ключа, reject permissions_failure до записи, AddOnly-сохранение | Fixed | `config_store.rs`, `bridge.rs` | `every_config_meta_key_patches_and_reads`, `set_raw_rejects_broken_permissions_before_write` |
-| 1.3 | binary patch cap до аллокации | Fixed | `crates/pi-vcs/src/git/patch.rs` | `binary_patch_header_over_cap_is_rejected_before_alloc` |
-| 1.4 | SSE cap в обычном режиме | Fixed | `crates/aragent-android/src/router/sse/framing.rs` | `sse_stream_rejects_event_exceeding_accumulated_limit` |
-| 1.5 | hashline checked_sub | Fixed | `crates/aragent-engine/src/edit_core/hashline/recovery.rs` | `duplicate_context_underflow_rejects_without_panic` |
+| 1.1 | skills symlink_metadata до canonicalize + цикл-гард | Fixed | `crates/aragent-android/src/skills.rs` | `symlink_loop_does_not_recurse_and_real_skill_is_found` |
+| 1.2 | config patch: секции из CONFIG_META, 4 ключа, reject permissions_failure до записи, AddOnly-сохранение | Fixed | `config_store.rs`, `bridge.rs` | `every_config_meta_key_patches_and_reads_back`, `set_raw_rejects_broken_permissions_before_writing` |
+| 1.3 | binary patch cap до аллокации | Fixed | `crates/pi-vcs/src/git/patch.rs` | `binary_patch_header_over_cap_is_rejected_before_allocating` |
+| 1.4 | SSE cap в обычном режиме | Fixed | `crates/aragent-android/src/router/sse/framing.rs` | `sse_stream_rejects_event_exceeding_accumulated_bytes` |
+| 1.5 | hashline checked_sub | Fixed | `crates/aragent-engine/src/edit_core/hashline/recovery.rs` | `duplicate_context_underflow_rejects_without_panicking` |
 | 1.6 | hooks payload private/cacheDir O_EXCL 0600 RAII; iso exec; on_error block; read_whole; trust под lock | Fixed | `engine/src/hooks.rs`, `engine/src/ports.rs`, `android/src/hooks.rs`, `shell.rs`, `workspace.rs`, `workspace_manager.rs`, `cli/src/main.rs` | `hook_payload_staging_failure_respects_on_error_block`, `hook_command_runs_isolated_with_env_for_whole_command`, `shell_hook_payload_never_in_argv_private_0600_...`, `stage_private_file_creates_0600_exclusive_...` |
 | 1.7 | loopback-порт роутера в web_fetch | Fixed | `web_fetch.rs`, `bridge.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
 | 2.1 | UTF-8 CoderResult, pending ≤3B | Fixed | `AgentChatViewModel.kt` | `AttachmentParserTest.kt` (3 новых теста: chunk split, 0xFF 0xFE, binary без NUL) |
@@ -208,14 +208,14 @@ domain: cross-platform
 | 2.3 | clearLogs filesDir/router/logs | Fixed | `DiagnosticsExporter.kt` | `DiagnosticsExporterTest.kt` |
 | 2.4 | R8 keeps + WebView flags | Fixed | `proguard-rules.pro`, `RouterScreen.kt` | release build CI; compile |
 | 3.1 | CI `-p pi-shell` | Fixed | `.github/workflows/android-apk.yml` | CI `Rust host tests` (a) — `pi-shell` tests run (починены в `03246926`) |
-| 3.2 | shadow walk `.gitignore` pruning, mutate lock-возраст, gitconfig atomic, checkout symlink guard, nested `.gitignore` | Fixed | `pi-vcs/src/git/shadow.rs`, `mutate.rs` | `ignored_directory_is_not_walked`, `tracked_file_under_ignored_dir_is_still_hashed`, `delete_checkpoints_keeps_fresh_orphan_lock_for_inflight_*`, `config_set_writes_atomically_without_temp_*`, `checkout_rejects_symlink_ancestor_when_deleting_*`, `clean_respects_nested_gitignore_and_root_*`, `orphan_lock_is_stale_after_age` |
-| 3.3 | artifacts: персистентный next_id, validate `unpin`, `put_reserved` без thread+sleep | Fixed | `artifacts.rs` | `next_id_survives_lru_eviction_and_*`, `unpin_rejects_non_digit_*` |
-| 3.4 | decode_html_entities без `;` | Fixed | `web_search.rs` | `decode_html_entities_leaves_bare_ampersands_intact` |
+| 3.2 | shadow walk `.gitignore` pruning, mutate lock-возраст, gitconfig atomic, checkout symlink guard, nested `.gitignore` | Fixed | `pi-vcs/src/git/shadow.rs`, `mutate.rs` | `ignored_directory_is_not_traversed`, `tracked_file_under_ignored_dir_is_still_captured`, `delete_checkpoints_keeps_fresh_orphan_lock_for_inflight_writer`, `config_set_writes_atomically_without_temp_leftovers`, `checkout_rejects_symlink_ancestor_when_deleting_files`, `clean_respects_nested_gitignore_and_root_anchor`, `orphan_lock_is_stale_after_age_threshold` |
+| 3.3 | artifacts: персистентный next_id, validate `unpin`, `put_reserved` без thread+sleep | Fixed | `artifacts.rs` | `next_id_survives_lru_eviction_and_restart`, `unpin_rejects_non_digit_ids` |
+| 3.4 | decode_html_entities без `;` | Fixed | `web_search.rs` | `decode_html_entities_leaves_bare_ampersands_unchanged` |
 | 3.5 | engine: wrap-up hard retry cap, cancelled Shared slot_executed=false, concurrent task call_id/progress, subagent shadow skip, dispose children, folds model/Ttsr | Fixed | `turn_loop.rs`, `tool_scheduler.rs`, `app_host.rs`, `ports/folds.rs`, `session_actor.rs` | `refund_restores_wrap_up_eligibility_up_to_hard_cap_*`, `ttsr_injection_materializes_reminder_in_history_only_not_timeline` |
 | 3.6 | deny matcher `dd of=`/`of=/dev/`, `=` не резать | Fixed | `engine/src/policy.rs` | `deny_matches_dd_of_equals_argument_in_same_simple_command` (с `timeout -k`/табами) |
-| 3.7 | memory_store: RRF порог, backfill бюджет/лимит, memory_edit atomic, reflect hybrid/limit/query, auto_vacuum до WAL + VACUUM | Fixed | `memory_store.rs` | `hybrid_recall_drops_noisy_semantic_hits_below_*`, `backfill_failure_timeout_and_cancel_fall_back_to_*`, `memory_edit_rejects_invalid_importance_without_partial_*`, `reflect_uses_hybrid_recall_via_embedding_*`, `reflect_forwards_limit_not_store_*`, `open_at_vacuum_converts_existing_nonincremental_db_*`, `hybrid_recall_drops_noisy_semantic_hits_below_*` |
-| 3.8 | eval_kernel RAII aborted SIGKILL + pool cap | Fixed | `eval_kernel/kernel.rs`, `runners/prelude_core.py` | `escalation_guard_drop_flags_done_and_cancels_pending_kill` |
-| 3.9 | pi-sys PDEATHSIG | Fixed | `pi-sys/src/process.rs` | `parent_death_...` (CI Linux) |
+| 3.7 | memory_store: RRF порог, backfill бюджет/лимит, memory_edit atomic, reflect hybrid/limit/query, auto_vacuum до WAL + VACUUM | Fixed | `memory_store.rs` | `hybrid_recall_drops_noisy_semantic_hits_below_*`, `backfill_failure_timeout_and_cancel_fall_back_to_*`, `memory_edit_rejects_invalid_importance_without_partial_*`, `reflect_uses_hybrid_recall_via_embedding_*`, `reflect_forwards_limit_not_store_*`, `open_at_vacuum_converts_existing_nonincremental_db_*`, `lexical_hit_without_embeddings_triggers_bounded_backfill` |
+| 3.8 | eval_kernel RAII aborted SIGKILL + pool cap | Fixed | `eval_kernel/kernel.rs`, `runners/prelude_core.py` | `escalation_guard_drop_flags_done_and_cancels_pending_sigkill` |
+| 3.9 | pi-sys PDEATHSIG | Fixed | `pi-sys/src/process.rs` | юнит-теста в pi-sys нет (`configure_parent_death_std/tokio`); CI compile Linux/Android |
 | 4.1 | Cancelled Ask очищает ask/pendingAsks | Fixed | `AgentChatViewModel.kt`, `AskCoordinator.kt`, `AgentSheets.kt` | `Att44Batch4Test.kt`, `AskCoordinatorFenceTest.kt` |
 | 4.2 | Dock баннеров/Todo в Column, FAB в Box LazyColumn | Fixed | `AgentChatScreen.kt` | `db7314ac` (UI compile + detekt) |
 | 4.3 | превью >128KiB: dataBase64 из live + decodeStagedThumbnail | Fixed | `AgentChatViewModel.kt`, `ChatTimelineComponents.kt` | `Att44Batch4Test.kt` (`mergedAttachmentsFillEmptyLiveFromLocalAndKeepStagedOnlyLive`) |
