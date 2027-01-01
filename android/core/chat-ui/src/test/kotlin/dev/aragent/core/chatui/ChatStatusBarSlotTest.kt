@@ -73,11 +73,7 @@ class ChatStatusBarSlotTest {
         assertNull(permissionModeLabelKey("custom-mode"))
         CHAT_PERMISSION_MODES.forEach { mode ->
             assertEquals(mode, permissionModeLabelKey(mode))
-            assertEquals(mode, permissionModeShortLabelKey(mode))
         }
-        assertEquals("yolo", permissionModeShortLabelKey("YOLO"))
-        assertEquals("readonly", permissionModeShortLabelKey(" readonly "))
-        assertNull(permissionModeShortLabelKey("custom-mode"))
     }
 
     @Test

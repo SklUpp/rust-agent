@@ -504,11 +504,14 @@ internal class RouterSessionController(
             // now that the picker knows the selected model's window,
             // derive the percent locally instead of leaving the
             // status bar blank until the next reply lands.
+            val catalogWindow = next.modelOptions
+                .firstOrNull { it.modelId == next.model }
+                ?.contextWindow
+            if (catalogWindow != null) {
+                next = next.copy(contextWindowTokens = catalogWindow)
+            }
             if (next.contextPercent == null && next.contextUsedTokens > 0L) {
-                val window = next.modelOptions
-                    .firstOrNull { it.modelId == next.model }
-                    ?.contextWindow
-                val percent = resolvedContextPercent(null, next.contextUsedTokens, window)
+                val percent = resolvedContextPercent(null, next.contextUsedTokens, catalogWindow)
                 if (percent != null) next.copy(contextPercent = percent) else next
             } else {
                 next

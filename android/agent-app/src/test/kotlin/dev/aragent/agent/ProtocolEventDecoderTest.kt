@@ -550,19 +550,19 @@ class ProtocolEventDecoderTest {
     @Test
     fun eventContextReadsDtoContextAndRecomputesPercent() {
         assertEquals(
-            ContextStateUpdate(0, 500L),
+            ContextStateUpdate(0, 500L, window = 128_000L),
             contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = null)),
         )
         assertEquals(
-            ContextStateUpdate(0, 500L),
+            ContextStateUpdate(0, 500L, window = 128_000L),
             contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 0)),
         )
         assertEquals(
-            ContextStateUpdate(5, 500L),
+            ContextStateUpdate(5, 500L, window = 128_000L),
             contextUpdate(ContextUsage(usedTokens = 500L, window = 128_000L, percent = 5)),
         )
         assertEquals(
-            ContextStateUpdate(null, 500L),
+            ContextStateUpdate(null, 500L, window = null),
             contextUpdate(ContextUsage(usedTokens = 500L, window = null, percent = null)),
         )
         assertNull(contextUpdate(null))

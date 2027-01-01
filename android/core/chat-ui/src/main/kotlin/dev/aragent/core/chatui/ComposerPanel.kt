@@ -45,20 +45,6 @@ internal fun composerIndicatorState(statusKind: ChatStatusKind): ComposerIndicat
     ChatStatusKind.Unreachable -> ComposerIndicatorState.Error
 }
 
-/** One-word permission-mode label key for the compact composer row. */
-internal fun permissionModeShortLabelKey(mode: String): String? = permissionModeLabelKey(mode)
-
-/** One-word permission-mode label (YOLO/Auto/Ask/Read; localized);
- *  unknown wire values render verbatim. */
-@Composable
-internal fun permissionModeShortLabel(mode: String): String = when (permissionModeShortLabelKey(mode)) {
-    "yolo" -> stringResource(R.string.permission_mode_short_yolo)
-    "accept" -> stringResource(R.string.permission_mode_short_accept)
-    "prompt" -> stringResource(R.string.permission_mode_short_prompt)
-    "readonly" -> stringResource(R.string.permission_mode_short_readonly)
-    else -> mode
-}
-
 /** One queued steer prompt shown by [SteerMiniBar]. */
 data class ComposerQueuedPrompt(
     val promptId: String,

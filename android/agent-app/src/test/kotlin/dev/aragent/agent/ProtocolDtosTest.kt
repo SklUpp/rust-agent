@@ -157,7 +157,12 @@ class ProtocolDtosTest {
         assertEquals(7L, partial.system)
         assertEquals(0L, partial.tools)
         assertEquals(
-            ContextStateUpdate(percent = 5, usedTokens = 500L, breakdown = breakdown),
+            ContextStateUpdate(
+                percent = 5,
+                usedTokens = 500L,
+                window = 128_000L,
+                breakdown = breakdown,
+            ),
             contextUpdate(
                 ContextUsage(
                     usedTokens = 500L,

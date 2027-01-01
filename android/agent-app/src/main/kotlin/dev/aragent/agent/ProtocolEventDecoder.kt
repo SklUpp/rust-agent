@@ -200,10 +200,14 @@ internal fun resolvedContextPercent(percent: Int?, usedTokens: Long?, window: Lo
     }
 
 /** Decoded `context` object: authoritative percent/used tokens plus the
- *  optional estimated breakdown (null on older payloads). */
+ *  engine-reported window and the optional estimated breakdown (null
+ *  on older payloads). The window is carried verbatim — never derived
+ *  from the truncated percent — so end-of-turn refresh divides by the
+ *  exact window the engine reported. */
 internal data class ContextStateUpdate(
     val percent: Int?,
     val usedTokens: Long,
+    val window: Long? = null,
     val breakdown: ContextBreakdown? = null,
 )
 
@@ -212,7 +216,12 @@ internal data class ContextStateUpdate(
 internal fun contextUpdate(context: ContextUsage?): ContextStateUpdate? {
     context ?: return null
     val percent = resolvedContextPercent(context.percent, context.usedTokens, context.window)
-    return ContextStateUpdate(percent, context.usedTokens, context.breakdown)
+    return ContextStateUpdate(
+        percent = percent,
+        usedTokens = context.usedTokens,
+        window = context.window,
+        breakdown = context.breakdown,
+    )
 }
 
 internal data class AssistantUsage(

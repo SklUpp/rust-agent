@@ -329,6 +329,13 @@ private const val TOPBAR_CONTEXT_ERROR_PERCENT = 85
 private const val TOPBAR_CONTEXT_PERCENT_MAX = 100
 
 private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 64.dp
+
+/** Fixed top-bar context-pill slot: meter 64dp + gap + horizontal
+ *  padding + the full `ctx 100%` label at labelSmall, so the widest
+ *  percent form fits without clipping and the pill never collapses,
+ *  grows, or shifts the title when the percent changes. The row
+ *  stays start-aligned inside the guaranteed slot. */
+private val TOPBAR_CONTEXT_PILL_WIDTH = 136.dp
 private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 6.dp
 private val TOPBAR_CONTEXT_MIN_VISIBLE_FILL = 2.dp
 private const val TOPBAR_CONTEXT_BAR_CORNER_PERCENT = 50
@@ -1711,21 +1718,21 @@ private fun ChatContent(
                     R.string.chat_status_context,
                     formatContextPercent(ctxPercent, state.contextUsedTokens),
                 )
+                // Unframed (no clip/background): the clickable row
+                // owns a guaranteed fixed slot so percent changes
+                // never resize or shift the top bar. Height is the
+                // touch target; width is [TOPBAR_CONTEXT_PILL_WIDTH].
                 Row(
                     modifier = Modifier
-                        .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainerLow,
-                            MaterialTheme.shapes.small,
-                        )
+                        .width(TOPBAR_CONTEXT_PILL_WIDTH)
+                        .height(LocalAragentDimensTokens.current.touchTarget)
                         .clickable(
                             role = Role.Button,
                             onClickLabel = ctxDescription,
                             onClick = { contextUsedExpanded = true },
                         )
                         .semantics { contentDescription = ctxFullDescription }
-                        .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                        .padding(horizontal = LocalAragentSpacingTokens.current.xs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(
                         LocalAragentSpacingTokens.current.xs,

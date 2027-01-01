@@ -6,7 +6,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -35,7 +33,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -164,10 +161,10 @@ private const val WORKING_PULSE_SCALE_SPAN = 0.15f
  * Composer bottom status row.
  *
  * One compact line: the four-state indicator (idle/working/waiting/
- * error), the model and thinking tap zones (each at least
- * [ChatStatusBarTouchMinHeight] tall), and the permission mode as a
- * single word. The row renders inside the unframed [ComposerPanel]
- * surface, which owns only the background fill.
+ * error), the model text and thinking icon tap zones (each at least
+ * [ChatStatusBarTouchMinHeight] tall), and the permission-mode icon.
+ * The row is unframed: no fill or border wraps the model/thinking
+ * block or the permission trigger.
  */
 @Composable
 @Suppress("FunctionNaming", "LongMethod", "LongParameterList")
@@ -289,11 +286,11 @@ fun ChatStatusBar(
 val CHAT_PERMISSION_MODES: List<String> = listOf("yolo", "accept", "prompt", "readonly")
 
 /**
- * Thinking level shown next to the model as a button-like trigger:
- * the current level plus a disclosure arrow; tapping opens a
- * dropdown listing the model's extracted levels plus a custom entry
- * forwarded verbatim to the router as `reasoning_effort`. Without a
- * callback the level renders as plain text without the arrow.
+ * Thinking level shown next to the model as an icon-only trigger: the
+ * Psychology glyph carries the localized level label as its content
+ * description; tapping opens a dropdown listing the model's extracted
+ * levels plus a custom entry forwarded verbatim to the router as
+ * `reasoning_effort`. Without a callback the icon is inert.
  */
 @Composable
 @Suppress("FunctionNaming", "LongMethod")
@@ -302,29 +299,19 @@ private fun ThinkingLevelSegment(
     thinkingLevels: List<String>,
     onThinkingLevelChange: ((String) -> Unit)?,
 ) {
-    val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-    val labelColor = MaterialTheme.colorScheme.onSurface
+    val description = thinkingLevelLabel(level)
     if (onThinkingLevelChange == null) {
-        // Non-clickable, but keep the disclosure chevron: the
-        // thinking readout affordance must not vanish when no
-        // callback is wired.
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-            modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm),
+        Box(
+            modifier = Modifier
+                .heightIn(min = ChatStatusBarTouchMinHeight)
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = thinkingLevelLabel(level),
-                style = labelStyle,
-                color = labelColor,
-                maxLines = 1,
-                softWrap = false,
-            )
             Icon(
-                imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = null,
-                tint = labelColor,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                imageVector = AragentIcons.Outlined.Psychology,
+                contentDescription = description,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
         return
@@ -332,31 +319,20 @@ private fun ThinkingLevelSegment(
     var showThinkingMenu by remember { mutableStateOf(false) }
     var showCustom by remember { mutableStateOf(false) }
     Box {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+        Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
                 .clickable { showThinkingMenu = true }
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm)
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = thinkingLevelLabel(level),
-                style = labelStyle,
-                color = labelColor,
-                maxLines = 1,
-                softWrap = false,
-            )
             Icon(
-                imageVector = if (showThinkingMenu) {
-                    Icons.Outlined.KeyboardArrowUp
-                } else {
-                    Icons.Outlined.KeyboardArrowDown
-                },
+                imageVector = AragentIcons.Outlined.Psychology,
                 contentDescription = null,
-                tint = labelColor,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
         }
         DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
@@ -393,11 +369,8 @@ private fun ThinkingLevelSegment(
 }
 
 /**
- * Right-side permission-mode trigger: the action-permission mechanism
- * as a plain text button with a disclosure arrow, visually separate
- * from the thinking level next to the model. With
- * [onPermissionModeChange] it opens the [CHAT_PERMISSION_MODES]
- * dropdown; without a callback it renders as plain text.
+ * Model name plus thinking icon, unframed: the model text zone and
+ * the [ThinkingLevelSegment] share one row with no fill or border.
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -411,13 +384,6 @@ private fun ModelThinkingBlock(
     val showThinking = resolvedThinkingLevel != null && thinkingLevels.isNotEmpty()
     if (model.isNotBlank() || showThinking) {
         Row(
-            modifier = Modifier
-                .clip(MaterialTheme.shapes.small)
-                .background(
-                    MaterialTheme.colorScheme.surfaceContainerLow,
-                    MaterialTheme.shapes.small,
-                )
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (model.isNotBlank()) {
@@ -486,6 +452,14 @@ private fun ModelZone(
     }
 }
 
+/**
+ * Right-side permission-mode trigger: the action-permission
+ * mechanism as a Security icon whose content description is the
+ * localized mode label, visually separate from the thinking icon
+ * next to the model. With [onPermissionModeChange] it opens the
+ * [CHAT_PERMISSION_MODES] dropdown; without a callback the icon is
+ * inert.
+ */
 @Composable
 @Suppress("FunctionNaming")
 private fun PermissionModePill(
@@ -493,19 +467,12 @@ private fun PermissionModePill(
     onPermissionModeChange: ((String) -> Unit)?,
 ) {
     var showPermissionMenu by remember { mutableStateOf(false) }
-    val labelStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+    val description = permissionModeLabel(permissionMode)
     Box {
-        Row(
+        Box(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
-                // Same minimal pill as the model block.
-                .clip(MaterialTheme.shapes.small)
-                .background(
-                    MaterialTheme.colorScheme.surfaceContainerLow,
-                    MaterialTheme.shapes.small,
-                )
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small)
                 .then(
                     if (onPermissionModeChange != null) {
                         Modifier.clickable { showPermissionMenu = true }
@@ -513,29 +480,16 @@ private fun PermissionModePill(
                         Modifier
                     },
                 )
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm)
+                .semantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = permissionModeShortLabel(permissionMode),
-                style = labelStyle,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
+            Icon(
+                imageVector = AragentIcons.Outlined.Security,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
             )
-            if (onPermissionModeChange != null) {
-                Icon(
-                    imageVector = if (showPermissionMenu) {
-                        Icons.Outlined.KeyboardArrowUp
-                    } else {
-                        Icons.Outlined.KeyboardArrowDown
-                    },
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-                )
-            }
         }
         if (onPermissionModeChange != null) {
             PermissionModeDropdown(

@@ -339,7 +339,10 @@ class TimelineProjectorTest {
     }
 
     @Test
-    fun adjacentStepsWithSingleToolsStaySeparate() {
+    fun adjacentStepsWithSingleToolsShareOneTurnDigest() {
+        // Turn-level actions list: lone tools in adjacent steps merge
+        // into the single digest at the first tool; no standalone
+        // tool entries anywhere in the text stream.
         val timeline = listOf(
             stepUser(),
             stepAssistant("a1", "first step", stepIndex = 1),
@@ -348,13 +351,17 @@ class TimelineProjectorTest {
             stepTool("t2", stepIndex = 2),
         )
         val rows = buildTimelineRows(timeline, running = false)
-        assertTrue(rows.filterIsInstance<TimelineRow.TurnDigestHeader>().isEmpty())
-        assertTrue(rows.filterIsInstance<TimelineRow.DigestTool>().isEmpty())
+        val headers = rows.filterIsInstance<TimelineRow.TurnDigestHeader>()
+        assertEquals(1, headers.size)
+        assertEquals("t1", headers.single().turnKey)
+        assertEquals(listOf("t1", "t2"), headers.single().tools.map { it.id })
         assertEquals(
-            listOf("tool-t1", "tool-t2"),
+            listOf("t1", "t2"),
+            rows.filterIsInstance<TimelineRow.DigestTool>().map { it.tool.id },
+        )
+        assertTrue(
             rows.filterIsInstance<TimelineRow.Entry>()
-                .filter { it.entry is ChatTimelineItem.Tool }
-                .map { it.key },
+                .none { it.entry is ChatTimelineItem.Tool },
         )
         val turn = buildTurns(timeline, running = false).single()
         assertEquals("u1", turn.userMessage?.id)
@@ -363,7 +370,7 @@ class TimelineProjectorTest {
     }
 
     @Test
-    fun sameStepToolsDigestTogetherWithoutMergingAdjacentStep() {
+    fun allStepsToolsDigestTogetherInChronologicalOrder() {
         val timeline = listOf(
             stepUser(),
             stepAssistant("a1", "step one", stepIndex = 1),
@@ -375,17 +382,16 @@ class TimelineProjectorTest {
         val rows = buildTimelineRows(timeline, running = false)
         val headers = rows.filterIsInstance<TimelineRow.TurnDigestHeader>()
         assertEquals(1, headers.size)
-        assertEquals(listOf("t2", "t3"), headers.single().tools.map { it.id })
+        assertEquals(listOf("t1", "t2", "t3"), headers.single().tools.map { it.id })
         assertEquals(
-            listOf("t2", "t3"),
+            listOf("t1", "t2", "t3"),
             rows.filterIsInstance<TimelineRow.DigestTool>().map { it.tool.id },
         )
-        // Step 1's lone tool stays standalone; only step 2's pair groups.
-        assertEquals(
-            listOf("tool-t1"),
+        // Step 1's lone tool joins the same turn digest; no
+        // standalone tool entries remain.
+        assertTrue(
             rows.filterIsInstance<TimelineRow.Entry>()
-                .filter { it.entry is ChatTimelineItem.Tool }
-                .map { it.key },
+                .none { it.entry is ChatTimelineItem.Tool },
         )
 
         val sameStep = buildTimelineRows(
@@ -439,8 +445,8 @@ class TimelineProjectorTest {
         val turns = buildTurns(timeline, running = false)
         assertEquals(listOf(1, 2), turns.single().steps.map { it.index })
         val toolIds = buildTimelineRows(turns, running = false)
-            .filterIsInstance<TimelineRow.Entry>()
-            .mapNotNull { (it.entry as? ChatTimelineItem.Tool)?.tool?.id }
+            .filterIsInstance<TimelineRow.DigestTool>()
+            .map { it.tool.id }
         assertEquals(listOf("todo1", "todo2"), toolIds)
     }
 

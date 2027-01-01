@@ -500,7 +500,8 @@ internal fun orphanToolResultRun(
 
 /**
  * One row of the rendered feed after grouping: a timeline entry, a
- * turn footer, or an actions digest wrapping a run of tool calls.
+ * turn footer, or the turn's single actions digest wrapping every
+ * tool call of the turn.
  */
 internal sealed interface TimelineRow {
     val key: String
@@ -524,11 +525,12 @@ internal sealed interface TimelineRow {
         override val key: String get() = "turn-meta-$lastEntryKey"
     }
 
-    /** Digest header for one run of 2+ consecutive tools, placed at
-     *  the run's position in the feed. Flat rows: the header is its
-     *  own LazyColumn item and every tool in the run follows as its
-     *  own [DigestTool] item, so expanding one card never resizes a
-     *  mega-item holding the whole run. */
+    /** The turn's single actions-list header, emitted at the turn's
+     *  first tool with every tool of the turn. Flat rows: the header
+     *  is its own LazyColumn item and every tool follows as its own
+     *  [DigestTool] item, so expanding one card never resizes a
+     *  mega-item holding the whole run. Tool cards never render in
+     *  the message text stream; they live only in this list. */
     @Immutable
     data class TurnDigestHeader(
         val turnKey: String,
@@ -538,10 +540,10 @@ internal sealed interface TimelineRow {
         override val key: String get() = "digest-header-$turnKey"
     }
 
-    /** One tool of a digest run (2+ tools only) as its own LazyColumn
-     *  item; the feed filters these out while the run's header is
-     *  collapsed (see [visibleDigestRows]). Single tools are plain
-     *  [Entry] rows instead. */
+    /** One tool of the turn's actions digest as its own LazyColumn
+     *  item; the feed filters these out while the header is
+     *  collapsed (see [visibleDigestRows]). Every tool row of a
+     *  turn uses this shape — there are no standalone tool entries. */
     @Immutable
     data class DigestTool(
         val turnKey: String,
@@ -663,16 +665,16 @@ internal fun List<TimelineRow>.visibleDigestRows(
     return filter { it !is TimelineRow.DigestTool || it.turnKey in expandedTurnKeys }
 }
 
-/** Tool call id carried by a timeline row (digest tool or standalone
- *  tool card), or null for non-tool rows. */
+/** Tool call id carried by a timeline row (a digest tool), or null
+ *  for non-tool rows. */
 internal fun TimelineRow.toolCallIdOrNull(): String? = when (this) {
     is TimelineRow.DigestTool -> tool.id
     is TimelineRow.Entry -> (entry as? ChatTimelineItem.Tool)?.tool?.id
     else -> null
 }
 
-/** Link target for an approval's `call_id`: the digest run to expand
- *  when the tool row lives inside one plus the tool row's stable key. */
+/** Link target for an approval's `call_id`: the turn's actions
+ *  digest to expand plus the tool row's stable key. */
 internal data class ApprovalScrollTarget(
     val digestTurnKey: String?,
     val rowKey: String,
@@ -739,31 +741,6 @@ internal fun timelineDataRevision(
         null -> Unit
     }
     return hash
-}
-
-/**
- * Tool-run grouping: maximal runs of consecutive tool entries. Thinking-only
- * entries are skipped (non-breaking, not part of a run); any other entry
- * (assistant text included) breaks the run. Returns entry indices per run.
- */
-internal fun toolRunIndices(entries: List<ChatTimelineItem>): List<List<Int>> {
-    val runs = ArrayList<List<Int>>()
-    val current = ArrayList<Int>()
-    fun flush() {
-        if (current.isNotEmpty()) {
-            runs += current.toList()
-            current.clear()
-        }
-    }
-    entries.forEachIndexed { index, entry ->
-        when {
-            entry is ChatTimelineItem.Tool -> current += index
-            entry.isThinkingOnlyEntry() -> Unit
-            else -> flush()
-        }
-    }
-    flush()
-    return runs
 }
 
 /** Step ordinal carried by one projected entry (0 = legacy/synthetic). */
@@ -1011,12 +988,14 @@ private fun groupSteps(turnId: String, entries: List<ChatTimelineItem>): List<St
 }
 
 /**
- * Derives flat feed rows from projected [turns]. Tools group strictly by
- * step: a step with 2+ tools becomes one [TimelineRow.TurnDigestHeader]
- * plus its [TimelineRow.DigestTool] rows placed at the step's first tool;
- * a step with one tool keeps a standalone [TimelineRow.Entry]. Legacy
- * entries without step ordinals (step 0) keep adjacency-run grouping.
- * A turn's footer is emitted after its last entry once inactive.
+ * Derives flat feed rows from projected [turns]. All tools of a turn
+ * form ONE actions digest: a single [TimelineRow.TurnDigestHeader]
+ * plus its [TimelineRow.DigestTool] rows, emitted at the turn's
+ * first tool entry; every tool entry in every step is swallowed
+ * into it, so tool cards never appear inline in the message text
+ * stream (messages/thinking keep their chronological order around
+ * the digest). A turn's footer is emitted after its last entry
+ * once inactive.
  */
 internal fun buildTimelineRows(
     turns: List<Turn>,
@@ -1035,52 +1014,37 @@ internal fun buildTimelineRows(
         turn.userMessage?.let { message ->
             rows += TimelineRow.Entry(ChatTimelineItem.Message(message))
         }
-        mergedByStep.forEach { (step, merged) ->
+        // One turn-level actions digest: every tool of the turn, in
+        // chronological order across steps, emitted once at the
+        // turn's first tool entry. All tool entries are swallowed
+        // (never standalone inline cards); message/thinking entries
+        // keep their order around the digest.
+        val turnTools = mergedByStep.flatMap { (_, merged) ->
+            merged.map { it.entry }
+                .filterIsInstance<ChatTimelineItem.Tool>()
+                .map { it.tool }
+        }
+        var digestEmitted = false
+        mergedByStep.forEach { (_, merged) ->
             val entries = merged.map { it.entry }
-            val digestByFirst: Map<Int, List<ToolRun>>
-            val swallowed: Set<Int>
-            if (step.index > 0) {
-                val toolIndices = entries.indices.filter { entries[it] is ChatTimelineItem.Tool }
-                if (toolIndices.size > 1) {
-                    digestByFirst = mapOf(
-                        toolIndices.first() to toolIndices.map { index ->
-                            (entries[index] as ChatTimelineItem.Tool).tool
-                        },
-                    )
-                    swallowed = toolIndices.toSet()
-                } else {
-                    digestByFirst = emptyMap()
-                    swallowed = emptySet()
-                }
-            } else {
-                // Legacy rows with no step ordinal: keep the adjacency-run
-                // grouping (thinking-only entries transparent, other entries
-                // break the run) so step-less snapshot/journal timelines
-                // still split digests at assistant text.
-                val runs = toolRunIndices(entries).filter { it.size > 1 }
-                digestByFirst = runs.associate { run ->
-                    run.first() to run.map { index ->
-                        (entries[index] as ChatTimelineItem.Tool).tool
-                    }
-                }
-                swallowed = runs.flatten().toSet()
-            }
             entries.forEachIndexed { i, entry ->
-                digestByFirst[i]?.let { tools ->
-                    val turnKey = tools.first().id
-                    rows += TimelineRow.TurnDigestHeader(
-                        turnKey = turnKey,
-                        summary = turn.summary ?: ChatTurnSummary(),
-                        tools = tools,
-                    )
-                    tools.forEach { tool ->
-                        rows += TimelineRow.DigestTool(
+                if (entry is ChatTimelineItem.Tool) {
+                    if (!digestEmitted && turnTools.isNotEmpty()) {
+                        val turnKey = turnTools.first().id
+                        rows += TimelineRow.TurnDigestHeader(
                             turnKey = turnKey,
-                            tool = tool,
+                            summary = turn.summary ?: ChatTurnSummary(),
+                            tools = turnTools,
                         )
+                        turnTools.forEach { tool ->
+                            rows += TimelineRow.DigestTool(
+                                turnKey = turnKey,
+                                tool = tool,
+                            )
+                        }
+                        digestEmitted = true
                     }
-                }
-                if (i !in swallowed && !entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
+                } else if (!entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
                     rows += TimelineRow.Entry(
                         entry,
                         thinkingParts = merged[i].thinkingParts,
@@ -1142,11 +1106,11 @@ private fun isTodoToolEntry(entry: ChatTimelineItem): Boolean =
  * Collapses consecutive todo tool rows within one step to the
  * latest state only: intermediate snapshots (0/3, 1/3, 2/3) must
  * not spam the feed/actions group. Thinking-only entries do not
- * break a tool run (see [toolRunIndices]), so they are transparent
+ * break a tool run, so they are transparent
  * here too; any other entry or a step boundary starts a new run. The
  * kept entry carries the LATEST todo's content/status but the FIRST
  * todo's tool id: expansion state is keyed by tool id
- * (`expandedDigestKeys` holds the standalone todo's id; a digest
+ * (`expandedDigestKeys` holds the first todo's id; a digest
  * header's `turnKey` is its first tool's id), so re-id-ing to the
  * latest would collapse a group the user already expanded the moment
  * the next todo lands. Returns [entries] itself when nothing is

@@ -33,14 +33,17 @@ class ApprovalScrollLinkTest {
     }
 
     @Test
-    fun standaloneToolCardResolvesWithoutDigestExpansion() {
+    fun singleToolResolvesThroughTurnDigestExpansion() {
+        // A lone tool now lives in the turn's actions digest:
+        // resolving it needs the digest expanded first.
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1"), assistant("a1")),
             running = false,
         )
         val target = resolveApprovalScrollTarget(rows, "t1")
-        assertEquals(ApprovalScrollTarget(digestTurnKey = null, rowKey = "tool-t1"), target)
-        assertTrue(rows.visibleDigestRows(emptySet()).any { it.key == target!!.rowKey })
+        assertEquals(ApprovalScrollTarget(digestTurnKey = "t1", rowKey = "tool-t1"), target)
+        assertTrue(rows.visibleDigestRows(emptySet()).none { it.key == target!!.rowKey })
+        assertTrue(rows.visibleDigestRows(setOf("t1")).any { it.key == target!!.rowKey })
     }
 
     @Test
@@ -50,7 +53,7 @@ class ApprovalScrollLinkTest {
         assertNull(resolveApprovalScrollTarget(rows, "   "))
         assertNull(resolveApprovalScrollTarget(rows, "missing"))
         assertEquals(
-            ApprovalScrollTarget(digestTurnKey = null, rowKey = "tool-t1"),
+            ApprovalScrollTarget(digestTurnKey = "t1", rowKey = "tool-t1"),
             resolveApprovalScrollTarget(rows, " t1 "),
         )
     }

@@ -799,6 +799,109 @@ internal fun TurnSummary.toUiTurnSummary(): UiTurnSummary {
     )
 }
 
+/** Live `assistant.message`/`session.compacted` context fold: a present
+ *  update replaces percent/used/breakdown/window wholesale; a null
+ *  update (no context on the frame) leaves the state untouched. The
+ *  window is authoritative from the frame — never derived from the
+ *  truncated percent. Shared by the live handlers so the rules live
+ *  in one tested place. */
+internal fun stateWithContextUpdate(
+    state: AgentChatUiState,
+    update: ContextStateUpdate?,
+): AgentChatUiState {
+    update ?: return state
+    return state.copy(
+        contextPercent = update.percent,
+        contextUsedTokens = update.usedTokens,
+        contextBreakdown = update.breakdown,
+        contextWindowTokens = update.window,
+    )
+}
+
+/** Prompt tokens of ONE provider request, mirroring the engine
+ *  `ContextUsage::from_usage` numerator (input + legacy cache-write +
+ *  cache-read). Null when the request carried no prompt-side counts
+ * at all (nothing provider-reported to record). Per-request only:
+ * a turn summary's usage is the Σ across steps and must never feed
+ * the context pill. */
+@Suppress("ReturnCount")
+internal fun promptTokensOf(usage: ModelUsage?): Long? {
+    usage ?: return null
+    // Prompt-side counts only: an output/reasoning-only usage reports
+    // nothing about the prompt that was sent.
+    if (
+        usage.inputTokens == null &&
+        usage.cacheWriteTokens == null &&
+        usage.cacheReadTokens == null
+    ) {
+        return null
+    }
+    return (usage.inputTokens ?: 0L) +
+        (usage.cacheWriteTokens ?: 0L) +
+        (usage.cacheReadTokens ?: 0L)
+}
+
+/** Records one live `assistant.message` request's prompt tokens as the
+ *  last-seen single-request load. A usage-less (or prompt-count-less)
+ *  request CLEARS the record: the final reply's load is this request
+ *  alone, so a stale earlier-step count must never refresh the pill
+ *  at turn end over a live frame that reported no usage. */
+internal fun stateWithLastAssistantPrompt(
+    state: AgentChatUiState,
+    usage: ModelUsage?,
+): AgentChatUiState {
+    val tokens = promptTokensOf(usage)
+    return if (state.lastAssistantPromptTokens == tokens) {
+        state
+    } else {
+        state.copy(lastAssistantPromptTokens = tokens)
+    }
+}
+
+/** Clears the per-turn last-request prompt tokens at turn/session
+ *  boundaries (turn start, new user message, session reset). The
+ *  percent/used/breakdown/window context fields stay until the next
+ *  live frame replaces them. */
+internal fun stateWithoutLastAssistantPrompt(state: AgentChatUiState): AgentChatUiState =
+    if (state.lastAssistantPromptTokens == null) state else state.copy(lastAssistantPromptTokens = null)
+
+/** End-of-turn context refresh: on a completed turn, the LAST single
+ *  request's prompt tokens (`lastAssistantPromptTokens`, recorded per
+ *  live `assistant.message`) recompute percent/used against the
+ *  stored engine-reported window, so a context-less final reply still
+ *  refreshes the pill with that request's load — never the turn
+ *  summary's cross-step Σ. Breakdown is an estimate this fold cannot
+ * supply, so it keeps the live value. Failed/cancelled turns, and
+ * completed turns without recorded tokens or a window, leave the
+ * state untouched (no invented data). */
+@Suppress("ReturnCount")
+internal fun stateWithTurnFinishedContext(
+    state: AgentChatUiState,
+    status: TurnStatus,
+): AgentChatUiState {
+    if (status != TurnStatus.Completed) return state
+    val tokens = state.lastAssistantPromptTokens ?: return state
+    val percent = resolvedContextPercent(null, tokens, state.contextWindowTokens)
+    percent ?: return state
+    return state.copy(
+        contextPercent = percent,
+        contextUsedTokens = tokens,
+    )
+}
+
+/** Volatile context fields cleared at every session reset (new
+ *  session, disconnect, reopen): percent/used/breakdown/window plus
+ *  the per-turn last-request prompt tokens, so no window or token
+ *  count leaks across sessions or model switches. */
+internal fun AgentChatUiState.withoutContextState(): AgentChatUiState =
+    copy(
+        contextPercent = null,
+        contextUsedTokens = 0L,
+        contextBreakdown = null,
+        contextWindowTokens = null,
+        lastAssistantPromptTokens = null,
+    )
+
 /** Live turn.finished fold: a settled backend [summary] upserts by turn
  *  id (replace in place, else append) so the projector sees it verbatim;
  *  a null summary keeps the existing local-sum fallback list. */
@@ -831,6 +934,15 @@ data class AgentChatUiState(
     /** Estimated composition of the current context from the engine's
      *  optional `ContextUsage.breakdown`; null on older payloads. */
     val contextBreakdown: ContextBreakdown? = null,
+    /** Engine-reported window behind [contextPercent] from the last
+     *  live/snapshot context frame; null until one lands. Authoritative
+     *  (carried verbatim), never derived from the truncated percent. */
+    val contextWindowTokens: Long? = null,
+    /** Prompt tokens of the last live `assistant.message` request
+     *  (single-request numerator, engine `ContextUsage::from_usage`);
+     *  null until one lands this turn. Cleared at turn/session
+     *  boundaries. Never folds turn-summary Σ usage. */
+    val lastAssistantPromptTokens: Long? = null,
     /** True while a manual `session.compact` request is in flight
      *  (single-flight guard for the compact action). */
     val compactionInFlight: Boolean = false,
@@ -3100,6 +3212,8 @@ class AgentChatViewModel(
                 contextPercent = snapshotContext?.percent,
                 contextUsedTokens = snapshotContext?.usedTokens ?: 0L,
                 contextBreakdown = snapshotContext?.breakdown,
+                contextWindowTokens = snapshotContext?.window,
+                lastAssistantPromptTokens = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 hookWarnings = emptyList(),
@@ -3411,7 +3525,7 @@ class AgentChatViewModel(
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
         _state.update {
-            it.copy(
+            it.withoutContextState().copy(
                 sessionId = null,
                 mcpUiState = McpUiState(),
                 timeline = emptyList(),
@@ -3435,9 +3549,6 @@ class AgentChatViewModel(
                 rateLimitRetryAfterMs = null,
                 rateLimitDeadlineMs = null,
                 phase = UiPhase.Ready,
-                contextPercent = null,
-                contextUsedTokens = 0L,
-                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 hookWarnings = emptyList(),
@@ -3961,7 +4072,7 @@ class AgentChatViewModel(
         askCoordinator.invalidateAsk()
         sessionBusyOwners.reset()
         _state.update {
-            it.copy(
+            it.withoutContextState().copy(
                 connecting = true,
                 connected = false,
                 sessionId = null,
@@ -3982,9 +4093,6 @@ class AgentChatViewModel(
                 sessionInfo = UiSessionInfo(),
                 phase = UiPhase.Connecting,
                 error = null,
-                contextPercent = null,
-                contextUsedTokens = 0L,
-                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 hookWarnings = emptyList(),
@@ -4127,7 +4235,7 @@ class AgentChatViewModel(
         resetReplayWatermark(sessionId)
         askCoordinator.invalidateAsk()
         _state.update {
-            it.copy(
+            it.withoutContextState().copy(
                 sessionId = sessionId,
                 mcpUiState = McpUiState(),
                 timeline = emptyList(),
@@ -4157,9 +4265,6 @@ class AgentChatViewModel(
                 phase = UiPhase.Ready,
                 sessionStats = UiSessionStats(),
                 turnSummaries = emptyList(),
-                contextPercent = null,
-                contextUsedTokens = 0L,
-                contextBreakdown = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 hookWarnings = emptyList(),
@@ -4640,18 +4745,11 @@ class AgentChatViewModel(
     }
 
     /** Applies a decoded `context` update (when present) to the
-     *  status-bar percent + used tokens. A present object with a
+     *  top-bar percent + used tokens. A present object with a
      *  null percent (the engine had no window for the model)
      *  clears the percent, as the former inline handler did. */
     private fun applyContextUpdate(update: ContextStateUpdate?) {
-        update ?: return
-        _state.update {
-            it.copy(
-                contextPercent = update.percent,
-                contextUsedTokens = update.usedTokens,
-                contextBreakdown = update.breakdown,
-            )
-        }
+        _state.update { stateWithContextUpdate(it, update) }
     }
 
     private fun acceptDurableEvent(event: AgentEvent): Boolean {
@@ -4786,7 +4884,7 @@ class AgentChatViewModel(
                 // A cancel can be requested after sendMessage but before this event
                 // is polled; keep `cancelling` until turn.finished or cancel failure.
                 _state.update {
-                    it.copy(
+                    stateWithoutLastAssistantPrompt(it).copy(
                         running = true,
                         phase = UiPhase.Thinking,
                         error = null,
@@ -4829,7 +4927,7 @@ class AgentChatViewModel(
                     }
                     if (existingIndex >= 0) {
                         val entry = state.timeline[existingIndex] as ChatTimelineItem.Message
-                        state.copy(
+                        stateWithoutLastAssistantPrompt(state).copy(
                             // Journaled now: any queued chip for this
                             // prompt_id is delivered, not pending.
                             queuedPrompts = if (promptId == null) {
@@ -4863,7 +4961,7 @@ class AgentChatViewModel(
                                 ?.attachments
                                 ?.map { it.toChatAttachment() }
                         }.orEmpty()
-                        state.copy(
+                        stateWithoutLastAssistantPrompt(state).copy(
                             queuedPrompts = if (promptId == null) {
                                 state.queuedPrompts
                             } else {
@@ -4989,6 +5087,7 @@ class AgentChatViewModel(
                         )
                     } ?: state
                 }
+                _state.update { stateWithLastAssistantPrompt(it, decoded.usage) }
                 applyContextUpdate(contextUpdate(decoded.context))
                 discardPendingVisualDeltas()
                 currentAssistantMessageId = null
@@ -5346,6 +5445,15 @@ class AgentChatViewModel(
                     } else {
                         finalized
                     }
+                    // End-of-turn context refresh: a completed turn's
+                    // prompt load comes from its LAST single request
+                    // against the stored engine-reported window, so a
+                    // context-less final reply still refreshes the pill.
+                    // The turn
+                    // summary's cross-step Σ is never used here.
+                    // Failed/cancelled turns fold nothing (no invented
+                    // data); the breakdown estimate is untouched.
+                    val withContext = stateWithTurnFinishedContext(state, turnStatus)
                     // Every finish (cancelled included) drops the ask
                     // queue: the engine dropped those gates with the
                     // turn, so a surviving head would hang the UI in
@@ -5372,6 +5480,8 @@ class AgentChatViewModel(
                             state.turnSummaries,
                             event.summary,
                         ),
+                        contextPercent = withContext.contextPercent,
+                        contextUsedTokens = withContext.contextUsedTokens,
                         rateLimitRetryAfterMs = if (turnStatus == TurnStatus.Failed) {
                             error?.retryAfterMs?.takeIf { it > 0L }
                         } else {
@@ -5495,10 +5605,16 @@ class AgentChatViewModel(
                                 contextPercent = update.percent,
                                 contextUsedTokens = update.usedTokens,
                                 contextBreakdown = update.breakdown,
+                                contextWindowTokens = update.window,
                             )
+                            // Percent-less compacted frame keeps the
+                            // prior percent; only a provided window
+                            // replaces the stored one (never null it
+                            // out from under the kept percent).
                             update.breakdown != null -> state.copy(
                                 contextUsedTokens = update.usedTokens,
                                 contextBreakdown = update.breakdown,
+                                contextWindowTokens = update.window ?: state.contextWindowTokens,
                             )
                             else -> state
                         }
