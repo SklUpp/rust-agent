@@ -1112,6 +1112,12 @@ private const val SNIFF_HEAD_BYTES = 16 * 1024
 private const val SNIFF_MAGIC_BYTES = 12
 private const val MAX_TRUNCATED_UTF8_TAIL = 3
 
+/** Raw tool-args memory budget: arguments beyond this are cut (marker
+ *  appended) so a long-running session spawning thousands of tools
+ *  cannot hold arbitrary argument blobs in [knownToolCalls]. */
+private const val MAX_KNOWN_TOOL_ARGS_CHARS = 8 * 1024
+private const val MAX_KNOWN_TOOL_CALLS = 512
+
 /** One picked attachment without its content yet: display name and
  *  resolver-reported mime (sniffing happens while streaming). */
 data class PickedMeta(val name: String, val mime: String)
@@ -4983,8 +4989,20 @@ class AgentChatViewModel(
         val resolvedName = name?.takeIf { it.isNotBlank() }
             ?: existing?.name?.takeIf { it.isNotBlank() }
             ?: "tool"
-        val resolvedArgs = args?.takeIf { it.isNotBlank() } ?: existing?.args.orEmpty()
+        val rawArgs = args?.takeIf { it.isNotBlank() } ?: existing?.args.orEmpty()
+        val resolvedArgs = if (rawArgs.length <= MAX_KNOWN_TOOL_ARGS_CHARS) {
+            rawArgs
+        } else {
+            rawArgs.take(MAX_KNOWN_TOOL_ARGS_CHARS) + "…[truncated]"
+        }
         knownToolCalls[callId] = ToolCallInfo(resolvedName, resolvedArgs)
+        if (knownToolCalls.size > MAX_KNOWN_TOOL_CALLS) {
+            val oldest = knownToolCalls.keys.iterator()
+            while (knownToolCalls.size > MAX_KNOWN_TOOL_CALLS && oldest.hasNext()) {
+                val key = oldest.next()
+                oldest.remove()
+            }
+        }
     }
 
 

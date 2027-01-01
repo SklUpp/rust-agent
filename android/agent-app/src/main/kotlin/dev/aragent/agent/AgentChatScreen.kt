@@ -2377,7 +2377,9 @@ private fun ChatContent(
                     )
                     val compactDescription = stringResource(R.string.context_compact_action)
                     IconButton(
-                        onClick = viewModel::compactContext,
+                        // Same confirmation popover as the TopBar action:
+                        // one confirm path for both entry points.
+                        onClick = { compactConfirmVisible = true },
                         enabled = canRequestManualCompaction(state),
                         modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {

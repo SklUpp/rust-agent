@@ -559,6 +559,7 @@ internal class AndroidAgentRuntime(
                     override fun onServiceDisconnected(name: ComponentName?) {
                         if (connection === this) {
                             service = null
+                            VerboseLogBridge.onSetVerboseUntil = null
                             _disconnected.value = true
                             runCatching { appContext.unbindService(this) }
                                 .onFailure {
@@ -576,6 +577,7 @@ internal class AndroidAgentRuntime(
                     override fun onBindingDied(name: ComponentName?) {
                         if (connection === this) {
                             service = null
+                            VerboseLogBridge.onSetVerboseUntil = null
                             _disconnected.value = true
                             runCatching { appContext.unbindService(this) }
                                 .onFailure {
@@ -621,6 +623,14 @@ internal class AndroidAgentRuntime(
                 }
                 boundProxy.setForeground(desiredForeground)
                 service = boundProxy
+                // Live verbose toggle bridge + immediate sync of the
+                // current window to the freshly bound :server process.
+                VerboseLogBridge.onSetVerboseUntil = { until ->
+                    runCatching { boundProxy.setVerboseUntil(until) }
+                        .onFailure { logFailure("set_verbose_failed", "setVerboseUntil RPC failed", it) }
+                }
+                runCatching { boundProxy.setVerboseUntil(DiagLog.verboseUntil()) }
+                    .onFailure { logFailure("set_verbose_failed", "initial verbose sync failed", it) }
                 routerClient = newClient
                 connection = serviceConnection
                 serviceStarted = true
@@ -913,6 +923,7 @@ internal class AndroidAgentRuntime(
     private fun handleConnectionLost(proxy: IAgentService) {
         if (service !== proxy) return
         service = null
+        VerboseLogBridge.onSetVerboseUntil = null
         _disconnected.value = true
         DiagLog.i("runtime", "server_connection_lost", "server connection lost")
         connection?.let { conn ->
@@ -928,6 +939,7 @@ internal class AndroidAgentRuntime(
         routerStartJob = null
         val proxy = service
         service = null
+        VerboseLogBridge.onSetVerboseUntil = null
         runCatching { proxy?.shutdown() }
             .onFailure { logFailure("cleanup_proxy_shutdown_failed", "proxy shutdown during cleanup failed", it) }
         connection?.let { conn ->

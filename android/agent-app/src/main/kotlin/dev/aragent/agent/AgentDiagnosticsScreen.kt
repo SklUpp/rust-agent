@@ -53,6 +53,21 @@ private const val MIN_REMAINING_MINUTES = 1
 private const val NO_CRASHES = 0
 private const val DIAGNOSTICS_PROGRESS_STROKE_DP = 2
 
+/** Live bridge from the in-app verbose toggle to the bound `:server`
+ *  process (`AgentService.setVerboseUntil` → `AgentNative.setVerbose`)
+ *  so the Rust subscriber adopts the window without a restart. Null
+ *  while no server binder is held; the persisted deadline is still
+ *  adopted on the next `initRuntime`. */
+internal object VerboseLogBridge {
+    @Volatile
+    var onSetVerboseUntil: ((Long) -> Unit)? = null
+
+    fun apply(untilEpochMs: Long) {
+        DiagLog.setVerboseUntil(untilEpochMs)
+        onSetVerboseUntil?.invoke(untilEpochMs)
+    }
+}
+
 private class DiagnosticsUiState {
     var verboseUntil by mutableLongStateOf(DiagLog.verboseUntil())
     var nowMs by mutableLongStateOf(System.currentTimeMillis())
@@ -123,7 +138,7 @@ private fun DiagnosticsBody(
                         } else {
                             0L
                         }
-                        DiagLog.setVerboseUntil(deadline)
+                        VerboseLogBridge.apply(deadline)
                         state.nowMs = System.currentTimeMillis()
                         state.verboseUntil = deadline
                         scope.launch {
@@ -189,7 +204,7 @@ private fun rememberDiagnosticsState(
                 preferences.setVerboseUntilEpochMs(effective)
             }
         }
-        DiagLog.setVerboseUntil(effective)
+        VerboseLogBridge.apply(effective)
         state.nowMs = now
         state.verboseUntil = effective
     }
@@ -198,7 +213,7 @@ private fun rememberDiagnosticsState(
             val now = System.currentTimeMillis()
             state.nowMs = now
             if (now >= state.verboseUntil) {
-                DiagLog.setVerboseUntil(0L)
+                VerboseLogBridge.apply(0L)
                 withContext(kotlinx.coroutines.NonCancellable) {
                     preferences.setVerboseUntilEpochMs(0L)
                 }
