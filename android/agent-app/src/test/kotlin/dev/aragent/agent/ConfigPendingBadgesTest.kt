@@ -160,6 +160,21 @@ class ConfigPendingBadgesTest {
     }
 
     @Test
+    fun sessionReopenKeepsRestartKeysAndAnchorOnly() {
+        val pending = ConfigPendingBadges(
+            atCompaction = listOf("edit.mode"),
+            nextSession = listOf("edit.enforce_seen_lines"),
+            restart = listOf("embeddings.backend"),
+            anchorTurnId = "t7",
+        )
+
+        assertEquals(
+            ConfigPendingBadges(restart = listOf("embeddings.backend"), anchorTurnId = "t7"),
+            configPendingAfterBoundary(pending, ConfigReloadBoundary.SessionReopen),
+        )
+    }
+
+    @Test
     fun malformedReportFieldsAreIgnored() {
         val report = obj(
             """
