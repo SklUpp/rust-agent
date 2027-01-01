@@ -38,23 +38,37 @@ class TimelineProjectorTurnRowsTest {
     }
 
     @Test
-    fun footerCacheReadUsesLastAssistantRequest() {
+    fun footerUsesLastAssistantRequestMetricsForMultiStepTurn() {
+        // Owner session: uncached input rises to ~5k in step 1 then
+        // each later request is mostly cache-read. The footer must
+        // describe the last request (224 in / 5632 cache / 199 out),
+        // never a sum of uncached input next to the last cache read.
         val timeline = listOf(
             stepUser(id = "u1", turnId = "turn-1"),
             stepAssistant("a1", "tool step", stepIndex = 1, turnId = "turn-1").copy(
                 message = stepAssistant("a1", "tool step", stepIndex = 1, turnId = "turn-1")
-                    .message.copy(cacheRead = 10L),
+                    .message.copy(tokensIn = 5054L, cacheRead = 0L, tokensOut = 117L, generationMs = 422L),
             ),
             stepTool("t1", stepIndex = 1, turnId = "turn-1"),
-            stepAssistant("a2", "final", stepIndex = 2, turnId = "turn-1").copy(
-                message = stepAssistant("a2", "final", stepIndex = 2, turnId = "turn-1")
-                    .message.copy(cacheRead = 40L),
+            stepAssistant("a2", "second", stepIndex = 2, turnId = "turn-1").copy(
+                message = stepAssistant("a2", "second", stepIndex = 2, turnId = "turn-1")
+                    .message.copy(tokensIn = 628L, cacheRead = 5120L, tokensOut = 81L, generationMs = 417L),
+            ),
+            stepTool("t2", stepIndex = 2, turnId = "turn-1"),
+            stepAssistant("a3", "final", stepIndex = 3, turnId = "turn-1").copy(
+                message = stepAssistant("a3", "final", stepIndex = 3, turnId = "turn-1")
+                    .message.copy(tokensIn = 224L, cacheRead = 5632L, tokensOut = 199L, generationMs = 989L),
             ),
         )
         val summary = buildTimelineRows(timeline, running = false)
             .filterIsInstance<TimelineRow.TurnFooter>()
             .single()
             .summary
-        assertEquals(40L, summary.cacheRead)
+        assertEquals(224L, summary.tokensIn)
+        assertEquals(5632L, summary.cacheRead)
+        assertEquals(199L, summary.tokensOut)
+        assertEquals(989L, summary.generationMs)
+        assertEquals(199L, summary.timedTokensOut)
+        assertEquals(989L, summary.timedGenerationMs)
     }
 }

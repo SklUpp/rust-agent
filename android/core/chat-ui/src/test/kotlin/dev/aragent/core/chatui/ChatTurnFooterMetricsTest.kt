@@ -219,6 +219,13 @@ class ChatTurnFooterMetricsTest {
         )
         assertEquals(81.0 * 1000.0 / 465.0, turnFooterSpeedRate(mixed)!!, 0.0001)
         assertEquals(465L, turnFooterDurationMs(mixed))
+        // A half-reported timed pair falls back to the legacy rate
+        // instead of returning null.
+        val half = summary(tokensOut = 188L, generationMs = 465L).copy(
+            timedTokensOut = null,
+            timedGenerationMs = 465L,
+        )
+        assertEquals(188.0 * 1000.0 / 465.0, turnFooterSpeedRate(half)!!, 0.0001)
     }
 
     @Test

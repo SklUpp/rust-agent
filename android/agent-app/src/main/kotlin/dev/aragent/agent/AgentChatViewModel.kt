@@ -929,6 +929,10 @@ internal fun stateWithTurnFinishedContext(
     return state.copy(
         contextPercent = percent ?: state.contextPercent,
         contextUsedTokens = tokens,
+        // The stored breakdown describes the previous token total; once
+        // the numerator moves it would sum to a stale value, so drop it
+        // until the next engine context frame arrives.
+        contextBreakdown = if (tokens == state.contextUsedTokens) state.contextBreakdown else null,
     )
 }
 
@@ -1692,6 +1696,9 @@ class AgentChatViewModel(
     private val rewindController = RewindController()
     private var connectJob: Job? = null
     private var currentAssistantMessageId: String? = null
+    /** Latest observed live turn id; live tool events carry no turn id,
+     *  so new/updated tool rows bind to this turn for timeline splits. */
+    private var liveTurnId: String = ""
     private val visualDeltas = VisualDeltaBuffer()
     private var visualFlushJob: Job? = null
     private var sessionsRequestGeneration = 0L
@@ -3214,6 +3221,7 @@ class AgentChatViewModel(
         activeTurnStarted = false
         discardPendingVisualDeltas()
         currentAssistantMessageId = null
+        liveTurnId = ""
         knownToolCalls.clear()
         resetReplayWatermark(header.sessionId, replay.maxSeq)
         // A fresh open (manual switch or overflow resync) reloads the
@@ -3588,6 +3596,7 @@ class AgentChatViewModel(
         activeTurnStarted = false
         discardPendingVisualDeltas()
         currentAssistantMessageId = null
+        liveTurnId = ""
         knownToolCalls.clear()
         messageSeqById.clear()
         resetReplayWatermark()
@@ -3679,12 +3688,14 @@ class AgentChatViewModel(
 
 
 
-    fun quoteMessage(message: ChatMessage) {
+    fun quoteMessageText(text: String) {
         _state.update { state ->
-            val next = quoteMessageInput(message.text, state.input) ?: return@update state
+            val next = quoteMessageInput(text, state.input) ?: return@update state
             state.copy(input = next)
         }
     }
+
+    fun quoteMessage(message: ChatMessage) = quoteMessageText(message.text)
 
     fun sendMessage() {
         val snapshot = _state.value
@@ -4136,6 +4147,7 @@ class AgentChatViewModel(
         activeTurnStarted = false
         discardPendingVisualDeltas()
         currentAssistantMessageId = null
+        liveTurnId = ""
         knownToolCalls.clear()
         messageSeqById.clear()
         resetReplayWatermark()
@@ -4954,6 +4966,7 @@ class AgentChatViewModel(
         when (event) {
             is AgentEvent.TurnStarted -> {
                 activeTurnStarted = true
+                liveTurnId = event.turnId
                 // A cancel can be requested after sendMessage but before this event
                 // is polled; keep `cancelling` until turn.finished or cancel failure.
                 _state.update {
@@ -4980,6 +4993,7 @@ class AgentChatViewModel(
                 val optimisticId = promptId?.let { "user-$it" }
                 val seq = event.seq
                 val turnId = event.turnId
+                if (turnId.isNotBlank()) liveTurnId = turnId
                 val text = event.text
                 val createdAt = event.ts.takeIf { it > 0L }
 
@@ -5083,6 +5097,7 @@ class AgentChatViewModel(
                 // by the complete calls above.
                 val messageTurnId = decoded.turnId
                 if (messageTurnId.isNotEmpty()) {
+                    liveTurnId = messageTurnId
                     pendingPartialArgs.keys.removeAll { it.startsWith("$messageTurnId|") }
                 }
                 val messageId = currentAssistantMessageId
@@ -5183,6 +5198,7 @@ class AgentChatViewModel(
                         createdAt = startedAt,
                         startedAt = startedAt,
                         stepIndex = event.stepIndex,
+                        turnId = liveTurnId,
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -5318,6 +5334,7 @@ class AgentChatViewModel(
                                 running = true,
                                 createdAt = now,
                                 startedAt = now,
+                                turnId = turnId,
                             )
                             state.copy(timeline = state.timeline + ChatTimelineItem.Tool(tool))
                         }
@@ -5402,6 +5419,7 @@ class AgentChatViewModel(
                             argsPreview = "",
                             stepIndex = decodedResult.stepIndex.takeIf { it > 0 }
                                 ?: existing.stepIndex,
+                            turnId = existing.turnId.ifBlank { liveTurnId },
                         )
                     } else {
                         orphanToolResultRun(
@@ -5419,6 +5437,7 @@ class AgentChatViewModel(
                             durationMs = durationMs,
                             fallbackTs = nowMs(),
                             stepIndex = decodedResult.stepIndex,
+                            turnId = liveTurnId,
                         )
                     }
                     val effectiveApprovals = state.pendingApprovals.ifEmpty { listOfNotNull(state.approval) }
@@ -5599,6 +5618,7 @@ class AgentChatViewModel(
                 activeTurnStarted = false
                 discardPendingVisualDeltas()
                 currentAssistantMessageId = null
+                liveTurnId = ""
                 pendingPartialArgs.clear()
                 askCoordinator.invalidateAsk()
                 _state.update {

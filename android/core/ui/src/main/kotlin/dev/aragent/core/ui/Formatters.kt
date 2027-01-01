@@ -89,7 +89,7 @@ fun formatContextPercent(contextPercent: Int, contextUsedTokens: Long): String =
 private const val PERCENT_TENTHS_SCALE = 1_000L
 private const val PERCENT_TENTHS_PER_UNIT = 10L
 private const val PERCENT_SUB_TEN_TENTHS = 100L
-private const val PERCENT_ROUNDING_HALF = 5L
+private const val PERCENT_MAX = 100L
 
 /** Top-bar context label with one-decimal resolution below 10%: a 1M
  *  window moves only 0.1% per ~1k prompt tokens, so integer truncation
@@ -111,7 +111,9 @@ fun formatContextPercentPrecise(
             tenths < PERCENT_SUB_TEN_TENTHS ->
                 "${tenths / PERCENT_TENTHS_PER_UNIT}." +
                     "${tenths % PERCENT_TENTHS_PER_UNIT}%"
-            else -> "${(tenths + PERCENT_ROUNDING_HALF) / PERCENT_TENTHS_PER_UNIT}%"
+            // Integer percentages round from the raw ratio, never from the
+            // already-rounded tenths value (10.46% must stay 10%, not 11%).
+            else -> "${(capped * PERCENT_MAX + windowTokens / 2L) / windowTokens}%"
         }
     }
 }

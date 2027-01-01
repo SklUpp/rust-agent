@@ -122,8 +122,10 @@ internal fun turnFooterDurationMs(summary: ChatTurnSummary): Long? =
  *  output tokens against their decode span; otherwise use legacy
  *  turn-wide numbers. */
 internal fun turnFooterSpeedRate(summary: ChatTurnSummary): Double? {
-    val tokens = if (summary.timedGenerationMs != null) summary.timedTokensOut else summary.tokensOut
-    val duration = summary.timedGenerationMs ?: turnFooterDurationMs(summary)
+    val timedSpan = summary.timedGenerationMs
+    val timedTokens = summary.timedTokensOut
+    val tokens = if (timedSpan != null && timedTokens != null) timedTokens else summary.tokensOut
+    val duration = if (timedSpan != null && timedTokens != null) timedSpan else turnFooterDurationMs(summary)
     return turnFooterRate(tokens, duration)
 }
 
@@ -285,9 +287,10 @@ fun ChatTurnFooter(
         modifier = modifier
             .fillMaxWidth()
             // Top=0 (user QA round 2: void above the footer is Lazy
-            // spacedBy alone). Bottom=md kept (user decision on review
-            // nits: the xs bottom variant shrank the tap target).
-            .padding(top = 0.dp, bottom = spacing.md),
+            // spacedBy alone). Bottom=xs per the follow-up narrow-gap
+            // request: the row gap adds xs, so footer-to-answer air is
+            // ~8dp instead of 16dp.
+            .padding(top = 0.dp, bottom = spacing.xs),
     ) {
         val rowGapPx = with(density) { spacing.sm.roundToPx() }
         val itemGapPx = with(density) { spacing.sm.roundToPx() }

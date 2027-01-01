@@ -117,9 +117,7 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun assistantTextDoesNotSplitTurnIntoSeparateDigests() {
-        // One actions digest per turn: runs separated by assistant
-        // text merge into the single header at the first tool.
+    fun assistantTextSplitsToolRunsIntoChronologicalDigests() {
         val rows = buildTimelineRows(
             listOf(
                 user("u1"),
@@ -131,32 +129,33 @@ class RowsGroupingTest {
             running = false,
         )
         val headers = headersOf(rows)
-        assertEquals(1, headers.size)
-        assertEquals(listOf("t1", "t2", "t3", "t4"), headers[0].tools.map { it.id })
+        assertEquals(2, headers.size)
+        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
+        assertEquals(listOf("t3", "t4"), headers[1].tools.map { it.id })
         assertEquals("digest-header-t1", headers[0].key)
+        assertEquals("digest-header-t3", headers[1].key)
         assertTrue(toolEntriesOf(rows).isEmpty())
     }
 
     @Test
-    fun assistantTextDoesNotSplitSingleToolsIntoStandaloneEntries() {
-        // Two lone tools split by text still share the one turn
-        // digest at the first tool; no standalone tool entries.
+    fun assistantTextSplitsSingleToolsIntoStandaloneEntries() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1"), tool("t2", "grep")),
             running = true,
         )
-        val headers = headersOf(rows)
-        assertEquals(1, headers.size)
-        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
-        assertTrue(toolEntriesOf(rows).isEmpty())
+        assertTrue(headersOf(rows).isEmpty())
+        assertEquals(
+            listOf("t1", "t2"),
+            toolEntriesOf(rows).map { (it.entry as ChatTimelineItem.Tool).tool.id },
+        )
     }
 
     @Test
-    fun ownerSessionToolsLiveOnlyInOneTurnDigestAtFirstTool() {
+    fun ownerSessionKeepsPerStepToolRunsAtTheirSteps() {
         // Regression (owner session): user, text1, 3 tools (step 1),
-        // text2, 1 tool (step 2), text3. Exactly one digest header
-        // with all 4 tools sits at the first tool; text order is
-        // text1, header+4, text2, text3; no tool Entry after text2.
+        // text2, 1 tool (step 2), text3. Step 1's 3 parallel calls
+        // stay one digest after text1; step 2's lone t4 is standalone
+        // after text2; text3 follows it.
         val rows = buildTimelineRows(
             listOf(
                 user("u1"),
@@ -178,27 +177,33 @@ class RowsGroupingTest {
         )
         val headers = headersOf(rows)
         assertEquals(1, headers.size)
-        assertEquals(listOf("t1", "t2", "t3", "t4"), headers[0].tools.map { it.id })
+        assertEquals(listOf("t1", "t2", "t3"), headers[0].tools.map { it.id })
         assertEquals("t1", headers[0].turnKey)
         assertEquals("digest-header-t1", headers[0].key)
-        assertEquals(listOf("t1", "t2", "t3", "t4"), digestToolsOf(rows).map { it.tool.id })
-        assertTrue(toolEntriesOf(rows).isEmpty())
+        assertEquals(listOf("t1", "t2", "t3"), digestToolsOf(rows).map { it.tool.id })
+        assertEquals(
+            listOf("t4"),
+            toolEntriesOf(rows).map { (it.entry as ChatTimelineItem.Tool).tool.id },
+        )
         fun textIndex(id: String): Int = rows.indexOfFirst {
             it is TimelineRow.Entry &&
                 (it.entry as? ChatTimelineItem.Message)?.message?.id == id
         }
         val headerIndex = rows.indexOfFirst { it is TimelineRow.TurnDigestHeader }
         val firstToolIndex = rows.indexOfFirst { it is TimelineRow.DigestTool }
-        val lastToolIndex = rows.indexOfLast { it is TimelineRow.DigestTool }
+        val lastDigestToolIndex = rows.indexOfLast { it is TimelineRow.DigestTool }
         assertTrue(textIndex("a1") >= 0 && headerIndex == textIndex("a1") + 1)
         assertTrue(firstToolIndex == headerIndex + 1)
-        assertTrue(textIndex("a2") == lastToolIndex + 1)
-        assertTrue(textIndex("a3") == textIndex("a2") + 1)
-        assertTrue(rows.none { it is TimelineRow.Entry && it.entry is ChatTimelineItem.Tool })
+        assertTrue(textIndex("a2") == lastDigestToolIndex + 1)
+        val t4Index = rows.indexOfFirst {
+            it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Tool)?.tool?.id == "t4"
+        }
+        assertTrue(t4Index == textIndex("a2") + 1)
+        assertTrue(textIndex("a3") == t4Index + 1)
     }
 
     @Test
-    fun thinkingBetweenToolsKeepsSameRun() {
+    fun thinkingBetweenToolsBreaksToolRun() {
         val rows = buildTimelineRows(
             listOf(
                 user("u1"), tool("t1", "read"),
@@ -207,9 +212,11 @@ class RowsGroupingTest {
             ),
             running = true,
         )
-        val headers = headersOf(rows)
-        assertEquals(1, headers.size)
-        assertEquals(listOf("t1", "t2"), headers[0].tools.map { it.id })
+        assertTrue(headersOf(rows).isEmpty())
+        assertEquals(
+            listOf("t1", "t2"),
+            toolEntriesOf(rows).map { (it.entry as ChatTimelineItem.Tool).tool.id },
+        )
     }
 
     @Test
