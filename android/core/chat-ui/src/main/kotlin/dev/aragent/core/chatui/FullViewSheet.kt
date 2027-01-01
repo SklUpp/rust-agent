@@ -1,6 +1,7 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
@@ -102,9 +104,9 @@ internal data class FullViewConfig(
  * - header on top: active file path (or tool title), unified icon order
  *   `[Wrap] [Copy] [×]` and a thin divider underneath; never a joined
  *   `tool · path` title and never input text;
- * - optional [config]'s inputBlock in its own tonal container below
- *   the header, output body ([tabs] active tab) in its own tonal
- *   container below it;
+ * - optional [config]'s inputBlock above the output body ([tabs]
+ *   active tab), both inside one shared `outlineVariant` rounded frame
+ *   with a thin divider between them;
  * - tab strip only when [config]'s showTabs (callers pass
  *   [fullViewShowsTabs]) and [tabs] has more than one file
  *   (multi-file tools): horizontally scrollable file basenames, no
@@ -175,8 +177,8 @@ internal fun FullViewSheet(
 }
 
 /** Dialog body column (Step 2): optional tab strip, optional input
- *  container below the header, output container taking remaining
- *  height — each in its own rounded `surfaceContainerLow` container. */
+ *  block below the header and the output taking remaining height,
+ *  both inside one shared `outlineVariant` rounded frame. */
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
 private fun FullViewDialogContent(
@@ -206,28 +208,38 @@ private fun FullViewDialogContent(
                 onSelect = onSelectTab,
             )
         }
-        if (inputBlock != null && inputBlock.content.isNotBlank()) {
-            FullViewBlockContainer(
-                block = inputBlock,
-                wrap = wrap,
-                shape = shape,
-            )
-        }
-        key(activeIndex) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
-            ) {
-                FullViewActiveBody(
-                    activeTab = activeTab,
-                    activeLines = activeLines,
-                    markdown = markdown,
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(shape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+        ) {
+            if (inputBlock != null && inputBlock.content.isNotBlank()) {
+                FullViewBlockContainer(
+                    block = inputBlock,
                     wrap = wrap,
-                    modifier = Modifier.fillMaxWidth(),
                 )
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    thickness = 1.dp,
+                )
+            }
+            key(activeIndex) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                ) {
+                    FullViewActiveBody(
+                        activeTab = activeTab,
+                        activeLines = activeLines,
+                        markdown = markdown,
+                        wrap = wrap,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         }
     }
@@ -538,25 +550,29 @@ internal fun FullViewLineRow(
         modifier = Modifier
             .fillMaxWidth()
             .drawBehind {
-                drawRect(
-                    color = dividerColor,
-                    topLeft = Offset(gutterWidth.toPx() + spacing.sm.toPx(), 0f),
-                    size = Size(spacing.hairline.toPx(), size.height),
-                )
+                if (gutterWidth > 0.dp) {
+                    drawRect(
+                        color = dividerColor,
+                        topLeft = Offset(gutterWidth.toPx() + spacing.sm.toPx(), 0f),
+                        size = Size(spacing.hairline.toPx(), size.height),
+                    )
+                }
             },
         verticalAlignment = Alignment.Top,
     ) {
-        Text(
-            text = number.toString(),
-            style = AragentMono.body.tnum,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
-            softWrap = false,
-            textAlign = TextAlign.End,
-            modifier = Modifier.width(gutterWidth),
-        )
-        Spacer(modifier = Modifier.width(spacing.sm))
-        Spacer(modifier = Modifier.width(spacing.hairline))
-        Spacer(modifier = Modifier.width(spacing.sm))
+        if (gutterWidth > 0.dp) {
+            Text(
+                text = number.toString(),
+                style = AragentMono.body.tnum,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
+                softWrap = false,
+                textAlign = TextAlign.End,
+                modifier = Modifier.width(gutterWidth),
+            )
+            Spacer(modifier = Modifier.width(spacing.sm))
+            Spacer(modifier = Modifier.width(spacing.hairline))
+            Spacer(modifier = Modifier.width(spacing.sm))
+        }
         Text(
             text = if (text.isNotEmpty()) text else AnnotatedString(" "),
             style = AragentMono.body,

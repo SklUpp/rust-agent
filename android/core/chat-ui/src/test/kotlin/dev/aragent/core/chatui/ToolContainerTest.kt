@@ -140,6 +140,52 @@ class ToolContainerTest {
     }
 
     @Test
+    fun collapsedReadHeaderShowsFirstPathPlusCount() {
+        assertEquals("src/A.kt", collapsedReadHeader(listOf("src/A.kt")))
+        assertEquals("src/A.kt +2", collapsedReadHeader(listOf("src/A.kt", "src/B.kt", "src/C.kt")))
+        assertNull(collapsedReadHeader(emptyList()))
+        assertNull(collapsedReadHeader(listOf("   ")))
+    }
+
+    @Test
+    fun headerInputTruncationFollowsPerToolPolicy() {
+        val path = "src/very/long/directory/chain/MainFile.kt"
+        assertEquals(ToolInputTruncation.TailPriority, toolInputTruncation("read"))
+        assertEquals(ToolInputTruncation.Middle, toolInputTruncation("edit"))
+        assertEquals(ToolInputTruncation.Middle, toolInputTruncation("write"))
+        assertEquals(ToolInputTruncation.Middle, toolInputTruncation("glob"))
+        assertEquals(ToolInputTruncation.HeadPriority, toolInputTruncation("bash"))
+        assertEquals(ToolInputTruncation.HeadPriority, toolInputTruncation("eval"))
+        val tail = truncateToolInput(path, ToolInputTruncation.TailPriority, 20)
+        assertTrue(tail.startsWith("…"))
+        assertTrue(tail.endsWith("MainFile.kt"))
+        val middle = truncateToolInput(path, ToolInputTruncation.Middle, 24)
+        assertTrue(middle.startsWith("src/"))
+        assertTrue(middle.contains("…"))
+        assertTrue(middle.endsWith("MainFile.kt"))
+        val head = truncateToolInput("echo " + "x".repeat(100), ToolInputTruncation.HeadPriority, 20)
+        assertTrue(head.startsWith("echo "))
+        assertTrue(head.endsWith("…"))
+        assertEquals(
+            "short",
+            truncateToolInput("short", ToolInputTruncation.Middle, 52),
+        )
+        val tailFit = truncateToolInputToFit(path, ToolInputTruncation.TailPriority) { it.length <= 11 }
+        assertTrue(tailFit.length <= 11)
+        assertTrue(tailFit.startsWith("…"))
+        assertTrue(tailFit.endsWith(".kt"))
+        val middleFit = truncateToolInputToFit(path, ToolInputTruncation.Middle) { it.length <= 16 }
+        assertTrue(middleFit.length <= 16)
+        assertTrue(middleFit.startsWith("src/"))
+        assertTrue(middleFit.contains("…"))
+        assertTrue(middleFit.endsWith(".kt"))
+        assertEquals(
+            "echo …",
+            truncateToolInputToFit("echo hello world", ToolInputTruncation.HeadPriority) { it.length <= 6 },
+        )
+    }
+
+    @Test
     fun globVisiblePathsCapsCompositionAtSixty() {
         val many = (1..300).map { "dir/file$it.kt" }
         val capped = globVisiblePaths(many)

@@ -50,6 +50,15 @@ internal fun middleTruncate(text: String, maxChars: Int = COLLAPSED_INPUT_MAX_CH
         val budget = maxChars - 1 // reserve the ellipsis
         var headLen = (budget * MIDDLE_TRUNCATE_HEAD_SHARE).toInt()
         var tailLen = budget - headLen
+        // Path rule (edit/write): preserve the whole basename+extension
+        // at the tail whenever the budget allows; otherwise preserve the
+        // extension alone.
+        val nameStart = text.lastIndexOf('/') + 1
+        val nameLen = text.length - nameStart
+        if (nameStart > 0 && nameLen > tailLen && nameLen <= budget - 1) {
+            tailLen = nameLen
+            headLen = budget - tailLen
+        }
         val extStart = extensionStartOf(text)
         if (extStart >= 0) {
             val extLen = text.length - extStart

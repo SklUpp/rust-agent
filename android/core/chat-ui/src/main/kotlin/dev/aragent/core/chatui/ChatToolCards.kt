@@ -98,7 +98,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -1601,20 +1600,34 @@ fun ToolExecutionCard(
         null
     }
     val readHeaderPaths = readTargetLines.map(::toolReadTargetPath)
-    // Att45 step 1: the header is frameless and never carries input
-    // text. The expanded input below is the only input surface; the
-    // collapsed header shows title + trailing chrome only.
+    // Header input uses the per-tool collapsed preview
+    // (collapsedContainerText: first command line for command tools,
+    // collapsed target otherwise); multi-file families use
+    // `<first> +<N-1>`.
+    val collapsedHeaderInput: String? = when {
+        isAsk || isTodo -> null
+        isRead -> collapsedReadHeader(readHeaderPaths)
+        isWriteMulti -> collapsedReadHeader(presentation.writeFiles.map { it.path })
+        useMultiEdit -> collapsedReadHeader(presentation.editFiles.map { it.path })
+        isEditFamily && !useMultiEdit -> singleEditPath
+        isWriteCard && isSingleWrite -> singleWritePath
+        collapsedText.isNotBlank() -> collapsedText
+        else -> null
+    }
+    val headerInputPolicy = toolInputTruncation(canonicalToolName)
+    // Expanded input below the header: full per-tool expanded input
+    // (expandedInputText), never a repeated one-line header preview.
     val expandedInputLabel: String? = when {
         isAsk || isTodo -> null
         isRead -> if (readTargetLines.size > 1) {
-            null
+            expandedText.takeIf { it.isNotBlank() } ?: collapsedHeaderInput
         } else {
-            readHeaderPaths.firstOrNull()
+            expandedText.takeIf { it.isNotBlank() } ?: readHeaderPaths.firstOrNull()
         }
         isEditFamily && !useMultiEdit -> singleEditPath
         isWriteCard && isSingleWrite -> singleWritePath
-        isWriteMulti -> presentation.writeFiles.firstOrNull()?.path
-        useMultiEdit -> presentation.editFiles.firstOrNull()?.path
+        isWriteMulti -> presentation.writeFiles.firstOrNull()?.path ?: expandedText
+        useMultiEdit -> presentation.editFiles.firstOrNull()?.path ?: expandedText
         expandedText.isNotBlank() -> expandedText
         else -> collapsedText.takeIf { it.isNotBlank() }
     }
@@ -2270,37 +2283,6 @@ fun ToolExecutionCard(
             }
         }
     }
-    val headerMeasurer = rememberTextMeasurer()
-    val headerDensity = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val collapsedOutputOverflow = remember(
-        outputFullText,
-        tool.truncated,
-        headerMeasurer,
-        headerDensity,
-        screenWidthDp,
-        spacing,
-    ) {
-        // Real layout measurement (PLAN 1.2): wrapped logical lines and
-        // fontScale 1.3x must count as the visual lines they render as,
-        // not as one fixed-height logical line. Capped: stops measuring
-        // as soon as the overflow threshold is crossed (huge outputs).
-        val contentWidthPx = with(headerDensity) {
-            (screenWidthDp.dp - spacing.md * 2).toPx()
-        }
-        toolOutputOverflowsCapped(
-            text = outputFullText,
-            lineHeightDp = AragentMono.label.lineHeight.value * headerDensity.fontScale,
-            maxHeightDp = TOOL_OUTPUT_MAX_HEIGHT.value,
-            truncated = tool.truncated,
-        ) { line ->
-            headerMeasurer.measure(
-                text = AnnotatedString(line.ifEmpty { " " }),
-                style = AragentMono.label,
-                constraints = Constraints(maxWidth = contentWidthPx.roundToInt().coerceAtLeast(1)),
-            ).lineCount.coerceAtLeast(1)
-        }
-    }
     val outputTabs = when {
         useMultiEdit -> presentation.editFiles.size
         isWriteMulti -> presentation.writeFiles.size
@@ -2384,6 +2366,31 @@ fun ToolExecutionCard(
                 .filter { it.isNotEmpty() && it != "No files found matching pattern" },
         ).hiddenCount > 0
     }
+    val fullViewInputBlock: FullViewBlock? = remember(
+        canonicalToolName,
+        expandedInputLabel,
+        expandedText,
+        inputMarkdown,
+        isAsk,
+        isTodo,
+    ) {
+        val input = expandedInputLabel?.takeIf { it.isNotBlank() }
+            ?: expandedText.takeIf { it.isNotBlank() }
+        if (isAsk || isTodo || input == null) {
+            null
+        } else {
+            FullViewBlock(
+                content = fullViewNormalizedContent(input),
+                language = when {
+                    inputMarkdown -> FULLVIEW_MARKDOWN_LANGUAGE
+                    canonicalToolName == "bash" || canonicalToolName == "shell" -> "Bash"
+                    canonicalToolName == "eval" -> "Python"
+                    else -> ""
+                },
+                defaultWrap = true,
+            )
+        }
+    }
     val inspectOnToggle = LocalToolInspectOnToggle.current
     val onCardToggle: () -> Unit = {
         runToolExpandToggle(
@@ -2403,6 +2410,8 @@ fun ToolExecutionCard(
             title = headerTitle,
             titleItalic = spec.titleItalic,
             metaPills = metaPills,
+            headerInputText = collapsedHeaderInput,
+            headerInputPolicy = headerInputPolicy,
             onLongClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 menuExpanded = true
@@ -2421,8 +2430,7 @@ fun ToolExecutionCard(
             },
             taskProgress = taskProgress,
             taskRunning = canonicalToolName == "task" && tool.running,
-            outputOverflows = (if (expanded) outputOverflowMeasured else collapsedOutputOverflow) ||
-                globOutputCapped,
+            outputOverflows = outputOverflowMeasured || globOutputCapped,
             compactInputBottom = isOutlineRead,
             truncated = tool.truncated,
             outputTabCount = outputTabs,
@@ -2482,7 +2490,7 @@ fun ToolExecutionCard(
                 toolTitle = displayName,
                 tabs = fullViewEditTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
-                config = FullViewConfig(showTabs = multiEditTabs),
+                config = FullViewConfig(inputBlock = fullViewInputBlock, showTabs = multiEditTabs),
             ) { multiDiffPath = null }
         }
         if (allowGenericFullView && showGrepFull && presentation.grepGroups.size > 1) {
@@ -2512,6 +2520,7 @@ fun ToolExecutionCard(
                 tabs = tabs,
                 initialTab = 0,
                 config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
                     showTabs = fullViewShowsTabs(
                     canonicalToolName = canonicalToolName,
                     fileCount = fullViewFileCount(
@@ -2538,17 +2547,6 @@ fun ToolExecutionCard(
         val showGenericOutputFull = allowGenericFullView && !isPairFullTool &&
             showOutputFull && outputFullText.isNotBlank()
         if (showPairFull) {
-            val inputBlock = expandedText.takeIf { it.isNotBlank() }?.let { input ->
-                FullViewBlock(
-                    content = fullViewNormalizedContent(input),
-                    language = when (canonicalToolName) {
-                        "bash", "shell" -> "Bash"
-                        "eval" -> "Python"
-                        else -> ""
-                    },
-                    defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
-                )
-            }
             val outputTab = FullViewTab(
                 title = displayName,
                 fullPath = displayName,
@@ -2558,7 +2556,7 @@ fun ToolExecutionCard(
             FullViewSheet(
                 toolTitle = displayName,
                 tabs = listOf(outputTab),
-                config = FullViewConfig(inputBlock = inputBlock, showTabs = false),
+                config = FullViewConfig(inputBlock = fullViewInputBlock, showTabs = false),
             ) {
                 showInputFull = false
                 showOutputFull = false
@@ -2574,6 +2572,7 @@ fun ToolExecutionCard(
                         defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
                     ),
                 ),
+                config = FullViewConfig(inputBlock = fullViewInputBlock),
             ) {
                 showOutputFull = false
             }
@@ -2590,6 +2589,7 @@ fun ToolExecutionCard(
                         content = content,
                     ),
                 ),
+                config = FullViewConfig(inputBlock = fullViewInputBlock),
             ) { showWriteFull = false }
         }
         if (allowGenericFullView) writeFullPath?.let { path ->
@@ -2600,6 +2600,7 @@ fun ToolExecutionCard(
                 tabs = fullViewWriteTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
                 config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
                     showTabs = fullViewShowsTabs(
                     canonicalToolName = canonicalToolName,
                     fileCount = fullViewFileCount(
@@ -2657,6 +2658,7 @@ fun ToolExecutionCard(
                 tabs = tabs,
                 initialTab = initialReadTab,
                 config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
                     showTabs = fullViewShowsTabs(
                     canonicalToolName = canonicalToolName,
                     fileCount = fullViewFileCount(
@@ -2688,6 +2690,7 @@ fun ToolExecutionCard(
                         isDiff = true,
                     ),
                 ),
+                config = FullViewConfig(inputBlock = fullViewInputBlock),
             ) { diffDialogPath = null }
         }
     }

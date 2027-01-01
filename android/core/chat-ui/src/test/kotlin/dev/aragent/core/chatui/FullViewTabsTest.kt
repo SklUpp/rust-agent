@@ -163,10 +163,11 @@ class FullViewTabsTest {
     }
 
     @Test
-    fun headerTitleIsPathOrToolWithoutDotSeparator() {
-        assertEquals("src/A.kt", fullViewHeaderTitle("Read", "src/A.kt"))
+    fun headerTitleIsToolNameWithoutPathOrDotSeparator() {
+        assertEquals("Read", fullViewHeaderTitle("Read", "src/A.kt"))
         assertEquals("Read", fullViewHeaderTitle("Read", ""))
         assertEquals("Bash", fullViewHeaderTitle("Bash", "  "))
+        assertEquals("src/A.kt", fullViewHeaderTitle("", "src/A.kt"))
         assertFalse(fullViewHeaderTitle("Bash", "src/A.kt").contains("·"))
     }
 

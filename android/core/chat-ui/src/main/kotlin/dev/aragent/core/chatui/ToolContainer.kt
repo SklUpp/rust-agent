@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,10 +87,12 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
@@ -191,9 +194,8 @@ private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
 val LocalToolInspectOnToggle = compositionLocalOf<(() -> Unit)?> { null }
 
 /** Result of the header layout decision: whether the dynamic FullView
- *  arrow shows. Att45 step 1 removed the header-input slot entirely
- *  (the header never renders input text), so the verdict comes
- *  solely from the output side. */
+ *  arrow shows. The header carries a one-line argument preview and the
+ *  verdict still comes solely from the output side. */
 @Immutable
 internal data class ToolHeaderLayoutDecision(
     val showExpandArrow: Boolean,
@@ -387,6 +389,13 @@ internal fun readShouldHideGutter(target: String?, lines: List<String>): Boolean
 internal fun scrollCanShowBottomFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
     scrollMaxValue > 0 && scrollValue < scrollMaxValue
 
+/** Collapsed multi-file Read preview: first path plus `+<N-1>`. Pure. */
+internal fun collapsedReadHeader(paths: List<String>): String? = when {
+    paths.isEmpty() -> null
+    paths.size == 1 -> paths[0].takeIf { it.isNotBlank() }
+    else -> "${paths[0]} +${paths.size - 1}"
+}
+
 /**
  * Tab index seam for the multi-file Read full view: the index of the
  * titled section/tab that corresponds to tapped [target], or 0 when
@@ -424,18 +433,15 @@ internal fun taskCurrentToolFromProgress(partialOutput: String): String? {
 }
 
 /**
- * Unified tool container (Att45 step 1):
- * - frameless header row (no border/clip around header + body; dim
- *   bold tool name, meta pills / warning / drill / FullView arrow /
- *   chevron right-aligned, long-press menu trigger, 48dp targets);
- *   the header never renders input text;
- * - expanded input compartment: own rounded `surfaceContainerLow`
- *   container below the header, always wraps, ~120dp ceiling;
- * - expanded output compartment: own rounded `surfaceContainerLow`
- *   container below the input, ~232dp ceiling, floating Wrap toggle,
- *   fading scrollbars, real nested scroll; gap separates the two
- *   containers instead of a shared border;
- * - collapsed renders the header only.
+ * Unified tool container:
+ * - frameless header row: tool title, one-line argument preview
+ *   (`headerInputText`, truncated by the per-tool rule
+ *   [headerInputPolicy]), meta pills / warning / drill / FullView
+ *   arrow / chevron, long-press menu;
+ * - expanded assembly below the header: one shared `outlineVariant`
+ *   rounded frame around the transparent input block and the tonal
+ *   output block, separated by the same 1dp hairline (chat assembly);
+ * - collapsed renders the header row only.
  */
 @Composable
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
@@ -446,6 +452,8 @@ internal fun ToolContainer(
     title: String,
     titleItalic: Boolean = false,
     metaPills: List<MetaPillSegment> = emptyList(),
+    headerInputText: String? = null,
+    headerInputPolicy: ToolInputTruncation = ToolInputTruncation.Middle,
     onLongClick: (() -> Unit)? = null,
     running: Boolean = false,
     warningBadge: Int = 0,
@@ -484,9 +492,8 @@ internal fun ToolContainer(
             hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
             expanded = expanded,
         )
-        // Frameless column (Att45 step 1): the header row stands alone
-        // with no border/clip; the expanded input and output each sit
-        // in their own rounded tonal container below it, gap-separated.
+        // Frameless header stands alone; expanded input+output live in
+        // one shared bordered assembly below it.
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(spacing.xs),
@@ -500,6 +507,8 @@ internal fun ToolContainer(
                 onToggle = onToggle,
                 onLongClick = onLongClick,
                 metaPills = metaPills,
+                headerInputText = if (expanded) null else headerInputText,
+                headerInputPolicy = headerInputPolicy,
                 taskCurrentTool = taskToolLabel,
                 warningBadge = warningBadge,
                 drillContentDescription = drillContentDescription,
@@ -509,23 +518,33 @@ internal fun ToolContainer(
                 running = running,
             )
             if (expanded) {
-                if (inputContent != null) {
-                    ToolInputCompartment(compactBottom = compactInputBottom) {
-                        inputContent()
-                    }
-                }
-                ToolOutputCompartment(
-                    wrap = outputWrap,
-                    showWrapButton = showOutputWrapButton,
-                    onToggleWrap = { outputWrap = !outputWrap },
-                    onOverflowChange = { overflow ->
-                        if (overflow != measuredOutputOverflow) {
-                            measuredOutputOverflow = overflow
-                            onOutputOverflowChange(overflow)
+                val assemblyShape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
+                val assemblyOutline = MaterialTheme.colorScheme.outlineVariant
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(assemblyShape)
+                        .border(1.dp, assemblyOutline, assemblyShape),
+                ) {
+                    if (inputContent != null) {
+                        ToolInputCompartment(compactBottom = compactInputBottom) {
+                            inputContent()
                         }
-                    },
-                    content = outputContent,
-                )
+                        HorizontalDivider(color = assemblyOutline, thickness = 1.dp)
+                    }
+                    ToolOutputCompartment(
+                        wrap = outputWrap,
+                        showWrapButton = showOutputWrapButton,
+                        onToggleWrap = { outputWrap = !outputWrap },
+                        onOverflowChange = { overflow ->
+                            if (overflow != measuredOutputOverflow) {
+                                measuredOutputOverflow = overflow
+                                onOutputOverflowChange(overflow)
+                            }
+                        },
+                        content = outputContent,
+                    )
+                }
             }
         }
     }
@@ -585,6 +604,8 @@ private fun ToolHeader(
     onToggle: () -> Unit,
     onLongClick: (() -> Unit)?,
     metaPills: List<MetaPillSegment>,
+    headerInputText: String?,
+    headerInputPolicy: ToolInputTruncation,
     taskCurrentTool: String?,
     warningBadge: Int,
     drillContentDescription: String?,
@@ -642,7 +663,15 @@ private fun ToolHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = titleMaxWidth),
         )
-        Spacer(modifier = Modifier.weight(1f))
+        if (!headerInputText.isNullOrBlank()) {
+            ToolHeaderInputText(
+                text = headerInputText,
+                policy = headerInputPolicy,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
         val hasTrailing = warningBadge > 0 || showDrill ||
             metaPills.isNotEmpty() || taskCurrentTool != null
         if (hasTrailing) {
@@ -701,6 +730,47 @@ private fun ToolHeader(
         ) {
             ChevronGlyph(expanded = expanded)
         }
+    }
+}
+
+/** One-line header argument preview truncated with the per-tool rule
+ *  against the real available width (52-char cap first). */
+@Composable
+@Suppress("FunctionNaming")
+private fun ToolHeaderInputText(
+    text: String,
+    policy: ToolInputTruncation,
+    modifier: Modifier = Modifier,
+) {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = AragentMono.label
+    BoxWithConstraints(modifier = modifier) {
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val shown = remember(text, policy, maxWidthPx, measurer, density, style) {
+            if (maxWidthPx <= 0f) {
+                truncateToolInput(text, policy)
+            } else {
+                truncateToolInputToFit(text, policy) { candidate ->
+                    measurer.measure(
+                        text = AnnotatedString(candidate),
+                        style = style,
+                        overflow = TextOverflow.Clip,
+                        softWrap = false,
+                        maxLines = 1,
+                        constraints = Constraints(),
+                    ).size.width <= maxWidthPx
+                }
+            }
+        }
+        Text(
+            text = shown,
+            style = style,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+        )
     }
 }
 
@@ -815,19 +885,12 @@ private fun ToolInputCompartment(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
-    // Own tonal container (Att45 step 1): the input never shares a
-    // frame with the header above or the output below it.
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
-    ) {
+    // Transparent input above the tonal output inside the shared frame.
+    Box(modifier = Modifier.fillMaxWidth()) {
         ToolScrollableContent(
             maxHeight = TOOL_INPUT_MAX_HEIGHT,
             wrap = true,
-            bottomFadeColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            bottomFadeColor = MaterialTheme.colorScheme.background,
             contentPadding = PaddingValues(
                 start = spacing.md,
                 end = spacing.md,
@@ -849,14 +912,11 @@ private fun ToolOutputCompartment(
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val reduceMotion = rememberReduceMotion()
-    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
-    // Own tonal container (Att45 step 1): rounded corners + fill,
-    // separated from the header/input above instead of one shared frame.
+    // Tonal output body inside the shared input+output assembly frame.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
+            .background(MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         ToolScrollableContent(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,

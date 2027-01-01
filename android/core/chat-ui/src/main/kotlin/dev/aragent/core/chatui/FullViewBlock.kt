@@ -1,6 +1,5 @@
 package dev.aragent.core.chatui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -18,8 +16,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.MarkdownText
 
@@ -39,18 +37,15 @@ internal data class FullViewBlock(
     val defaultWrap: Boolean = true,
 )
 
-/** One standalone input block in its own tonal container (Step 2):
- *  same rounded `surfaceContainerLow` treatment as the chat input
- *  compartment, capped so a long command never crowds out output.
- *  The code body reuses the tab body's scroll mechanics (vertical
- *  lazy scroll, horizontal when nowrap) inside the cap, so long
- *  commands and long lines stay reachable instead of clipping. */
+/** One input block inside the shared full-view input/output assembly:
+ *  transparent like the chat input compartment (the outer frame owns
+ *  the border and the output owns the tonal fill), capped so a long
+ *  command never crowds out output. */
 @Composable
 @Suppress("FunctionNaming")
 internal fun FullViewBlockContainer(
     block: FullViewBlock,
     wrap: Boolean,
-    shape: RoundedCornerShape,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val lines = remember(block.content) { fullViewContentLines(block.content) }
@@ -58,8 +53,6 @@ internal fun FullViewBlockContainer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape)
             .padding(spacing.md),
         verticalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
@@ -85,6 +78,7 @@ internal fun FullViewBlockContainer(
                     startLine = block.startLine,
                     isDiff = block.isDiff,
                     wrap = wrap,
+                    showGutter = false,
                 )
             }
         }
@@ -104,6 +98,7 @@ internal fun FullViewCodeBodyWrapped(
     isDiff: Boolean,
     wrap: Boolean,
     modifier: Modifier = Modifier,
+    showGutter: Boolean = true,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val highlightedLines = rememberHighlightedLines(
@@ -111,7 +106,7 @@ internal fun FullViewCodeBodyWrapped(
         language = language,
         diffLines = isDiff,
     )
-    val gutterWidth = rememberFullViewGutterWidth(startLine, lines.size)
+    val gutterWidth = if (showGutter) rememberFullViewGutterWidth(startLine, lines.size) else 0.dp
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val nowrapContentWidth = rememberFullViewNowrapWidth(lines, gutterWidth, wrap)

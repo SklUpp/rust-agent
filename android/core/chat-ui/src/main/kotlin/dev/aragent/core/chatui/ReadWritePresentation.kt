@@ -288,10 +288,10 @@ internal fun fullViewFileCount(
 internal fun fullViewShowsTabs(canonicalToolName: String, fileCount: Int): Boolean =
     fileCount > 1 && canonicalToolName in MULTI_FILE_FULL_VIEW_TOOLS
 
-/** Full-view header title: the active file path when present, else
- *  the tool title — never a joined `tool · path` string. Pure. */
+/** Full-view header title: the tool/command name, never a joined
+ *  `tool · path` string or a bare file path. Pure. */
 internal fun fullViewHeaderTitle(toolTitle: String, activePath: String): String =
-    activePath.takeIf { it.isNotBlank() } ?: toolTitle
+    toolTitle.takeIf { it.isNotBlank() } ?: activePath
 
 /** Whether the approval preview may open its full-view dialog: only
  *  non-`task` tools with diff lines or args. Pure (unit-testable
