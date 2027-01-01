@@ -258,7 +258,25 @@ struct ToolState {
 	raw_name:     String,
 	exposed_name: String,
 	description:  Option<String>,
+	input_schema: Value,
 	denied:       bool,
+}
+
+/// Full exposed-tool description for the engine `McpPort` adapter.
+/// The engine owns the proxy tool and needs the cleaned JSON Schema
+/// plus description alongside the exposed name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpExposedToolView {
+	/// Owning server id.
+	pub server:       String,
+	/// Raw server-local tool name.
+	pub raw_name:     String,
+	/// Exposed `mcp__<server>__<tool>` name.
+	pub exposed_name: String,
+	/// Cleaned tool description (empty when absent).
+	pub description:  String,
+	/// Cleaned input JSON Schema.
+	pub input_schema: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -366,6 +384,7 @@ fn build_tool_states(
 			raw_name: tool.raw_name.clone(),
 			exposed_name,
 			description: tool.description.clone(),
+			input_schema: tool.input_schema.clone(),
 			denied,
 		});
 	}
@@ -917,6 +936,41 @@ impl McpHost {
 			.collect())
 	}
 
+	/// Full descriptors (name, description, input schema) for every
+	/// currently callable exposed tool across all servers. Lazily
+	/// refreshes enabled+trusted servers without a listing; failures
+	/// stay per-server in the view and never abort other servers.
+	pub async fn exposed_tool_descriptors(&mut self) -> Vec<McpExposedToolView> {
+		let ids: Vec<String> = self.servers.keys().cloned().collect();
+		let mut callable: Vec<(String, Vec<String>)> = Vec::with_capacity(ids.len());
+		for id in &ids {
+			if let Ok(names) = self.exposed_tools(id).await {
+				if !names.is_empty() {
+					callable.push((id.clone(), names));
+				}
+			}
+		}
+		let mut out = Vec::new();
+		for (server, names) in callable {
+			let Some(state) = self.servers.get(&server) else {
+				continue;
+			};
+			for tool in &state.tools {
+				if tool.denied || !names.iter().any(|name| name == &tool.exposed_name) {
+					continue;
+				}
+				out.push(McpExposedToolView {
+					server:       server.clone(),
+					raw_name:     tool.raw_name.clone(),
+					exposed_name: tool.exposed_name.clone(),
+					description:  tool.description.clone().unwrap_or_default(),
+					input_schema: tool.input_schema.clone(),
+				});
+			}
+		}
+		out
+	}
+
 	/// Approve the live config snapshot and pin the freshly listed
 	/// tool descriptors as the new baseline. Refuses blank or
 	/// inexact `expected_hash` (pass the view's `trust_hash`), and
@@ -1406,5 +1460,24 @@ mod tests {
 		host.ingest("srv", &[tool]);
 		let view = &host.list_views()[0];
 		assert!(view.tools[0].denied, "output schema must count toward the budget");
+	}
+
+	#[tokio::test]
+	async fn exposed_tool_descriptors_carry_schema_for_callable_tools() {
+		let root = temp_root("exposed-descriptors");
+		let toml = "[mcp]\nmax_schema_tokens = 100000\n\n[mcp_servers.srv]\nurl = \
+		            \"https://x.example/mcp\"\n";
+		let mut host = load_host(&root, toml);
+		let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
+		let current = server_snapshot_hash(&host.servers["srv"].config);
+		host.trust.record("srv", &current);
+		host.ingest("srv", &[descriptor("srv", "search", "Search things", schema.clone())]);
+		let tools = host.exposed_tool_descriptors().await;
+		assert_eq!(tools.len(), 1);
+		assert_eq!(tools[0].server, "srv");
+		assert_eq!(tools[0].raw_name, "search");
+		assert_eq!(tools[0].exposed_name, "mcp__srv__search");
+		assert_eq!(tools[0].description, "Search things");
+		assert_eq!(tools[0].input_schema, schema);
 	}
 }
