@@ -134,6 +134,8 @@ private fun stableBoundary(input: String, from: Int): Int {
     var index = from
     var lastBoundary = from
     var inFence = false
+    var fenceChar = '`'
+    var fenceLength = 0
     while (index <= input.length) {
         var lineEnd = index
         while (lineEnd < input.length && input[lineEnd] != '\n' && input[lineEnd] != '\r') {
@@ -152,12 +154,47 @@ private fun stableBoundary(input: String, from: Int): Int {
         }
         var first = index
         while (first < lineEnd && input[first].isWhitespace()) first++
-        val fenceLine = lineEnd - first >= 3 &&
-            input[first] == '`' &&
-            input[first + 1] == '`' &&
-            input[first + 2] == '`'
+        // Mirror parseMarkdownBlocks: backtick or tilde run >= 3;
+        // backtick openers may not carry backticks in their info
+        // string; a closer must repeat the opener char, be at least
+        // as long, and carry only whitespace after the run.
+        val ch = if (first < lineEnd) input[first] else '\u0000'
+        val isFenceChar = ch == '`' || ch == '~'
+        var runEnd = first
+        if (isFenceChar) {
+            while (runEnd < lineEnd && input[runEnd] == ch) runEnd++
+        }
+        val run = runEnd - first
+        var backtickInInfo = false
+        if (ch == '`') {
+            var p = runEnd
+            while (p < lineEnd) {
+                if (input[p] == '`') backtickInInfo = true
+                p++
+            }
+        }
+        val opener = isFenceChar && run >= 3 && !backtickInInfo
+        var remainderBlank = true
+        if (opener) {
+            var p = runEnd
+            while (p < lineEnd) {
+                if (!input[p].isWhitespace()) remainderBlank = false
+                p++
+            }
+        }
+        val fenceLine = if (!inFence) {
+            opener
+        } else {
+            opener && ch == fenceChar && run >= fenceLength && remainderBlank
+        }
         if (fenceLine) {
-            inFence = !inFence
+            if (!inFence) {
+                inFence = true
+                fenceChar = ch
+                fenceLength = run
+            } else {
+                inFence = false
+            }
         } else if (!inFence && first == lineEnd && hasBreak) {
             lastBoundary = lineEnd + breakLength
         }

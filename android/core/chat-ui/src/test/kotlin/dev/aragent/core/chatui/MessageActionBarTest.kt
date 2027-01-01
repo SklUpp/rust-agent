@@ -104,6 +104,14 @@ class MessageActionBarTest {
     }
 
     @Test
+    fun plainTextKeepsInfoStringFenceLinesInsideFence() {
+        val backtick = "```\n````markdown\n**keep**\n```"
+        assertEquals("````markdown\n**keep**", markdownToPlainText(backtick))
+        val tilde = "~~~\n~~~kotlin\n*keep*\n~~~"
+        assertEquals("~~~kotlin\n*keep*", markdownToPlainText(tilde))
+    }
+
+    @Test
     fun plainTextStripsMarkdownButKeepsFencedCodeVerbatim() {
         val markdown = "# Title\n\n- **bold** and `code` [link](https://example.com)\n" +
             "- snake_case stays\n\n```kotlin\nval **not bold** = 1\n```\n> quoted\n1) numbered\n" +

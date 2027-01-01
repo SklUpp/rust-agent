@@ -67,4 +67,29 @@ class MarkdownParserTest {
         assertEquals("kotlin", fence.language)
         assertEquals("x", fence.code)
     }
+
+    @Test
+    fun cachedPrefixBoundaryIsNotCutInsideInfoStringFenceLine() {
+        // Stable-prefix scanner must apply the same fence rules as the
+        // parser: a blank line after ````markdown inside an open ```
+        // fence is content, so streaming the closer keeps one fence.
+        val head = "```\n````markdown\n\n"
+        parseMarkdownBlocksCached(head)
+        val blocks = parseMarkdownBlocksCached(head + "code\n```")
+        assertEquals(1, blocks.size)
+        val fence = blocks.single() as MarkdownBlock.CodeFence
+        assertTrue(fence.code.contains("````markdown"))
+        assertTrue(fence.code.contains("code"))
+    }
+
+    @Test
+    fun cachedPrefixBoundaryHandlesTildeInfoStringFenceLine() {
+        val head = "~~~\n~~~kotlin\n\n"
+        parseMarkdownBlocksCached(head)
+        val blocks = parseMarkdownBlocksCached(head + "code\n~~~")
+        assertEquals(1, blocks.size)
+        val fence = blocks.single() as MarkdownBlock.CodeFence
+        assertTrue(fence.code.contains("~~~kotlin"))
+        assertTrue(fence.code.contains("code"))
+    }
 }

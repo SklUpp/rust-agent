@@ -600,9 +600,28 @@ private fun ThinkingBlock(
 internal fun markdownToPlainText(markdown: String): String {
     val out = StringBuilder()
     var inFence = false
+    var fenceChar = '`'
+    var fenceLength = 0
     for (rawLine in markdown.lineSequence()) {
-        if (rawLine.trimStart().startsWith("```")) {
-            inFence = !inFence
+        val trimmed = rawLine.trimStart()
+        val ch = trimmed.firstOrNull()
+        val isFenceChar = ch == '`' || ch == '~'
+        var run = 0
+        if (isFenceChar) {
+            while (run < trimmed.length && trimmed[run] == ch) run++
+        }
+        val rest = if (run > 0) trimmed.substring(run) else trimmed
+        val opener = isFenceChar && run >= 3 && !(ch == '`' && rest.contains('`'))
+        val closer = inFence && opener && ch == fenceChar && run >= fenceLength &&
+            rest.isBlank()
+        if (opener && !inFence) {
+            inFence = true
+            fenceChar = ch!!
+            fenceLength = run
+            continue
+        }
+        if (closer) {
+            inFence = false
             continue
         }
         val line = if (inFence) {
