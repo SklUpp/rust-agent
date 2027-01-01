@@ -764,6 +764,9 @@ data class HooksTrustParams(
 )
 
 @Serializable
+object McpListParams
+
+@Serializable
 data class McpSetEnabledParams(
     val server: String,
     val enabled: Boolean

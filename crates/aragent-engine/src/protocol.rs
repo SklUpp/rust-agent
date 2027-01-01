@@ -515,6 +515,12 @@ pub struct McpWarningView {
 	pub expected_hash:  Option<String>,
 }
 
+/// `mcp.list` params: intentionally empty (roster has no options).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpListParams {
+}
+
 /// `mcp.set_enabled` params.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -1452,6 +1452,15 @@ pub struct ToolRegistry {
 	tools: Vec<Arc<dyn Tool>>,
 }
 
+/// Cheap clone: shares the same `Arc<dyn Tool>` instances (tools are
+/// stateless; per-call state arrives via `ToolContext`), so hosts can
+/// derive an MCP-enriched copy without rebuilding builtins.
+impl Clone for ToolRegistry {
+	fn clone(&self) -> Self {
+		Self { tools: self.tools.clone() }
+	}
+}
+
 impl ToolRegistry {
 	/// Builds a registry keyed by tool name: later duplicates are
 	/// dropped (first registration wins), so `by_name` is unambiguous.

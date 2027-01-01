@@ -1456,6 +1456,12 @@ impl Policy for ToolPolicy {
 				continue;
 			}
 			seen.push(subject.tool.as_str());
+			// MCP proxies live only in per-actor registries (never the
+			// shared registry), so judge them known whenever the name
+			// is a strictly valid exposed name — trust/enable/deny/
+			// rug-pull gating happens before policy in the scheduler;
+			// overrides and the Prompt-mode Ask floor still apply.
+			let known = known || crate::tools::is_valid_mcp_exposed_name(&subject.tool);
 			acc = acc.restrictive(config.action_for_known(&subject.tool, known));
 			if acc == PolicyAction::Deny {
 				break;

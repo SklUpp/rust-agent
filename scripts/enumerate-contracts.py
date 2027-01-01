@@ -364,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     for m in methods:
         if m not in method_schemas:
             schema_errors.append(f"method {m}: missing schema extraction")
-        elif not method_schemas[m][0] and m not in {"session.list", "models.list"}:
+        elif not method_schemas[m][0] and m not in {"session.list", "models.list", "mcp.list"}:
             schema_errors.append(f"method {m}: extracted 0 params fields")
     for t in tools:
         if t not in tool_schemas:

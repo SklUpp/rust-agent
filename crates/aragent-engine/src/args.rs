@@ -629,6 +629,12 @@ fn summarize_tool_capped_with(
 		.by_name(name)
 		.map_or_else(|| name.to_string(), |tool| tool.summarize(args));
 	if name.starts_with("mcp__") {
+		if registry.by_name(name).is_none() {
+			return match serde_json::to_string(args) {
+				Ok(serialized) => format!("{name} {serialized}"),
+				Err(_) => raw,
+			};
+		}
 		return raw;
 	}
 	let (text, _) = truncate_text(&raw, cap);

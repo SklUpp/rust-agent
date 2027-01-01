@@ -44,7 +44,10 @@ pub use find::FindTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
-pub use mcp::{McpToolProxy, is_valid_mcp_exposed_name, mcp_exposed_name, mcp_tool_proxies};
+pub use mcp::{
+	McpToolProxy, is_valid_mcp_exposed_name, mcp_exposed_name, mcp_tool_proxies,
+	parse_mcp_exposed_name,
+};
 pub use memory_edit::MemoryEditTool;
 pub use read::{ParsedTarget as ReadParsedTarget, ReadTool, TargetKind};
 pub use recall::RecallTool;

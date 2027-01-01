@@ -188,6 +188,29 @@ impl SessionActor {
 				executed: false,
 			});
 		}
+		// MCP gate (ATT-45 8.2): dynamic `mcp__*` calls fail closed
+		// unless the live roster proves the server enabled + trusted
+		// with no rug-pull and the tool enabled + not denied. This
+		// runs before prepare/policy so an untrusted, changed,
+		// removed, or unpinned tool can never reach the port, even
+		// when a stale proxy still sits in the actor registry.
+		if call.name.starts_with("mcp__") {
+			if let Some(reason) = self.mcp_call_block_reason(&call.name).await {
+				tracing::info!(
+					ev = "mcp.call_blocked",
+					sid = %self.session_id,
+					turn_id = %turn_id,
+					cid = %call.id,
+					tool = %call.name,
+					reason = %reason,
+				);
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)),
+					arguments,
+					executed: false,
+				});
+			}
+		}
 		let prepared = match prepare_depth0_call(&self.registry, &call.name, &arguments, &self.config)
 		{
 			Ok(prepared) => prepared,
@@ -283,6 +306,52 @@ impl SessionActor {
 	/// executes on `Allow`. Shared by the sequential path and the
 	/// parallel-`Shared` pre-pass, where an `Ask` call executes
 	/// sequentially in place instead of joining the concurrent run.
+	/// Fail-closed MCP roster gate (ATT-45 8.2): `Some(reason)` when
+	/// an `mcp__<server>__<tool>` call must not reach the port —
+	/// invalid exposed name, roster lookup failure, unknown/disabled/
+	/// untrusted/rug-pulled server, or unknown/disabled/denied tool.
+	/// `None` means the live roster proves the call callable; policy
+	/// and approval still judge it afterwards (and approval is
+	/// re-verified through this gate, since trust can change while
+	/// the prompt is open).
+	async fn mcp_call_block_reason(&self, name: &str) -> Option<String> {
+		let Some((server, raw_tool)) = crate::tools::parse_mcp_exposed_name(name) else {
+			return Some(format!("invalid mcp tool name: {name}"));
+		};
+		let servers = match self.mcp.list_servers().await {
+			Ok(servers) => servers,
+			Err(_) => return Some("mcp server roster unavailable".to_string()),
+		};
+		let Some(view) = servers.iter().find(|view| view.id == server) else {
+			return Some(format!("mcp server not found: {server}"));
+		};
+		if !view.enabled {
+			return Some(format!("mcp server disabled: {server}"));
+		}
+		if !view.trusted {
+			return Some(format!("mcp server untrusted: {server}"));
+		}
+		if view.rug_pull {
+			return Some(format!("mcp server tool set changed (rug pull): {server}"));
+		}
+		let Some(listed) = view.tools.iter().find(|tool| tool.exposed_name == name) else {
+			return Some(format!("mcp tool not listed: {name}"));
+		};
+		if listed.denied {
+			return Some(format!("mcp tool denied by budget/policy: {name}"));
+		}
+		if !listed.enabled {
+			return Some(format!("mcp tool disabled: {name}"));
+		}
+		// Cross-check the parsed segments against the roster entry:
+		// a host that lists a tool under a different exposed name
+		// must not be callable through a remapped identity.
+		if listed.name != raw_tool {
+			return Some(format!("mcp tool name mismatch: {name}"));
+		}
+		None
+	}
+
 	pub(crate) async fn execute_after_approval(
 		&mut self,
 		prepared: ValidatedCall,
@@ -291,6 +360,23 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
 	) -> (ToolExecution, bool) {
+		// MCP calls always prompt for approval (ATT-45 8.2): the
+		// ApprovalPortAsk path is reachable only via the Prompt-mode
+		// floor, so a remembered `AllowAlways` (or any other Ask
+		// source, e.g. a protected-write artifact) must never skip
+		// the full-arguments prompt for an external-server tool.
+		// Non-MCP calls are untouched.
+		if prepared.name().starts_with("mcp__")
+			&& !matches!(self.policy.mode(), crate::policy::PermissionMode::Prompt)
+		{
+			return (
+				ToolExecution::failed(ApiError::new(
+					ErrorCode::Denied,
+					"mcp tool requires interactive approval (prompt mode)",
+				)),
+				false,
+			);
+		}
 		let subjects =
 			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
 		// Remembered approvals skip the prompt, but protected
@@ -323,6 +409,23 @@ impl SessionActor {
 			tier,
 		};
 		let decision = self.approval.request(prompt, cancel.clone()).await;
+		// MCP trust can change while the prompt is open (rug-pull,
+		// disable, rebuild): re-verify against the live roster after
+		// approval, before any port call. Non-MCP calls skip this.
+		if prepared.name().starts_with("mcp__")
+			&& matches!(decision, ApprovalDecision::Allow | ApprovalDecision::AllowAlways { .. })
+		{
+			if let Some(reason) = self.mcp_call_block_reason(prepared.name()).await {
+				tracing::info!(
+					ev = "approval.decision",
+					cid = %call.id,
+					tool = %prepared.name(),
+					decision = "mcp_blocked_after_approval",
+					reason = %reason,
+				);
+				return (ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)), false);
+			}
+		}
 		let decision_label = match &decision {
 			ApprovalDecision::Allow => "allow",
 			ApprovalDecision::AllowAlways { .. } => "allow_always",

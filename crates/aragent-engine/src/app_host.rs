@@ -22,17 +22,18 @@ use crate::{
 	ports::{
 		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
 		CheckpointRef, EmbeddingPort, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler,
-		HttpUrlHandler, InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway,
+		HttpUrlHandler, InternalUrlHandler, InternalUrlRouter, McpPort, MemoryPort, ModelGateway,
 		OpenedSession, Policy, RewoundJournal, SessionExportFormat, SessionHit, SessionLog,
 		SessionSearchPort, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
-		UnavailableAskPort, UnavailableEmbeddingPort, UnavailableGitPort, UnavailableMemoryPort,
-		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver,
-		estimate_context_breakdown, estimate_text_tokens, wait_cancelled,
+		UnavailableAskPort, UnavailableEmbeddingPort, UnavailableGitPort, UnavailableMcpPort,
+		UnavailableMemoryPort, UnavailableSessionSearchPort, UnavailableWebFetchPort,
+		UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle,
+		WorkspaceResolver, estimate_context_breakdown, estimate_text_tokens, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, HooksSetEnabledParams,
-		HooksTrustParams, ModelsListResult, PolicySetParams, PolicySetResult, QueueDropParams,
+		HooksTrustParams, McpListParams, McpListResult, McpRefreshParams, McpSetEnabledParams,
+		McpTrustParams, ModelsListResult, PolicySetParams, PolicySetResult, QueueDropParams,
 		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCompactParams,
 		SessionCompactResult, SessionCreateParams, SessionDeleteParams, SessionDeleteResult,
 		SessionForkParams, SessionLimits, SessionListResult, SessionOpenParams, SessionRenameParams,
@@ -115,6 +116,12 @@ pub struct AppHost {
 	git:                   Mutex<Option<Arc<dyn GitPort>>>,
 	session_search:        Mutex<Option<Arc<dyn SessionSearchPort>>>,
 	embeddings:            Mutex<Option<Arc<dyn EmbeddingPort>>>,
+	mcp:                   Mutex<Option<Arc<dyn McpPort>>>,
+	/// Last MCP-enriched registry built by [`Self::refresh_mcp_registry`]
+	/// (or `None` before the first build / after `set_mcp` clears it).
+	/// Synchronous open paths reuse it so MCP proxies survive reopen
+	/// without another `exposed_tools` round-trip.
+	mcp_registry:          Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
 	registry:              Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
 	workspace_resolver:    Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:                  Arc<dyn EventSink>,
@@ -214,6 +221,8 @@ impl AppHost {
 			git: Mutex::new(None),
 			session_search: Mutex::new(None),
 			embeddings: Mutex::new(None),
+			mcp: Mutex::new(None),
+			mcp_registry: Mutex::new(None),
 			registry: Mutex::new(None),
 			artifact_store: Mutex::new(None),
 			internal_urls: Mutex::new(None),
@@ -431,6 +440,199 @@ impl AppHost {
 			.unwrap_or_else(|poison| poison.into_inner())
 			.clone()
 			.unwrap_or_else(|| Arc::new(UnavailableEmbeddingPort))
+	}
+
+	/// Install (or clear) the host MCP client seam (ATT-45 8.2/8.3).
+	/// Hosts call this once after construction; actors opened
+	/// afterwards snapshot the port into their tool contexts and
+	/// registries. Installing or clearing invalidates the cached
+	/// MCP registry so the next open/`mcp.refresh` rebuilds it.
+	pub fn set_mcp(&self, port: Option<Arc<dyn McpPort>>) {
+		*self.mcp.lock().unwrap_or_else(|poison| poison.into_inner()) = port;
+		*self
+			.mcp_registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = None;
+	}
+
+	fn mcp_port(&self) -> Arc<dyn McpPort> {
+		self
+			.mcp
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+			.unwrap_or_else(|| Arc::new(UnavailableMcpPort))
+	}
+
+	fn mcp_registry_cached(&self) -> Option<Arc<crate::ports::ToolRegistry>> {
+		self
+			.mcp_registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+	}
+
+	fn cache_mcp_registry(&self, registry: Arc<crate::ports::ToolRegistry>) {
+		*self
+			.mcp_registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = Some(registry);
+	}
+
+	/// Build (and cache) the tool registry for a new actor: the
+	/// synchronous base registry (host override, else default +
+	/// `task`) plus dynamic MCP proxies for every currently exposed
+	/// tool that also passes the live roster gate (server enabled +
+	/// trusted + no rug-pull, tool enabled + not denied, strictly
+	/// valid exposed name). A host-configured registry override is
+	/// returned as-is (MCP tools are then the host's explicit
+	/// responsibility and are never appended implicitly). Port
+	/// failures degrade to the base registry (MCP tools absent,
+	/// calls fail closed at the scheduler gate) rather than failing
+	/// session open; the skip is logged, never silent.
+	async fn initial_tool_registry(&self) -> Arc<crate::ports::ToolRegistry> {
+		let configured = self
+			.registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
+		if let Some(registry) = configured {
+			return registry;
+		}
+		if let Some(cached) = self.mcp_registry_cached() {
+			return cached;
+		}
+		self.refresh_mcp_registry().await.unwrap_or_else(|error| {
+			tracing::warn!(
+				ev = "mcp.registry_build_failed",
+				error_code = ?error.code,
+				error = %error,
+			);
+			self.tool_registry_port()
+		})
+	}
+
+	/// Rebuild the MCP-enriched registry from the current port
+	/// surface, cache it, and push it to the active actor when one
+	/// is open (mid-turn swaps park in the actor and apply at the
+	/// loop top; see `SessionActor::swap_tool_registry`). This is
+	/// the single rebuild path behind `mcp.trust`, `mcp.refresh`,
+	/// enabling `mcp.set_enabled`, session open, and explicit host
+	/// calls after `set_mcp`. Explicit host calls (`set_mcp`) do
+	/// NOT push: the new port takes effect on the next open or
+	/// `mcp.*` mutation, matching the snapshot lifetime of every
+	/// other port setter.
+	pub async fn refresh_mcp_registry(&self) -> Result<Arc<crate::ports::ToolRegistry>> {
+		let configured = self
+			.registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone();
+		if let Some(registry) = configured {
+			self.cache_mcp_registry(Arc::clone(&registry));
+			return Ok(registry);
+		}
+		let port = self.mcp_port();
+		let base = self.tool_registry_port();
+		let exposed = match port.exposed_tools().await {
+			Ok(tools) => tools,
+			Err(error) => {
+				tracing::warn!(
+					ev = "mcp.registry_build_failed",
+					error_code = ?error.code,
+					error = %error,
+				);
+				return Ok(base);
+			},
+		};
+		let servers = match port.list_servers().await {
+			Ok(servers) => servers,
+			Err(error) => {
+				tracing::warn!(
+					ev = "mcp.registry_build_failed",
+					error_code = ?error.code,
+					error = %error,
+				);
+				return Ok(base);
+			},
+		};
+		let mut by_server: HashMap<&str, &crate::protocol::McpServerView> = HashMap::new();
+		for view in &servers {
+			by_server.insert(view.id.as_str(), view);
+		}
+		let mut kept: Vec<crate::ports::McpExposedTool> = Vec::new();
+		for tool in exposed {
+			if !crate::tools::is_valid_mcp_exposed_name(&tool.exposed_name) {
+				tracing::warn!(
+					ev = "mcp.tool_skipped",
+					reason = "invalid_exposed_name",
+					server = %tool.server,
+					tool = %tool.name,
+				);
+				continue;
+			}
+			let view = match by_server.get(tool.server.as_str()) {
+				Some(view) => view,
+				None => {
+					tracing::warn!(
+						ev = "mcp.tool_skipped",
+						reason = "unknown_server",
+						server = %tool.server,
+						tool = %tool.name,
+					);
+					continue;
+				},
+			};
+			if !view.enabled || !view.trusted || view.rug_pull {
+				tracing::warn!(
+					ev = "mcp.tool_skipped",
+					reason = "server_not_callable",
+					server = %tool.server,
+					tool = %tool.name,
+				);
+				continue;
+			}
+			let allowed = view.tools.iter().any(|listed| {
+				listed.enabled && !listed.denied && listed.exposed_name == tool.exposed_name
+			});
+			if !allowed {
+				tracing::warn!(
+					ev = "mcp.tool_skipped",
+					reason = "tool_not_enabled_or_denied",
+					server = %tool.server,
+					tool = %tool.name,
+				);
+				continue;
+			}
+			kept.push(tool);
+		}
+		let registry = Arc::new(crate::tools::registry_with_mcp_tools((*base).clone(), kept));
+		self.cache_mcp_registry(Arc::clone(&registry));
+		Ok(registry)
+	}
+
+	/// Push the cached MCP registry to the active actor (best
+	/// effort): mid-turn the actor parks the swap until the turn
+	/// drains, idle actors swap immediately. No active session is
+	/// a no-op — the next open snapshots the cache.
+	async fn push_mcp_registry_to_active(&self) {
+		let Some(registry) = self.mcp_registry_cached() else {
+			return;
+		};
+		let tx = {
+			let guard = self.active.lock().await;
+			guard.as_ref().map(|active| active.tx.clone())
+		};
+		if let Some(tx) = tx {
+			let (reply, reply_rx) = oneshot::channel();
+			if tx
+				.send(ActorCommand::SetToolRegistry { registry, reply })
+				.await
+				.is_ok()
+			{
+				let _ = reply_rx.await;
+			}
+		}
 	}
 
 	/// Install (or clear) the per-session tool registry override.
@@ -1063,6 +1265,59 @@ impl AppHost {
 						.trim_matches('"')
 						.to_string(),
 				})
+			},
+			"mcp.list" => {
+				let _params: McpListParams = parse_params(params)?;
+				let servers = self.mcp_port().list_servers().await?;
+				result_value(McpListResult { servers })
+			},
+			"mcp.set_enabled" => {
+				let params: McpSetEnabledParams = parse_params(params)?;
+				if params.server.trim().is_empty() {
+					return Err(ApiError::invalid_request("mcp server must not be empty"));
+				}
+				self
+					.mcp_port()
+					.set_enabled(&params.server, params.enabled)
+					.await?;
+				// Enabling may expose new tools; disabling removes
+				// them. Rebuild + push either way so the actor roster
+				// never lags the port (mid-turn swaps park).
+				self.refresh_mcp_registry().await?;
+				self.push_mcp_registry_to_active().await;
+				result_value(EmptyResult {})
+			},
+			"mcp.trust" => {
+				let params: McpTrustParams = parse_params(params)?;
+				if params.server.trim().is_empty() {
+					return Err(ApiError::invalid_request("mcp server must not be empty"));
+				}
+				if params.expected_hash.trim().is_empty() {
+					return Err(ApiError::invalid_request("expected_hash must not be empty"));
+				}
+				// Exact-hash enforcement lives in the port (blank or
+				// mismatched hashes are `InvalidRequest` there too);
+				// the engine validates shape before any port call so
+				// a blank hash can never reach a mutating host path.
+				self
+					.mcp_port()
+					.trust(&params.server, &params.expected_hash)
+					.await?;
+				self.refresh_mcp_registry().await?;
+				self.push_mcp_registry_to_active().await;
+				result_value(EmptyResult {})
+			},
+			"mcp.refresh" => {
+				let params: McpRefreshParams = parse_params(params)?;
+				if let Some(server) = params.server.as_deref() {
+					if server.trim().is_empty() {
+						return Err(ApiError::invalid_request("mcp server must not be empty"));
+					}
+				}
+				self.mcp_port().refresh(params.server.as_deref()).await?;
+				self.refresh_mcp_registry().await?;
+				self.push_mcp_registry_to_active().await;
+				result_value(EmptyResult {})
 			},
 			"models.list" => {
 				let models = self.model.list_models().await?;
@@ -1771,8 +2026,13 @@ impl AppHost {
 			git: git.clone(),
 			session_search: self.session_search_port(),
 			embeddings: self.embeddings_port(),
+			mcp: self.mcp_port(),
 			hooks: actor_hooks,
 		};
+		// MCP-enriched (or host-overridden) registry snapshot for the
+		// new actor; falls back to the synchronous base registry on
+		// port failure (see `initial_tool_registry`).
+		let actor_registry = self.initial_tool_registry().await;
 		let mut actor = open_session_actor(
 			SessionActor::new(
 				session_id.to_string(),
@@ -1793,7 +2053,7 @@ impl AppHost {
 				self.actor_engine_config(),
 				self.model_windows.clone(),
 				cancel_slot.clone(),
-				self.tool_registry_port(),
+				actor_registry,
 			),
 			session_ports,
 		);
@@ -1860,6 +2120,7 @@ struct SessionPorts {
 	git:            Arc<dyn GitPort>,
 	session_search: Arc<dyn SessionSearchPort>,
 	embeddings:     Arc<dyn EmbeddingPort>,
+	mcp:            Arc<dyn McpPort>,
 	hooks:          Arc<HookPipeline>,
 }
 
@@ -1880,6 +2141,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 		git,
 		session_search,
 		embeddings,
+		mcp,
 		hooks,
 	} = ports;
 	actor.ask = ask;
@@ -1902,6 +2164,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 	actor.git = git;
 	actor.session_search = session_search;
 	actor.embeddings = embeddings;
+	actor.mcp = mcp;
 	actor.hooks = hooks;
 	actor
 }
@@ -2474,6 +2737,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		git: Arc::clone(&ports.git),
 		session_search: Arc::clone(&ports.session_search),
 		embeddings: Arc::clone(&ports.embeddings),
+		mcp: Arc::clone(&ports.mcp),
 		hooks,
 	};
 	let finish_wait = Duration::from_secs(config.app_config.subagents_finish_timeout_secs.max(1));

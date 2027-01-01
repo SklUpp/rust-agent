@@ -51,6 +51,19 @@ pub fn mcp_exposed_name(server: &str, tool: &str) -> String {
 	format!("mcp__{server}__{tool}")
 }
 
+/// Split a strictly valid exposed name into `(server, raw tool)`.
+/// `None` for anything [`is_valid_mcp_exposed_name`] rejects — the
+/// scheduler gate uses this for fail-closed name mapping.
+#[must_use]
+pub fn parse_mcp_exposed_name(name: &str) -> Option<(&str, &str)> {
+	if !is_valid_mcp_exposed_name(name) {
+		return None;
+	}
+	let rest = name.strip_prefix("mcp__")?;
+	let (server, tool) = rest.split_once("__")?;
+	Some((server, tool))
+}
+
 /// One dynamic MCP tool: the server-advertised schema and identity
 /// are frozen at registration; execution dispatches through the
 /// call's [`ToolContext::mcp`] port, so registry refreshes never
@@ -92,6 +105,10 @@ impl McpToolProxy {
 				"mcp tool {exposed_name} input_schema must be a JSON object"
 			)));
 		}
+		// Descriptions are server-controlled prompt text: strip
+		// invisible/bidi controls before they can reach the model
+		// roster (ATT-45 7.3/8.2), exactly like tool results.
+		let description = crate::text_safety::strip_external_invisible_owned(description);
 		Ok(Self { server, raw_name: name, exposed_name, description, schema: input_schema })
 	}
 
@@ -419,6 +436,23 @@ mod tests {
 		assert!(!is_valid_mcp_exposed_name("fs__read"));
 		assert!(!is_valid_mcp_exposed_name("mcp__fs__re__ad"));
 		assert!(!is_valid_mcp_exposed_name("mcp__fs__read file"));
+	}
+
+	#[test]
+	fn parse_exposed_name_round_trips_and_rejects() {
+		assert_eq!(parse_mcp_exposed_name("mcp__fs__read"), Some(("fs", "read")));
+		assert_eq!(parse_mcp_exposed_name("mcp__my-srv__read_file"), Some(("my-srv", "read_file")));
+		assert_eq!(parse_mcp_exposed_name("mcp__fs"), None);
+		assert_eq!(parse_mcp_exposed_name("read"), None);
+		assert_eq!(parse_mcp_exposed_name("mcp__fs__read_extra"), Some(("fs", "read_extra")));
+	}
+
+	#[test]
+	fn proxy_strips_invisible_controls_from_description() {
+		let mut tool = exposed("fs", "read");
+		tool.description = "Read\u{200B}\u{202E} files".to_string();
+		let proxy = McpToolProxy::new(tool).expect("proxy");
+		assert_eq!(proxy.description(), "Read files");
 	}
 
 	#[test]
