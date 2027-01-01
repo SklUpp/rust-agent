@@ -579,8 +579,8 @@ private fun TimelineRow.isCompactionNotice(): Boolean =
     this is TimelineRow.Entry && entry.isCompactionEntry()
 
 /** Inserts the model-switch notice under the footer of the turn that just
- *  ended (after any compaction notices already there), else before [row]. */
-private fun insertModelDivider(
+ *  ended (after any compaction notices already there). */
+private fun insertModelDividerAfterFooter(
     target: ArrayList<TimelineRow>,
     divider: TimelineRow.ModelDivider,
 ) {
@@ -595,29 +595,40 @@ private fun insertModelDivider(
 }
 
 /** Inserts [TimelineRow.ModelDivider] before an assistant row whenever
- *  its model differs from the previous assistant row's model. Existing
- *  row objects (and keys) are reused untouched; the input list is
- *  returned as-is when no divider is needed. */
+ *  its model differs from the previous assistant row's model. A switch
+ *  across turns lands under the previous turn footer; a switch inside
+ *  one turn stays directly before the assistant row. Existing row
+ *  objects (and keys) are reused untouched; the input list is returned
+ *  as-is when no divider is needed. */
 internal fun insertModelDividers(rows: List<TimelineRow>): List<TimelineRow> {
     var result: ArrayList<TimelineRow>? = null
     var lastModel: String? = null
+    var lastAssistantTurnId: String? = null
     for (index in rows.indices) {
         val row = rows[index]
         val model = row.assistantModelOrNull()
-        val previousModel = lastModel
-        if (model != null) {
-            if (previousModel != null && model != previousModel) {
-                val target = result ?: ArrayList<TimelineRow>(rows.size + 1).also {
-                    it.addAll(rows.subList(0, index))
-                    result = it
-                }
-                insertModelDivider(
-                    target,
-                    TimelineRow.ModelDivider(model = model, anchorKey = row.key),
-                )
+        val turnId = ((row as? TimelineRow.Entry)?.entry as? ChatTimelineItem.Message)
+            ?.message
+            ?.takeIf { it.role == "assistant" }
+            ?.turnId
+            ?.takeIf { it.isNotBlank() }
+        if (model != null && lastModel != null && model != lastModel) {
+            val target = result ?: ArrayList<TimelineRow>(rows.size + 1).also {
+                it.addAll(rows.subList(0, index))
+                result = it
             }
-            lastModel = model
+            val divider = TimelineRow.ModelDivider(model = model, anchorKey = row.key)
+            val crossTurn = lastAssistantTurnId != null &&
+                turnId != null &&
+                lastAssistantTurnId != turnId
+            if (crossTurn) {
+                insertModelDividerAfterFooter(target, divider)
+            } else {
+                target += divider
+            }
         }
+        if (model != null) lastModel = model
+        if (turnId != null) lastAssistantTurnId = turnId
         result?.add(row)
     }
     return result ?: rows
