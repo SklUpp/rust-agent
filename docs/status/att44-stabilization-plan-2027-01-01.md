@@ -251,3 +251,18 @@ domain: cross-platform
   пометка не добавлялась; `restart_keys` теперь рендерится бейджем.
 - Гейты: локально rustfmt/ktlint/detekt(exit 0)/gofmt/gen-dto/
   contracts/check-docs/diff-check; cargo test/gradle — CI.
+
+## Закрытие остатков по аудиту скаутов (2027-01-01)
+
+Повторный аудит четырёх скаутов (Batch 0–5 + отчёт) нашёл остатки;
+исправлены в коммитах после `45b52a7c`:
+
+| Остаток | Статус | Файлы | Тест |
+|---|---|---|---|
+| 0.1/4.6: overflow-пробы/resync/deadline в poll-цикле били `:server` в фоне; `canResyncOverflowNow` без foreground | Fixed | `AgentChatViewModel.kt` (`canResyncOverflowNow` foreground, ветки poll-цикла гейтятся `foreground`) | compile + JVM unit suite (косвенно); выделенный VM-тест не добавлялся |
+| 4.5: баннер `hook_warnings` без действия Trust через существующий RPC | Fixed | `hooks.rs` (trait `trust_project_hooks` + android impl под `trust_lock`), `protocol.rs` (`HooksTrustParams`), `app_host.rs` (`hooks.trust`), `ProtocolDtos.kt` (regen), `AndroidAgentRuntime.kt`, `AgentChatViewModel.kt` (`confirmHookTrust`), `AgentChatScreen.kt` (`HookWarningActionsRow` + Trust), строки en/ru, `docs/contracts/execution-contract.md` | `explicit_trust_records_snapshot_and_unblocks_hooks`, `explicit_trust_refuses_broken_hooks_json` |
+| 4.6: `badgeAnchor` при устаревшем anchor мог терять бейджи | Fixed | `AgentChatScreen.kt` (anchor wins только при видимом footer, иначе последний видимый) | compile |
+| 0.3-остаток: `ip_is_loopback` не покрывал unspecified `0.0.0.0`/`::` | Fixed (ранее в этой волне) | `web_fetch.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
+| 3.2: самописный gitignore-матчер (без поддержки `**`, вложенных `!`-инверсий и т.п.) | Fixed: порт на `ignore` crate (layers, deepest-first, `matched_path_or_any_parents`), граница #4 соблюдена | `pi-vcs/Cargo.toml`, `Cargo.lock`, `shadow.rs`, `mutate.rs` | `gitignore_matcher_anchors_negation_and_dir_only` (обновлён под `IgnoreLayer`) |
+| 3.3/5.1 P2: `execute_shell_streams` не honour `timeout_ms` | Fixed + тест | `pi-shell/src/shell.rs` | `execute_shell_streams_honours_options_timeout_ms` |
+| 5.3: percent==null в заголовке popup | Fixed + тест (ранее в этой волне) | `ToolContainer.kt` | `contextHeaderPercentSuffixNeverFabricatesZeroWhenUnknown` |
