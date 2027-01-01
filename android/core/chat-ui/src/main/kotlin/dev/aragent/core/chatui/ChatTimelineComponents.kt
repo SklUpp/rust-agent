@@ -593,6 +593,38 @@ private fun ThinkingBlock(
     }
 }
 
+private const val MARKDOWN_MIN_FENCE_RUN = 3
+
+private data class MarkdownFenceMarker(val char: Char, val run: Int, val rest: String) {
+    fun opens(): Boolean =
+        run >= MARKDOWN_MIN_FENCE_RUN && !(char == '`' && rest.contains('`'))
+}
+
+private fun markdownFenceMarker(rawLine: String): MarkdownFenceMarker? {
+    val trimmed = rawLine.trimStart()
+    val ch = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
+    var run = 0
+    while (run < trimmed.length && trimmed[run] == ch) run++
+    return MarkdownFenceMarker(ch, run, trimmed.substring(run))
+}
+
+private fun markdownPlainLine(rawLine: String): String {
+    var stripped = Regex("!\\[([^]]*)]\\([^)]*\\)").replace(rawLine, "$1")
+    stripped = Regex("\\[([^]]*)]\\([^)]*\\)").replace(stripped, "$1")
+    stripped = stripped.replace("`", "").replace("**", "").replace("~~", "")
+    // List markers before single-`*` removal (a `*` bullet would
+    // otherwise lose its marker to the emphasis strip).
+    stripped = stripped.replace(Regex("^(\\s*)(-|\\*|\\+)\\s+"), "$1")
+    stripped = stripped.replace(Regex("^(\\s*)(\\d+)[.)]\\s+"), "$1$2. ")
+    stripped = stripped.replace("*", "")
+    return when {
+        stripped.startsWith("#") -> stripped.trimStart('#').trimStart()
+        stripped.startsWith("> ") -> stripped.drop(2)
+        stripped == ">" -> ""
+        else -> stripped
+    }
+}
+
 /** Markdown source reduced to plain text for the overflow copy action:
  *  fence markers, heading/list/block-quote markers and inline emphasis
  *  or link syntax removed; fenced code content kept verbatim.
@@ -603,46 +635,19 @@ internal fun markdownToPlainText(markdown: String): String {
     var fenceChar = '`'
     var fenceLength = 0
     for (rawLine in markdown.lineSequence()) {
-        val trimmed = rawLine.trimStart()
-        val ch = trimmed.firstOrNull()
-        val isFenceChar = ch == '`' || ch == '~'
-        var run = 0
-        if (isFenceChar) {
-            while (run < trimmed.length && trimmed[run] == ch) run++
-        }
-        val rest = if (run > 0) trimmed.substring(run) else trimmed
-        val opener = isFenceChar && run >= 3 && !(ch == '`' && rest.contains('`'))
-        val closer = inFence && opener && ch == fenceChar && run >= fenceLength &&
-            rest.isBlank()
-        if (opener && !inFence) {
+        val marker = markdownFenceMarker(rawLine)
+        val opener = marker?.opens() == true
+        val closing = inFence && opener && marker != null &&
+            marker.char == fenceChar && marker.run >= fenceLength && marker.rest.isBlank()
+        if (opener && !inFence && marker != null) {
             inFence = true
-            fenceChar = ch!!
-            fenceLength = run
-            continue
-        }
-        if (closer) {
+            fenceChar = marker.char
+            fenceLength = marker.run
+        } else if (closing) {
             inFence = false
-            continue
-        }
-        val line = if (inFence) {
-            rawLine
         } else {
-            var stripped = Regex("!\\[([^]]*)]\\([^)]*\\)").replace(rawLine, "$1")
-            stripped = Regex("\\[([^]]*)]\\([^)]*\\)").replace(stripped, "$1")
-            stripped = stripped.replace("`", "").replace("**", "").replace("~~", "")
-            // List markers before single-`*` removal (a `*` bullet would
-            // otherwise lose its marker to the emphasis strip).
-            stripped = stripped.replace(Regex("^(\\s*)(-|\\*|\\+)\\s+"), "$1")
-            stripped = stripped.replace(Regex("^(\\s*)(\\d+)[.)]\\s+"), "$1$2. ")
-            stripped = stripped.replace("*", "")
-            when {
-                stripped.startsWith("#") -> stripped.trimStart('#').trimStart()
-                stripped.startsWith("> ") -> stripped.drop(2)
-                stripped == ">" -> ""
-                else -> stripped
-            }
+            out.append(if (inFence) rawLine else markdownPlainLine(rawLine)).append('\n')
         }
-        out.append(line).append('\n')
     }
     return out.toString().trimEnd()
 }

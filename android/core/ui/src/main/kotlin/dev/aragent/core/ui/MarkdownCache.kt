@@ -124,6 +124,41 @@ private data class InlineMarkdownKey(
     val linkColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
 )
 
+private const val MARKDOWN_MIN_FENCE_RUN = 3
+
+/** Fence-relevant facts about one line (mirrors [parseMarkdownBlocks]). */
+private data class FenceLineScan(
+    val blank: Boolean,
+    val char: Char,
+    val run: Int,
+    val opener: Boolean,
+    val blankRest: Boolean,
+)
+
+private fun scanFenceLine(input: String, start: Int, end: Int): FenceLineScan {
+    var first = start
+    while (first < end && input[first].isWhitespace()) first++
+    if (first >= end) return FenceLineScan(true, '\u0000', 0, false, true)
+    val ch = input[first]
+    val isFenceChar = ch == '`' || ch == '~'
+    var runEnd = first
+    if (isFenceChar) {
+        while (runEnd < end && input[runEnd] == ch) runEnd++
+    }
+    val run = runEnd - first
+    var backtickInInfo = false
+    var remainderBlank = true
+    var p = runEnd
+    while (p < end) {
+        val c = input[p]
+        if (c == '`') backtickInInfo = true
+        if (!c.isWhitespace()) remainderBlank = false
+        p++
+    }
+    val opener = isFenceChar && run >= MARKDOWN_MIN_FENCE_RUN && !backtickInInfo
+    return FenceLineScan(false, ch, run, opener, remainderBlank)
+}
+
 /**
  * Index just after the last blank line outside a code fence at or after [from].
  * [parseMarkdownBlocks] is stateless across such a line (paragraphs are
@@ -142,60 +177,29 @@ private fun stableBoundary(input: String, from: Int): Int {
             lineEnd++
         }
         val hasBreak = lineEnd < input.length
-        val breakLength = if (
-            hasBreak &&
-            input[lineEnd] == '\r' &&
-            lineEnd + 1 < input.length &&
-            input[lineEnd + 1] == '\n'
+        val breakLength = if (hasBreak && input[lineEnd] == '\r' &&
+            lineEnd + 1 < input.length && input[lineEnd + 1] == '\n'
         ) {
             2
         } else {
             1
         }
-        var first = index
-        while (first < lineEnd && input[first].isWhitespace()) first++
-        // Mirror parseMarkdownBlocks: backtick or tilde run >= 3;
-        // backtick openers may not carry backticks in their info
-        // string; a closer must repeat the opener char, be at least
-        // as long, and carry only whitespace after the run.
-        val ch = if (first < lineEnd) input[first] else '\u0000'
-        val isFenceChar = ch == '`' || ch == '~'
-        var runEnd = first
-        if (isFenceChar) {
-            while (runEnd < lineEnd && input[runEnd] == ch) runEnd++
-        }
-        val run = runEnd - first
-        var backtickInInfo = false
-        if (ch == '`') {
-            var p = runEnd
-            while (p < lineEnd) {
-                if (input[p] == '`') backtickInInfo = true
-                p++
-            }
-        }
-        val opener = isFenceChar && run >= 3 && !backtickInInfo
-        var remainderBlank = true
-        if (opener) {
-            var p = runEnd
-            while (p < lineEnd) {
-                if (!input[p].isWhitespace()) remainderBlank = false
-                p++
-            }
-        }
-        val fenceLine = if (!inFence) {
-            opener
+        val fence = scanFenceLine(input, index, lineEnd)
+        val fenceMarker = if (!inFence) {
+            fence.opener
         } else {
-            opener && ch == fenceChar && run >= fenceLength && remainderBlank
+            fence.opener && fence.char == fenceChar &&
+                fence.run >= fenceLength && fence.blankRest
         }
-        if (fenceLine) {
+        if (fenceMarker) {
             if (!inFence) {
                 inFence = true
-                fenceChar = ch
-                fenceLength = run
+                fenceChar = fence.char
+                fenceLength = fence.run
             } else {
                 inFence = false
             }
-        } else if (!inFence && first == lineEnd && hasBreak) {
+        } else if (!inFence && fence.blank && hasBreak) {
             lastBoundary = lineEnd + breakLength
         }
         if (!hasBreak) break

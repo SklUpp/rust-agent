@@ -982,7 +982,6 @@ internal fun stagedAttachmentsAfterCancelReconcile(
     sessionId: String,
     serverQueue: List<UiQueuedPrompt>,
     knownPromptIds: Set<String>,
-    maxAttachments: Int,
 ): List<UiAttachment> {
     if (updatedSessionId != sessionId) return emptyList()
     val vanished = beforeState.queuedPrompts.filter { chip ->
@@ -990,7 +989,7 @@ internal fun stagedAttachmentsAfterCancelReconcile(
             serverQueue.none { it.promptId == chip.promptId }
     }
     return (vanished.flatMap { it.attachments } + beforeState.pendingAttachments)
-        .drop(maxAttachments)
+        .drop(AttachmentLimitState.maxAttachments)
 }
 
 /** Ephemeral (`turn.retry_wait`) retry status; [deadlineMs] anchors the
@@ -2249,32 +2248,36 @@ class AgentChatViewModel(
      *  (an open actor keeps its snapshot lifetime). While a turn is
      *  running the banner stays visible (the live actor still holds
      *  the untrusted snapshot); hooks apply on the next session open. */
+    private suspend fun applyHookTrust(sessionId: String): Boolean {
+        val androidRuntime = runtime as? AndroidAgentRuntime
+        return try {
+            if (androidRuntime != null) {
+                androidRuntime.trustProjectHooks(sessionId)
+            } else {
+                val response = sendRequest(
+                    "hooks.trust",
+                    buildJsonObject { put("session_id", sessionId) },
+                )
+                response.boolOrNull("ok") == true
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DiagLog.w(
+                "viewmodel",
+                "hooks_trust_failed",
+                "hooks.trust failed: ${failure.message}",
+                mapOf("err" to failure.javaClass.simpleName),
+                failure,
+            )
+            false
+        }
+    }
+
     fun confirmHookTrust() {
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch {
-            val androidRuntime = runtime as? AndroidAgentRuntime
-            val applied = try {
-                if (androidRuntime != null) {
-                    androidRuntime.trustProjectHooks(sessionId)
-                } else {
-                    val response = sendRequest(
-                        "hooks.trust",
-                        buildJsonObject { put("session_id", sessionId) },
-                    )
-                    response.boolOrNull("ok") == true
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                DiagLog.w(
-                    "viewmodel",
-                    "hooks_trust_failed",
-                    "hooks.trust failed: ${failure.message}",
-                    mapOf("err" to failure.javaClass.simpleName),
-                    failure,
-                )
-                false
-            }
+            val applied = applyHookTrust(sessionId)
             if (!applied) {
                 _state.update { state ->
                     hookActionErrorState(
@@ -3531,6 +3534,42 @@ class AgentChatViewModel(
      * texts return to the draft. Two passes: `turn.finished` is journaled
      * just before the actor drops the queue, so an immediate list can
      * race the drop; the second pass after a beat settles it. */
+    private suspend fun fetchQueuedAfterCancel(sessionId: String): List<UiQueuedPrompt>? {
+        val response = try {
+            sendRequest(
+                "queue.list",
+                Json.encodeToJsonElement(QueueListParams(sessionId = sessionId)).jsonObject,
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            DiagLog.w(
+                "viewmodel",
+                "queue_list_reconcile_failed",
+                "queue.list reconciliation failed: ${failure.message}",
+                mapOf(
+                    "err" to failure.javaClass.simpleName,
+                    "msg" to (failure.message ?: ""),
+                ),
+                failure,
+            )
+            null
+        }
+        if (response?.boolOrNull("ok") != true) return null
+        return response.resultOrNull<QueueListResult>()?.queue
+            ?.mapNotNull { entry ->
+                val pid = entry.promptId.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                UiQueuedPrompt(
+                    promptId = pid,
+                    text = entry.text,
+                    turnId = entry.turnId,
+                    attachments = entry.attachments.toUiAttachments(),
+                )
+            }
+            .orEmpty()
+    }
+
     private fun reconcileQueuedPromptsAfterCancel() {
         if (_state.value.queuedPrompts.isEmpty()) return
         val sessionId = _state.value.sessionId ?: return
@@ -3540,39 +3579,7 @@ class AgentChatViewModel(
                 if (_state.value.sessionId != sessionId) return@launch
                 if (_state.value.queuedPrompts.isEmpty()) return@launch
                 val knownPromptIds = _state.value.queuedPrompts.map { it.promptId }.toSet()
-                val response = try {
-                    sendRequest(
-                        "queue.list",
-                        Json.encodeToJsonElement(QueueListParams(sessionId = sessionId)).jsonObject,
-                    )
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    DiagLog.w(
-                        "viewmodel",
-                        "queue_list_reconcile_failed",
-                        "queue.list reconciliation failed: ${failure.message}",
-                        mapOf(
-                            "err" to failure.javaClass.simpleName,
-                            "msg" to (failure.message ?: ""),
-                        ),
-                        failure,
-                    )
-                    null
-                }
-                if (response?.boolOrNull("ok") != true) return@repeat
-                val serverQueue = response.resultOrNull<QueueListResult>()?.queue
-                    ?.mapNotNull { entry ->
-                        val pid = entry.promptId.takeIf { it.isNotBlank() }
-                            ?: return@mapNotNull null
-                        UiQueuedPrompt(
-                            promptId = pid,
-                            text = entry.text,
-                            turnId = entry.turnId,
-                            attachments = entry.attachments.toUiAttachments(),
-                        )
-                    }
-                    .orEmpty()
+                val serverQueue = fetchQueuedAfterCancel(sessionId) ?: return@repeat
                 val beforeState = _state.value
                 val updated = _state.updateAndGet { state ->
                     if (state.sessionId != sessionId) {
@@ -3588,7 +3595,6 @@ class AgentChatViewModel(
                         sessionId = sessionId,
                         serverQueue = serverQueue,
                         knownPromptIds = knownPromptIds,
-                        maxAttachments = AttachmentLimitState.maxAttachments,
                     ),
                 )
             }

@@ -151,6 +151,8 @@ class Att441VmTest {
         )
         val serverQueue = listOf(UiQueuedPrompt("p2", "two", attachments = listOf(keptAtt)))
         val known = setOf("p1", "p2")
+        val previousLimit = AttachmentLimitState.maxAttachments
+        AttachmentLimitState.maxAttachments = 2
         // Matched session: vanished chip file + pending overflow past
         // the cap (cap 2 over [a, c, d]) -> [d] orphans.
         val matched = stagedAttachmentsAfterCancelReconcile(
@@ -159,7 +161,6 @@ class Att441VmTest {
             sessionId = "s1",
             serverQueue = serverQueue,
             knownPromptIds = known,
-            maxAttachments = 2,
         )
         assertEquals(listOf("att-d.bin"), matched.map { it.stagedPath })
 
@@ -171,9 +172,9 @@ class Att441VmTest {
             sessionId = "s1",
             serverQueue = serverQueue,
             knownPromptIds = known,
-            maxAttachments = 2,
         )
         assertTrue(switched.isEmpty())
+        AttachmentLimitState.maxAttachments = previousLimit
     }
 
     // 3.1: foreground gate.
