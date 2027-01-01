@@ -24,15 +24,15 @@ use crate::{
 		AfterToolCall, BeforeModelCall, HookPipeline, ToolResultEvent, TurnEndEvent, TurnStartEvent,
 	},
 	ports::{
-		ApprovalPort, ArtifactStore, AskPort, CancelSignal, CheckpointRef, EvalKernelPort, EventSink,
-		FileSearch, GitPort, InternalUrlRouter, MemoryPort, ModelGateway, Policy, PromptRecord,
-		SessionSearchPort, SessionWriter, Shell, ShellProgressCallback, SnapshotStore, ToolExecution,
-		UnavailableArtifactStore, UnavailableAskPort, UnavailableGitPort, UnavailableMemoryPort,
-		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
-		WebFetchPort, WebSearchPort, Workspace, add_usage, apply_history_event,
-		estimate_context_blocks_tokens, estimate_context_breakdown, evict_oldest_prompt_records,
-		history_snapshot_from_events, is_cancelled, sanitize_history_entries,
-		todo_phases_from_events,
+		ApprovalPort, ArtifactStore, AskPort, CancelSignal, CheckpointRef, EmbeddingPort,
+		EvalKernelPort, FileSearch, GitPort, InternalUrlRouter, MemoryPort, ModelGateway, Policy,
+		PromptRecord, SessionSearchPort, SessionWriter, Shell, ShellProgressCallback, SnapshotStore,
+		ToolExecution, UnavailableArtifactStore, UnavailableAskPort, UnavailableEmbeddingPort,
+		UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
+		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
+		add_usage, apply_history_event, estimate_context_blocks_tokens, estimate_context_breakdown,
+		evict_oldest_prompt_records, history_snapshot_from_events, is_cancelled,
+		sanitize_history_entries, todo_phases_from_events,
 	},
 	queue::{
 		ActorCommand, QueuedPrompt, RewindTracker, TurnInterrupt, TurnPromptInput, drop_queued,
@@ -216,6 +216,10 @@ pub(crate) struct SessionActor {
 	pub(crate) web_search: Arc<dyn WebSearchPort>,
 	pub(crate) web_fetch: Arc<dyn WebFetchPort>,
 	pub(crate) memory: Arc<dyn MemoryPort>,
+	/// Host embedding seam snapshotted at open (defaults to
+	/// [`UnavailableEmbeddingPort`]; `session.open` replaces it) for
+	/// `web_fetch` Stage-2 reranking.
+	pub(crate) embeddings: Arc<dyn EmbeddingPort>,
 	pub(crate) skills: Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
 	/// Session-scoped spilled-output store (defaults to
 	/// [`UnavailableArtifactStore`]; `session.open` replaces it).
@@ -377,6 +381,7 @@ impl SessionActor {
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),
 			memory: Arc::new(UnavailableMemoryPort),
+			embeddings: Arc::new(UnavailableEmbeddingPort),
 			skills: Arc::new(std::sync::RwLock::new(crate::skills::SkillSnapshot::default())),
 			artifact_store: Arc::new(UnavailableArtifactStore),
 			masked_artifacts: Vec::new(),

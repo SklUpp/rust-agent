@@ -1,4 +1,10 @@
-use std::{collections::HashMap, future::Future, pin::Pin};
+use std::{
+	collections::HashMap,
+	future::Future,
+	pin::Pin,
+	sync::Arc,
+	time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 
@@ -7,8 +13,9 @@ use crate::{
 	details::{WebFetchDetails, to_value},
 	domain::{ApiError, Result},
 	ports::{
-		LineRange, ReadRangesResult, Tool, ToolConcurrency, ToolContext, ToolExecution,
-		WebFetchRequest, is_cancelled, merge_line_ranges, parse_line_ranges, slice_read_ranges,
+		CancelSignal, EmbedKind, EmbeddingPort, LineRange, ReadRangesResult, Tool, ToolConcurrency,
+		ToolContext, ToolExecution, WebFetchRequest, is_cancelled, merge_line_ranges,
+		parse_line_ranges, slice_read_ranges, wait_cancelled,
 	},
 };
 
@@ -21,6 +28,19 @@ const PASSAGE_MIN_CHARS: usize = 200;
 const PASSAGE_MAX_CHARS: usize = 2000;
 /// Best-scoring passages kept; emitted in document order.
 const RANK_TOP_N: usize = 5;
+/// BM25 candidates handed to the Stage-2 embedding rerank.
+const RERANK_CANDIDATE_LIMIT: usize = 16;
+/// Wall-clock budget for the whole Stage-2 rerank (query + passage
+/// embeds), raced against cancellation; on expiry the BM25 order stands.
+const RERANK_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Soft absolute cosine floor for semantic candidates (noise vectors
+/// below it never reach the fusion).
+const RERANK_MIN_SEMANTIC_SCORE: f64 = 0.20;
+/// Reciprocal-rank-fusion constant (standard `k = 60`).
+const RERANK_RRF_K: f64 = 60.0;
+/// Character cap for one embedding input (passages are already capped
+/// at [`PASSAGE_MAX_CHARS`]; the query is bounded to the same window).
+const RERANK_EMBED_INPUT_CHARS: usize = 2000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Passage {
 	start: usize,
@@ -43,6 +63,12 @@ struct ParsedFetchTarget {
 /// converts HTML to markdown in the host adapter, then applies read-style
 /// URL line selectors (`:N`, `:N-M`, `:N+K`, `:N-`, `:-N`, comma lists,
 /// `:raw`, `:raw:N-M`) and the 300-line default preview in the engine.
+///
+/// With an explicit `query`, BM25 passage ranking runs first; when the
+/// host wired an embedding port, the top candidates are re-ranked by
+/// embedding cosine similarity fused via RRF (Stage-2), falling back to
+/// the identical BM25 result on any embedding failure, timeout, or
+/// cancellation.
 ///
 /// A trailing `:N` on a bare `host:N` is a selector (same contract as the
 /// OMP URL read target); write an explicit path (`host/:N`) for a selector
@@ -126,8 +152,14 @@ impl Tool for WebFetchTool {
 			};
 			let response = ctx.web_fetch.fetch(&request, ctx.cancel.clone()).await?;
 			// Completed fetch keeps its result even if cancel landed while it ran.
-			let (body, line_truncated, notes) =
-				render_fetch_body(&response.text, &target, query.as_deref())?;
+			let (body, line_truncated, notes) = render_fetch_body(
+				&response.text,
+				&target,
+				query.as_deref(),
+				&ctx.embeddings,
+				&ctx.cancel,
+			)
+			.await?;
 			let final_url = if response.final_url.trim().is_empty() {
 				target.url.clone()
 			} else {
@@ -330,10 +362,12 @@ fn render_numbered_ranges(result: &ReadRangesResult) -> (String, Option<String>)
 	(lines.join("\n"), notice)
 }
 
-fn render_fetch_body(
+async fn render_fetch_body(
 	text: &str,
 	target: &ParsedFetchTarget,
 	query: Option<&str>,
+	embeddings: &Arc<dyn EmbeddingPort>,
+	cancel: &CancelSignal,
 ) -> Result<(String, bool, Option<Vec<String>>)> {
 	if target.raw || !target.ranges.is_empty() || target.tail.is_some() {
 		if target.ranges.is_empty() && target.tail.is_none() {
@@ -385,7 +419,22 @@ fn render_fetch_body(
 			.unwrap_or(std::cmp::Ordering::Equal)
 			.then_with(|| a.cmp(&b))
 	});
-	order.truncate(RANK_TOP_N);
+	let candidates: Vec<usize> = order.iter().take(RERANK_CANDIDATE_LIMIT).copied().collect();
+	// Stage-2 rerank over the BM25 candidates; any failure (disabled
+	// port, embed error, timeout, cancellation, unusable vectors)
+	// keeps the identical BM25 top-5 below.
+	let mut order = match rerank_candidates(
+		query.unwrap_or_default(),
+		&passages,
+		&candidates,
+		embeddings,
+		cancel,
+	)
+	.await
+	{
+		Some(ranked) => ranked,
+		None => order.iter().take(RANK_TOP_N).copied().collect(),
+	};
 	order.sort_unstable();
 	if order.is_empty() {
 		return preview();
@@ -556,6 +605,195 @@ fn bm25_scores(passages: &[Passage], query_terms: &[String]) -> Vec<f64> {
 	scores
 }
 
+/// Stage-2 rerank: embed the query and the BM25 candidate passages,
+/// rank passages by cosine similarity to the query, and fuse the two
+/// orders with RRF (`k = 60`). Returns the top [`RANK_TOP_N`] passage
+/// indices in rank order (the caller re-sorts into document order), or
+/// `None` on any failure — disabled port, embed error, timeout,
+/// cancellation, or unusable vectors — so the caller keeps BM25.
+async fn rerank_candidates(
+	query: &str,
+	passages: &[Passage],
+	candidates: &[usize],
+	embeddings: &Arc<dyn EmbeddingPort>,
+	cancel: &CancelSignal,
+) -> Option<Vec<usize>> {
+	if candidates.is_empty() || embeddings.info().is_none() || is_cancelled(cancel) {
+		return None;
+	}
+	let budget = RERANK_TIMEOUT.min(Duration::from_millis(embeddings.timeout_ms().max(1)));
+	let deadline = Instant::now() + budget;
+	let query_input: String = query.chars().take(RERANK_EMBED_INPUT_CHARS).collect();
+	if query_input.trim().is_empty() {
+		return None;
+	}
+	let query_vectors = embed_bounded(
+		embeddings.embed(EmbedKind::Query, std::slice::from_ref(&query_input), cancel.clone()),
+		deadline,
+		cancel,
+	)
+	.await?;
+	let mut query_iter = query_vectors.into_iter();
+	let query_vector = query_iter.next()?;
+	if query_iter.next().is_some() || !vector_usable(&query_vector) {
+		return None;
+	}
+	let inputs: Vec<String> = candidates
+		.iter()
+		.map(|&index| {
+			passages[index]
+				.text
+				.chars()
+				.take(RERANK_EMBED_INPUT_CHARS)
+				.collect()
+		})
+		.collect();
+	let passage_vectors = embed_bounded(
+		embeddings.embed(EmbedKind::Document, &inputs, cancel.clone()),
+		deadline,
+		cancel,
+	)
+	.await?;
+	if passage_vectors.len() != inputs.len() {
+		return None;
+	}
+	let semantic = semantic_rerank_order(&query_vector, &passage_vectors, candidates);
+	Some(rrf_rank_order(candidates, &semantic, RANK_TOP_N))
+}
+
+/// One bounded embed call: races the shared rerank deadline and the
+/// caller's cancellation signal; any failure collapses to `None`.
+async fn embed_bounded(
+	future: impl Future<Output = Result<Vec<Vec<f32>>>>,
+	deadline: Instant,
+	cancel: &CancelSignal,
+) -> Option<Vec<Vec<f32>>> {
+	if is_cancelled(cancel) {
+		return None;
+	}
+	let remaining = deadline.saturating_duration_since(Instant::now());
+	if remaining.is_zero() {
+		return None;
+	}
+	let mut cancel_wait = cancel.clone();
+	tokio::pin!(future);
+	tokio::select! {
+		biased;
+		_ = wait_cancelled(&mut cancel_wait) => None,
+		result = tokio::time::timeout(remaining, future.as_mut()) => match result {
+			Ok(Ok(vectors)) => Some(vectors),
+			Ok(Err(_)) | Err(_) => None,
+		},
+	}
+}
+
+/// NaN/zero-norm guard: every component finite and the L2 norm finite
+/// and non-zero, for query and passage vectors alike.
+fn vector_usable(vector: &[f32]) -> bool {
+	if vector.is_empty() {
+		return false;
+	}
+	let mut norm_sq = 0.0f64;
+	for &value in vector {
+		if !value.is_finite() {
+			return false;
+		}
+		let value = f64::from(value);
+		norm_sq += value * value;
+	}
+	norm_sq.is_finite() && norm_sq > 1e-24
+}
+
+/// Cosine similarity between two finite, same-length vectors; `None`
+/// for mismatched lengths, non-finite components, or a zero norm.
+fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
+	if a.is_empty() || a.len() != b.len() {
+		return None;
+	}
+	let mut dot = 0.0f64;
+	let mut norm_a = 0.0f64;
+	let mut norm_b = 0.0f64;
+	for (&left, &right) in a.iter().zip(b) {
+		if !left.is_finite() || !right.is_finite() {
+			return None;
+		}
+		let (left, right) = (f64::from(left), f64::from(right));
+		dot += left * right;
+		norm_a += left * left;
+		norm_b += right * right;
+	}
+	let denom = norm_a.sqrt() * norm_b.sqrt();
+	if !denom.is_finite() || denom <= 1e-12 {
+		return None;
+	}
+	let score = dot / denom;
+	score.is_finite().then_some(score)
+}
+
+/// Semantic candidate order: passage indices ranked by cosine
+/// similarity (descending, ties by document order), keeping only
+/// usable vectors at or above [`RERANK_MIN_SEMANTIC_SCORE`].
+fn semantic_rerank_order(query: &[f32], vectors: &[Vec<f32>], candidates: &[usize]) -> Vec<usize> {
+	if !vector_usable(query) {
+		return Vec::new();
+	}
+	let mut scored: Vec<(usize, f64)> = Vec::new();
+	for (position, &index) in candidates.iter().enumerate() {
+		let Some(vector) = vectors.get(position) else {
+			continue;
+		};
+		if !vector_usable(vector) {
+			continue;
+		}
+		let Some(score) = cosine_similarity(query, vector) else {
+			continue;
+		};
+		if score.is_finite() && score >= RERANK_MIN_SEMANTIC_SCORE {
+			scored.push((index, score));
+		}
+	}
+	scored.sort_by(|&(left, left_score), &(right, right_score)| {
+		right_score
+			.partial_cmp(&left_score)
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| left.cmp(&right))
+	});
+	scored.into_iter().map(|(index, _)| index).collect()
+}
+
+/// Reciprocal-rank fusion (`k = 60`) over the BM25 and semantic ranked
+/// passage lists. Scores accumulate `1 / (k + rank + 1)` per list;
+/// ties resolve by first appearance (BM25 list first), then the
+/// output is truncated to `limit`.
+fn rrf_rank_order(bm25: &[usize], semantic: &[usize], limit: usize) -> Vec<usize> {
+	if limit == 0 {
+		return Vec::new();
+	}
+	let mut scores: Vec<(usize, f64, usize)> = Vec::new();
+	let mut add = |list: &[usize], scores: &mut Vec<(usize, f64, usize)>| {
+		for (rank, &index) in list.iter().enumerate() {
+			let gain = 1.0 / (RERANK_RRF_K + rank as f64 + 1.0);
+			if let Some(entry) = scores.iter_mut().find(|(existing, ..)| *existing == index) {
+				entry.1 += gain;
+			} else {
+				let first_seen = scores.len();
+				scores.push((index, gain, first_seen));
+			}
+		}
+	};
+	add(bm25, &mut scores);
+	add(semantic, &mut scores);
+	scores.sort_by(|left, right| {
+		right
+			.1
+			.partial_cmp(&left.1)
+			.unwrap_or(std::cmp::Ordering::Equal)
+			.then_with(|| left.2.cmp(&right.2))
+	});
+	scores.truncate(limit);
+	scores.into_iter().map(|(index, ..)| index).collect()
+}
+
 #[cfg(test)]
 mod tests {
 	use std::sync::{Arc, Mutex};
@@ -564,10 +802,11 @@ mod tests {
 
 	use super::*;
 	use crate::{
+		domain::ErrorCode,
 		edit_core::r#virtual::test_support::MemoryWorkspace,
 		ports::{
-			AstGrepOutput, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest, ToolLimits,
-			WebFetchPort, WebFetchResponse,
+			AstGrepOutput, CancelSignal, EmbedKind, EmbeddingInfo, EmbeddingPort, FileSearch,
+			GlobOutput, GrepOutput, GrepRequest, ToolLimits, WebFetchPort, WebFetchResponse,
 		},
 	};
 
@@ -648,6 +887,32 @@ mod tests {
 		ctx
 	}
 
+	fn test_ctx_with(
+		fetch: Arc<dyn WebFetchPort>,
+		embeddings: Arc<dyn EmbeddingPort>,
+	) -> ToolContext<'static> {
+		let mut ctx = test_ctx(fetch);
+		ctx.embeddings = embeddings;
+		ctx
+	}
+
+	fn test_ctx_with_cancel(
+		fetch: Arc<dyn WebFetchPort>,
+		embeddings: Arc<dyn EmbeddingPort>,
+	) -> (ToolContext<'static>, tokio::sync::watch::Sender<bool>) {
+		let (tx, rx) = tokio::sync::watch::channel(false);
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let mut ctx = ToolContext::new(
+			workspace,
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(256 * 1024, 1_000_000),
+		);
+		ctx.web_fetch = fetch;
+		ctx.embeddings = embeddings;
+		(ctx, tx)
+	}
+
 	fn response(text: &str, content_type: &str) -> WebFetchResponse {
 		WebFetchResponse {
 			text:         text.to_string(),
@@ -655,6 +920,118 @@ mod tests {
 			content_type: content_type.to_string(),
 			status:       200,
 		}
+	}
+
+	#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+	enum FakeEmbedMode {
+		Keyword,
+		KeywordNan,
+		Error,
+		Slow,
+	}
+
+	struct FakeEmbeddings {
+		mode:             FakeEmbedMode,
+		disabled:         bool,
+		timeout_ms_value: u64,
+		calls:            Mutex<Vec<(EmbedKind, usize)>>,
+	}
+
+	impl FakeEmbeddings {
+		fn new(mode: FakeEmbedMode) -> Arc<Self> {
+			Arc::new(Self {
+				mode,
+				disabled: false,
+				timeout_ms_value: 10_000,
+				calls: Mutex::new(Vec::new()),
+			})
+		}
+
+		fn disabled() -> Arc<Self> {
+			Arc::new(Self {
+				mode:             FakeEmbedMode::Keyword,
+				disabled:         true,
+				timeout_ms_value: 10_000,
+				calls:            Mutex::new(Vec::new()),
+			})
+		}
+
+		fn slow(timeout_ms_value: u64) -> Arc<Self> {
+			Arc::new(Self {
+				mode: FakeEmbedMode::Slow,
+				disabled: false,
+				timeout_ms_value,
+				calls: Mutex::new(Vec::new()),
+			})
+		}
+
+		fn call_log(&self) -> Vec<(EmbedKind, usize)> {
+			self.calls.lock().expect("lock").clone()
+		}
+	}
+
+	/// Query `shared` embeds as `[1, 0]`; only passage `p6` is
+	/// semantically close (or NaN in `KeywordNan` mode); every other
+	/// passage is orthogonal noise.
+	fn fake_vector(text: &str, nan_p6: bool) -> Vec<f32> {
+		if text.trim() == "shared" {
+			vec![1.0, 0.0]
+		} else if text.starts_with("p6:") {
+			if nan_p6 {
+				vec![f32::NAN, 0.0]
+			} else {
+				vec![0.9, 0.435_89]
+			}
+		} else {
+			vec![0.0, 1.0]
+		}
+	}
+
+	#[async_trait::async_trait]
+	impl EmbeddingPort for FakeEmbeddings {
+		fn info(&self) -> Option<EmbeddingInfo> {
+			(!self.disabled)
+				.then(|| EmbeddingInfo { model: "fake-rerank-model".to_string(), dim: 2 })
+		}
+
+		fn timeout_ms(&self) -> u64 {
+			self.timeout_ms_value
+		}
+
+		async fn embed(
+			&self,
+			kind: EmbedKind,
+			inputs: &[String],
+			_cancel: CancelSignal,
+		) -> Result<Vec<Vec<f32>>> {
+			self.calls.lock().expect("lock").push((kind, inputs.len()));
+			match self.mode {
+				FakeEmbedMode::Error => {
+					Err(ApiError::new(ErrorCode::Unavailable, "embeddings unavailable"))
+				},
+				FakeEmbedMode::Slow => {
+					tokio::time::sleep(Duration::from_secs(60)).await;
+					Ok(inputs.iter().map(|_| vec![1.0, 0.0]).collect())
+				},
+				FakeEmbedMode::Keyword | FakeEmbedMode::KeywordNan => {
+					let nan_p6 = self.mode == FakeEmbedMode::KeywordNan;
+					Ok(inputs
+						.iter()
+						.map(|text| fake_vector(text, nan_p6))
+						.collect())
+				},
+			}
+		}
+	}
+
+	/// Eight passages whose BM25 order for `shared` is p1..p8 (`p1` has
+	/// the most occurrences): BM25 top-5 is p1..p5, so a semantic win
+	/// for p6 must visibly displace p5.
+	fn ranked_body() -> String {
+		(1..=8)
+			.map(|n| long_paragraph(&format!("p{n}"), &"shared ".repeat(9 - n)))
+			.collect::<Vec<_>>()
+			.join("\n\n")
 	}
 
 	#[test]
@@ -976,5 +1353,154 @@ mod tests {
 			.expect("fetch");
 		assert_eq!(raw.content.as_deref(), Some("raw shared body"));
 		assert!(raw.details.expect("details").get("notes").is_none());
+	}
+
+	#[tokio::test]
+	async fn rerank_surfaces_semantic_passage_and_keeps_document_order() {
+		let fake = FakeEmbeddings::new(FakeEmbedMode::Keyword);
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let ctx = test_ctx_with(fetch, fake.clone());
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		// BM25 top-5 is p1..p5; the semantic winner p6 displaces p5.
+		assert!(content.contains("|p6:"), "semantic winner missing: {content}");
+		assert!(!content.contains("|p5:"), "BM25 fifth passage must drop out: {content}");
+		let positions: Vec<usize> = ["|p1:", "|p2:", "|p3:", "|p4:", "|p6:"]
+			.iter()
+			.map(|label| content.find(label).expect("passage present"))
+			.collect();
+		assert!(
+			positions.windows(2).all(|pair| pair[0] < pair[1]),
+			"passages must stay in document order: {content}"
+		);
+		let details = result.details.expect("details");
+		assert_eq!(details["notes"], json!(["passages: 1, 3, 5, 7, 11"]));
+		assert_eq!(fake.call_log(), vec![(EmbedKind::Query, 1), (EmbedKind::Document, 8)]);
+	}
+
+	#[tokio::test]
+	async fn rerank_timeout_falls_back_to_bm25() {
+		let fake = FakeEmbeddings::slow(50);
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let ctx = test_ctx_with(fetch, fake.clone());
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("|p5:"), "BM25 fallback keeps top-5: {content}");
+		assert!(!content.contains("|p6:"), "timed-out rerank must not surface p6: {content}");
+		assert_eq!(fake.call_log(), vec![(EmbedKind::Query, 1)]);
+	}
+
+	#[tokio::test]
+	async fn rerank_error_falls_back_to_bm25() {
+		let fake = FakeEmbeddings::new(FakeEmbedMode::Error);
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let ctx = test_ctx_with(fetch, fake.clone());
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("|p5:"), "BM25 fallback keeps top-5: {content}");
+		assert!(!content.contains("|p6:"), "failed rerank must not surface p6: {content}");
+		assert_eq!(fake.call_log(), vec![(EmbedKind::Query, 1)]);
+		let details = result.details.expect("details");
+		assert_eq!(details["notes"], json!(["passages: 1, 3, 5, 7, 9"]));
+	}
+
+	#[tokio::test]
+	async fn rerank_cancellation_falls_back_to_bm25() {
+		let fake = FakeEmbeddings::new(FakeEmbedMode::Slow);
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let (ctx, tx) = test_ctx_with_cancel(fetch, fake.clone());
+		let handle = tokio::spawn(async move {
+			WebFetchTool
+				.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+				.await
+		});
+		for _ in 0..10_000 {
+			if !fake.calls.lock().expect("lock").is_empty() {
+				break;
+			}
+			tokio::task::yield_now().await;
+		}
+		assert!(!fake.call_log().is_empty(), "rerank embed must have started");
+		tx.send(true).expect("cancel");
+		let result = handle.await.expect("join").expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("|p5:"), "BM25 fallback keeps top-5: {content}");
+		assert!(!content.contains("|p6:"), "cancelled rerank must not surface p6: {content}");
+	}
+
+	#[tokio::test]
+	async fn rerank_disabled_port_and_nan_vector_keep_bm25() {
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let disabled = FakeEmbeddings::disabled();
+		let ctx = test_ctx_with(fetch.clone(), disabled.clone());
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("|p5:"), "disabled port keeps BM25: {content}");
+		assert!(!content.contains("|p6:"));
+		assert!(disabled.call_log().is_empty(), "no embed call when disabled");
+
+		let nan_fake = FakeEmbeddings::new(FakeEmbedMode::KeywordNan);
+		let ctx = test_ctx_with(fetch, nan_fake.clone());
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "shared"}))
+			.await
+			.expect("fetch");
+		let content = result.content.expect("content");
+		assert!(content.contains("|p5:"), "NaN winner must be guarded out: {content}");
+		assert!(!content.contains("|p6:"));
+		assert_eq!(nan_fake.call_log(), vec![(EmbedKind::Query, 1), (EmbedKind::Document, 8)]);
+	}
+
+	#[tokio::test]
+	async fn queryless_and_unmatched_fetches_skip_embeddings() {
+		let fake = FakeEmbeddings::new(FakeEmbedMode::Keyword);
+		let fetch = Arc::new(FakeFetch::new(response(&ranked_body(), "text/plain")));
+		let ctx = test_ctx_with(fetch, fake.clone());
+		let queryless = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc"}))
+			.await
+			.expect("fetch");
+		let content = queryless.content.expect("content");
+		assert!(content.contains("p8:"), "queryless preview keeps document start: {content}");
+		assert!(queryless.details.expect("details").get("notes").is_none());
+		let unmatched = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/doc", "query": "zzznomatch"}))
+			.await
+			.expect("fetch");
+		let content = unmatched.content.expect("content");
+		assert!(content.contains("p1:"), "no-match preview fallback: {content}");
+		assert!(unmatched.details.expect("details").get("notes").is_none());
+		assert!(fake.call_log().is_empty(), "no embedding call without query or BM25 hits");
+	}
+
+	#[test]
+	fn rrf_rank_order_fuses_ranks_deterministically() {
+		// 0: 1/61 + 1/62, 2: 1/63 + 1/61, 1: 1/62 → [0, 2, 1].
+		assert_eq!(rrf_rank_order(&[0, 1, 2], &[2, 0], 3), vec![0, 2, 1]);
+		assert_eq!(rrf_rank_order(&[0, 1, 2], &[2, 0], 2), vec![0, 2]);
+		// Equal gains resolve by first appearance (BM25 list first).
+		assert_eq!(rrf_rank_order(&[5], &[9], 2), vec![5, 9]);
+		assert!(rrf_rank_order(&[1], &[1], 0).is_empty());
+	}
+
+	#[test]
+	fn semantic_rerank_order_guards_nan_zero_and_noise() {
+		let candidates = vec![0, 1, 2, 3];
+		let vectors = vec![vec![f32::NAN, 0.0], vec![0.0, 0.0], vec![0.0, 1.0], vec![0.9, 0.435_89]];
+		assert_eq!(semantic_rerank_order(&[1.0, 0.0], &vectors, &candidates), vec![3]);
+		assert!(semantic_rerank_order(&[f32::NAN, 1.0], &vectors, &candidates).is_empty());
+		assert!(semantic_rerank_order(&[0.0, 0.0], &vectors, &candidates).is_empty());
 	}
 }

@@ -974,6 +974,9 @@ pub struct ToolContext<'a> {
 	pub web_search:         Arc<dyn WebSearchPort>,
 	pub web_fetch:          Arc<dyn WebFetchPort>,
 	pub memory:             Arc<dyn MemoryPort>,
+	/// Host embedding seam for Stage-2 reranking (`web_fetch`); the
+	/// default [`UnavailableEmbeddingPort`] keeps the BM25-only result.
+	pub embeddings:         Arc<dyn EmbeddingPort>,
 	pub eval_kernel:        Option<Arc<dyn EvalKernelPort>>,
 	/// Session-scoped read-side snapshot store (hashline `seen_lines`
 	/// provenance; owned by the actor, cleared on rewind, byte cap from
@@ -1047,6 +1050,7 @@ impl<'a> ToolContext<'a> {
 			web_search: Arc::new(UnavailableWebSearchPort),
 			web_fetch: Arc::new(UnavailableWebFetchPort),
 			memory: Arc::new(UnavailableMemoryPort),
+			embeddings: Arc::new(UnavailableEmbeddingPort),
 			eval_kernel: None,
 			snapshots: Arc::new(SnapshotStore::with_capacity(DEFAULT_SNAPSHOT_CAP_BYTES)),
 			git: Arc::new(UnavailableGitPort),

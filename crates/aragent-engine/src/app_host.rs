@@ -21,14 +21,14 @@ use crate::{
 	hooks::{HookPipeline, HookWarning, ProjectHooks, ProjectHooksLoad, ProjectHooksLoader},
 	ports::{
 		ARTIFACT_SCHEME, ApprovalDecision, ApprovalPort, ArtifactStore, ArtifactUrlHandler, AskPort,
-		CheckpointRef, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler, HttpUrlHandler,
-		InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway, OpenedSession, Policy,
-		RewoundJournal, SessionExportFormat, SessionHit, SessionLog, SessionSearchPort, Shell,
-		SkillUrlHandler, ToolProgress, UnavailableArtifactStore, UnavailableAskPort,
-		UnavailableGitPort, UnavailableMemoryPort, UnavailableSessionSearchPort,
-		UnavailableWebFetchPort, UnavailableWebSearchPort, WebFetchPort, WebSearchPort, Workspace,
-		WorkspaceBundle, WorkspaceResolver, estimate_context_breakdown, estimate_text_tokens,
-		wait_cancelled,
+		CheckpointRef, EmbeddingPort, EvalKernelPort, EventSink, FileSearch, GitPort, GitUrlHandler,
+		HttpUrlHandler, InternalUrlHandler, InternalUrlRouter, MemoryPort, ModelGateway,
+		OpenedSession, Policy, RewoundJournal, SessionExportFormat, SessionHit, SessionLog,
+		SessionSearchPort, Shell, SkillUrlHandler, ToolProgress, UnavailableArtifactStore,
+		UnavailableAskPort, UnavailableEmbeddingPort, UnavailableGitPort, UnavailableMemoryPort,
+		UnavailableSessionSearchPort, UnavailableWebFetchPort, UnavailableWebSearchPort,
+		WebFetchPort, WebSearchPort, Workspace, WorkspaceBundle, WorkspaceResolver,
+		estimate_context_breakdown, estimate_text_tokens, wait_cancelled,
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, HooksSetEnabledParams,
@@ -114,6 +114,7 @@ pub struct AppHost {
 	eval_kernel:           Mutex<Option<Arc<dyn EvalKernelPort>>>,
 	git:                   Mutex<Option<Arc<dyn GitPort>>>,
 	session_search:        Mutex<Option<Arc<dyn SessionSearchPort>>>,
+	embeddings:            Mutex<Option<Arc<dyn EmbeddingPort>>>,
 	registry:              Mutex<Option<Arc<crate::ports::ToolRegistry>>>,
 	workspace_resolver:    Mutex<Option<Arc<dyn WorkspaceResolver>>>,
 	sink:                  Arc<dyn EventSink>,
@@ -212,6 +213,7 @@ impl AppHost {
 			skills: Mutex::new(None),
 			git: Mutex::new(None),
 			session_search: Mutex::new(None),
+			embeddings: Mutex::new(None),
 			registry: Mutex::new(None),
 			artifact_store: Mutex::new(None),
 			internal_urls: Mutex::new(None),
@@ -409,6 +411,26 @@ impl AppHost {
 			.session_search
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner()) = port;
+	}
+
+	/// Installs the host embedding seam used by `web_fetch` Stage-2
+	/// reranking. Hosts call this once at startup (the same port instance
+	/// memory recall uses); actors opened afterwards snapshot it. Never
+	/// installed, the port stays unavailable and ranking stays BM25-only.
+	pub fn set_embeddings(&self, port: Arc<dyn EmbeddingPort>) {
+		*self
+			.embeddings
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = Some(port);
+	}
+
+	fn embeddings_port(&self) -> Arc<dyn EmbeddingPort> {
+		self
+			.embeddings
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner())
+			.clone()
+			.unwrap_or_else(|| Arc::new(UnavailableEmbeddingPort))
 	}
 
 	/// Install (or clear) the per-session tool registry override.
@@ -1748,6 +1770,7 @@ impl AppHost {
 			eval_kernel,
 			git: git.clone(),
 			session_search: self.session_search_port(),
+			embeddings: self.embeddings_port(),
 			hooks: actor_hooks,
 		};
 		let mut actor = open_session_actor(
@@ -1833,6 +1856,7 @@ struct SessionPorts {
 	eval_kernel:    Option<Arc<dyn EvalKernelPort>>,
 	git:            Arc<dyn GitPort>,
 	session_search: Arc<dyn SessionSearchPort>,
+	embeddings:     Arc<dyn EmbeddingPort>,
 	hooks:          Arc<HookPipeline>,
 }
 
@@ -1852,6 +1876,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 		eval_kernel,
 		git,
 		session_search,
+		embeddings,
 		hooks,
 	} = ports;
 	actor.ask = ask;
@@ -1873,6 +1898,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 	actor.eval_kernel = eval_kernel;
 	actor.git = git;
 	actor.session_search = session_search;
+	actor.embeddings = embeddings;
 	actor.hooks = hooks;
 	actor
 }
@@ -2444,6 +2470,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		eval_kernel: ports.eval_kernel.clone(),
 		git: Arc::clone(&ports.git),
 		session_search: Arc::clone(&ports.session_search),
+		embeddings: Arc::clone(&ports.embeddings),
 		hooks,
 	};
 	let finish_wait = Duration::from_secs(config.app_config.subagents_finish_timeout_secs.max(1));

@@ -1516,7 +1516,7 @@ impl Bridge {
 			user_context_dir
 				.clone()
 				.unwrap_or_else(|| PathBuf::from(&sessions_dir)),
-			embeddings,
+			Arc::clone(&embeddings),
 		));
 		let skills = Arc::new(std::sync::RwLock::new(scan_skills(
 			Path::new(&workspace_dir),
@@ -1561,6 +1561,7 @@ impl Bridge {
 		)));
 		host.set_session_search(Some(search_store));
 		host.set_memory(memory);
+		host.set_embeddings(embeddings);
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
 		let runtime = tokio::runtime::Builder::new_multi_thread()

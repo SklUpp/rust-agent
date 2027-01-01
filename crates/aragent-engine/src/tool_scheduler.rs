@@ -625,6 +625,7 @@ impl SessionActor {
 		ctx.web_search = Arc::clone(&self.web_search);
 		ctx.web_fetch = Arc::clone(&self.web_fetch);
 		ctx.memory = Arc::clone(&self.memory);
+		ctx.embeddings = Arc::clone(&self.embeddings);
 		ctx.artifact_store = Arc::clone(&self.artifact_store);
 		ctx.internal_urls = Arc::clone(&self.internal_urls);
 		ctx.eval_kernel = self.eval_kernel.clone();

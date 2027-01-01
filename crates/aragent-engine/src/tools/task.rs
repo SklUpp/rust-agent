@@ -8,9 +8,10 @@ use crate::{
 	args::{ensure_only_keys, optional_str, required_nonempty_str, truncate_text},
 	domain::{ApiError, ErrorCode, ModelUsage, Result, TurnStatus},
 	ports::{
-		ArtifactStore, AskPort, CancelSignal, EvalKernelPort, FileSearch, GitPort, InternalUrlRouter,
-		MemoryPort, SessionSearchPort, Shell, Tool, ToolConcurrency, ToolContext, ToolExecution,
-		ToolProgress, WebFetchPort, WebSearchPort, Workspace, is_cancelled, wait_cancelled,
+		ArtifactStore, AskPort, CancelSignal, EmbeddingPort, EvalKernelPort, FileSearch, GitPort,
+		InternalUrlRouter, MemoryPort, SessionSearchPort, Shell, Tool, ToolConcurrency, ToolContext,
+		ToolExecution, ToolProgress, WebFetchPort, WebSearchPort, Workspace, is_cancelled,
+		wait_cancelled,
 	},
 };
 
@@ -110,6 +111,7 @@ pub struct SubagentPorts {
 	pub web_search:     Arc<dyn WebSearchPort>,
 	pub web_fetch:      Arc<dyn WebFetchPort>,
 	pub memory:         Arc<dyn MemoryPort>,
+	pub embeddings:     Arc<dyn EmbeddingPort>,
 	pub eval_kernel:    Option<Arc<dyn EvalKernelPort>>,
 	pub git:            Arc<dyn GitPort>,
 	pub session_search: Arc<dyn SessionSearchPort>,
@@ -367,6 +369,7 @@ impl TaskTool {
 				web_search:     Arc::clone(&ctx.web_search),
 				web_fetch:      Arc::clone(&ctx.web_fetch),
 				memory:         Arc::clone(&ctx.memory),
+				embeddings:     Arc::clone(&ctx.embeddings),
 				eval_kernel:    ctx.eval_kernel.clone(),
 				git:            Arc::clone(&ctx.git),
 				session_search: Arc::clone(&ctx.session_search),
