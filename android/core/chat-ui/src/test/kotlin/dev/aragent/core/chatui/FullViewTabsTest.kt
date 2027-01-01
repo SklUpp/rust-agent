@@ -187,6 +187,11 @@ class FullViewTabsTest {
             "+  foo\t ",
             fullViewDiffLineText(AnnotatedString("+  foo\t "), isDiff = false).text,
         )
+        assertEquals(
+            "+12|··foo→·¶",
+            fullViewDiffLineText(AnnotatedString("+12|  foo\t "), isDiff = true).text,
+        )
+        assertEquals("-7|¶", fullViewDiffLineText(AnnotatedString("-7|"), isDiff = true).text)
     }
 
     @Test

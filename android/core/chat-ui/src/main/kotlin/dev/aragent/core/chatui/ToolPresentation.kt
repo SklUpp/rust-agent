@@ -2139,13 +2139,20 @@ internal fun fullViewDiffLineText(text: AnnotatedString, isDiff: Boolean): Annot
     val rendered = if (kind == null) {
         text
     } else {
-        val sign = text.subSequence(0, 1)
-        val body = if (text.length > 1) {
-            text.subSequence(1, text.length)
+        // FullView edit diffs encode the line number inline as
+        // `+<number>|<text>`; keep that prefix intact and only apply
+        // whitespace glyphs to the actual content after it.
+        var bodyStart = 1
+        var scan = 1
+        while (scan < text.length && text[scan].isDigit()) scan++
+        if (scan > 1 && scan < text.length && text[scan] == '|') bodyStart = scan + 1
+        val prefix = text.subSequence(0, bodyStart)
+        val body = if (text.length > bodyStart) {
+            text.subSequence(bodyStart, text.length)
         } else {
             AnnotatedString("")
         }
-        sign + visualizeDiffWhitespace(body, kind)
+        prefix + visualizeDiffWhitespace(body, kind)
     }
     return rendered
 }

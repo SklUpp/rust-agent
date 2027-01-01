@@ -1128,19 +1128,6 @@ class ToolPresentationTest {
         assertEquals(2, readWarningsOnly.badgeCount)
         assertEquals(listOf("w1", "w2"), readWarningsOnly.lines)
 
-        val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
-        assertTrue(glob.isTruncated)
-        val globByteElided = buildToolWarnings(
-            "glob",
-            parseToolJsonObject("""{"count":41,"limit":200,"total":200,"truncated":true,"limitReached":false}"""),
-        )
-        assertTrue(globByteElided.isTruncated)
-        val globExactFill = buildToolWarnings(
-            "glob",
-            parseToolJsonObject("""{"count":200,"limit":200,"total":200,"truncated":false,"limitReached":false}"""),
-        )
-        assertFalse(globExactFill.isTruncated)
-
         val grep = buildToolWarnings(
             "grep",
             parseToolJsonObject("""{"skippedUnreadable":2,"oversizedFiles":1,"limitReached":true}"""),
@@ -1174,6 +1161,30 @@ class ToolPresentationTest {
         )
         assertEquals(2, writePerFile.badgeCount)
         assertEquals(listOf("w1", "w2"), writePerFile.lines)
+    }
+
+    @Test
+    fun globWarningsDistinguishLimitOverflowFromByteBounding() {
+        val legacy = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
+        assertTrue(legacy.isTruncated)
+        val byteElided = buildToolWarnings(
+            "glob",
+            parseToolJsonObject("""{"count":41,"limit":200,"total":200,"truncated":true,"limitReached":false}"""),
+        )
+        assertTrue(byteElided.isTruncated)
+        assertEquals(listOf("output truncated"), byteElided.lines)
+        val limitHit = buildToolWarnings(
+            "glob",
+            parseToolJsonObject("""{"count":1,"limit":200,"total":1,"truncated":false,"limitReached":true}"""),
+        )
+        assertTrue(limitHit.isTruncated)
+        assertEquals(listOf("limit reached (1)"), limitHit.lines)
+        val exactFill = buildToolWarnings(
+            "glob",
+            parseToolJsonObject("""{"count":200,"limit":200,"total":200,"truncated":false,"limitReached":false}"""),
+        )
+        assertFalse(exactFill.isTruncated)
+        assertEquals(emptyList<String>(), exactFill.lines)
     }
 
     @Test
