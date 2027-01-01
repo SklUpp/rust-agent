@@ -150,6 +150,8 @@
 1. E.3 Self-Hosting CLI на отдельной ветке (после восстановления квоты провайдера).
 2. Финальный Device Smoke APK: Shadow Git rewind + `skipped_nested_repos`, `ContextMasked` + 400 recovery, retry UI, `AtCompaction`/`NextSession` непостоянные пометки, `ApplicationExitInfo` 14/17/18/LMK, суммарный PSS 3 процессов ≤ ~500 МБ.
 
+> Продолжение после §5.1: [ATT-45 — Фазы 6–8](docs/status/att45-phases-6-8-2027-01-01.md)
+
 ### 5.2 `feat(memory,embeddings): EmbeddingPort + pure-Rust BLOB cosine/RRF + /v1/embeddings`
 - **Без нативных `.so` `LiteRT-LM` внутри `libaragent.so`** (размер APK, изоляция сторонних нативных бинарников и аппаратные баги пресобранных NPU-моделей; при будущем подключении — только отдельный out-of-process сервис или loopback HTTP).
 - В `aragent-engine/src/ports.rs`: `EmbedKind::{Document, Query}`, `EmbeddingInfo`, `EmbeddingPort`, `UnavailableEmbeddingPort` (0 новых зависимостей).
