@@ -39,7 +39,7 @@ use crate::{
 };
 
 pub(crate) struct ShellSessionCore {
-	pub(crate) shell: BrushShell,
+	pub(crate) shell:     BrushShell,
 	/// Set while a run owns this session, before the command is dispatched.
 	/// Cleared on clean completion. If it survives — panic, hard abort, or a
 	/// dropped caller future — the next lock holder discards this generation
@@ -61,10 +61,10 @@ struct ShellAbortState(Arc<TokioMutex<Option<AbortToken>>>);
 /// and hard-kills every process the run recorded — no polling of the outer
 /// future required.
 struct RunCancelGuard {
-	token:     CancellationToken,
-	registry:  Arc<process::SpawnRegistry>,
-	task:      Option<tokio::task::AbortHandle>,
-	armed:     bool,
+	token:    CancellationToken,
+	registry: Arc<process::SpawnRegistry>,
+	task:     Option<tokio::task::AbortHandle>,
+	armed:    bool,
 }
 
 impl RunCancelGuard {
@@ -187,9 +187,9 @@ pub struct MinimizerResult {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ShellRunResult {
-	pub exit_code:   Option<i32>,
-	pub cancelled:   bool,
-	pub timed_out:   bool,
+	pub exit_code:     Option<i32>,
+	pub cancelled:     bool,
+	pub timed_out:     bool,
 	/// The run discarded its persistent session, so cwd, exported variables,
 	/// functions, and job tracking were lost. This covers cancellation or
 	/// timeout after the command owned the session, and a command that cannot
@@ -237,9 +237,9 @@ pub type ShellExecuteResult = ShellRunResult;
 /// Separate `Shell` instances are fully independent: they never share the
 /// shell, the environment, or the working directory.
 pub struct Shell {
-	pub(crate) session: Arc<TokioMutex<Option<ShellSessionCore>>>,
-	abort_state:        ShellAbortState,
-	config:             ShellConfig,
+	pub(crate) session:     Arc<TokioMutex<Option<ShellSessionCore>>>,
+	abort_state:            ShellAbortState,
+	config:                 ShellConfig,
 	/// Last known exported cwd/env, updated under a short std lock before and
 	/// after each persistent run so parallel callers can snapshot the session
 	/// without touching the (possibly held) session mutex.
@@ -283,6 +283,10 @@ impl Shell {
 			env:       options.env,
 			minimizer: self.config.minimizer.clone(),
 		};
+		// Per-call timeout: the persistent session path honours it through
+		// the cancel token deadline (same TERM -> KILL escalation path as a
+		// caller-armed timeout).
+		cancel_token.tighten_timeout_ms(options.timeout_ms);
 		run_shell_session(
 			self.session.clone(),
 			self.state_cache.clone(),
@@ -441,9 +445,9 @@ enum SessionRunOutcome {
 	/// session was being materialized). The persistent session is untouched.
 	CancelledBeforeStart(AbortReason),
 	Completed {
-		result:         Result<(ExecutionResult, Option<MinimizerResult>, Option<String>)>,
-		session_reset:  bool,
-		cancelled:      bool,
+		result:        Result<(ExecutionResult, Option<MinimizerResult>, Option<String>)>,
+		session_reset: bool,
+		cancelled:     bool,
 	},
 }
 
@@ -494,7 +498,10 @@ async fn run_shell_session(
 			// aborted or panicked mid-command. Discard that core now; a clean
 			// completion clears the mark, so a neighbour's fresh session is
 			// never touched.
-			if session_guard.as_ref().is_some_and(|session| session.in_flight) {
+			if session_guard
+				.as_ref()
+				.is_some_and(|session| session.in_flight)
+			{
 				*session_guard = None;
 				crate::state::store_snapshot(&state_cache, None);
 			}
@@ -530,20 +537,18 @@ async fn run_shell_session(
 			abort_state.set(at_run.clone()).await;
 			// Publish the last-known state before the command holds the session
 			// mutex, so parallel callers can still snapshot cwd/env.
-			crate::state::store_snapshot(
-				&state_cache,
-				Some(ShellStateSnapshot::capture(session)),
-			);
+			crate::state::store_snapshot(&state_cache, Some(ShellStateSnapshot::capture(session)));
 			// Ownership is marked under the lock before dispatch. Any abrupt
 			// exit (panic, hard abort, dropped caller) leaves it set, and the
 			// next lock holder invalidates exactly this core.
 			session.in_flight = true;
 			run_started.store(true, Ordering::SeqCst);
 			let result =
-				run_shell_command(session, &run_config, on_chunk, tokio_cancel, spawn_registry)
-					.await;
+				run_shell_command(session, &run_config, on_chunk, tokio_cancel, spawn_registry).await;
 			let cancelled = ct_wait.aborted();
-			let keepalive = result.as_ref().is_ok_and(|(exec, ..)| session_keepalive(exec));
+			let keepalive = result
+				.as_ref()
+				.is_ok_and(|(exec, ..)| session_keepalive(exec));
 			// Reset while still holding the lock: the next call must not inherit
 			// a shell an interrupted command left mid-pipeline.
 			if cancelled || !keepalive {
@@ -551,17 +556,10 @@ async fn run_shell_session(
 				crate::state::store_snapshot(&state_cache, None);
 			} else if let Some(session) = session_guard.as_mut() {
 				session.in_flight = false;
-				crate::state::store_snapshot(
-					&state_cache,
-					Some(ShellStateSnapshot::capture(session)),
-				);
+				crate::state::store_snapshot(&state_cache, Some(ShellStateSnapshot::capture(session)));
 			}
 			abort_state.clear_if(&at_run).await;
-			SessionRunOutcome::Completed {
-				result,
-				session_reset: cancelled || !keepalive,
-				cancelled,
-			}
+			SessionRunOutcome::Completed { result, session_reset: cancelled || !keepalive, cancelled }
 		}
 	});
 
@@ -626,7 +624,9 @@ async fn run_shell_session(
 			// core has the mark clear, so `try_lock` here can never clear a
 			// neighbour's healthy session.
 			if let Ok(mut session_guard) = session.try_lock()
-				&& session_guard.as_ref().is_some_and(|session| session.in_flight)
+				&& session_guard
+					.as_ref()
+					.is_some_and(|session| session.in_flight)
 			{
 				*session_guard = None;
 				crate::state::store_snapshot(&state_cache, None);
@@ -636,12 +636,12 @@ async fn run_shell_session(
 	};
 	match outcome {
 		SessionRunOutcome::CancelledBeforeStart(reason) => Ok(ShellRunResult {
-			exit_code:      None,
-			cancelled:      matches!(reason, AbortReason::Signal),
-			timed_out:      matches!(reason, AbortReason::Timeout),
-			session_reset:  false,
-			minimized:      None,
-			working_dir:    None,
+			exit_code:     None,
+			cancelled:     matches!(reason, AbortReason::Signal),
+			timed_out:     matches!(reason, AbortReason::Timeout),
+			session_reset: false,
+			minimized:     None,
+			working_dir:   None,
 		}),
 		SessionRunOutcome::Completed { result, session_reset, cancelled } => {
 			if cancelled {
@@ -659,9 +659,9 @@ async fn run_shell_session(
 			}
 			let (exec, minimized, working_dir) = result?;
 			Ok(ShellRunResult {
-				exit_code:     Some(exit_code(&exec)),
-				cancelled:     false,
-				timed_out:     false,
+				exit_code: Some(exit_code(&exec)),
+				cancelled: false,
+				timed_out: false,
 				session_reset,
 				working_dir,
 				minimized,
@@ -733,9 +733,9 @@ async fn run_shell_oneshot(
 		.unwrap_or_else(|err| Err(Error::msg(format!("Shell execution task failed: {err}"))));
 	let (exec, minimized, working_dir) = res?;
 	Ok(ShellExecuteResult {
-		exit_code:     Some(exit_code(&exec)),
-		cancelled:     false,
-		timed_out:     false,
+		exit_code: Some(exit_code(&exec)),
+		cancelled: false,
+		timed_out: false,
 		session_reset: false,
 		working_dir,
 		minimized,
@@ -806,12 +806,12 @@ async fn run_shell_oneshot_streams(
 		.unwrap_or_else(|err| Err(Error::msg(format!("Shell execution task failed: {err}"))));
 	let (exec, working_dir) = res?;
 	Ok(ShellExecuteResult {
-		exit_code:     Some(exit_code(&exec)),
-		cancelled:     false,
-		timed_out:     false,
+		exit_code: Some(exit_code(&exec)),
+		cancelled: false,
+		timed_out: false,
 		session_reset: false,
 		working_dir,
-		minimized:     None,
+		minimized: None,
 	})
 }
 
@@ -898,7 +898,10 @@ fn merge_path_values(_existing: &str, incoming: &str) -> String {
 /// already a PATH segment. No-op (verbatim PATH) when `PREFIX` is
 /// unset/empty or already present.
 fn prepend_prefix_bin_to_path(path: Option<&str>, prefix: Option<&str>) -> Option<String> {
-	let prefix = prefix.filter(|value| !value.is_empty())?;
+	// No PREFIX (or empty): verbatim PATH, and never invent one.
+	let Some(prefix) = prefix.filter(|value| !value.is_empty()) else {
+		return path.map(str::to_string);
+	};
 	let bin = std::path::Path::new(prefix).join("bin");
 	let Some(path) = path else {
 		return Some(bin.to_string_lossy().into_owned());
@@ -916,7 +919,6 @@ fn prepend_prefix_bin_to_path(path: Option<&str>, prefix: Option<&str>) -> Optio
 			.map_or_else(|_| path.to_string(), |joined| joined.to_string_lossy().into_owned()),
 	)
 }
-
 
 #[cfg(test)]
 async fn create_session(config: &ShellConfig) -> Result<ShellSessionCore> {
@@ -1020,7 +1022,8 @@ fn copy_env_into_shell(
 	{
 		merged_path = Some(value.to_string_lossy().into_owned());
 	}
-	merged_path = prepend_prefix_bin_to_path(merged_path.as_deref(), prefix.as_deref()).or(merged_path);
+	merged_path =
+		prepend_prefix_bin_to_path(merged_path.as_deref(), prefix.as_deref()).or(merged_path);
 
 	if let Some(path_value) = &merged_path {
 		let mut var = ShellVariable::new(ShellValue::String(path_value.clone()));
@@ -1096,8 +1099,7 @@ async fn create_session_for_run(
 	// `session_env` or a per-command `env` overlay applied below.
 	copy_env_into_shell(
 		&mut shell,
-		std::env::vars_os()
-			.filter(|(key, _)| key.to_str().is_some_and(is_allowlisted_ambient_env)),
+		std::env::vars_os().filter(|(key, _)| key.to_str().is_some_and(is_allowlisted_ambient_env)),
 	)?;
 
 	if let Some(env) = config.session_env.as_ref() {
@@ -2480,12 +2482,21 @@ mod tests {
 			Some(joined(&[&bin, &usr_bin]).as_str())
 		);
 		// PREFIX absent/empty: verbatim PATH, and no PATH invented.
-		assert_eq!(prepend_prefix_bin_to_path(Some(&usr_bin), None).as_deref(), Some(usr_bin.as_str()));
+		assert_eq!(
+			prepend_prefix_bin_to_path(Some(&usr_bin), None).as_deref(),
+			Some(usr_bin.as_str())
+		);
 		assert_eq!(prepend_prefix_bin_to_path(None, None), None);
-		assert_eq!(prepend_prefix_bin_to_path(Some(&usr_bin), Some("")).as_deref(), Some(usr_bin.as_str()));
+		assert_eq!(
+			prepend_prefix_bin_to_path(Some(&usr_bin), Some("")).as_deref(),
+			Some(usr_bin.as_str())
+		);
 		// Already present: verbatim, not duplicated.
 		let present = joined(&[&bin, &usr_bin]);
-		assert_eq!(prepend_prefix_bin_to_path(Some(&present), Some(&prefix)).as_deref(), Some(present.as_str()));
+		assert_eq!(
+			prepend_prefix_bin_to_path(Some(&present), Some(&prefix)).as_deref(),
+			Some(present.as_str())
+		);
 		// No PATH at all but PREFIX set: PATH is just $PREFIX/bin.
 		assert_eq!(prepend_prefix_bin_to_path(None, Some(&prefix)).as_deref(), Some(bin.as_str()));
 	}
@@ -5629,9 +5640,10 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 	/// Regression for the `suspended (tty input)` bug: an **interactive child
 	/// inside a pipeline** (`zsh -i ... | awk`) used to stay in the host
 	/// session, open `/dev/tty`, `tcsetpgrp` itself to the foreground, and
-	/// leave the embedded host (Aragent) stopped on its next tty read. The earlier
-	/// embedded-host fix carved pipelines out of `detach_session` because a
-	/// later stage that `setpgid`-joined a detached leader failed with EPERM.
+	/// leave the embedded host (Aragent) stopped on its next tty read. The
+	/// earlier embedded-host fix carved pipelines out of `detach_session`
+	/// because a later stage that `setpgid`-joined a detached leader failed
+	/// with EPERM.
 	///
 	/// This test boots a real embedded `BrushShell` and runs a two-stage
 	/// pipeline whose first stage prints its PID then sleeps (forwarded to us
@@ -5932,13 +5944,9 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 	#[cfg(unix)]
 	#[tokio::test(flavor = "multi_thread")]
 	async fn posix_env_variable_stays_unset_without_assignment() {
-		let (result, output) = run_command_capture(
-			"printf '%s' \"x${env:-unset}x\"",
-			None,
-			None,
-			CancelToken::default(),
-		)
-		.await;
+		let (result, output) =
+			run_command_capture("printf '%s' \"x${env:-unset}x\"", None, None, CancelToken::default())
+				.await;
 
 		assert_eq!(result.exit_code, Some(0));
 		assert_eq!(output, "xunsetx");

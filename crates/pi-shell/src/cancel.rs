@@ -98,6 +98,18 @@ impl CancelToken {
 		Self { deadline: timeout.map(|duration| Instant::now() + duration), flag: None }
 	}
 
+	/// Arms the call timeout (if any), keeping an earlier existing
+	/// deadline: the run aborts at whichever fires first.
+	pub fn tighten_timeout_ms(&mut self, timeout_ms: Option<u32>) {
+		if let Some(ms) = timeout_ms {
+			let candidate = Instant::now() + Duration::from_millis(u64::from(ms));
+			self.deadline = Some(match self.deadline {
+				Some(existing) if existing < candidate => existing,
+				_ => candidate,
+			});
+		}
+	}
+
 	pub fn heartbeat(&self) -> Result<()> {
 		if let Some(flag) = &self.flag
 			&& let Some(reason) = flag.cause()
