@@ -28,6 +28,55 @@ class UiHelpersTest {
     }
 
     @Test
+    fun fencedCodeBlockFollowsCommonMarkIndentAndCloserRules() {
+        // Opening fence indented <=3 strips up to that indent from
+        // content lines; a shorter/different closer stays content.
+        val indented = parseMarkdownBlocks("  ```\n  a\n b\nc\n  ```")
+        assertEquals(listOf<MarkdownBlock>(MarkdownBlock.CodeFence("", "a\nb\nc")), indented)
+        // Four-space-indented fence is not a fence (indented code).
+        val tooDeep = parseMarkdownBlocks("    ```\n    x\n    ```")
+        assertTrue(tooDeep.none { it is MarkdownBlock.CodeFence })
+        // Closing run must be at least as long and carry no info.
+        val longer = parseMarkdownBlocks("````\n```\n````")
+        assertEquals(
+            listOf<MarkdownBlock>(MarkdownBlock.CodeFence("", "```")),
+            longer,
+        )
+        // Tilde fences allow backticks in info and ignore backtick closers.
+        val tilde = parseMarkdownBlocks("~~~ info `backtick`\n```\n~~~~")
+        assertEquals(
+            listOf<MarkdownBlock>(MarkdownBlock.CodeFence("info `backtick`", "```")),
+            tilde,
+        )
+        // Unclosed fence runs to EOF.
+        val unclosed = parseMarkdownBlocks("```kotlin\nval x = 1")
+        assertEquals(
+            listOf<MarkdownBlock>(MarkdownBlock.CodeFence("kotlin", "val x = 1")),
+            unclosed,
+        )
+    }
+
+    @Test
+    fun parseFenceInfoSplitsLanguageTitleAndPath() {
+        assertEquals(FenceInfo("", null, null), parseFenceInfo("  "))
+        assertEquals(FenceInfo("python", "python", null), parseFenceInfo("python"))
+        assertEquals(
+            FenceInfo("kotlin", "Main.kt", "Main.kt"),
+            parseFenceInfo("kotlin title=\"Main.kt\""),
+        )
+        assertEquals(
+            FenceInfo("src/App.kt", "src/App.kt", "src/App.kt"),
+            parseFenceInfo("src/App.kt extra=1"),
+        )
+        // Path-looking title yields the file icon path while the
+        // highlighter still receives the first info word.
+        assertEquals(
+            FenceInfo("rust", "src/main.rs", "src/main.rs"),
+            parseFenceInfo("rust filename=src/main.rs"),
+        )
+    }
+
+    @Test
     fun parseMarkdownLinkAtExtractsLabelAndHttpUrl() {
         val single = "[Rust docs](https://doc.rust-lang.org/std/)"
         val link = parseMarkdownLinkAt(single, 0)

@@ -43,7 +43,7 @@ private fun fenceOpener(trimmed: String): Pair<Char, Int>? {
 
 private fun startsOtherMarkdownBlock(line: String): Boolean {
     val trimmed = line.trimStart()
-    return fenceOpener(trimmed) != null ||
+    return (leadingFenceIndent(line) <= MARKDOWN_MAX_FENCE_INDENT && fenceOpener(trimmed) != null) ||
         markdownHeadingMarker.containsMatchIn(trimmed) ||
         markdownHorizontalRule.matches(trimmed.trimEnd()) ||
         trimmed.startsWith(">") ||
@@ -58,6 +58,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     var inFence = false
     var fenceChar = '`'
     var fenceLength = MIN_FENCE_LENGTH
+    var fenceIndent = 0
     var fenceLang = ""
     val fenceBuf = mutableListOf<String>()
     var idx = 0
@@ -72,7 +73,8 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     while (idx < lines.size) {
         val rawLine = lines[idx]
         val trimmed = rawLine.trimStart()
-        val fence = fenceOpener(trimmed)
+        val indent = leadingFenceIndent(rawLine)
+        val fence = if (indent <= MARKDOWN_MAX_FENCE_INDENT) fenceOpener(trimmed) else null
         // A closer carries no info string: a longer fenced line with a
         // language (````markdown inside ```) is content, not a closer.
         val fenceMatches = fence != null &&
@@ -85,6 +87,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                 inFence = true
                 fenceChar = fence.first
                 fenceLength = fence.second
+                fenceIndent = indent
                 fenceLang = trimmed.substring(fence.second).trim()
                 fenceBuf.clear()
             } else {
@@ -95,6 +98,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                 inFence = false
                 fenceChar = '`'
                 fenceLength = MIN_FENCE_LENGTH
+                fenceIndent = 0
                 fenceLang = ""
                 fenceBuf.clear()
             }
@@ -102,7 +106,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
             continue
         }
         if (inFence) {
-            fenceBuf += rawLine
+            fenceBuf += stripFenceIndent(rawLine, fenceIndent)
             idx++
             continue
         }

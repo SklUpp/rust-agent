@@ -136,9 +136,9 @@ private data class FenceLineScan(
 )
 
 private fun scanFenceLine(input: String, start: Int, end: Int): FenceLineScan {
-    var first = start
-    while (first < end && input[first].isWhitespace()) first++
+    val (columns, first) = fenceIndentColumns(input, start, end)
     if (first >= end) return FenceLineScan(true, '\u0000', 0, false, true)
+    val tooIndented = columns > MARKDOWN_MAX_FENCE_INDENT
     val ch = input[first]
     val isFenceChar = ch == '`' || ch == '~'
     var runEnd = first
@@ -155,7 +155,7 @@ private fun scanFenceLine(input: String, start: Int, end: Int): FenceLineScan {
         if (!c.isWhitespace()) remainderBlank = false
         p++
     }
-    val opener = isFenceChar && run >= MARKDOWN_MIN_FENCE_RUN && !backtickInInfo
+    val opener = !tooIndented && isFenceChar && run >= MARKDOWN_MIN_FENCE_RUN && !backtickInInfo
     return FenceLineScan(false, ch, run, opener, remainderBlank)
 }
 

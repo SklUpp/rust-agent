@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,9 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
@@ -40,8 +37,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -52,8 +47,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -1178,6 +1171,51 @@ internal fun isFilePathCodeHint(hint: String): Boolean =
 
 private val CODE_HINT_EXTENSION = Regex("""^[^\s/\\]+\.[A-Za-z0-9]{1,8}$""")
 
+/** CommonMark fence info string split into the first info word (the
+ *  language/filename hint) and an optional GitHub-style `title=`/
+ *  `filename=` display title. Extra info words never reach the
+ *  highlighter or the header label. Pure. */
+internal data class FenceInfo(
+    val languageHint: String,
+    val displayLabel: String?,
+    val filePath: String?,
+)
+
+private const val FENCE_INFO_LIMIT = 2
+private const val FENCE_TITLE_GROUP_QUOTED = 1
+private const val FENCE_TITLE_GROUP_SINGLE = 2
+private const val FENCE_TITLE_GROUP_BARE = 3
+
+private val FENCE_TITLE = Regex(
+    """(?:^|\s)(?:title|filename|file|path)=(?:"([^"]*)"|'([^']*)'|(\S+))""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun parseFenceInfo(info: String): FenceInfo {
+    val trimmed = info.trim()
+    if (trimmed.isEmpty()) return FenceInfo("", null, null)
+    val firstWord = trimmed.split(Regex("""\s+"""), limit = FENCE_INFO_LIMIT).first()
+    val titleMatch = FENCE_TITLE.find(trimmed)
+    val title = titleMatch?.let { match ->
+        match.groups[FENCE_TITLE_GROUP_QUOTED]?.value
+            ?: match.groups[FENCE_TITLE_GROUP_SINGLE]?.value
+            ?: match.groups[FENCE_TITLE_GROUP_BARE]?.value
+    }?.takeIf { it.isNotBlank() }
+    val firstIsPath = isFilePathCodeHint(firstWord)
+    val languageHint = firstWord
+    val label = title ?: firstWord
+    val path = when {
+        title != null && isFilePathCodeHint(title) -> title
+        title == null && firstIsPath -> firstWord
+        else -> null
+    }
+    return FenceInfo(
+        languageHint = languageHint,
+        displayLabel = label.takeIf { it.isNotBlank() },
+        filePath = path,
+    )
+}
+
 /** Background luminance above which the active palette is light; used to
  *  pick the header/body tonal steps without reading system dark mode. */
 private const val LIGHT_BACKGROUND_LUMINANCE_THRESHOLD = 0.5f
@@ -1201,6 +1239,8 @@ fun CodeBlockCard(
     val dimens = LocalAragentDimensTokens.current
     val colorScheme = MaterialTheme.colorScheme
     val stripeColors = LocalAragentStripeColors.current
+    val fenceInfo = remember(language) { parseFenceInfo(language) }
+    val highlightLanguage = fenceInfo.languageHint
     val highlightPalette = remember(colorScheme, stripeColors) {
         SyntaxPalette(
             // Package 9 (owner): chat code monochrome; diff colours mirror
@@ -1215,21 +1255,13 @@ fun CodeBlockCard(
     }
     // Plain first frame; tokenization runs on Dispatchers.Default. The key
     // group resets state on content change so stale output never shows.
-    val highlightedCode = key(code, language, highlightPalette) {
+    val highlightedCode = key(code, highlightLanguage, highlightPalette) {
         produceState<AnnotatedString>(initialValue = AnnotatedString(code)) {
-            value = SyntaxHighlighter.highlight(code, language, highlightPalette)
+            value = SyntaxHighlighter.highlight(code, highlightLanguage, highlightPalette)
         }
     }.value
-    val languageLabel = language.trim().takeIf { it.isNotEmpty() }
-    val filePathLabel = languageLabel?.takeIf(::isFilePathCodeHint)
-    var wrapped by rememberSaveable { mutableStateOf(false) }
-    val copiedState = rememberCopiedState(code)
-    val copyText = rememberClipboardCopy()
-    val haptic = LocalHapticFeedback.current
-    val wrapLabel = stringResource(R.string.code_wrap)
-    val copyLabel = stringResource(R.string.copy_code)
-    val copiedLabel = stringResource(R.string.copied)
-    val iconSize = dimens.iconMd
+    val languageLabel = fenceInfo.displayLabel
+    val filePathLabel = fenceInfo.filePath
     val fileIconSize = dimens.iconSm
     val outline = colorScheme.outlineVariant
     // Tonal order keeps the container between the chat canvas and the
@@ -1246,47 +1278,6 @@ fun CodeBlockCard(
     } else {
         colorScheme.surfaceContainerLow
     }
-    val actions: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(
-                onClick = { wrapped = !wrapped },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(dimens.touchTarget),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.WrapText,
-                    contentDescription = wrapLabel,
-                    tint = if (wrapped) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(iconSize),
-                )
-            }
-            IconButton(
-                onClick = {
-                    copyText(code) { copiedState.markCopied() }
-                    haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                },
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(dimens.touchTarget),
-            ) {
-                Icon(
-                    imageVector = if (copiedState.copied) {
-                        AragentIcons.Outlined.Check
-                    } else {
-                        AragentIcons.Outlined.ContentCopy
-                    },
-                    contentDescription = if (copiedState.copied) copiedLabel else copyLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(iconSize),
-                )
-            }
-        }
-    }
     Surface(
         color = bodyColor,
         shape = RoundedCornerShape(6.dp),
@@ -1295,13 +1286,13 @@ fun CodeBlockCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (languageLabel != null) {
-                // Unified special-container header: file icon + start-
-                // truncated path (or language label) left, Wrap/Copy right.
+                // Compact CommonMark info-string header: optional file
+                // icon + one label line; no overlaid buttons.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(headerColor)
-                        .padding(start = spacing.sm, end = spacing.xs),
+                        .padding(horizontal = spacing.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (filePathLabel != null) {
@@ -1331,10 +1322,10 @@ fun CodeBlockCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    actions()
                 }
                 HorizontalDivider(color = outline)
             }
@@ -1343,32 +1334,15 @@ fun CodeBlockCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (wrapped) {
-                                    Modifier
-                                } else {
-                                    Modifier.horizontalScroll(rememberScrollState())
-                                },
-                            )
+                            .horizontalScroll(rememberScrollState())
                             .padding(spacing.sm),
                     ) {
                         Text(
                             text = highlightedCode,
                             style = AragentMono.bodyStyle(),
                             color = MaterialTheme.colorScheme.onSurface,
-                            softWrap = wrapped,
+                            softWrap = false,
                         )
-                    }
-                }
-                if (languageLabel == null) {
-                    // Unlabeled blocks render no empty header strip: the
-                    // actions float over the top-end corner of the body.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = spacing.xs, end = spacing.xs),
-                    ) {
-                        actions()
                     }
                 }
             }
