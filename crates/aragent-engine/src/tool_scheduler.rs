@@ -382,6 +382,22 @@ impl SessionActor {
 		// Remembered approvals skip the prompt, but protected
 		// writes always prompt regardless of the cache.
 		if !self.policy.protected_floor(&subjects) && self.policy.allow_always_matches(&subjects) {
+			// A remembered approval skips the prompt, so MCP trust
+			// must be re-verified here just like after an interactive
+			// Allow: a rug-pull/disable since the approval still
+			// fails closed before the port.
+			if prepared.name().starts_with("mcp__") {
+				if let Some(reason) = self.mcp_call_block_reason(prepared.name()).await {
+					tracing::info!(
+						ev = "approval.decision",
+						cid = %call.id,
+						tool = %prepared.name(),
+						decision = "mcp_blocked_after_approval",
+						reason = %reason,
+					);
+					return (ToolExecution::failed(ApiError::new(ErrorCode::Denied, reason)), false);
+				}
+			}
 			tracing::info!(
 				ev = "approval.remembered",
 				turn_id = %turn_id,
