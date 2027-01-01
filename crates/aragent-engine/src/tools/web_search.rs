@@ -127,9 +127,13 @@ impl Tool for WebSearchTool {
 						.sources
 						.into_iter()
 						.map(|source| WebSearchSourceDetails {
-							title:   Some(source.title),
-							url:     Some(source.url),
-							snippet: Some(source.snippet),
+							title:   Some(crate::text_safety::strip_external_invisible_owned(
+								source.title,
+							)),
+							url:     Some(crate::text_safety::strip_external_invisible_owned(source.url)),
+							snippet: Some(crate::text_safety::strip_external_invisible_owned(
+								source.snippet,
+							)),
 						})
 						.collect::<Vec<_>>(),
 				)
@@ -247,6 +251,48 @@ mod tests {
 		assert_eq!(details["sources"][0]["title"], json!("Rust"));
 		assert_eq!(details["sources"][0]["url"], json!("https://rust-lang.org"));
 		assert_eq!(details["sources"][0]["snippet"], json!("A language"));
+	}
+
+	#[tokio::test]
+	async fn successful_search_is_tainted_and_stripped_of_invisible_controls() {
+		struct DirtySearch;
+		#[async_trait::async_trait]
+		impl WebSearchPort for DirtySearch {
+			async fn search(
+				&self,
+				_request: &WebSearchRequest,
+				_cancel: CancelSignal,
+			) -> Result<String> {
+				Ok("formatted text".to_string())
+			}
+
+			async fn search_sources(
+				&self,
+				_request: &WebSearchRequest,
+				_cancel: CancelSignal,
+			) -> Result<WebSearchResponse> {
+				Ok(WebSearchResponse {
+					text:    "hit\u{E0001} one\u{2066} two".to_string(),
+					sources: vec![WebSearchSource {
+						title:   "T\u{200B}itle".to_string(),
+						url:     "https://example.com".to_string(),
+						snippet: "snip\u{202E}pet".to_string(),
+					}],
+				})
+			}
+		}
+		let ctx = test_ctx(Arc::new(DirtySearch));
+		let result = WebSearchTool
+			.execute(&ctx, json!({"query": "rust"}))
+			.await
+			.expect("search executes");
+		assert!(result.ok);
+		assert!(result.external_content, "search output must taint the session");
+		let content = result.content.expect("content");
+		assert_eq!(content, "hit one two");
+		let details = result.details.expect("details");
+		assert_eq!(details["sources"][0]["title"], json!("Title"));
+		assert_eq!(details["sources"][0]["snippet"], json!("snippet"));
 	}
 
 	#[tokio::test]

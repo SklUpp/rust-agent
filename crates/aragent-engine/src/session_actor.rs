@@ -426,6 +426,15 @@ impl SessionActor {
 		}
 	}
 
+	/// Recomputes session taint exactly from a journal prefix
+	/// (ATT-45 7.3): reopen seeds from the full journal so content
+	/// compacted out of history still taints; assign (not OR) so a
+	/// journal whose only external results are failures or that was
+	/// truncated by rewind does not false-taint.
+	pub(crate) fn seed_external_content_taint(&mut self, events: &[JournalEvent]) {
+		self.external_content_tainted = crate::text_safety::events_contain_external_content(events);
+	}
+
 	/// Current workspace-mutation epoch (see
 	/// [`Self::mutation_epoch`]).
 	pub(crate) fn mutation_epoch(&self) -> u32 {

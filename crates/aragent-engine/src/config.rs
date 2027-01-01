@@ -1245,6 +1245,7 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 			"discovery.project_config" => patch.discovery_project_config.is_some(),
 			"hooks.trust" => patch.hooks_trust.is_some(),
 			"hooks.soft_double_remind" => patch.hooks_soft_double_remind.is_some(),
+			"memory.allow_from_external_content" => patch.memory_allow_from_external_content.is_some(),
 			_ => false,
 		};
 		if present {
@@ -1718,6 +1719,34 @@ mod tests {
 	}
 
 	#[test]
+	fn allow_from_external_content_defaults_false_forbids_project_and_is_live() {
+		assert!(!AppConfig::default().memory_allow_from_external_content);
+		let meta =
+			crate::config_meta::key_meta("memory.allow_from_external_content").expect("meta row");
+		assert_eq!(meta.scope, ApplyScope::Live);
+		assert_eq!(meta.project_policy, ProjectPolicy::Forbid);
+
+		let parsed =
+			parse_config_text("[memory]\nallow_from_external_content = true\n").expect("parse");
+		assert_eq!(parsed.patch.memory_allow_from_external_content, Some(true));
+		assert!(parsed.warnings.is_empty(), "warnings: {:?}", parsed.warnings);
+		let mut config = AppConfig::default();
+		config.apply_patch(&parsed.patch);
+		assert!(config.memory_allow_from_external_content);
+		assert_eq!(config.diff_keys(&AppConfig::default()), vec![
+			"memory.allow_from_external_content"
+		]);
+		let report = diff_configs(&AppConfig::default(), &config);
+		assert_eq!(report.live_keys, vec!["memory.allow_from_external_content".to_string()]);
+
+		let mut project = parsed.patch;
+		let warnings = sanitize_project_patch(&mut project);
+		assert_eq!(project.memory_allow_from_external_content, None);
+		assert_eq!(warnings.len(), 1);
+		assert_eq!(warnings[0].key, "memory.allow_from_external_content");
+	}
+
+	#[test]
 	fn did_you_mean_matches_typos_and_prefixes() {
 		let candidates = vec!["edit.model_overrides".to_string(), "edit.mode".to_string()];
 		assert_eq!(did_you_mean("edit.mod", &candidates).as_deref(), Some("edit.mode"));
@@ -1782,6 +1811,7 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"checkpoints.excludes" => format!("{:?}", config.checkpoints_excludes),
 		"memory.enabled" => config.memory_enabled.to_string(),
 		"memory.recall_limit" => config.memory_recall_limit.to_string(),
+		"memory.allow_from_external_content" => config.memory_allow_from_external_content.to_string(),
 		"embeddings.backend" => "\"disabled\"".to_string(),
 		"embeddings.base_url" => "\"\" # unset".to_string(),
 		"embeddings.model" => "\"\" # unset".to_string(),

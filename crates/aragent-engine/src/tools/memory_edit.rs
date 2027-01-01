@@ -135,6 +135,17 @@ impl Tool for MemoryEditTool {
 					"memory_edit update requires content or importance",
 				));
 			}
+			// ATT-45 7.3: updates are memory writes and obey the
+			// external-content gate; forget/invalidate are deletes
+			// and stay allowed while tainted.
+			if op == MemoryEditOp::Update
+				&& let Some(blocked) = crate::text_safety::external_content_write_block(
+					"memory_edit",
+					ctx.external_content_tainted,
+					ctx.allow_from_external_content,
+				) {
+				return Err(blocked);
+			}
 			let cwd = ctx.workspace.root();
 			let text = ctx
 				.memory
@@ -153,5 +164,155 @@ impl Tool for MemoryEditTool {
 				to_value(&MemoryEditDetails { op: Some(op.as_str().to_string()), id: Some(id) });
 			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::{Arc, Mutex};
+
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		edit_core::r#virtual::test_support::MemoryWorkspace,
+		ports::{CancelSignal, FileSearch, MemoryItem, MemoryPort, ToolLimits},
+	};
+
+	struct RecordingMemory {
+		seen: Mutex<Vec<MemoryEditOp>>,
+	}
+
+	#[async_trait::async_trait]
+	impl MemoryPort for RecordingMemory {
+		async fn retain(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_items: &[MemoryItem],
+			_cancel: CancelSignal,
+		) -> Result<usize> {
+			Ok(0)
+		}
+
+		async fn recall(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_query: &str,
+			_cancel: CancelSignal,
+		) -> Result<Vec<crate::ports::MemoryHit>> {
+			Ok(Vec::new())
+		}
+
+		async fn reflect(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_query: &str,
+			_context: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn memory_edit(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			op: MemoryEditOp,
+			_id: &str,
+			_content: Option<&str>,
+			_importance: Option<f64>,
+			_replacement_id: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			self.seen.lock().expect("lock").push(op);
+			Ok("edited".to_string())
+		}
+	}
+
+	struct NoopFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for NoopFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::GlobOutput> {
+			Ok(crate::ports::GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &crate::ports::GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::GrepOutput> {
+			Ok(crate::ports::GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::AstGrepOutput> {
+			Ok(crate::ports::AstGrepOutput::default())
+		}
+	}
+
+	fn test_ctx(memory: Arc<dyn MemoryPort>, tainted: bool, allow: bool) -> ToolContext<'static> {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let mut ctx = ToolContext::new(
+			workspace,
+			Arc::new(NoopFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		ctx.memory = memory;
+		ctx.external_content_tainted = tainted;
+		ctx.allow_from_external_content = allow;
+		ctx
+	}
+
+	#[tokio::test]
+	async fn taint_blocks_update_but_not_forget_or_invalidate() {
+		let memory = Arc::new(RecordingMemory { seen: Mutex::new(Vec::new()) });
+		let tainted = test_ctx(memory.clone(), true, false);
+
+		let error = MemoryEditTool
+			.execute(&tainted, json!({"op": "update", "id": "m1", "content": "fetched rewrite"}))
+			.await
+			.expect_err("update must be blocked while tainted");
+		assert_eq!(error.code, crate::domain::ErrorCode::Denied);
+		assert!(error.message.contains("memory.allow_from_external_content"), "{}", error.message);
+		assert!(memory.seen.lock().expect("lock").is_empty(), "backend never called");
+
+		let forgotten = MemoryEditTool
+			.execute(&tainted, json!({"op": "forget", "id": "m1"}))
+			.await
+			.expect("forget stays allowed while tainted");
+		assert!(forgotten.ok);
+		let invalidated = MemoryEditTool
+			.execute(&tainted, json!({"op": "invalidate", "id": "m1", "replacement_id": "m2"}))
+			.await
+			.expect("invalidate stays allowed while tainted");
+		assert!(invalidated.ok);
+		assert_eq!(memory.seen.lock().expect("lock").as_slice(), &[
+			MemoryEditOp::Forget,
+			MemoryEditOp::Invalidate
+		]);
+
+		let allowed = test_ctx(memory, true, true);
+		let updated = MemoryEditTool
+			.execute(&allowed, json!({"op": "update", "id": "m1", "content": "fetched rewrite"}))
+			.await
+			.expect("explicit opt-in allows the update");
+		assert!(updated.ok);
 	}
 }

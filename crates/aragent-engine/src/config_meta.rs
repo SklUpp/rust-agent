@@ -451,6 +451,15 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"20 is a good default; larger values flood the result.",
 	),
 	key(
+		"memory.allow_from_external_content",
+		"memory",
+		Live,
+		Forbid,
+		"Allow memory writes (retain, memory_edit update) in sessions that contain external content.",
+		"False (default) blocks memory writes after web_fetch/web_search/MCP output reaches the \
+		 model; projects may not enable it. Applies live.",
+	),
+	key(
 		"embeddings.backend",
 		"embeddings",
 		Restart,

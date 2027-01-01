@@ -129,3 +129,147 @@ impl Tool for RetainTool {
 		})
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use std::sync::{Arc, Mutex};
+
+	use serde_json::json;
+
+	use super::*;
+	use crate::{
+		edit_core::r#virtual::test_support::MemoryWorkspace,
+		ports::{CancelSignal, FileSearch, MemoryPort, ToolLimits},
+	};
+
+	struct RecordingMemory {
+		retained: Mutex<usize>,
+	}
+
+	struct NoopFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for NoopFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::GlobOutput> {
+			Ok(crate::ports::GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &crate::ports::GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::GrepOutput> {
+			Ok(crate::ports::GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pat: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<crate::ports::AstGrepOutput> {
+			Ok(crate::ports::AstGrepOutput::default())
+		}
+	}
+
+	#[async_trait::async_trait]
+	impl MemoryPort for RecordingMemory {
+		async fn retain(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			items: &[MemoryItem],
+			_cancel: CancelSignal,
+		) -> Result<usize> {
+			*self.retained.lock().expect("lock") += items.len();
+			Ok(items.len())
+		}
+
+		async fn recall(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_query: &str,
+			_cancel: CancelSignal,
+		) -> Result<Vec<crate::ports::MemoryHit>> {
+			Ok(Vec::new())
+		}
+
+		async fn reflect(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_query: &str,
+			_context: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok(String::new())
+		}
+
+		async fn memory_edit(
+			&self,
+			_cwd: Option<&std::path::Path>,
+			_op: crate::ports::MemoryEditOp,
+			_id: &str,
+			_content: Option<&str>,
+			_importance: Option<f64>,
+			_replacement_id: Option<&str>,
+			_cancel: CancelSignal,
+		) -> Result<String> {
+			Ok("edited".to_string())
+		}
+	}
+
+	fn test_ctx(memory: Arc<dyn MemoryPort>, tainted: bool, allow: bool) -> ToolContext<'static> {
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		std::mem::forget(_tx);
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let mut ctx = ToolContext::new(
+			workspace,
+			Arc::new(NoopFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		ctx.memory = memory;
+		ctx.external_content_tainted = tainted;
+		ctx.allow_from_external_content = allow;
+		ctx
+	}
+
+	#[tokio::test]
+	async fn tainted_session_blocks_retain_until_external_content_allowed() {
+		let memory = Arc::new(RecordingMemory { retained: Mutex::new(0) });
+		let args = json!({"items": [{"content": "fetched fact"}]});
+
+		let blocked_ctx = test_ctx(memory.clone(), true, false);
+		let error = RetainTool
+			.execute(&blocked_ctx, args.clone())
+			.await
+			.expect_err("tainted + disallowed must block");
+		assert_eq!(error.code, crate::domain::ErrorCode::Denied);
+		assert!(error.message.contains("memory.allow_from_external_content"), "{}", error.message);
+		assert_eq!(*memory.retained.lock().expect("lock"), 0, "backend never called");
+
+		let allowed_ctx = test_ctx(memory.clone(), true, true);
+		let result = RetainTool
+			.execute(&allowed_ctx, args.clone())
+			.await
+			.expect("explicit opt-in allows the write");
+		assert!(result.ok);
+		assert_eq!(*memory.retained.lock().expect("lock"), 1);
+
+		let clean_ctx = test_ctx(memory, false, false);
+		let result = RetainTool
+			.execute(&clean_ctx, args)
+			.await
+			.expect("untainted session writes freely");
+		assert!(result.ok);
+	}
+}

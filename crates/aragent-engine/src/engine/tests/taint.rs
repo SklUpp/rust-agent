@@ -1,0 +1,116 @@
+//! ATT-45 7.3 external-content taint: deterministic session fold,
+//! journal seeding, and rewind recompute (no LLM involved).
+
+use std::sync::Arc;
+
+use super::*;
+
+fn tool_result(seq: u64, name: &str, ok: bool, external_content: bool) -> JournalEvent {
+	JournalEvent {
+		seq,
+		event_id: format!("ev-{seq}"),
+		ts: seq,
+		kind: EventKind::ToolResult {
+			turn_id: "t-1".to_string(),
+			data:    ToolResultData {
+				call_id: "call-1".to_string(),
+				name: Some(name.to_string()),
+				ok,
+				content: Some("fetched page".to_string()),
+				error: None,
+				truncated: false,
+				external_content,
+				edit_context_before: None,
+				edit_context_after: None,
+				details: None,
+				duration_ms: None,
+				step_index: 0,
+			},
+		},
+	}
+}
+
+#[test]
+fn successful_external_result_taints_stickily_and_seeds_from_journal() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-taint", events);
+	assert!(!actor.external_content_tainted);
+
+	actor.apply_history(&tool_result(1, "web_fetch", true, true));
+	assert!(actor.external_content_tainted, "fetch result taints the session");
+
+	// Compaction folds away earlier rows but never clears live taint:
+	// the summary may carry the fetched content.
+	actor.apply_history(&JournalEvent {
+		seq:      2,
+		event_id: "ev-2".to_string(),
+		ts:       2,
+		kind:     EventKind::ContextCompacted {
+			summary:             "summary mentioning the page".to_string(),
+			compacted_until_seq: 1,
+			tokens_before:       100,
+			tokens_after:        40,
+			model:               "m1".to_string(),
+		},
+	});
+	assert!(actor.external_content_tainted, "compaction must not untaint");
+
+	// Reopen: exact journal recompute (flag path and legacy name path).
+	let mut reopened = test_actor(&[]);
+	reopened.seed_external_content_taint(&[tool_result(1, "web_fetch", true, true)]);
+	assert!(reopened.external_content_tainted);
+	let mut legacy = test_actor(&[]);
+	legacy.seed_external_content_taint(&[tool_result(1, "mcp__srv__tool", true, false)]);
+	assert!(legacy.external_content_tainted, "legacy mcp__* success taints by name");
+	let mut failed_only = test_actor(&[]);
+	failed_only.seed_external_content_taint(&[tool_result(1, "web_search", false, false)]);
+	assert!(!failed_only.external_content_tainted, "failed fetch carries no body");
+	let mut local_only = test_actor(&[]);
+	local_only.seed_external_content_taint(&[tool_result(1, "read", true, false)]);
+	assert!(!local_only.external_content_tainted, "local reads never taint");
+}
+
+#[tokio::test]
+async fn rewind_before_fetch_untaints_and_rewind_after_keeps_taint() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-taint-rewind", Arc::clone(&events));
+	actor
+		.append_event(EventKind::UserMessage {
+			turn_id: "t1".to_string(),
+			data:    UserMessageData {
+				text:        "first".to_string(),
+				prompt_id:   Some("p1".to_string()),
+				attachments: Vec::new(),
+			},
+		})
+		.await
+		.expect("append user");
+	actor
+		.append_event(EventKind::ToolResult {
+			turn_id: "t1".to_string(),
+			data:    ToolResultData {
+				call_id:             "call-1".to_string(),
+				name:                Some("web_fetch".to_string()),
+				ok:                  true,
+				content:             Some("fetched page".to_string()),
+				error:               None,
+				truncated:           false,
+				external_content:    true,
+				edit_context_before: None,
+				edit_context_after:  None,
+				details:             None,
+				duration_ms:         None,
+				step_index:          0,
+			},
+		})
+		.await
+		.expect("append fetch result");
+	assert!(actor.external_content_tainted);
+
+	// Rewind to the user message discards the fetch tail: untainted.
+	actor
+		.apply_rewind(1, RewindMode::ChatOnly)
+		.await
+		.expect("rewind chat_only");
+	assert!(!actor.external_content_tainted, "discarded fetch must untaint");
+}
