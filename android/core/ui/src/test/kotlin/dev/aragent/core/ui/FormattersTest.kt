@@ -19,6 +19,19 @@ class FormattersTest {
         assertEquals("7%", formatContextPercent(contextPercent = 7, contextUsedTokens = 5L))
     }
     @Test
+    fun preciseContextPercentKeepsSubOnePercentChangesVisible() {
+        assertEquals("0.3%", formatContextPercentPrecise(0, 2_991L, 1_000_000L))
+        assertEquals("0.7%", formatContextPercentPrecise(0, 6_761L, 1_000_000L))
+        assertEquals("1.1%", formatContextPercentPrecise(1, 10_554L, 1_000_000L))
+        assertEquals("<0.1%", formatContextPercentPrecise(0, 4L, 1_000_000L))
+        assertEquals("0%", formatContextPercentPrecise(0, 0L, 1_000_000L))
+        assertEquals("10%", formatContextPercentPrecise(10, 100_000L, 1_000_000L))
+        assertEquals("42%", formatContextPercentPrecise(42, 84_000L, 200_000L))
+        assertEquals("<1%", formatContextPercentPrecise(0, 2_991L, null))
+        assertEquals("<1%", formatContextPercentPrecise(0, 2_991L, 0L))
+    }
+
+    @Test
     fun popupBackdropScrimDarkensAmoledCanvasHarderThanLight() {
         val amoled = popupBackdropScrim(
             background = Color.Black,

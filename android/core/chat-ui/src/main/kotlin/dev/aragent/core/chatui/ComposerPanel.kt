@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
@@ -218,7 +219,7 @@ fun ComposerPanel(
             .fillMaxWidth()
             .navigationBarsPadding()
             .then(if (applyImePadding) Modifier.imePadding() else Modifier),
-        shape = MaterialTheme.shapes.large,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(

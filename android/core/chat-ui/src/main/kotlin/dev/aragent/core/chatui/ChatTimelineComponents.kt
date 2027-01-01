@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
@@ -144,6 +146,20 @@ internal fun ChatAttachmentThumbnails(
 /** Width fraction of the widest user bubble (mockup: 88%). */
 private const val USER_BUBBLE_WIDTH_FRACTION = 0.88f
 
+private val USER_BUBBLE_SHAPE = RoundedCornerShape(
+    topStart = 12.dp,
+    topEnd = 12.dp,
+    bottomEnd = 3.dp,
+    bottomStart = 12.dp,
+)
+
+@Composable
+private fun userBubbleFill(isActionTargeted: Boolean): Color = if (isActionTargeted) {
+    MaterialTheme.colorScheme.surfaceContainerHigh
+} else {
+    MaterialTheme.colorScheme.surfaceContainerLow
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 @Suppress("FunctionNaming")
@@ -156,6 +172,7 @@ fun UserMessageBubble(
 ) {
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
+    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val haptic = LocalHapticFeedback.current
     // Mockup user bubble (variant A): L2 surface fill, no border,
@@ -163,7 +180,7 @@ fun UserMessageBubble(
     // right-aligned, capped at 88% of the row width. The 48dp
     // min-height stays as an invisible touch zone (visualRules:
     // keep the compact look, expand the touch area invisibly).
-    val (userBubbleShape, userBubbleColor) = userBubbleAppearance(isActionTargeted)
+    val userBubbleColor = userBubbleFill(isActionTargeted)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
         Box(
@@ -171,13 +188,13 @@ fun UserMessageBubble(
                 .align(Alignment.CenterEnd)
                 .widthIn(max = maxBubbleWidth)
                 .heightIn(min = 48.dp)
-                .clip(userBubbleShape)
-                .background(userBubbleColor, userBubbleShape)
+                .clip(USER_BUBBLE_SHAPE)
+                .background(userBubbleColor, USER_BUBBLE_SHAPE)
                 .combinedClickable(
                     onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onContextRequest(message)
+                        if (menuActions != null) menuExpanded = true else onContextRequest(message)
                     },
                 )
                 .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
@@ -208,27 +225,13 @@ fun UserMessageBubble(
                 }
             }
         }
+        MessageActions(
+            message = message,
+            menuActions = menuActions,
+            menuExpanded = menuExpanded,
+            onMenuExpandedChange = { menuExpanded = it },
+        )
     }
-}
-
-/** Bubble shape and fill: 12dp corners with a 3dp tail at bottom-end
- *  on the L2 surface; a targeted message (contextual action bar open)
- *  lifts the surface one tonal step so the selection is visible in
- *  both palettes. */
-@Composable
-private fun userBubbleAppearance(isActionTargeted: Boolean): Pair<RoundedCornerShape, Color> {
-    val shape = RoundedCornerShape(
-        topStart = 12.dp,
-        topEnd = 12.dp,
-        bottomEnd = 3.dp,
-        bottomStart = 12.dp,
-    )
-    val color = if (isActionTargeted) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    return shape to color
 }
 
 /** Compact-variant body text: capped at 4 lines with an expand toggle
@@ -290,6 +293,7 @@ fun AssistantMessageCard(
     isActionTargeted: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
+    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     // Assistant text and error bodies are always fully expanded (variant A);
     // only ThinkingBlock stays collapsible.
     val compact = menuActions != null
@@ -312,7 +316,7 @@ fun AssistantMessageCard(
 
     val longPressAction: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onContextRequest(message)
+        if (menuActions != null) menuExpanded = true else onContextRequest(message)
     }
     Box(
         modifier = Modifier
@@ -389,7 +393,7 @@ fun AssistantMessageCard(
 
                 if (message.thinking.isNotEmpty()) {
                     // Thinking text is not inline-selectable in the feed:
-                    // long-press opens the contextual bar and selection
+                    // long-press opens the message popup and selection
                     // lives in the modal sheet.
                     ThinkingBlock(
                         message = message,
@@ -423,6 +427,12 @@ fun AssistantMessageCard(
                 }
             }
         }
+        MessageActions(
+            message = message,
+            menuActions = menuActions,
+            menuExpanded = menuExpanded,
+            onMenuExpandedChange = { menuExpanded = it },
+        )
     }
 }
 
@@ -515,11 +525,10 @@ private fun collapseThinkingWhitespace(text: String): String {
  * Thought block on the shared tool-block template ([UnifiedBlockCard]),
  * padded 12dp from its 1.5dp guide so the rail never touches the label.
  * Collapsed is one muted line: "Thought <topic>" (or the streaming
- * label while active) with the chevron; expanded adds the duration fact
- * and renders the merged parts as a scrollable, lazily composed
- * [MarkdownText] (headings + soft inline code) bounded by
- * [LocalBlockMaxHeight]. Collapsed never invokes the markdown parser
- * and extracts its topic with plain string work.
+ * label while active) with the chevron; expanded hides the topic from the
+ * header and renders the merged parts below it as muted italic text in a
+ * scrollable body bounded by [LocalBlockMaxHeight]. Collapsed never
+ * invokes the markdown parser and extracts its topic with plain string work.
  */
 @Composable
 private fun ThinkingBlock(
@@ -537,6 +546,7 @@ private fun ThinkingBlock(
         if (active) "" else thinkingTopic(parts)
     }
     val title = when {
+        expanded -> thoughtLabel
         active -> streamingLabel
         topic.isBlank() -> thoughtLabel
         else -> "$thoughtLabel $topic"
@@ -554,11 +564,17 @@ private fun ThinkingBlock(
             softFollow = active,
             stateKey = message.id,
         ) {
-            MarkdownText(
-                text = bodyText,
-                modifier = Modifier.fillMaxWidth(),
-                selectable = selectable,
-            )
+            val body: @Composable () -> Unit = {
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (selectable) SelectionContainer { body() } else body()
         }
     }
     Box(

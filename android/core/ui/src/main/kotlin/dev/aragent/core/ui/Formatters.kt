@@ -86,6 +86,36 @@ fun formatContextPercent(contextPercent: Int, contextUsedTokens: Long): String =
         "${contextPercent.coerceAtLeast(0)}%"
     }
 
+private const val PERCENT_TENTHS_SCALE = 1_000L
+private const val PERCENT_TENTHS_PER_UNIT = 10L
+private const val PERCENT_SUB_TEN_TENTHS = 100L
+private const val PERCENT_ROUNDING_HALF = 5L
+
+/** Top-bar context label with one-decimal resolution below 10%: a 1M
+ *  window moves only 0.1% per ~1k prompt tokens, so integer truncation
+ *  would freeze the label at `<1%` across many turns. Falls back to
+ *  [formatContextPercent] when no engine/catalog window is known. */
+fun formatContextPercentPrecise(
+    contextPercent: Int,
+    contextUsedTokens: Long,
+    windowTokens: Long?,
+): String = when {
+    windowTokens == null || windowTokens <= 0L ->
+        formatContextPercent(contextPercent, contextUsedTokens)
+    contextUsedTokens <= 0L -> "0%"
+    else -> {
+        val capped = contextUsedTokens.coerceAtMost(windowTokens)
+        val tenths = (capped * PERCENT_TENTHS_SCALE + windowTokens / 2L) / windowTokens
+        when {
+            tenths <= 0L -> "<0.1%"
+            tenths < PERCENT_SUB_TEN_TENTHS ->
+                "${tenths / PERCENT_TENTHS_PER_UNIT}." +
+                    "${tenths % PERCENT_TENTHS_PER_UNIT}%"
+            else -> "${(tenths + PERCENT_ROUNDING_HALF) / PERCENT_TENTHS_PER_UNIT}%"
+        }
+    }
+}
+
 /** Backdrop scrim: black 72% on AMOLED, theme scrim 45% in light. */
 fun popupBackdropScrim(background: Color, scrim: Color): Color =
     if (background == Color.Black) {

@@ -11,13 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +47,7 @@ import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.modelDisplayName
 import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /** Status indicator shown instead of a status text label. */
@@ -215,18 +215,29 @@ fun ChatStatusBar(
             when (indicatorState) {
                 ComposerIndicatorState.Idle -> Box(
                     modifier = Modifier
-                        .size(LocalAragentSpacingTokens.current.sm)
+                        .size(13.dp)
                         .background(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f),
                             shape = CircleShape,
                         )
                         .semantics { contentDescription = statusDescription },
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                shape = CircleShape,
+                            ),
+                    )
+                }
                 ComposerIndicatorState.Working -> {
+                    val reduceMotion = rememberReduceMotion()
                     val transition = rememberInfiniteTransition(label = "workingPulse")
                     val pulse by transition.animateFloat(
-                        initialValue = WORKING_PULSE_MIN_ALPHA,
-                        targetValue = WORKING_PULSE_MAX_ALPHA,
+                        initialValue = if (reduceMotion) 1f else WORKING_PULSE_MIN_ALPHA,
+                        targetValue = if (reduceMotion) 1f else WORKING_PULSE_MAX_ALPHA,
                         animationSpec = infiniteRepeatable(
                             animation = tween(durationMillis = WORKING_PULSE_MS),
                             repeatMode = RepeatMode.Reverse,
@@ -235,15 +246,25 @@ fun ChatStatusBar(
                     )
                     Box(
                         modifier = Modifier
-                            .size(LocalAragentSpacingTokens.current.sm)
+                            .size(16.dp)
                             .graphicsLayer {
                                 alpha = pulse
                                 scaleX = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
                                 scaleY = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
                             }
-                            .background(color = statusColors.warning, shape = CircleShape)
+                            .background(
+                                color = statusColors.warning.copy(alpha = 0.22f),
+                                shape = CircleShape,
+                            )
                             .semantics { contentDescription = statusDescription },
-                    )
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(color = statusColors.warning, shape = CircleShape),
+                        )
+                    }
                 }
                 ComposerIndicatorState.Waiting -> Icon(
                     imageVector = AragentIcons.Outlined.Pause,
@@ -303,16 +324,23 @@ private fun ThinkingLevelSegment(
     if (onThinkingLevelChange == null) {
         Box(
             modifier = Modifier
-                .heightIn(min = ChatStatusBarTouchMinHeight)
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                .heightIn(min = ChatStatusBarTouchMinHeight),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Psychology,
-                contentDescription = description,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Psychology,
+                    contentDescription = description,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         return
     }
@@ -324,16 +352,23 @@ private fun ThinkingLevelSegment(
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
                 .clickable { showThinkingMenu = true }
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Psychology,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Psychology,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         DropdownMenu(expanded = showThinkingMenu, onDismissRequest = { showThinkingMenu = false }) {
             thinkingLevels.forEach { option ->
@@ -413,18 +448,15 @@ private fun ModelZone(
             .minimumInteractiveComponentSize()
             .heightIn(min = ChatStatusBarTouchMinHeight)
             .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
-            .padding(
-                horizontal = LocalAragentSpacingTokens.current.md,
-                vertical = LocalAragentSpacingTokens.current.sm,
-            )
             .semantics { contentDescription = modelDescription },
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(
-                LocalAragentSpacingTokens.current.xxs,
-            ),
+        Box(
+            modifier = Modifier
+                .height(34.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = modelDisplayName(model),
@@ -438,16 +470,6 @@ private fun ModelZone(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 200.dp),
             )
-            if (onModelClick != null) {
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(
-                        LocalAragentDimensTokens.current.iconSm,
-                    ),
-                )
-            }
         }
     }
 }
@@ -480,16 +502,23 @@ private fun PermissionModePill(
                         Modifier
                     },
                 )
-                .padding(horizontal = LocalAragentSpacingTokens.current.sm)
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Security,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                    .padding(horizontal = LocalAragentSpacingTokens.current.sm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Security,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         if (onPermissionModeChange != null) {
             PermissionModeDropdown(

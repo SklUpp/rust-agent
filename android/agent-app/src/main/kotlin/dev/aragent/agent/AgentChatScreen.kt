@@ -147,10 +147,7 @@ import dev.aragent.core.chatui.ChatTurnFooter
 import dev.aragent.core.chatui.LocalOpenChildSession
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
-import dev.aragent.core.chatui.MessageActionBar
-import dev.aragent.core.chatui.MessageActionBarState
 import dev.aragent.core.chatui.MessageMenuActions
-import dev.aragent.core.chatui.MessageSelectionSheet
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.LocalToolInspectOnToggle
 import dev.aragent.core.chatui.ToolExecutionCard
@@ -161,6 +158,7 @@ import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.formatContextPercent
+import dev.aragent.core.ui.formatContextPercentPrecise
 import dev.aragent.core.ui.popupBackdropScrim
 import dev.aragent.core.ui.formatRelativeAge
 import dev.aragent.core.ui.modelDisplayName
@@ -1062,7 +1060,7 @@ private fun ChatModelOption?.supportsImagesOrNullModelPermit(): Boolean =
 @Composable
 @Suppress("FunctionNaming")
 private fun TopBarContextMeter(
-    percent: Int,
+    fraction: Float,
     usedTokens: Long,
     cacheReadTokens: Long?,
     color: Color,
@@ -1071,10 +1069,9 @@ private fun TopBarContextMeter(
     BoxWithConstraints(
         modifier = modifier.height(TOPBAR_CONTEXT_BREAKDOWN_HEIGHT),
     ) {
-        val hasUsage = percent > 0 || usedTokens > 0L
+        val fillFraction = fraction.coerceIn(0f, 1f)
+        val hasUsage = fillFraction > 0f || usedTokens > 0L
         if (!hasUsage) return@BoxWithConstraints
-        val fillFraction = percent.coerceIn(0, TOPBAR_CONTEXT_PERCENT_MAX) /
-            TOPBAR_CONTEXT_PERCENT_MAX.toFloat()
         val fillWidth = maxOf(maxWidth * fillFraction, TOPBAR_CONTEXT_MIN_VISIBLE_FILL)
             .coerceAtMost(maxWidth)
         val cacheFraction = cacheReadTokens
@@ -1194,20 +1191,15 @@ private fun ChatContent(
     otherSheetOpen: Boolean = false,
 ) {
     val listState = rememberLazyListState()
-    // Context Used popup and compact confirmation stay hoisted so neither
-    // is reset by recomposition of the conditional TopBar action.
+    // Context Used popup and compact confirmation stay hoisted per
+    // session so neither resets on unrelated recomposition.
     var contextUsedExpanded by remember(state.sessionId) { mutableStateOf(false) }
     var compactConfirmVisible by remember(state.sessionId) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     val attachScope = rememberCoroutineScope()
-    var actionBarState by remember(state.sessionId) { mutableStateOf(MessageActionBarState()) }
-    val actionBarMessage = actionBarState.message
     var dismissedCompactionWarnKey by remember(state.sessionId) { mutableStateOf<String?>(null) }
     var dismissedCompactionFeedbackKey by remember(state.sessionId) { mutableStateOf<String?>(null) }
-    BackHandler(enabled = actionBarMessage != null) {
-        actionBarState = actionBarState.dismiss()
-    }
     val currentModelForPicker = state.modelOptions.firstOrNull {
         it.modelId == state.model || it.label == state.model || "${it.provider}/${it.modelId}" == state.model
     }
@@ -1661,8 +1653,6 @@ private fun ChatContent(
             }
         }
         val latestCacheReadTokens = state.lastRequestCacheReadTokens
-        // A targeted message swaps the TopBar for the contextual action bar.
-        if (actionBarMessage == null) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1701,6 +1691,15 @@ private fun ChatContent(
                     ctxPercent >= TOPBAR_CONTEXT_WARNING_PERCENT -> LocalStatusColors.current.warning
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
+                val ctxWindow = state.contextWindowTokens
+                    ?: currentModelForPicker?.contextWindow?.takeIf { it > 0L }
+                val ctxFraction = if (ctxWindow != null && ctxWindow > 0L) {
+                    (state.contextUsedTokens.toDouble() / ctxWindow.toDouble())
+                        .toFloat()
+                        .coerceIn(0f, 1f)
+                } else {
+                    (ctxPercent / TOPBAR_CONTEXT_PERCENT_MAX.toFloat()).coerceIn(0f, 1f)
+                }
                 val ctxDescription = stringResource(R.string.context_warn_info_description)
                 val ctxBreakdownDescription = if (ctxBreakdown != null) {
                     contextBreakdownDescription(ctxBreakdown)
@@ -1716,7 +1715,11 @@ private fun ChatContent(
                 // an integer 0 reads as "ctx <1%", never a raw 0%.
                 val ctxText = stringResource(
                     R.string.chat_status_context,
-                    formatContextPercent(ctxPercent, state.contextUsedTokens),
+                    formatContextPercentPrecise(
+                        ctxPercent,
+                        state.contextUsedTokens,
+                        ctxWindow,
+                    ),
                 )
                 // Unframed (no clip/background): the clickable row
                 // owns a guaranteed fixed slot so percent changes
@@ -1739,7 +1742,7 @@ private fun ChatContent(
                     ),
                 ) {
                     TopBarContextMeter(
-                        percent = ctxPercent,
+                        fraction = ctxFraction,
                         usedTokens = state.contextUsedTokens,
                         cacheReadTokens = latestCacheReadTokens,
                         color = ctxColor,
@@ -1899,14 +1902,6 @@ private fun ChatContent(
                         ContextProviderTotal(tokens = it, percent = state.contextPercent)
                     },
                 ),
-            )
-        }
-        } else {
-            MessageActionBar(
-                message = actionBarMessage,
-                menuActions = menuActions,
-                onDismiss = { actionBarState = actionBarState.dismiss() },
-                onSelect = { actionBarState = actionBarState.openSelection() },
             )
         }
         val drillTop = state.drillStack.lastOrNull()
@@ -2142,9 +2137,7 @@ private fun ChatContent(
                             is ChatTimelineItem.Message -> TimelineMessage(
                                 message = entry.message,
                                 menuActions = menuActions,
-                                onLongPress = { actionBarState = actionBarState.show(it) },
                                 thinkingParts = row.thinkingParts,
-                                isActionTargeted = actionBarMessage?.id == entry.message.id,
                             )
                             is ChatTimelineItem.Tool -> StandaloneToolCard(
                                 tool = entry.tool,
@@ -2222,18 +2215,6 @@ private fun ChatContent(
                     }
                 }
             }
-            }
-            if (actionBarMessage != null) {
-                // Tap-outside dismiss for the contextual action bar: covers
-                // only the feed area, never the TopBar slot.
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { actionBarState = actionBarState.dismiss() },
-                )
             }
             // TopBar scrim appears only once the feed can scroll back to
             // older rows: hairline plus a 10dp fade from the scrim token.
@@ -2838,21 +2819,6 @@ private fun ChatContent(
                 },
             )
         }
-        val selectionMessage = actionBarState.message
-        if (selectionMessage != null && actionBarState.selectionOpen) {
-            MessageSelectionSheet(
-                text = selectionMessage.text,
-                onDismiss = { actionBarState = actionBarState.closeSelection() },
-                onCopy = {
-                    menuActions.onCopy(selectionMessage)
-                    actionBarState = actionBarState.dismiss()
-                },
-                onQuote = {
-                    menuActions.onQuote?.invoke(selectionMessage)
-                    actionBarState = actionBarState.dismiss()
-                },
-            )
-        }
     }
 }
 
@@ -3007,35 +2973,27 @@ private fun PendingConfigBadgeText(labelRes: Int) {
 private fun TimelineMessage(
     message: ChatMessage,
     menuActions: MessageMenuActions,
-    onLongPress: (ChatMessage) -> Unit,
     thinkingParts: List<String> = emptyList(),
-    isActionTargeted: Boolean = false,
 ) {
     val context = LocalContext.current
     when (message.role) {
         "user" -> UserMessageBubble(
             message = message,
-            onContextRequest = onLongPress,
             menuActions = menuActions,
-            isActionTargeted = isActionTargeted,
             stagedThumbnailDecoder = { stagedPath ->
                 decodeStagedThumbnail(context, stagedPath)
             },
         )
         "assistant" -> AssistantMessageCard(
             message = message,
-            onContextRequest = onLongPress,
             menuActions = menuActions,
             thinkingParts = thinkingParts.ifEmpty { null },
-            isActionTargeted = isActionTargeted,
         )
         "status", "cancel", "compaction" -> TimelineNotice(message)
         else -> AssistantMessageCard(
             message = message,
-            onContextRequest = onLongPress,
             menuActions = menuActions,
             thinkingParts = thinkingParts.ifEmpty { null },
-            isActionTargeted = isActionTargeted,
         )
     }
 }
@@ -3059,39 +3017,31 @@ private fun TimelineNotice(message: ChatMessage) {
         message.text,
     )
     if (compaction) {
-        Column(
+        val summary = if (message.text.isNotBlank()) "$label ${message.text}" else label
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = noticeDescription },
-            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-            ) {
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-            }
-            if (message.text.isNotBlank()) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFeatureSettings = "tnum",
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+            )
+            HorizontalDivider(
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
         }
         return
     }

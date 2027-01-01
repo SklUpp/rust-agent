@@ -915,9 +915,9 @@ internal fun stateWithLastRequestCacheRead(
  *  stored engine-reported window, so a context-less final reply still
  *  refreshes the pill with that request's load — never the turn
  *  summary's cross-step Σ. Breakdown is an estimate this fold cannot
- * supply, so it keeps the live value. Failed/cancelled turns, and
- * completed turns without recorded tokens or a window, leave the
- * state untouched (no invented data). */
+ *  supply, so it keeps the live value. Used tokens refresh even while
+ *  the window is unknown (a later catalog window can then resolve the
+ *  percent); only percent is left untouched without a window. */
 @Suppress("ReturnCount")
 internal fun stateWithTurnFinishedContext(
     state: AgentChatUiState,
@@ -926,9 +926,8 @@ internal fun stateWithTurnFinishedContext(
     if (status != TurnStatus.Completed) return state
     val tokens = state.lastAssistantPromptTokens ?: return state
     val percent = resolvedContextPercent(null, tokens, state.contextWindowTokens)
-    percent ?: return state
     return state.copy(
-        contextPercent = percent,
+        contextPercent = percent ?: state.contextPercent,
         contextUsedTokens = tokens,
     )
 }

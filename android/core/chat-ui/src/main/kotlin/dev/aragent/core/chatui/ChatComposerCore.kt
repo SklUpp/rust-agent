@@ -122,7 +122,7 @@ internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
     wasVisible && !isVisible
 
 /** Painted send/stop chip inside the 48dp touch target. */
-private val COMPOSER_SEND_VISUAL_SIZE = 36.dp
+private val COMPOSER_SEND_VISUAL_SIZE = 32.dp
 
 /** One face-swapping primary button: aborting spinner while cancelling, a
  *  stop affordance while streaming an empty draft, otherwise send/steer
@@ -426,7 +426,7 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    // 36dp painted chip inside the 48dp touch target.
+                    // 32dp painted chip inside the 48dp touch target.
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -456,6 +456,7 @@ fun ChatComposerCore(
                         },
                         modifier = Modifier
                             .size(LocalAragentDimensTokens.current.touchTarget)
+                            .padding(bottom = LocalAragentSpacingTokens.current.xs)
                             .then(
                                 if (action == ComposerAction.Cancelling) {
                                     Modifier.semantics {

@@ -1,7 +1,6 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,72 +14,43 @@ class MessageActionBarTest {
     ) = ChatMessage(id = id, role = role, text = text)
 
     @Test
-    fun userActionSetMatchesPlanOrder() {
+    fun userPopupListsEveryAction() {
         assertEquals(
             listOf(
-                MessageAction.Back,
-                MessageAction.Copy,
-                MessageAction.Select,
-                MessageAction.Fork,
-                MessageAction.Rewind,
+                MessageContextAction.CopyText,
+                MessageContextAction.CopyMarkdown,
+                MessageContextAction.SelectFragment,
+                MessageContextAction.Quote,
+                MessageContextAction.Rewind,
+                MessageContextAction.Branch,
             ),
-            messageActionSet("user"),
+            messageContextActions(message(role = "user"), hasQuote = true, hasRewind = true),
         )
     }
 
     @Test
-    fun assistantActionSetMatchesPlanOrder() {
+    fun assistantPopupOmitsRewindAndOptionalQuote() {
         assertEquals(
             listOf(
-                MessageAction.Back,
-                MessageAction.CopyMarkdown,
-                MessageAction.Select,
-                MessageAction.More,
+                MessageContextAction.CopyText,
+                MessageContextAction.CopyMarkdown,
+                MessageContextAction.SelectFragment,
+                MessageContextAction.Branch,
             ),
-            messageActionSet("assistant"),
+            messageContextActions(message(role = "assistant"), hasQuote = false, hasRewind = true),
         )
     }
 
     @Test
-    fun nonUserRoleUsesAssistantActionSet() {
-        assertEquals(messageActionSet("assistant"), messageActionSet("system"))
-    }
-
-    @Test
-    fun openTargetsMessageWithoutSelectionSheet() {
-        val target = message()
-        val state = MessageActionBarState().show(target)
-        assertTrue(state.barVisible)
-        assertEquals(target, state.message)
-        assertFalse(state.selectionOpen)
-    }
-
-    @Test
-    fun openSelectionRequiresTargetAndCloseKeepsBar() {
-        val empty = MessageActionBarState().openSelection()
-        assertFalse(empty.barVisible)
-        assertFalse(empty.selectionOpen)
-
-        val target = message()
-        val selecting = MessageActionBarState().show(target).openSelection()
-        assertTrue(selecting.selectionOpen)
-        assertEquals(target, selecting.message)
-
-        val closedSheet = selecting.closeSelection()
-        assertFalse(closedSheet.selectionOpen)
-        assertEquals(target, closedSheet.message)
-        assertTrue(closedSheet.barVisible)
-    }
-
-    @Test
-    fun dismissClearsTargetAndSelection() {
-        val dismissed = MessageActionBarState()
-            .show(message())
-            .openSelection()
-            .dismiss()
-        assertFalse(dismissed.barVisible)
-        assertNull(dismissed.message)
-        assertFalse(dismissed.selectionOpen)
+    fun blankTextStillOffersRewindAndBranch() {
+        assertEquals(
+            listOf(MessageContextAction.Branch),
+            messageContextActions(message(role = "assistant", text = "  "), hasQuote = true, hasRewind = true),
+        )
+        assertEquals(
+            listOf(MessageContextAction.Rewind, MessageContextAction.Branch),
+            messageContextActions(message(role = "user", text = "  "), hasQuote = true, hasRewind = true),
+        )
     }
 
     @Test

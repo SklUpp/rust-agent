@@ -266,7 +266,7 @@ class Att45ContextRefreshTest {
             listOf(turnFinishedJson(status = "completed", summaryInputTokens = 30_000)),
         )
         assertNull(after.contextPercent)
-        assertEquals(0L, after.contextUsedTokens)
+        assertEquals(30_000L, after.contextUsedTokens)
     }
 
     @Test
