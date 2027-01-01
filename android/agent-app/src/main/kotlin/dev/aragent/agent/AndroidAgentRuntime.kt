@@ -485,12 +485,18 @@ internal class AndroidAgentRuntime(
      *  from the sessions dir parent and sweeps it at startup. */
     private val stagingDir: File = File(appContext.filesDir, "agent/staging")
 
+    /** App-private default workspace root shared with the native bridge. */
+    private val defaultWorkspaceDir: File =
+        File(appContext.filesDir, "agent/workspace/default").apply { mkdirs() }
+
     private val stagingSupport = AttachmentStagingSupport(stagingDir)
 
     override suspend fun stageAttachment(bytes: ByteArray): String? =
         stagingSupport.stageAttachment(bytes)
 
     override fun stagingDir(): File = stagingDir
+
+    override fun workspaceDir(): File = defaultWorkspaceDir
 
     override suspend fun stageAttachmentStream(
         input: java.io.InputStream,
@@ -553,7 +559,7 @@ internal class AndroidAgentRuntime(
                 currentCoroutineContext().ensureActive()
 
                 val sessionsDir = File(appContext.filesDir, "agent/sessions").apply { mkdirs() }
-                val workspaceDir = File(appContext.filesDir, "agent/workspace/default").apply { mkdirs() }
+                val workspaceDir = defaultWorkspaceDir
 
                 val deferred = CompletableDeferred<IAgentService>()
                 val serviceConnection = object : ServiceConnection {

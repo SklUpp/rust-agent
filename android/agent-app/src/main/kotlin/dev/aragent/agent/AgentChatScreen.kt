@@ -646,6 +646,7 @@ fun AgentChatScreen(
         ),
         gesturesEnabled = state.destination != AppDestination.Providers &&
             state.destination != AppDestination.Diagnostics &&
+            state.destination != AppDestination.Files &&
             !state.connecting,
         drawerContent = {
             AgentSidebar(
@@ -669,6 +670,12 @@ fun AgentChatScreen(
                     scope.launch {
                         drawerState.close()
                         viewModel.openDiagnostics()
+                    }
+                },
+                onFiles = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openFiles()
                     }
                 },
                 onNewSession = {
@@ -698,9 +705,12 @@ fun AgentChatScreen(
         BackHandler(
             enabled = state.destination == AppDestination.Providers ||
                 state.destination == AppDestination.Diagnostics ||
+                state.destination == AppDestination.Files ||
                 state.drillStack.isNotEmpty(),
         ) {
-            if (state.drillStack.isNotEmpty()) {
+            if (state.destination == AppDestination.Files) {
+                viewModel.closeFiles()
+            } else if (state.drillStack.isNotEmpty()) {
                 viewModel.closeDrillIn()
             } else when (state.destination) {
                 AppDestination.Providers -> viewModel.closeProviders()
@@ -715,7 +725,14 @@ fun AgentChatScreen(
                 .consumeWindowInsets(padding)
                 .imePadding(),
         ) {
-            if (state.destination == AppDestination.Diagnostics) {
+            if (state.destination == AppDestination.Files) {
+                AgentFilesScreen(
+                    rootDir = viewModel.workspaceDirectory(),
+                    mutationsAllowed = workspaceMutationsAllowed(state.running, state.sessionBusy),
+                    onBack = viewModel::closeFiles,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (state.destination == AppDestination.Diagnostics) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
@@ -2646,7 +2663,8 @@ private fun ChatContent(
                 !askSheetCollapsed &&
                 !otherSheetOpen &&
                 state.destination != AppDestination.Sessions &&
-                state.destination != AppDestination.Diagnostics
+                state.destination != AppDestination.Diagnostics &&
+                state.destination != AppDestination.Files
             if (askSheetVisible) {
                 askSaveableStateHolder.SaveableStateProvider(ask.requestId) {
                     AskSheet(

@@ -59,6 +59,7 @@ internal fun AgentSidebar(
     onSessions: () -> Unit,
     onProviders: () -> Unit,
     onDiagnostics: () -> Unit,
+    onFiles: () -> Unit = {},
     onNewSession: () -> Unit = {},
     onOpenRecentSession: (UiSession) -> Unit = {},
     onOpenSessionInfo: (UiSession) -> Unit = {},
@@ -164,6 +165,12 @@ internal fun AgentSidebar(
                     icon = AragentIcons.Outlined.Router,
                     enabled = canMutateSession,
                     onClick = onProviders,
+                )
+                ActionRow(
+                    label = stringResource(R.string.files_title),
+                    icon = AragentIcons.Outlined.FolderOpen,
+                    enabled = true,
+                    onClick = onFiles,
                 )
                 ActionRow(
                     label = stringResource(R.string.diagnostics_title),

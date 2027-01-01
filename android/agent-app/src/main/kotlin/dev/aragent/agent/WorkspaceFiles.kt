@@ -1,3 +1,5 @@
+@file:Suppress("LongParameterList", "NestedBlockDepth", "TooGenericExceptionCaught", "TooManyFunctions")
+
 package dev.aragent.agent
 
 import java.io.ByteArrayOutputStream
@@ -10,7 +12,6 @@ import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.nio.file.FileAlreadyExistsException
@@ -337,11 +338,7 @@ private fun createDirectoryChain(canonicalRoot: File, relative: Path): Boolean {
 }
 
 private fun ensureDirectoryChain(canonicalRoot: File, directory: File): Boolean {
-    val relative = try {
-        canonicalRoot.toPath().relativize(directory.toPath())
-    } catch (error: IllegalArgumentException) {
-        null
-    }
+    val relative = runCatching { canonicalRoot.toPath().relativize(directory.toPath()) }.getOrNull()
     val ready = if (relative == null) false else createDirectoryChain(canonicalRoot, relative)
     return ready
 }
@@ -395,7 +392,11 @@ private fun buildWorkspaceEntries(directory: File, relativeDir: String, showHidd
     }
 }
 
-private fun listWorkspaceEntries(rootFile: File, relativeDir: String, showHidden: Boolean): Result<List<WorkspaceEntry>> {
+private fun listWorkspaceEntries(
+    rootFile: File,
+    relativeDir: String,
+    showHidden: Boolean,
+): Result<List<WorkspaceEntry>> {
     val canonicalRoot = rootFile.canonicalFile
     val directory = resolveWorkspacePath(rootFile, relativeDir, allowEmpty = true)
     val rootReady = ensureCanonicalRoot(canonicalRoot)
@@ -418,22 +419,20 @@ private fun containsBinaryControl(text: String): Boolean {
     return binary
 }
 
+private fun decodeStrictUtf8(bytes: ByteArray): String? {
+    val decoder = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+    return runCatching { decoder.decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull()
+}
+
 private fun decodeWorkspaceText(bytes: ByteArray, size: Long): WorkspaceReadResult {
-    var result: WorkspaceReadResult
-    try {
-        val decoder = StandardCharsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val text = decoder.decode(ByteBuffer.wrap(bytes)).toString()
-        result = if (containsBinaryControl(text)) {
+    val text = decodeStrictUtf8(bytes)
+    return when {
+        text == null || containsBinaryControl(text) ->
             WorkspaceReadResult.Binary(size, lenientPreview(bytes, WORKSPACE_PREVIEW_MAX_BYTES))
-        } else {
-            WorkspaceReadResult.Text(text, size)
-        }
-    } catch (error: CharacterCodingException) {
-        result = WorkspaceReadResult.Binary(size, lenientPreview(bytes, WORKSPACE_PREVIEW_MAX_BYTES))
+        else -> WorkspaceReadResult.Text(text, size)
     }
-    return result
 }
 
 private fun classifyWorkspaceBytes(file: File, bytes: ByteArray): WorkspaceReadResult {
@@ -537,7 +536,8 @@ private fun writeWorkspaceText(rootFile: File, relativePath: String, content: St
         }
         target == null -> Result.failure(IllegalArgumentException("invalid workspace path: $relativePath"))
         target.isDirectory -> Result.failure(IllegalArgumentException("path is a directory: $relativePath"))
-        target.exists() && !target.isFile -> Result.failure(IllegalArgumentException("not a regular file: $relativePath"))
+        target.exists() && !target.isFile ->
+            Result.failure(IllegalArgumentException("not a regular file: $relativePath"))
         else -> writeWorkspaceTextAtomically(target, bytes, rootFile.canonicalFile)
     }
     return result
@@ -690,27 +690,29 @@ private fun collectWalkEntries(sourceDirectory: File): List<WalkEntry> {
     return collected
 }
 
+private fun stripLeadingDotSlash(value: String): String {
+    var path = value
+    while (path.startsWith("./")) {
+        path = path.drop(2)
+    }
+    return path
+}
+
+private fun hasInvalidZipSegment(rawSegments: List<String>): Boolean =
+    rawSegments.any { segment ->
+        segment == ".." || (segment.isNotEmpty() && segment != "." && validateWorkspaceName(segment) != null)
+    }
+
 private fun normalizedZipEntryName(rawName: String): String? {
-    val withoutTrailingSlash = if (rawName.endsWith("/")) rawName.dropLast(1) else rawName
-    var pathPart = withoutTrailingSlash
-    while (pathPart.startsWith("./")) {
-        pathPart = pathPart.drop(2)
-    }
-    val rawSegments = pathPart.split('/')
-    val hasDotDot = rawSegments.any { segment -> segment == ".." }
-    val hasInvalidSegment = rawSegments.any { segment ->
-        segment.isNotEmpty() && segment != "." && validateWorkspaceName(segment) != null
-    }
+    val rawSegments = stripLeadingDotSlash(rawName.removeSuffix("/")).split('/')
     val segments = rawSegments.filter { segment -> segment.isNotEmpty() && segment != "." }
-    val forbiddenPrefix = rawName.startsWith("/") || hasDrivePrefix(rawName)
-    val forbiddenCharacter = rawName.contains('\\') || rawName.contains('\u0000')
-    val result = when {
-        rawName.isEmpty() || segments.isEmpty() -> null
-        forbiddenPrefix || forbiddenCharacter -> null
-        hasDotDot || hasInvalidSegment -> null
-        else -> segments.joinToString("/")
-    }
-    return result
+    val forbidden = rawName.isEmpty() ||
+        rawName.startsWith("/") ||
+        hasDrivePrefix(rawName) ||
+        rawName.contains('\\') ||
+        rawName.contains('\u0000') ||
+        hasInvalidZipSegment(rawSegments)
+    return if (forbidden || segments.isEmpty()) null else segments.joinToString("/")
 }
 
 private fun isHeavyZipEntry(normalizedName: String, options: ZipImportOptions): Boolean {
@@ -783,20 +785,24 @@ private fun collectSymlinkNames(zipFile: File, totalEntries: Int, centralOffset:
     return names
 }
 
-private fun readSymlinkNamesFromCentralDirectory(zipFile: File, buffer: ByteBuffer, eocdOffset: Int): Set<String> {
+private fun readSymlinkNamesFromCentralDirectory(
+    zipFile: File,
+    buffer: ByteBuffer,
+    eocdOffset: Int,
+): Set<String>? {
     val totalEntries = readUnsignedShort(buffer, eocdOffset + ZIP_EOCD_TOTAL_ENTRIES_OFFSET)
     val centralSize = readUnsignedInt(buffer, eocdOffset + ZIP_EOCD_CENTRAL_SIZE_OFFSET)
     val centralOffset = readUnsignedInt(buffer, eocdOffset + ZIP_EOCD_CENTRAL_OFFSET_OFFSET)
     val unsupportedZip64 = totalEntries == ZIP64_ENTRIES_SENTINEL ||
         centralSize == ZIP64_WHOLE_VALUE_SENTINEL ||
         centralOffset == ZIP64_WHOLE_VALUE_SENTINEL
-    val names = if (unsupportedZip64) emptySet() else collectSymlinkNames(zipFile, totalEntries, centralOffset)
+    val names = if (unsupportedZip64) null else collectSymlinkNames(zipFile, totalEntries, centralOffset)
     return names
 }
 
-private fun parseSymlinkZipEntryNames(zipFile: File): Set<String> {
+private fun parseSymlinkZipEntryNames(zipFile: File): Set<String>? {
     val length = zipFile.length()
-    var names: Set<String> = emptySet()
+    var names: Set<String>? = null
     if (length >= ZIP_EOCD_MIN_SIZE) {
         val searchSize = minOf(length, (ZIP_EOCD_MAX_COMMENT_SIZE + ZIP_EOCD_MIN_SIZE).toLong())
         val bytes = ByteArray(searchSize.toInt())
@@ -813,15 +819,7 @@ private fun parseSymlinkZipEntryNames(zipFile: File): Set<String> {
     return names
 }
 
-private fun symlinkZipEntryNames(zipFile: File): Set<String> {
-    var names: Set<String> = emptySet()
-    try {
-        names = parseSymlinkZipEntryNames(zipFile)
-    } catch (error: IOException) {
-        names = emptySet()
-    }
-    return names
-}
+private fun symlinkZipEntryNames(zipFile: File): Set<String>? = parseSymlinkZipEntryNames(zipFile)
 
 private data class ZipTempCopyOutcome(val file: File?, val failure: ImportResult?)
 
@@ -1088,16 +1086,21 @@ private fun importZipFromTemp(
 ): ImportResult {
     var result: ImportResult
     try {
-        val context = ZipImportContext(
-            workspace,
-            targetDir,
-            options,
-            isCancelled,
-            onProgress,
-            symlinkZipEntryNames(tempFile),
-            ZipImportState(),
-        )
-        result = importZipEntries(tempFile, context)
+        val symlinkNames = symlinkZipEntryNames(tempFile)
+        if (symlinkNames == null) {
+            result = ImportResult.Failure("not a supported zip archive")
+        } else {
+            val context = ZipImportContext(
+                workspace,
+                targetDir,
+                options,
+                isCancelled,
+                onProgress,
+                symlinkNames,
+                ZipImportState(),
+            )
+            result = importZipEntries(tempFile, context)
+        }
     } catch (error: IOException) {
         result = ImportResult.Failure(error.message ?: "cannot import zip")
     } finally {

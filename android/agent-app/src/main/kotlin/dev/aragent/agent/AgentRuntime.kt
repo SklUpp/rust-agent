@@ -83,6 +83,9 @@ interface AgentRuntime {
     /** Private staging directory for [stageAttachmentStream] spills. */
     fun stagingDir(): java.io.File? = null
 
+    /** App-private default workspace root (contains user project files). */
+    fun workspaceDir(): java.io.File? = null
+
     /** Best-effort delete of a previously staged attachment by name. */
     fun deleteStagedAttachment(name: String) {}
 

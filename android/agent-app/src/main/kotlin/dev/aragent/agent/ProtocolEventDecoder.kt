@@ -479,7 +479,7 @@ internal class ProtocolEventDecoder(
                 is AgentEvent.ToolUpdate -> {
                     flushDeltas()
                     flushReasoning()
-                    toolUpdates.append(event)
+                    if (!staleBatch(event)) toolUpdates.append(event)
                 }
                 else -> {
                     flushAllStreaming()

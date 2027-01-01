@@ -641,6 +641,7 @@ internal fun appDestinationKey(destination: AppDestination): String = when (dest
     AppDestination.Sessions -> "sessions"
     AppDestination.Providers -> "providers"
     AppDestination.Diagnostics -> "diagnostics"
+    AppDestination.Files -> "files"
 }
 
 /** Inverse of [appDestinationKey]; null/unknown keys fall back to Chat. */
@@ -648,6 +649,7 @@ internal fun appDestinationForKey(key: String?): AppDestination = when (key) {
     "sessions" -> AppDestination.Sessions
     "providers" -> AppDestination.Providers
     "diagnostics" -> AppDestination.Diagnostics
+    "files" -> AppDestination.Files
     else -> AppDestination.Chat
 }
 
@@ -1580,6 +1582,16 @@ class AgentChatViewModel(
     fun closeDiagnostics() {
         _state.update { it.dismissDiagnosticsDestination() }
     }
+
+    fun openFiles() {
+        _state.update { it.copy(destination = AppDestination.Files) }
+    }
+
+    fun closeFiles() {
+        _state.update { it.dismissFilesDestination() }
+    }
+
+    fun workspaceDirectory(): java.io.File? = runtime.workspaceDir()
 
     /**
      * Restores a persisted destination (process death) from the screen's
