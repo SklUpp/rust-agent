@@ -191,6 +191,8 @@ pub struct McpCallView {
 	pub content:            Vec<McpContentView>,
 	/// Structured content, if the server returned any.
 	pub structured_content: Option<Value>,
+	/// Provenance of `structured_content`.
+	pub structured_taint:   McpTaintView,
 	/// Whether the tool reported an error.
 	pub is_error:           bool,
 }
@@ -211,6 +213,8 @@ pub struct McpContentView {
 	pub name:      Option<String>,
 	/// Base64 payload, for binary kinds.
 	pub data:      Option<String>,
+	/// Provenance of this chunk.
+	pub taint:     McpTaintView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -410,22 +414,25 @@ fn map_content(chunk: &ContentChunk) -> McpContentView {
 			uri:       None,
 			name:      None,
 			data:      None,
+			taint:     McpTaintView::from(&text.taint),
 		},
-		ContentChunk::Image { mime_type, data, .. } => McpContentView {
+		ContentChunk::Image { mime_type, data, taint } => McpContentView {
 			kind:      "image".to_owned(),
 			text:      None,
 			mime_type: Some(mime_type.clone()),
 			uri:       None,
 			name:      None,
 			data:      Some(data.clone()),
+			taint:     McpTaintView::from(taint),
 		},
-		ContentChunk::Audio { mime_type, data, .. } => McpContentView {
+		ContentChunk::Audio { mime_type, data, taint } => McpContentView {
 			kind:      "audio".to_owned(),
 			text:      None,
 			mime_type: Some(mime_type.clone()),
 			uri:       None,
 			name:      None,
 			data:      Some(data.clone()),
+			taint:     McpTaintView::from(taint),
 		},
 		ContentChunk::EmbeddedText { uri, mime_type, text, .. } => McpContentView {
 			kind:      "embedded-text".to_owned(),
@@ -434,34 +441,40 @@ fn map_content(chunk: &ContentChunk) -> McpContentView {
 			uri:       Some(uri.clone()),
 			name:      None,
 			data:      None,
+			taint:     McpTaintView::from(&text.taint),
 		},
-		ContentChunk::EmbeddedBlob { uri, mime_type, data, .. } => McpContentView {
+		ContentChunk::EmbeddedBlob { uri, mime_type, data, taint } => McpContentView {
 			kind:      "embedded-blob".to_owned(),
 			text:      None,
 			mime_type: mime_type.clone(),
 			uri:       Some(uri.clone()),
 			name:      None,
 			data:      Some(data.clone()),
+			taint:     McpTaintView::from(taint),
 		},
-		ContentChunk::ResourceLink { uri, name, .. } => McpContentView {
+		ContentChunk::ResourceLink { uri, name, taint } => McpContentView {
 			kind:      "resource-link".to_owned(),
 			text:      None,
 			mime_type: None,
 			uri:       Some(uri.clone()),
 			name:      Some(clean_external_text(name).text),
 			data:      None,
+			taint:     McpTaintView::from(taint),
 		},
 	}
 }
 
 fn call_view(outcome: ToolCallOutcome) -> McpCallView {
+	let content = outcome.content.iter().map(map_content).collect();
+	let structured_taint = McpTaintView::from(&outcome.structured_taint);
 	McpCallView {
-		server:             outcome.server,
-		name:               outcome.raw_name,
-		exposed_name:       outcome.exposed_name,
-		content:            outcome.content.iter().map(map_content).collect(),
+		server: outcome.server,
+		name: outcome.raw_name,
+		exposed_name: outcome.exposed_name,
+		content,
 		structured_content: outcome.structured_content,
-		is_error:           outcome.is_error,
+		structured_taint,
+		is_error: outcome.is_error,
 	}
 }
 
@@ -686,28 +699,50 @@ impl McpHost {
 
 	/// Connect when needed, restoring the persisted pins into the
 	/// client so its call-time rug-pull check uses the host baseline.
-	async fn ensure_connected(&mut self, id: &str) -> Result<(), McpHostError> {
+	/// A fresh connection is listed once before it is marked connected:
+	/// the client call gate fails closed unless the latest listing is
+	/// cached, so without this the first call after load/reconnect would
+	/// be rejected (and falsely latch a rug pull) even for an unchanged,
+	/// pinned server. Returns the fresh listing when this call connected
+	/// the server so callers do not list twice.
+	async fn ensure_connected(
+		&mut self,
+		id: &str,
+	) -> Result<Option<Vec<ToolDescriptor>>, McpHostError> {
 		let (config, pins) = {
 			let state = self
 				.servers
 				.get(id)
 				.ok_or_else(|| McpHostError::UnknownServer(id.to_owned()))?;
 			if state.client.is_some() {
-				return Ok(());
+				return Ok(None);
 			}
 			(state.config.clone(), self.pins.get(id).cloned().unwrap_or_default())
 		};
 		let options = self.build_connect_options();
 		let provider = self.token_provider.as_deref();
 		match McpClient::connect(&config, &options, provider).await {
-			Ok(client) => {
+			Ok(mut client) => {
 				client.restore_pins(pins);
-				if let Some(state) = self.servers.get_mut(id) {
-					state.client = Some(client);
-					state.status = STATUS_CONNECTED.to_owned();
-					state.error = None;
+				match client.list_tools_all().await {
+					Ok(tools) => {
+						if let Some(state) = self.servers.get_mut(id) {
+							state.client = Some(client);
+							state.status = STATUS_CONNECTED.to_owned();
+							state.error = None;
+						}
+						Ok(Some(tools))
+					},
+					Err(error) => {
+						let _ = client.close().await;
+						let message = bounded(format!("{error}"));
+						if let Some(state) = self.servers.get_mut(id) {
+							state.status = STATUS_ERROR.to_owned();
+							state.error = Some(message.clone());
+						}
+						Err(McpHostError::Connect(message))
+					},
 				}
-				Ok(())
 			},
 			Err(error) => {
 				let message = bounded(format!("{error}"));
@@ -765,25 +800,32 @@ impl McpHost {
 			}
 			return;
 		}
-		if self.ensure_connected(id).await.is_err() {
-			return;
-		}
-		let Some(client) = self.take_client(id) else {
-			return;
-		};
-		match client.list_tools_all().await {
-			Ok(tools) => {
-				self.put_client(id, client);
-				self.ingest(id, &tools);
-			},
-			Err(error) => {
-				drop(client);
-				if let Some(state) = self.servers.get_mut(id) {
-					state.clear_listing();
-					state.status = STATUS_ERROR.to_owned();
-					state.error = Some(bounded(format!("{error}")));
+		let listed = match self.ensure_connected(id).await {
+			Ok(Some(tools)) => Some(tools),
+			Ok(None) => {
+				let Some(client) = self.take_client(id) else {
+					return;
+				};
+				match client.list_tools_all().await {
+					Ok(tools) => {
+						self.put_client(id, client);
+						Some(tools)
+					},
+					Err(error) => {
+						drop(client);
+						if let Some(state) = self.servers.get_mut(id) {
+							state.clear_listing();
+							state.status = STATUS_ERROR.to_owned();
+							state.error = Some(bounded(format!("{error}")));
+						}
+						None
+					},
 				}
 			},
+			Err(_) => None,
+		};
+		if let Some(tools) = listed {
+			self.ingest(id, &tools);
 		}
 	}
 
@@ -867,21 +909,28 @@ impl McpHost {
 		if expected_hash.trim() != current {
 			return Err(McpHostError::TrustHashMismatch);
 		}
-		self.ensure_connected(server).await?;
-		let Some(client) = self.take_client(server) else {
-			return Err(McpHostError::Connect("server is not connected".to_owned()));
-		};
-		let tools = match client.list_tools_all().await {
-			Ok(tools) => tools,
-			Err(error) => {
-				drop(client);
-				let message = bounded(format!("{error}"));
-				if let Some(state) = self.servers.get_mut(server) {
-					state.clear_listing();
-					state.status = STATUS_ERROR.to_owned();
-					state.error = Some(message.clone());
+		let tools = match self.ensure_connected(server).await? {
+			Some(tools) => tools,
+			None => {
+				let Some(client) = self.take_client(server) else {
+					return Err(McpHostError::Connect("server is not connected".to_owned()));
+				};
+				match client.list_tools_all().await {
+					Ok(tools) => {
+						self.put_client(server, client);
+						tools
+					},
+					Err(error) => {
+						drop(client);
+						let message = bounded(format!("{error}"));
+						if let Some(state) = self.servers.get_mut(server) {
+							state.clear_listing();
+							state.status = STATUS_ERROR.to_owned();
+							state.error = Some(message.clone());
+						}
+						return Err(McpHostError::Connect(message));
+					},
 				}
-				return Err(McpHostError::Connect(message));
 			},
 		};
 		let mut store = ToolPinStore::new();
@@ -969,7 +1018,7 @@ impl McpHost {
 		if denied == Some(true) {
 			return Err(McpHostError::ToolDenied(bounded(format!("{server}:{raw_tool}"))));
 		}
-		self.ensure_connected(server).await?;
+		let _ = self.ensure_connected(server).await?;
 		check_cancelled(cancelled)?;
 		let Some(client) = self.take_client(server) else {
 			return Err(McpHostError::Connect("server is not connected".to_owned()));
