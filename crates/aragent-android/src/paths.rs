@@ -215,6 +215,21 @@ impl ContainedRoot {
 		let Some(sub) = sub.filter(|value| !value.trim().is_empty()) else {
 			return Ok(self.root.clone());
 		};
+		// Models sometimes echo the host workspace root as an absolute
+		// path even though prompts only carry a relative label. Treat an
+		// absolute path under the canonical workspace root as relative
+		// (same rule `resolve_cwd` applies) instead of stripping the
+		// leading slash and looking for a nonexistent nested tree.
+		if abs == AbsPath::StripLeadingSlash
+			&& let Ok(rest) = Path::new(sub).strip_prefix(&self.root)
+		{
+			if rest.as_os_str().is_empty() {
+				return Ok(self.root.clone());
+			}
+			if let Some(relative) = rest.to_str() {
+				return self.relative(relative, AbsPath::Reject, Missing::Ok);
+			}
+		}
 		self.relative(sub, abs, Missing::Ok)
 	}
 
@@ -538,6 +553,21 @@ mod tests {
 				.resolve_sub(Some("/nope/deep.txt"), AbsPath::StripLeadingSlash)
 				.expect("missing"),
 			canonical_root.join("nope/deep.txt")
+		);
+		// Absolute host path under the workspace root maps to the same
+		// contained path as its relative form (subagent glob echo).
+		let absolute_file = root.join("sub/f.txt");
+		assert_eq!(
+			contained
+				.resolve_sub(Some(absolute_file.to_str().expect("utf8")), AbsPath::StripLeadingSlash)
+				.expect("root absolute"),
+			fs::canonicalize(root.join("sub/f.txt")).expect("canonical")
+		);
+		assert_eq!(
+			contained
+				.resolve_sub(Some(root.to_str().expect("utf8")), AbsPath::StripLeadingSlash)
+				.expect("root itself"),
+			canonical_root
 		);
 		let _ = fs::remove_dir_all(&root);
 	}

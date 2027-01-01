@@ -150,6 +150,20 @@ pub(crate) fn ymd_from_ms(ts: u64) -> String {
 	format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Prompt-facing workspace label: host-absolute workspace paths are
+/// private to the host (Android app data, user home) and must never be
+/// echoed into model context or leak back into tool arguments. Absolute
+/// paths collapse to the current-directory marker `.`; relative labels
+/// pass through unchanged.
+pub(crate) fn prompt_workspace_name(workspace_name: &str) -> &str {
+	let trimmed = workspace_name.trim();
+	if trimmed.is_empty() || !std::path::Path::new(trimmed).is_absolute() {
+		trimmed
+	} else {
+		"."
+	}
+}
+
 /// Prepends the deterministic date/cwd reminder to a copy of the first user
 /// message (OMP TS `date-cwd-reminder.ts` behavior): never journaled, keeps
 /// the system blocks byte-stable across steps of a turn. The date comes from
@@ -176,6 +190,7 @@ pub(crate) fn prepended_first_user(
 	} else {
 		created_at
 	};
+	let cwd = prompt_workspace_name(cwd);
 	message.text =
 		format!("Date (UTC): {}\nWorkspace: {}\n\n{}", ymd_from_ms(timestamp), cwd, message.text);
 	Some((index, message))
@@ -245,6 +260,7 @@ fn assemble_context_bands_with_caps(
 	memory_cap_bytes: usize,
 ) -> BandSet {
 	let skills_index = skills_index.trim();
+	let workspace_name = prompt_workspace_name(workspace_name);
 	let dynamic = memory_band_with_cap(memory_index, memory_cap_bytes);
 	let has_workspace_block = !frozen.is_empty()
 		|| !stable.is_empty()
@@ -563,7 +579,7 @@ mod tests {
 			prepended_first_user(&history, "/ws", FIXED_TS).expect("real user msg");
 		assert_eq!(index, 2);
 		assert!(message.text.starts_with("Date (UTC): 2024-01-15\n"));
-		assert!(message.text.contains("\nWorkspace: /ws\n\n"));
+		assert!(message.text.contains("\nWorkspace: .\n\n"));
 		assert!(message.text.ends_with("the real prompt"));
 		// Pure: the input history is untouched.
 		assert_eq!(history[2].text, "the real prompt");
@@ -592,6 +608,19 @@ mod tests {
 		assert!(prepended_first_user(&[], "/ws", FIXED_TS).is_none());
 		let only_assistant = vec![msg(MessageRole::Assistant, "hi")];
 		assert!(prepended_first_user(&only_assistant, "/ws", FIXED_TS).is_none());
+	}
+
+	#[test]
+	fn prompt_workspace_name_hides_absolute_host_paths() {
+		assert_eq!(prompt_workspace_name("/data/user/0/dev.aragent.agent/files"), ".");
+		assert_eq!(prompt_workspace_name("ws"), "ws");
+		assert_eq!(prompt_workspace_name("  my-project  "), "my-project");
+		let history = vec![msg(MessageRole::User, "hello")];
+		let message = prepended_first_user(&history, "/data/user/0/app/ws", FIXED_TS)
+			.expect("user msg")
+			.1;
+		assert!(message.text.contains("\nWorkspace: .\n\n"));
+		assert!(!message.text.contains("/data/user/0"));
 	}
 
 	fn sample_bands(memory: &str, model: &str) -> BandSet {
