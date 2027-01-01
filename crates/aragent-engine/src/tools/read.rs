@@ -776,7 +776,9 @@ fn render_ranges(result: &ReadRangesResult) -> (String, Option<String>, Vec<Opti
 	let mut notices: Vec<String> = Vec::new();
 	for slice in &result.slices {
 		let range = slice.range;
-		if range.start > result.total_lines {
+		// A capped count is only the scanned prefix: a range past it
+		// is not known to be past EOF, so never claim a total here.
+		if !result.total_lines_capped && range.start > result.total_lines {
 			notices.push(format!(
 				"[Range {range} is beyond end of file ({} lines total); skipped]",
 				result.total_lines
@@ -896,7 +898,13 @@ async fn read_internal(
 					&& slice.content.is_empty()
 					&& slice.range.start > result.total_lines =>
 			{
-				if result.total_lines == 0 {
+				if result.total_lines_capped {
+					format!(
+						"Line {} is beyond the scanned prefix ({} lines scanned). The file exceeds the \
+						 read cap, so its total line count is unknown.",
+						slice.range.start, result.total_lines
+					)
+				} else if result.total_lines == 0 {
 					format!(
 						"Line {} is beyond end of file (0 lines total). The artifact is empty.",
 						slice.range.start
@@ -1636,6 +1644,41 @@ mod tests {
 				.as_str()
 				.expect("note")
 				.contains("beyond end of file")
+		);
+	}
+
+	#[test]
+	fn render_ranges_never_reports_capped_prefix_as_total() {
+		// Oversized-file streaming read of `:1-10`: only 10 lines were
+		// scanned, so total_lines=10 is a capped prefix count, not the
+		// file's line total. Rendering must not claim "10 lines total"
+		// or treat a range past the prefix as past EOF.
+		let capped = ReadRangesResult {
+			total_lines:        10,
+			total_lines_capped: true,
+			slices:             vec![
+				crate::ports::ReadRangeSlice {
+					range:   LineRange { start: 1, end: Some(10) },
+					content: "line\n".repeat(10),
+				},
+				crate::ports::ReadRangeSlice {
+					range:   LineRange { start: 99, end: Some(100) },
+					content: String::new(),
+				},
+			],
+		};
+		let (content, note, line_map) = render_ranges(&capped);
+		assert!(content.contains("1|line"), "{content}");
+		assert!(content.contains("10|line"), "{content}");
+		assert!(!content.contains("lines total"), "{content}");
+		assert_eq!(note, None);
+		assert_eq!(line_map.len(), 10);
+		// Same shape with an exact count keeps the past-EOF notice.
+		let exact = ReadRangesResult { total_lines_capped: false, ..capped };
+		let (_, note, _) = render_ranges(&exact);
+		assert!(
+			note.expect("past-EOF notice").contains("(10 lines total)"),
+			"exact count must still report its total"
 		);
 	}
 

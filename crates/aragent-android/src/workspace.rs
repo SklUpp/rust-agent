@@ -603,8 +603,14 @@ impl AppPrivateWorkspace {
 		}
 		// Oversized files (> MAX_READ_BYTES): do not drain the rest of
 		// the file to EOF just to compute total_lines — report the
-		// prefix scanned up to the last requested range instead.
-		Ok(ReadRangesResult { total_lines: line_no.saturating_sub(1), slices })
+		// prefix scanned up to the last requested range instead, and
+		// flag the count as capped (partial) unless EOF was reached,
+		// so callers do not present the prefix as the file's total.
+		Ok(ReadRangesResult {
+			total_lines: line_no.saturating_sub(1),
+			total_lines_capped: !eof,
+			slices,
+		})
 	}
 }
 
@@ -2017,9 +2023,35 @@ mod tests {
 			.await
 			.expect("ranges");
 		assert_eq!(result.total_lines, 1_100_000);
+		assert!(!result.total_lines_capped, "EOF reached: the count is exact");
 		assert_eq!(result.slices[0].content, "line\nline\n");
 		assert_eq!(result.slices[1].content, "line\n");
 		assert_eq!(result.slices[2].content, "");
+		let _ = fs::remove_dir_all(&root);
+	}
+
+	#[tokio::test]
+	async fn read_ranges_caps_total_lines_for_oversized_prefix_read() {
+		let root = temp_root();
+		fs::create_dir_all(&root).expect("root");
+		let workspace = AppPrivateWorkspace::new(root.clone()).expect("workspace");
+		// > MAX_READ_BYTES so the streaming path runs; reading only
+		// `:1-10` stops far short of EOF, so the scanned prefix (10)
+		// must be flagged capped rather than reported as the total.
+		let mut text = String::new();
+		for _ in 0..1_100_000 {
+			text.push_str("line\n");
+		}
+		assert!(text.len() as u64 > MAX_READ_BYTES);
+		fs::write(root.join("big.txt"), &text).expect("write");
+		let result = workspace
+			.read_ranges("big.txt", &[LineRange { start: 1, end: Some(10) }])
+			.await
+			.expect("ranges");
+		assert!(result.total_lines_capped, "partial scan must be flagged capped");
+		assert_eq!(result.total_lines, 10);
+		assert_eq!(result.slices.len(), 1);
+		assert_eq!(result.slices[0].content, "line\n".repeat(10));
 		let _ = fs::remove_dir_all(&root);
 	}
 	#[tokio::test]

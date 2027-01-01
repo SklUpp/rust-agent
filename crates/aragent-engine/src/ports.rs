@@ -452,10 +452,17 @@ pub struct ReadRangeSlice {
 /// `split_inclusive('\n')`, like [`slice_read_text`]) plus one slice
 /// per merged range, in ascending order. A range starting past EOF
 /// yields an empty slice so callers can render a past-EOF notice.
+///
+/// When the host stops scanning before EOF (oversized-file streaming
+/// reads), `total_lines_capped` is set and `total_lines` is only the
+/// prefix scanned so far — not the file's line count. Callers must
+/// not report it as a total (no "N lines total", no past-EOF claim
+/// based on it) while the flag is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRangesResult {
-	pub total_lines: usize,
-	pub slices:      Vec<ReadRangeSlice>,
+	pub total_lines:        usize,
+	pub total_lines_capped: bool,
+	pub slices:             Vec<ReadRangeSlice>,
 }
 
 impl ReadRangesResult {
@@ -494,7 +501,7 @@ pub fn slice_read_ranges(text: &str, ranges: &[LineRange]) -> Result<ReadRangesR
 		let content: String = segments.iter().skip(skip).take(take).copied().collect();
 		slices.push(ReadRangeSlice { range, content });
 	}
-	Ok(ReadRangesResult { total_lines, slices })
+	Ok(ReadRangesResult { total_lines, total_lines_capped: false, slices })
 }
 
 /// Whole-file read cap shared by workspace hosts: a whole-file read

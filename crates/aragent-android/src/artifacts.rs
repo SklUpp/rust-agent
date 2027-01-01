@@ -1023,7 +1023,7 @@ fn stream_ranges(
 		})?;
 		slices.push(ReadRangeSlice { range: *range, content });
 	}
-	Ok(ReadRangesResult { total_lines, slices })
+	Ok(ReadRangesResult { total_lines, total_lines_capped: false, slices })
 }
 
 #[async_trait]
