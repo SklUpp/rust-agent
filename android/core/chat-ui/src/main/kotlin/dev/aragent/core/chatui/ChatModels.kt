@@ -224,6 +224,11 @@ internal fun thinkingLevelLabelKey(level: String): String? =
 internal fun permissionModeLabelKey(mode: String): String? =
     mode.trim().lowercase().takeIf { it in CHAT_PERMISSION_MODES }
 
+/** Tonal family for the permission pill background, mapped from the
+ *  wire mode by [permissionModeTone] so the color choice stays
+ *  unit-testable without a composition. */
+internal enum class PermissionModeTone { Danger, Warning, Primary, Neutral }
+
 /** Menu active-item check: thinking levels compare verbatim; permission
  *  modes (wire values) compare case-insensitively. */
 internal fun isDropdownOptionActive(

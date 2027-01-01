@@ -1,5 +1,3 @@
-@file:Suppress("TooManyFunctions")
-
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.core.RepeatMode
@@ -35,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -115,6 +114,7 @@ internal fun ChatMenuOptionRow(
     onClick: () -> Unit,
 ) {
     DropdownMenuItem(
+        modifier = Modifier.clip(MaterialTheme.shapes.small),
         text = {
             Text(
                 text = label,
@@ -151,44 +151,6 @@ internal val ChatStatusBarTouchMinHeight = 48.dp
 /** Fixed width of the status-indicator slot: the indicator owns this
  *  space and never overlays the model chip text. */
 internal val ChatStatusBarIndicatorSlotWidth = 24.dp
-
-/** Tonal family for the permission pill background, mapped from the
- *  wire mode by [permissionModeTone] so the color choice stays
- *  unit-testable without a composition. */
-internal enum class PermissionModeTone { Danger, Warning, Primary, Neutral }
-
-/** Mode-dependent tone for the permission pill: permissive `yolo`
- *  reads danger, `accept` cautions, `prompt` is the primary action,
- *  and `readonly`/unknown values stay neutral. */
-internal fun permissionModeTone(mode: String): PermissionModeTone =
-    when (permissionModeLabelKey(mode)) {
-        "yolo" -> PermissionModeTone.Danger
-        "accept" -> PermissionModeTone.Warning
-        "prompt" -> PermissionModeTone.Primary
-        else -> PermissionModeTone.Neutral
-    }
-
-/** Raw thinking-level text for the status-bar indicator: the wire
- *  value verbatim (trimmed), never the localized label. The dropdown
- *  rows keep [thinkingLevelLabel]; only this trigger is unlocalized. */
-internal fun thinkingLevelDisplayText(level: String): String = level.trim()
-
-/** Idle halo breathing bounds (slow alpha/scale pulse, §1c). */
-private const val IDLE_HALO_BREATH_MS = 1800
-private const val IDLE_HALO_MIN_ALPHA = 0.12f
-private const val IDLE_HALO_MAX_ALPHA = 0.28f
-private const val IDLE_HALO_MIN_SCALE = 0.92f
-private const val IDLE_HALO_MAX_SCALE = 1.15f
-
-/** Halo alpha for a normalized breath value in [0,1] (clamped). */
-internal fun idleHaloAlpha(breath: Float): Float =
-    IDLE_HALO_MIN_ALPHA +
-        (IDLE_HALO_MAX_ALPHA - IDLE_HALO_MIN_ALPHA) * breath.coerceIn(0f, 1f)
-
-/** Halo scale for a normalized breath value in [0,1] (clamped). */
-internal fun idleHaloScale(breath: Float): Float =
-    IDLE_HALO_MIN_SCALE +
-        (IDLE_HALO_MAX_SCALE - IDLE_HALO_MIN_SCALE) * breath.coerceIn(0f, 1f)
 
 /** Working-state dot pulse half-period (alpha/scale breathe). */
 private const val WORKING_PULSE_MS = 700
@@ -324,52 +286,6 @@ fun ChatStatusBar(
     }
 }
 
-/** Idle marker: a slow breathing halo around a steady core dot —
- *  expressive but calm, and fully static (mid-breath) when the
- *  system Reduce Motion flag is on. The working pulse above keeps
- *  its own faster, stronger treatment. */
-@Composable
-@Suppress("FunctionNaming")
-private fun IdleStatusIndicator(description: String) {
-    val reduceMotion = rememberReduceMotion()
-    val transition = rememberInfiniteTransition(label = "idleBreath")
-    val breath by transition.animateFloat(
-        initialValue = if (reduceMotion) 0.5f else 0f,
-        targetValue = if (reduceMotion) 0.5f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = IDLE_HALO_BREATH_MS),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "idleHaloBreath",
-    )
-    Box(
-        modifier = Modifier
-            .size(13.dp)
-            .graphicsLayer {
-                val haloScale = idleHaloScale(breath)
-                scaleX = haloScale
-                scaleY = haloScale
-            }
-            .background(
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                    alpha = idleHaloAlpha(breath),
-                ),
-                shape = CircleShape,
-            )
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .background(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    shape = CircleShape,
-                ),
-        )
-    }
-}
-
 /** Permission modes offered by the status-bar dropdown (wire names
  *  shared with the engine `PermissionMode` presets). */
 val CHAT_PERMISSION_MODES: List<String> = listOf("yolo", "accept", "prompt", "readonly")
@@ -422,6 +338,7 @@ private fun ThinkingLevelSegment(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
+                .clip(CircleShape)
                 .clickable { showThinkingMenu = true }
                 .semantics { contentDescription = description },
             contentAlignment = Alignment.Center,
@@ -519,6 +436,7 @@ private fun ModelZone(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = ChatStatusBarTouchMinHeight)
+            .clip(CircleShape)
             .clickable(enabled = onModelClick != null) { onModelClick?.invoke() }
             .semantics { contentDescription = modelDescription },
         contentAlignment = Alignment.Center,
@@ -580,6 +498,7 @@ private fun PermissionModePill(
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .heightIn(min = ChatStatusBarTouchMinHeight)
+                .clip(CircleShape)
                 .then(
                     if (onPermissionModeChange != null) {
                         Modifier.clickable { showPermissionMenu = true }

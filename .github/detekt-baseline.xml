@@ -916,7 +916,6 @@
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm)</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs)</ID>
     <ID>MaxLineLength:AgentChatScreen.kt$modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs).fillMaxWidth()</ID>
-    <ID>MaxLineLength:AgentChatScreen.kt$text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content</ID>
     <ID>MaxLineLength:AgentChatViewModel.kt$AgentChatViewModel$val headRemoved = remainingApprovals.firstOrNull()?.requestId != effectiveApprovals.firstOrNull()?.requestId</ID>
     <ID>MaxLineLength:AgentSheets.kt$.</ID>
     <ID>MaxLineLength:AgentSheets.kt$CircularProgressIndicator(modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm), strokeWidth = 2.dp)</ID>
@@ -929,7 +928,6 @@
     <ID>MaxLineLength:AgentSheets.kt$imageVector = if (expanded) AragentIcons.Outlined.ExpandLess else AragentIcons.Outlined.ExpandMore</ID>
     <ID>MaxLineLength:AndroidAgentRuntime.kt$AndroidAgentRuntime$RouterConfigs.build(stateDir, apiKey, managementSecret, port = AGENT_ROUTER_PORT, openCodeKey = openCodeKeyValue)</ID>
     <ID>MaxLineLength:AskCoordinator.kt$AskCoordinator$launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)</ID>
-    <ID>MaxLineLength:ChatTimelineComponents.kt$.</ID>
     <ID>MaxLineLength:ChatToolCards.kt$grepSkippedLabel = { count -&gt; resources.getQuantityString(R.plurals.tool_grep_skipped_count, count, count) }</ID>
     <ID>MaxLineLength:ChatToolCards.kt$if (foldContext) diffDisplayRows(lines, gapSnapshot) else lines.mapIndexed { index, line -&gt; DiffDisplayRow.Line(line, index) }</ID>
     <ID>MaxLineLength:ChatToolCards.kt$label = stringResource(R.string.tool_truncated_earlier_lines, allLines.size - TOOL_INLINE_LINE_CAP, TOOL_INLINE_LINE_CAP, allLines.size)</ID>
