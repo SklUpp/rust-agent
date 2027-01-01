@@ -132,11 +132,13 @@ jobs:
           with-nextest: "true"
       - name: Test workspace crates
         run: |
-          cargo nextest run --no-fail-fast --locked \
+          # pi-shell runs SIGSTOP/kill pipeline tests with 5s deadlines;
+          # keep nextest concurrency modest so they are not starved.
+          cargo nextest run --no-fail-fast --locked --test-threads=2 \
             -p pi-builtins -p pi-ast -p pi-vcs -p pi-shell
       - name: Test pi-ast android-grammars feature
         run: |
-          cargo nextest run --no-fail-fast --locked \
+          cargo nextest run --no-fail-fast --locked --test-threads=2 \
             -p pi-ast --no-default-features --features android-grammars
 
   agent-engine-tests:
