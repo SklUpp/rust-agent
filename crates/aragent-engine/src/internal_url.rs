@@ -122,12 +122,22 @@ impl InternalResource {
 #[derive(Debug, Clone, Default)]
 pub struct InternalUrlContext {
 	pub session_id: String,
+	/// The caller peeled `:raw` from the URL (or passed a raw line range);
+	/// HTTP handlers forward it to the fetch adapter so HTML is returned
+	/// decoded instead of markdown-converted.
+	pub raw:        bool,
 }
 
 impl InternalUrlContext {
 	#[must_use]
 	pub fn new(session_id: impl Into<String>) -> Self {
-		Self { session_id: session_id.into() }
+		Self { session_id: session_id.into(), raw: false }
+	}
+
+	#[must_use]
+	pub fn with_raw(mut self, raw: bool) -> Self {
+		self.raw = raw;
+		self
 	}
 }
 
@@ -309,13 +319,14 @@ fn is_selector_chunk(chunk: &str) -> bool {
 }
 
 /// Default selector grammar for a scheme before a host mounts its handler.
-/// `artifact`, `skill`, and `memory` are identifier-shaped and accept line
-/// selectors; `git` and `http(s)` are opaque (colons belong to their syntax).
+/// `artifact`, `skill`, `memory`, and `http(s)` accept line selectors
+/// (`HttpUrlHandler` advertises `Lines` so URL path suffixes peel like file
+/// paths); `git` is opaque (colons belong to `git://show/<rev>:<path>`).
 #[must_use]
 pub fn default_selectors_for_scheme(scheme: &str) -> UrlSelectors {
 	match scheme {
-		"artifact" | "skill" | "memory" => UrlSelectors::Lines,
-		"git" | "http" | "https" => UrlSelectors::Opaque,
+		"artifact" | "skill" | "memory" | "http" | "https" => UrlSelectors::Lines,
+		"git" => UrlSelectors::Opaque,
 		_ => UrlSelectors::None,
 	}
 }
@@ -467,6 +478,24 @@ impl InternalUrlRouter {
 	#[must_use]
 	pub fn schemes(&self) -> Vec<String> {
 		self.lock_handlers().keys().cloned().collect()
+	}
+
+	/// A new router with the named schemes removed, sharing every remaining
+	/// handler `Arc`. Used to derive a restricted subagent router without
+	/// mutating a parent's shared router.
+	#[must_use]
+	pub fn without_schemes(&self, schemes: &[&str]) -> Arc<Self> {
+		let handlers = self
+			.lock_handlers()
+			.iter()
+			.filter(|(scheme, _)| {
+				!schemes
+					.iter()
+					.any(|excluded| excluded.eq_ignore_ascii_case(scheme))
+			})
+			.map(|(scheme, handler)| (scheme.clone(), Arc::clone(handler)))
+			.collect();
+		Arc::new(Self { handlers: Mutex::new(handlers) })
 	}
 
 	#[must_use]
@@ -963,7 +992,7 @@ impl InternalUrlHandler for HttpUrlHandler {
 	async fn resolve(
 		&self,
 		url: &InternalUrl,
-		_context: &InternalUrlContext,
+		context: &InternalUrlContext,
 		cancel: CancelSignal,
 	) -> Result<InternalResource> {
 		let response = self
@@ -972,7 +1001,7 @@ impl InternalUrlHandler for HttpUrlHandler {
 				&crate::ports::WebFetchRequest {
 					url:    url.href.clone(),
 					ranges: Vec::new(),
-					raw:    false,
+					raw:    context.raw,
 				},
 				cancel,
 			)
@@ -1233,6 +1262,49 @@ mod tests {
 			split_selector_with("ssh://host:2222", UrlSelectors::Lines).expect("split ssh lines");
 		assert_eq!(base, "ssh://host:2222");
 		assert_eq!(sel, None, "ssh without a path slash keeps its port");
+	}
+
+	#[test]
+	fn default_http_selectors_match_handler_lines_without_mounted_router() {
+		for scheme in ["http", "https"] {
+			assert_eq!(default_selectors_for_scheme(scheme), UrlSelectors::Lines, "{scheme}");
+		}
+		assert_eq!(default_selectors_for_scheme("git"), UrlSelectors::Opaque);
+		assert_eq!(default_selectors_for_scheme("ssh"), UrlSelectors::None);
+		let (base, sel) = split_internal_selector("https://example.com/page:1-20")
+			.expect("split internal http selector");
+		assert_eq!(base, "https://example.com/page");
+		assert_eq!(
+			sel,
+			Some(Sel::Lines { ranges: vec![LineRange { start: 1, end: Some(20) }], raw: false })
+		);
+		let (base, sel) =
+			split_internal_selector("http://example.com:8080/page:raw").expect("split raw");
+		assert_eq!(base, "http://example.com:8080/page");
+		assert_eq!(sel, Some(Sel::Raw));
+		let (base, sel) =
+			split_internal_selector("https://example.com:8080/page").expect("port preserved");
+		assert_eq!(base, "https://example.com:8080/page");
+		assert_eq!(sel, None);
+	}
+
+	#[test]
+	fn without_schemes_derives_restricted_router_without_mutating_source() {
+		let router = InternalUrlRouter::new();
+		router
+			.mount_builtin(Arc::new(HttpUrlHandler::new("http", Arc::new(FakeFetchPort)))
+				as Arc<dyn InternalUrlHandler>)
+			.expect("mount http");
+		router
+			.mount_builtin(
+				Arc::new(GitUrlHandler::new(Arc::new(FakeGitPort))) as Arc<dyn InternalUrlHandler>
+			)
+			.expect("mount git");
+		let restricted = router.without_schemes(&["http", "https"]);
+		assert!(restricted.get_handler("http").is_none());
+		assert!(restricted.get_handler("https").is_none());
+		assert!(restricted.get_handler("git").is_some());
+		assert!(router.get_handler("http").is_some(), "source router untouched");
 	}
 
 	#[test]

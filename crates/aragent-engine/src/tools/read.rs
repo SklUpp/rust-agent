@@ -732,13 +732,16 @@ struct PendingSnapshot {
 }
 
 struct OneRead {
-	content:  String,
-	display:  String,
-	note:     Option<String>,
+	content:          String,
+	display:          String,
+	note:             Option<String>,
+	/// True when any part of the result came from an external scheme
+	/// (`http(s)://`); the tool result then taints the session.
+	external_content: bool,
 	/// Parallel to `content.lines()`: source line number for each
 	/// displayed whole source line, `None` for header/notice rows.
-	line_map: Vec<Option<u32>>,
-	snapshot: Option<PendingSnapshot>,
+	line_map:         Vec<Option<u32>>,
+	snapshot:         Option<PendingSnapshot>,
 }
 
 struct MultiPiece {
@@ -853,6 +856,7 @@ async fn read_internal(
 		return Err(ApiError::cancelled());
 	}
 	let (ranges, raw) = merged_selector_ranges(sel)?;
+	let external_content = matches!(url.scheme.as_str(), "http" | "https");
 	let result = if url.scheme == ARTIFACT_SCHEME && !url.host.is_empty() {
 		if ctx.internal_urls.get_handler(ARTIFACT_SCHEME).is_none() {
 			return Err(ApiError::invalid_request(unknown_protocol_error(
@@ -864,19 +868,24 @@ async fn read_internal(
 			.read_ranges(&ctx.session_id, &url.host, &ranges, raw, ctx.cancel.clone())
 			.await?
 	} else {
-		let context = InternalUrlContext { session_id: ctx.session_id.clone() };
+		let context = InternalUrlContext::new(ctx.session_id.clone()).with_raw(raw);
 		let resource = ctx
 			.internal_urls
 			.resolve(href, &context, ctx.cancel.clone())
 			.await?;
-		if raw && resource.content.len() as u64 > MAX_INLINE_ARTIFACT_BYTES {
+		let content = if external_content {
+			crate::text_safety::strip_external_invisible_owned(resource.content)
+		} else {
+			resource.content
+		};
+		if raw && content.len() as u64 > MAX_INLINE_ARTIFACT_BYTES {
 			return Err(ApiError::invalid_request(format!(
 				"Unbounded raw read blocked for {href} ({} bytes). Use a bounded range selector such \
 				 as {href}:raw:1-3000 or {href}:1-3000.",
-				resource.content.len()
+				content.len()
 			)));
 		}
-		slice_read_ranges(&resource.content, &ranges)?
+		slice_read_ranges(&content, &ranges)?
 	};
 	let (content, note) = if raw {
 		(result.content(), None)
@@ -925,6 +934,7 @@ async fn read_internal(
 		content,
 		display: target.display_spec(),
 		note,
+		external_content,
 		line_map: Vec::new(),
 		snapshot: None,
 	})
@@ -958,11 +968,12 @@ async fn read_one(
 			};
 			let header = format_header(&target.path, &tag);
 			return Ok(OneRead {
-				content:  format!("{header}\n{body}"),
-				display:  target.display_spec(),
-				note:     None,
-				line_map: Vec::new(),
-				snapshot: None,
+				content:          format!("{header}\n{body}"),
+				display:          target.display_spec(),
+				note:             None,
+				external_content: false,
+				line_map:         Vec::new(),
+				snapshot:         None,
 			});
 		}
 		let (body, note, mut line_map) = match &target.kind {
@@ -984,6 +995,7 @@ async fn read_one(
 			content,
 			display: target.display_spec(),
 			note,
+			external_content: false,
 			line_map,
 			snapshot: Some(PendingSnapshot {
 				key: snapshot_key(ctx.workspace.root(), &target.path),
@@ -1004,11 +1016,12 @@ async fn read_one(
 				text
 			};
 			Ok(OneRead {
-				content:  text,
-				display:  target.display_spec(),
-				note:     None,
-				line_map: Vec::new(),
-				snapshot: None,
+				content:          text,
+				display:          target.display_spec(),
+				note:             None,
+				external_content: false,
+				line_map:         Vec::new(),
+				snapshot:         None,
 			})
 		},
 		TargetKind::Ranges(ranges) => {
@@ -1017,7 +1030,14 @@ async fn read_one(
 				.read_ranges_cancelled(&target.path, ranges, ctx.cancel.clone())
 				.await?;
 			let (content, note, line_map) = render_ranges(&result);
-			Ok(OneRead { content, display: target.display_spec(), note, line_map, snapshot: None })
+			Ok(OneRead {
+				content,
+				display: target.display_spec(),
+				note,
+				external_content: false,
+				line_map,
+				snapshot: None,
+			})
 		},
 		TargetKind::Outline => {
 			let text = ctx
@@ -1025,11 +1045,12 @@ async fn read_one(
 				.read_text_cancelled(&target.path, None, None, ctx.cancel.clone())
 				.await?;
 			Ok(OneRead {
-				content:  outline_source(&text, &target.path),
-				display:  target.display_spec(),
-				note:     None,
-				line_map: Vec::new(),
-				snapshot: None,
+				content:          outline_source(&text, &target.path),
+				display:          target.display_spec(),
+				note:             None,
+				external_content: false,
+				line_map:         Vec::new(),
+				snapshot:         None,
 			})
 		},
 		TargetKind::Internal { .. } => unreachable!("internal targets return above"),
@@ -1185,7 +1206,9 @@ impl ReadTool {
 			}
 			let notes: Vec<String> = one.note.into_iter().collect();
 			let details = read_details(std::slice::from_ref(&one.display), &notes, &[]);
-			return Ok(ToolExecution::success(content, truncated).with_details(Some(details)));
+			return Ok(ToolExecution::success(content, truncated)
+				.with_external_content(one.external_content)
+				.with_details(Some(details)));
 		}
 		let notice = format!(
 			"Note: interpreted as {} paths: {}",
@@ -1277,8 +1300,15 @@ impl ReadTool {
 				cursor += 2;
 			}
 		}
+		let external_content = targets.iter().any(|target| {
+			matches!(&target.kind,
+				TargetKind::Internal { url, .. }
+					if matches!(url.scheme.as_str(), "http" | "https"))
+		});
 		let details = read_details(&displays, &notes, &warnings);
-		let mut execution = ToolExecution::success(content, truncated).with_details(Some(details));
+		let mut execution = ToolExecution::success(content, truncated)
+			.with_external_content(external_content)
+			.with_details(Some(details));
 		if let Some(error) = first_error {
 			execution.ok = false;
 			execution.error = Some(error);
@@ -2120,6 +2150,58 @@ mod tests {
 		ctx.artifact_store = artifact_store;
 		ctx.internal_urls = router;
 		(store, ctx)
+	}
+
+	#[tokio::test]
+	async fn http_read_marks_external_content_sanitizes_and_forwards_raw() {
+		struct RecordingFetch {
+			raw:  std::sync::Mutex<Vec<bool>>,
+			text: String,
+		}
+
+		#[async_trait]
+		impl crate::ports::WebFetchPort for RecordingFetch {
+			async fn fetch(
+				&self,
+				request: &crate::ports::WebFetchRequest,
+				_cancel: crate::ports::CancelSignal,
+			) -> Result<crate::ports::WebFetchResponse> {
+				self.raw.lock().expect("raw").push(request.raw);
+				Ok(crate::ports::WebFetchResponse { text: self.text.clone(), ..Default::default() })
+			}
+		}
+
+		let fetch = Arc::new(RecordingFetch {
+			raw:  std::sync::Mutex::new(Vec::new()),
+			text: "a\u{200B}b\n".to_string(),
+		});
+		let router = Arc::new(InternalUrlRouter::new());
+		for scheme in ["http", "https"] {
+			router
+				.mount_builtin(Arc::new(crate::internal_url::HttpUrlHandler::new(
+					if scheme == "http" { "http" } else { "https" },
+					fetch.clone(),
+				)) as Arc<dyn crate::internal_url::InternalUrlHandler>)
+				.expect("mount");
+		}
+		let (_store, mut ctx) = artifact_ctx();
+		ctx.internal_urls = router;
+
+		let raw = ReadTool
+			.execute(&ctx, json!({"path": "http://example.com/page:raw"}))
+			.await
+			.expect("raw http read");
+		assert!(raw.external_content, "http read must taint external content");
+		assert_eq!(raw.content.as_deref(), Some("ab\n"));
+		assert_eq!(*fetch.raw.lock().expect("raw"), vec![true]);
+
+		let lines = ReadTool
+			.execute(&ctx, json!({"path": "http://example.com/page:1"}))
+			.await
+			.expect("lines http read");
+		assert!(lines.external_content);
+		assert_eq!(lines.content.as_deref(), Some("ab\n"));
+		assert_eq!(*fetch.raw.lock().expect("raw"), vec![true, false]);
 	}
 
 	#[test]

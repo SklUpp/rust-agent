@@ -687,12 +687,6 @@ impl AppHost {
 		// and deliberately absent from the stateless `default_registry()`.
 		// Both are hoisted once onto the host so every actor/session shares
 		// the same concurrency gate and spawner.
-		let semaphore = Arc::clone(
-			&*self
-				.subagent_semaphore
-				.read()
-				.unwrap_or_else(std::sync::PoisonError::into_inner),
-		);
 		let spawner = Arc::clone(self.subagent_spawner.get_or_init(|| {
 			Arc::new(AppHostSpawner {
 				live_config:           Arc::clone(&self.live_config),
@@ -708,8 +702,12 @@ impl AppHost {
 				session_log:           Arc::clone(&self.store),
 			}) as Arc<dyn SubagentSpawner>
 		}));
-		let task: Arc<dyn crate::ports::Tool> =
-			Arc::new(TaskTool::new(0, self.app_config().subagents_max_depth, spawner, semaphore));
+		let task: Arc<dyn crate::ports::Tool> = Arc::new(TaskTool::new_live(
+			0,
+			self.app_config().subagents_max_depth,
+			spawner,
+			Arc::clone(&self.subagent_semaphore),
+		));
 		Arc::new(crate::tools::default_registry().with_tool(task))
 	}
 
@@ -1913,11 +1911,12 @@ impl AppHost {
 		// create) replies carry this snapshot in one Binder reply, so
 		// bound it here — the single construction site all three share.
 		// The actor history below folds from journal events, untouched.
-		snapshot.elide_to_parcel_budget();
 		if corrupt {
 			// Degraded read-only open: the snapshot folds from the valid
 			// journal prefix; no actor is spawned (prompts find no active
 			// session), the previous active session is closed.
+			// UI-facing parcel budget also applies on this early return.
+			snapshot.elide_to_parcel_budget();
 			self.close_active().await;
 			return Ok(snapshot);
 		}
@@ -2041,6 +2040,7 @@ impl AppHost {
 		// port failure (see `initial_tool_registry`).
 		let actor_registry = self.initial_tool_registry().await;
 		let mut actor = open_session_actor(
+			true,
 			SessionActor::new(
 				session_id.to_string(),
 				snapshot.header.created_at,
@@ -2069,7 +2069,7 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
-		actor.seed_masked_artifacts(&events);
+		actor.seed_masked_artifacts_with_fork(&events, header.forked_from_seq);
 		// ATT-45 7.3: exact taint recompute from the full journal
 		// (overrides the history-scan estimate from `SessionActor::new`).
 		actor.seed_external_content_taint(&events);
@@ -2084,6 +2084,9 @@ impl AppHost {
 				}
 			}
 		}
+		// UI-facing parcel budget: apply after the actor breakdown is
+		// merged so `elide_to_parcel_budget` cannot drop it.
+		snapshot.elide_to_parcel_budget();
 		let rewind_tracker = actor.rewind_tracker.clone();
 		// Lease before spawn: the actor must own its artifact lease
 		// before any concurrent put can run eviction against it.
@@ -2135,7 +2138,11 @@ struct SessionPorts {
 /// [`SessionPorts`] extension ports and mounts the built-in internal-URL
 /// handlers over them. Both `AppHost::open_session_with_bundle` and
 /// `supervise_subagent` funnel through here.
-fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionActor {
+fn open_session_actor(
+	mount_http: bool,
+	mut actor: SessionActor,
+	ports: SessionPorts,
+) -> SessionActor {
 	let SessionPorts {
 		ask,
 		web_search,
@@ -2158,6 +2165,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 	actor.skills = skills;
 	actor.artifact_store = artifact_store;
 	mount_internal_url_handlers(
+		mount_http,
 		&internal_urls,
 		&actor.skills,
 		&actor.artifact_store,
@@ -2182,6 +2190,7 @@ fn open_session_actor(mut actor: SessionActor, ports: SessionPorts) -> SessionAc
 /// `http(s)://` identically. Unconditional skill mount mirrors the parent
 /// open path; the rest keep host-provided handlers when already present.
 fn mount_internal_url_handlers(
+	mount_http: bool,
 	internal_urls: &Arc<InternalUrlRouter>,
 	skills: &Arc<std::sync::RwLock<crate::skills::SkillSnapshot>>,
 	artifact_store: &Arc<dyn ArtifactStore>,
@@ -2209,12 +2218,14 @@ fn mount_internal_url_handlers(
 			.register(Arc::new(crate::internal_url::MemoryUrlHandler::new(Arc::clone(memory), cwd))
 				as Arc<dyn InternalUrlHandler>);
 	}
-	for scheme in ["http", "https"] {
-		if internal_urls.get_handler(scheme).is_none() {
-			let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(
-				if scheme == "http" { "http" } else { "https" },
-				Arc::clone(web_fetch),
-			)) as Arc<dyn InternalUrlHandler>);
+	if mount_http {
+		for scheme in ["http", "https"] {
+			if internal_urls.get_handler(scheme).is_none() {
+				let _ = internal_urls.mount_builtin(Arc::new(HttpUrlHandler::new(
+					if scheme == "http" { "http" } else { "https" },
+					Arc::clone(web_fetch),
+				)) as Arc<dyn InternalUrlHandler>);
+			}
 		}
 	}
 }
@@ -2415,6 +2426,7 @@ impl EventSink for SubagentBridgeSink {
 					partial_text,
 					usage,
 					child_session_id: Some(state.child_id.clone()),
+					external_content: false,
 				};
 				if let Some(tx) = state.finish_tx.take() {
 					let _ = tx.send(outcome);
@@ -2475,6 +2487,7 @@ fn incomplete_outcome_from_state(
 		partial_text: state.partial_text(),
 		usage: state.usage.clone(),
 		child_session_id: Some(state.child_id.clone()),
+		external_content: false,
 	}
 }
 
@@ -2739,7 +2752,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		memory: Arc::clone(&ports.memory),
 		skills,
 		artifact_store: Arc::clone(&ports.artifact_store),
-		internal_urls: Arc::clone(&ports.internal_urls),
+		internal_urls: ports.internal_urls.without_schemes(&["http", "https"]),
 		eval_kernel: ports.eval_kernel.clone(),
 		git: Arc::clone(&ports.git),
 		session_search: Arc::clone(&ports.session_search),
@@ -2774,7 +2787,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		registry,
 	);
 	child_actor.hard_step_cap = Some(hard_step_cap);
-	let actor = open_session_actor(child_actor, session_ports);
+	let actor = open_session_actor(false, child_actor, session_ports);
 	ports.artifact_store.session_opened(&child_id).await;
 	let (tx, rx) = mpsc::channel(16);
 	let mut join = tokio::spawn(actor.run(rx));
@@ -2821,7 +2834,7 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 			let _ = join.await;
 		}
 	}
-	let converted = match outcome {
+	let mut converted = match outcome {
 		Ok(outcome) => Ok(outcome),
 		Err(error) => {
 			let mut outcome = incomplete_outcome_from_state(&bridge_state, error);
@@ -2842,6 +2855,17 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 			Ok(outcome)
 		},
 	};
+	// Propagate child-side external-content taint to the parent's
+	// `task` result so a subagent cannot launder fetched/MCP content
+	// past the memory gate.
+	if let Ok(outcome) = converted.as_mut() {
+		if let Ok(opened) = session_log.open_writer(&child_id).await {
+			if !opened.corrupt {
+				outcome.external_content =
+					crate::text_safety::events_contain_external_content(&opened.events);
+			}
+		}
+	}
 	// If the parent was deleted while this child ran, the cascade
 	// could not take the still-locked child journal; sweep it now
 	// that the actor (and its flock) is gone.

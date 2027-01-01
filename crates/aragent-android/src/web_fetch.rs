@@ -97,10 +97,11 @@ pub fn router_port_from_url(url: &str) -> Option<u16> {
 	parsed.port()
 }
 
-/// Whether `ip` is a loopback address: `127.0.0.0/8`, `::1`, or the
-/// IPv4-mapped spelling `::ffff:127.0.0.0/8`. Unspecified addresses
-/// (`0.0.0.0`, `::`) count too: connecting to them reaches localhost
-/// on Linux/Android, so the blocked-port gate must treat them alike.
+/// Whether `ip` is a loopback address: `127.0.0.0/8`, `::1`, the
+/// IPv4-mapped spelling `::ffff:127.0.0.0/8`, or the IPv4-compatible
+/// `::127.0.0.1` spelling. Unspecified addresses (`0.0.0.0`, `::`) count
+/// too: connecting to them reaches localhost on Linux/Android, so the
+/// blocked-port gate must treat them alike.
 fn ip_is_loopback(ip: IpAddr) -> bool {
 	match ip {
 		IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
@@ -109,7 +110,10 @@ fn ip_is_loopback(ip: IpAddr) -> bool {
 				return true;
 			}
 			let segments = v6.segments();
-			if segments[..6] == [0, 0, 0, 0, 0, 0xffff] {
+			if segments[..6] == [0, 0, 0, 0, 0, 0xffff]
+				|| segments[..6] == [0, 0, 0, 0, 0, 0]
+				|| segments[..6] == [0, 0, 0, 0, 0xffff, 0]
+			{
 				let v4 = Ipv4Addr::new(
 					(segments[6] >> 8) as u8,
 					(segments[6] & 0xff) as u8,
@@ -220,7 +224,27 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
 	if segments[..6] == [0, 0, 0, 0, 0xffff, 0] {
 		return true;
 	}
-	segments[0] == 0x2001 && segments[1] == 0
+	// Discard-only 100::/64, documentation 2001:db8::/32, benchmarking
+	// 2001:2::/48, deprecated ORCHID 2001:10::/28, and ORCHIDv2
+	// 2001:20::/28. Teredo 2001::/32 stays rejected outright.
+	if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
+		return true;
+	}
+	if segments[0] == 0x2001 {
+		if segments[1] == 0x0db8 {
+			return true;
+		}
+		if segments[1] == 0x0002 && segments[2] == 0 {
+			return true;
+		}
+		if (segments[1] & 0xfff0) == 0x0010 || (segments[1] & 0xfff0) == 0x0020 {
+			return true;
+		}
+		if segments[1] == 0 {
+			return true;
+		}
+	}
+	false
 }
 
 fn blocked_host_error(host: &str) -> ApiError {
@@ -384,7 +408,16 @@ async fn resolve_hop(
 		return Ok(None);
 	}
 	if host_is_blocked_name(bare) {
-		return Err(blocked_host_error(host));
+		// `localhost` is allowed only under the explicit local opt-in and
+		// never on the blocked loopback port (the app's model router).
+		if !allow_local {
+			return Err(blocked_host_error(host));
+		}
+		if blocked_loopback_port == Some(port) {
+			return Err(blocked_host_error(host));
+		}
+		// Name is guaranteed loopback-only; no DNS pin is needed.
+		return Ok(None);
 	}
 	let lookup = tokio::net::lookup_host((bare, port)).await.map_err(|_| {
 		ApiError::new(ErrorCode::Network, format!("web_fetch could not resolve host: {host}"))
@@ -556,6 +589,14 @@ mod tests {
 			"64:ff9b:1::10.0.0.1",
 			"64:ff9b:1:a00:0:100:808:808",
 			"2002:7f00:0001::1",
+			"100::1",
+			"100::ffff:ffff",
+			"2001:db8::1",
+			"2001:2::1",
+			"2001:10::1",
+			"2001:1f:ffff::1",
+			"2001:20::1",
+			"2001:2f:ffff::1",
 		];
 		for text in blocked {
 			let ip: IpAddr = text.parse().expect("test ip");
@@ -670,6 +711,8 @@ mod tests {
 			"http://localhost:8199/x",
 			"http://0.0.0.0:8199/x",
 			"http://[::ffff:127.0.0.1]:8199/x",
+			"http://[::127.0.0.1]:8199/x",
+			"http://[::ffff:0:127.0.0.1]:8199/x",
 		] {
 			let url = parse_fetch_url(raw).expect("parse url");
 			let error = resolve_hop(&url, fetch.allow_local(), fetch.blocked_loopback_port())
@@ -679,13 +722,20 @@ mod tests {
 			assert!(error.message.contains("blocked non-public address"), "{raw}: {}", error.message);
 		}
 		// Other loopback ports stay reachable when allow_local is set.
-		let url = parse_fetch_url("http://127.0.0.1:11434/x").expect("parse url");
-		assert!(
-			resolve_hop(&url, fetch.allow_local(), fetch.blocked_loopback_port())
-				.await
-				.expect("non-router loopback port must be allowed")
-				.is_none()
-		);
+		for raw in ["http://127.0.0.1:11434/x", "http://localhost:11434/x"] {
+			let url = parse_fetch_url(raw).expect("parse url");
+			assert!(
+				resolve_hop(&url, fetch.allow_local(), fetch.blocked_loopback_port())
+					.await
+					.expect("non-router loopback port must be allowed")
+					.is_none(),
+				"{raw}"
+			);
+		}
+		// localhost still rejects loudly when allow_local is off and on
+		// the blocked router port below.
+		let url = parse_fetch_url("http://localhost:11434/x").expect("parse url");
+		assert!(resolve_hop(&url, false, None).await.is_err(), "strict mode must block localhost");
 		// Without a blocked port, the same router URL is allowed under
 		// allow_local (proves the gate above is what rejects it).
 		let plain = GatewayWebFetch::new().with_allow_local(true);

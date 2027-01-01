@@ -135,10 +135,14 @@ fn classify_ipv4(ip: Ipv4Addr) -> HostClass {
 }
 
 fn embedded_ipv4_class(segments: &[u16; 8]) -> Option<HostClass> {
-	// IPv4-mapped ::ffff:a.b.c.d and deprecated compatible ::a.b.c.d.
-	let mapped = segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff;
-	let compatible = segments[..6] == [0, 0, 0, 0, 0, 0] && segments[6] != 0 && segments[6] != 1;
-	if mapped || compatible {
+	// IPv4-mapped ::ffff:a.b.c.d, deprecated compatible ::a.b.c.d
+	// (including ::0.0.x.y / ::0.1.x.y), and IPv4-translated SIIT
+	// ::ffff:0:a.b.c.d. Classify the embedded IPv4 endpoint so a
+	// private/loopback/metadata v4 cannot slip through an IPv6 literal.
+	let mapped = segments[..6] == [0, 0, 0, 0, 0, 0xffff];
+	let compatible = segments[..6] == [0, 0, 0, 0, 0, 0];
+	let siit = segments[..6] == [0, 0, 0, 0, 0xffff, 0];
+	if mapped || compatible || siit {
 		let ip = Ipv4Addr::new(
 			(segments[6] >> 8) as u8,
 			(segments[6] & 0xff) as u8,
@@ -176,6 +180,10 @@ fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
 	}
 	if ip.is_unicast_link_local() {
 		return HostClass::LinkLocal;
+	}
+	// Deprecated site-local fec0::/10: never a public endpoint.
+	if (segments[0] & 0xffc0) == 0xfec0 {
+		return HostClass::NonRoutable;
 	}
 	// 100::/64 discard-only prefix.
 	if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
@@ -477,6 +485,36 @@ mod tests {
 		);
 		assert_eq!(
 			check("https://[2001::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+	}
+
+	#[test]
+	fn ipv6_embedded_and_special_prefix_gaps_are_closed() {
+		let dev = UrlPolicy::allow_loopback_dev();
+		// ::0.0.x.y and ::0.1.x.y compatible forms used to bypass the
+		// `segments[6]` filter; private/metadata embedded v4 must block.
+		assert_eq!(
+			check("https://[::0.0.10.1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert_eq!(
+			check("https://[::0.1.169.254]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert!(check("https://[::93.184.216.34]/mcp", &dev).is_ok());
+		// SIIT ::ffff:0:a.b.c.d classifies the embedded IPv4 endpoint.
+		assert_eq!(
+			check("https://[::ffff:0:192.168.0.1]/mcp", &dev),
+			Err(UrlValidationError::PrivateAddressRejected)
+		);
+		assert_eq!(
+			check("https://[::ffff:0:169.254.169.254]/mcp", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		// Deprecated site-local fec0::/10 is non-routable.
+		assert_eq!(
+			check("https://[fec0::1]/mcp", &dev),
 			Err(UrlValidationError::NonRoutableRejected)
 		);
 	}

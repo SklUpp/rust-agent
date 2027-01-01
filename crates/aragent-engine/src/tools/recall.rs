@@ -81,8 +81,12 @@ impl Tool for RecallTool {
 			}
 			let query = required_nonempty_str(&args, "query")?.trim();
 			let cwd = ctx.workspace.root();
-			let mut hits = ctx.memory.recall(cwd, query, ctx.cancel.clone()).await?;
-			hits.truncate(ctx.limits.memory_recall_limit.max(1));
+			let limit = ctx.limits.memory_recall_limit.max(1);
+			let mut hits = ctx
+				.memory
+				.recall_with_limit(cwd, query, limit, ctx.cancel.clone())
+				.await?;
+			hits.truncate(limit);
 			let count = hits.len();
 			let text = format_hits(&hits);
 			let (content, truncated) = truncate_head(&text, ctx.limits.max_output_bytes);

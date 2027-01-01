@@ -854,8 +854,9 @@ async fn manual_compact_journals_and_rejects_parallel_call() {
 
 #[derive(Default)]
 struct PinRecordingStore {
-	puts: Mutex<Vec<(String, bool, usize)>>,
-	next: std::sync::atomic::AtomicU64,
+	puts:   Mutex<Vec<(String, bool, usize)>>,
+	unpins: Mutex<Vec<String>>,
+	next:   std::sync::atomic::AtomicU64,
 }
 
 #[async_trait::async_trait]
@@ -893,6 +894,14 @@ impl crate::ports::ArtifactStore for PinRecordingStore {
 		_cancel: CancelSignal,
 	) -> Result<crate::ports::ReadRangesResult> {
 		Err(ApiError::new(ErrorCode::Unavailable, "read_ranges unused"))
+	}
+
+	async fn unpin(&self, _session_id: &str, artifact_id: &str) {
+		self
+			.unpins
+			.lock()
+			.expect("unpins")
+			.push(artifact_id.to_string());
 	}
 }
 
@@ -1009,7 +1018,13 @@ async fn context_masked_spills_pinned_artifact_and_skips_summary_below_threshold
 			assert_eq!(masked_results[0].artifact_ref, "artifact://1");
 			assert_eq!(masked_results[0].original_bytes, 4000);
 			assert_eq!(*tokens_before, 900);
-			assert_eq!(*tokens_after, 0);
+			// Local bytes/4 estimate exceeds provider tokens for this
+			// history; savings scale proportionally instead of saturating
+			// `tokens_after` to zero.
+			assert!(
+				*tokens_after > 0 && *tokens_after < *tokens_before,
+				"tokens_after={tokens_after} must stay proportional"
+			);
 			assert_eq!(model.as_deref(), Some("m1"));
 		},
 		other => panic!("expected ContextMasked, got {other:?}"),
@@ -1102,6 +1117,312 @@ async fn context_masked_above_ten_percent_spills_then_compacts_with_artifact_ind
 		},
 		other => panic!("expected ContextCompacted, got {other:?}"),
 	}
+	let tool_seq = match &journaled[0].kind {
+		EventKind::ContextMasked { masked_results, .. } => masked_results[0].tool_seq,
+		other => panic!("expected ContextMasked, got {other:?}"),
+	};
+	drop(journaled);
+	// The summary references `artifact://1`, so its pin survives the
+	// Stage-2 fold with its original tool seq (a later rewind between the
+	// tool result and the summary must still retain it).
+	assert!(
+		store.unpins.lock().expect("unpins").is_empty(),
+		"summary-referenced artifact must stay pinned"
+	);
+	assert_eq!(actor.masked_artifacts, vec![(tool_seq, "1".to_string())]);
+}
+
+#[tokio::test]
+async fn context_compacted_releases_only_unreferenced_masked_pins() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor =
+		actor_from_history(Vec::new(), &[], None, model, mask_config(), Arc::clone(&writer_events));
+	actor.artifact_store = store.clone();
+	actor.seed_masked_artifacts(&[
+		JournalEvent {
+			seq:      3,
+			event_id: "ev-3".to_string(),
+			ts:       3,
+			kind:     EventKind::ContextMasked {
+				masked_until_seq: 3,
+				masked_results:   vec![crate::domain::MaskedToolRef {
+					call_id:        "c1".to_string(),
+					tool_seq:       3,
+					artifact_ref:   "artifact://1".to_string(),
+					original_bytes: 10,
+				}],
+				tokens_before:    100,
+				tokens_after:     20,
+				model:            Some("m1".to_string()),
+			},
+		},
+		JournalEvent {
+			seq:      4,
+			event_id: "ev-4".to_string(),
+			ts:       4,
+			kind:     EventKind::ContextCompacted {
+				summary:             "summary with artifact://1".to_string(),
+				compacted_until_seq: 3,
+				tokens_before:       100,
+				tokens_after:        30,
+				model:               Some("m1".to_string()),
+				usage:               None,
+			},
+		},
+	]);
+	assert_eq!(actor.masked_artifacts, vec![(3, "1".to_string())]);
+	assert!(store.unpins.lock().expect("unpins").is_empty(), "seed never unpins");
+	// A later summary that drops the reference releases the pin once.
+	actor
+		.append_event(EventKind::ContextCompacted {
+			summary:             "summary without references".to_string(),
+			compacted_until_seq: 4,
+			tokens_before:       100,
+			tokens_after:        20,
+			model:               Some("m1".to_string()),
+			usage:               None,
+		})
+		.await
+		.expect("append compacted");
+	assert!(actor.masked_artifacts.is_empty());
+	assert_eq!(*store.unpins.lock().expect("unpins"), vec!["1".to_string()]);
+}
+
+#[tokio::test]
+async fn seed_masked_artifacts_replays_compaction_prunes_without_unpin() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor =
+		actor_from_history(Vec::new(), &[], None, model, mask_config(), Arc::clone(&writer_events));
+	actor.artifact_store = store.clone();
+	let mask = JournalEvent {
+		seq:      3,
+		event_id: "ev-3".to_string(),
+		ts:       3,
+		kind:     EventKind::ContextMasked {
+			masked_until_seq: 3,
+			masked_results:   vec![
+				crate::domain::MaskedToolRef {
+					call_id:        "c1".to_string(),
+					tool_seq:       3,
+					artifact_ref:   "artifact://1".to_string(),
+					original_bytes: 10,
+				},
+				crate::domain::MaskedToolRef {
+					call_id:        "c2".to_string(),
+					tool_seq:       3,
+					artifact_ref:   "artifact://2".to_string(),
+					original_bytes: 10,
+				},
+			],
+			tokens_before:    100,
+			tokens_after:     20,
+			model:            Some("m1".to_string()),
+		},
+	};
+	let compaction = JournalEvent {
+		seq:      4,
+		event_id: "ev-4".to_string(),
+		ts:       4,
+		kind:     EventKind::ContextCompacted {
+			summary:             "keeps artifact://2 only".to_string(),
+			compacted_until_seq: 3,
+			tokens_before:       100,
+			tokens_after:        30,
+			model:               Some("m1".to_string()),
+			usage:               None,
+		},
+	};
+	actor.seed_masked_artifacts_with_fork(&[mask.clone(), compaction.clone()], Some(4));
+	assert_eq!(actor.masked_artifacts, vec![(3, "2".to_string())]);
+	assert!(store.unpins.lock().expect("unpins").is_empty(), "seed never unpins");
+	// A real fork journal carries the copied prefix at/below the boundary
+	// followed by the child's own events above it; both halves replay.
+	actor.masked_artifacts.clear();
+	actor.seed_masked_artifacts_with_fork(&[mask, compaction], Some(2));
+	assert_eq!(
+		actor.masked_artifacts,
+		vec![(3, "2".to_string())],
+		"post-fork events must replay instead of leaking pins"
+	);
+}
+
+#[tokio::test]
+async fn rewind_between_tool_and_summary_keeps_summary_referenced_pin() {
+	use crate::domain::{AssistantMessageData, MaskedToolRef, ToolResultData, UserMessageData};
+	let event = |seq: u64, kind: EventKind| JournalEvent {
+		seq,
+		event_id: format!("ev-{seq}"),
+		ts: seq,
+		kind,
+	};
+	let events = vec![
+		event(1, EventKind::UserMessage {
+			turn_id: "t0".to_string(),
+			data:    UserMessageData {
+				text:        "turn0".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}),
+		event(2, EventKind::AssistantMessage {
+			turn_id: "t0".to_string(),
+			data:    AssistantMessageData {
+				text:       "run".to_string(),
+				tool_calls: vec![ToolCall {
+					id:                "c1".to_string(),
+					name:              "bash".to_string(),
+					arguments:         json!({"command": "ls"}),
+					thought_signature: None,
+				}],
+				reasoning:  String::new(),
+				usage:      None,
+				model:      Some("m".to_string()),
+				synthetic:  false,
+				step_index: 0,
+			},
+		}),
+		event(3, EventKind::ToolResult {
+			turn_id: "t0".to_string(),
+			data:    ToolResultData {
+				call_id:             "c1".to_string(),
+				name:                Some("bash".to_string()),
+				ok:                  true,
+				content:             Some("ORIGINAL".to_string()),
+				error:               None,
+				truncated:           false,
+				external_content:    false,
+				edit_context_before: None,
+				edit_context_after:  None,
+				details:             None,
+				duration_ms:         None,
+				step_index:          0,
+			},
+		}),
+		event(4, EventKind::ContextMasked {
+			masked_until_seq: 3,
+			masked_results:   vec![MaskedToolRef {
+				call_id:        "c1".to_string(),
+				tool_seq:       3,
+				artifact_ref:   "artifact://7".to_string(),
+				original_bytes: 8,
+			}],
+			tokens_before:    900,
+			tokens_after:     100,
+			model:            Some("m".to_string()),
+		}),
+		event(5, EventKind::UserMessage {
+			turn_id: "t1".to_string(),
+			data:    UserMessageData {
+				text:        "turn1".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		}),
+		event(6, EventKind::ContextCompacted {
+			summary:             "summary with artifact://7".to_string(),
+			compacted_until_seq: 4,
+			tokens_before:       100,
+			tokens_after:        30,
+			model:               Some("m".to_string()),
+			usage:               None,
+		}),
+	];
+	let writer_events = Arc::new(Mutex::new(events.clone()));
+	let store = Arc::new(PinRecordingStore::default());
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = actor_from_history(
+		Vec::new(),
+		&[],
+		None,
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::clone(&writer_events),
+	);
+	actor.artifact_store = store.clone();
+	actor.seed_masked_artifacts(&events);
+	assert_eq!(actor.masked_artifacts, vec![(3, "7".to_string())]);
+	// Rewinding to the user message between the masked tool result (seq 3)
+	// and the summary (seq 6) drops the summary compaction but keeps the
+	// mask stub, so its pin must remain while tracked at tool_seq 3 (< 5).
+	actor
+		.apply_rewind(5, RewindMode::ChatOnly)
+		.await
+		.expect("rewind");
+	assert_eq!(actor.masked_artifacts, vec![(3, "7".to_string())]);
+	assert!(
+		store.unpins.lock().expect("unpins").is_empty(),
+		"pin for surviving mask must not release early"
+	);
+}
+
+#[tokio::test]
+async fn turn_accumulator_ignores_compaction_model() {
+	let writer_events = Arc::new(Mutex::new(Vec::new()));
+	let model: Arc<dyn ModelGateway> = Arc::new(ScriptedModel::with_script(Vec::new()));
+	let mut actor = actor_from_history(
+		Vec::new(),
+		&[],
+		None,
+		model,
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+		Arc::clone(&writer_events),
+	);
+	actor
+		.append_event(EventKind::UserMessage {
+			turn_id: "t1".to_string(),
+			data:    UserMessageData {
+				text:        "hello".to_string(),
+				prompt_id:   None,
+				attachments: Vec::new(),
+			},
+		})
+		.await
+		.expect("user");
+	actor
+		.append_event(EventKind::AssistantMessage {
+			turn_id: "t1".to_string(),
+			data:    AssistantMessageData {
+				text:       "answer".to_string(),
+				tool_calls: Vec::new(),
+				reasoning:  String::new(),
+				usage:      None,
+				model:      Some("turn-model".to_string()),
+				synthetic:  false,
+				step_index: 0,
+			},
+		})
+		.await
+		.expect("assistant");
+	actor
+		.append_event(EventKind::ContextCompacted {
+			summary:             "summary".to_string(),
+			compacted_until_seq: 1,
+			tokens_before:       100,
+			tokens_after:        40,
+			model:               Some("summarizer-model".to_string()),
+			usage:               Some(ModelUsage { input_tokens: Some(1), ..ModelUsage::default() }),
+		})
+		.await
+		.expect("compacted");
+	actor
+		.finish_turn("t1", TurnStatus::Completed, None, None)
+		.await
+		.expect("finish");
+	let journaled = writer_events.lock().expect("writer");
+	let EventKind::TurnFinished { data: TurnFinishedData { summary: Some(summary), .. }, .. } =
+		&journaled.last().expect("finished event").kind
+	else {
+		panic!("expected turn.finished with summary: {journaled:?}");
+	};
+	assert_eq!(
+		summary.model.as_deref(),
+		Some("turn-model"),
+		"compaction summarizer model must not replace the turn model"
+	);
 }
 
 #[tokio::test]

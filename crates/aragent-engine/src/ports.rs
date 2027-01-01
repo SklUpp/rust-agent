@@ -663,6 +663,37 @@ pub trait Workspace: Send + Sync {
 			result = self.read_text(path, offset, limit) => result,
 		}
 	}
+	/// Head-window read bounded by `max_bytes` at the I/O layer:
+	/// at most `max_lines` leading lines and never more than
+	/// `max_bytes` UTF-8 bytes read from disk. Used by budgeted
+	/// searches (`find`) so the byte budget caps what is actually
+	/// loaded, not only what is scored afterwards. The default uses
+	/// [`read_text_cancelled`](Workspace::read_text_cancelled) and
+	/// truncates at a UTF-8 boundary; filesystem hosts override with
+	/// a streaming read so oversized leading lines are never
+	/// materialized.
+	async fn read_text_prefix_cancelled(
+		&self,
+		path: &str,
+		max_lines: usize,
+		max_bytes: usize,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		if max_lines == 0 || max_bytes == 0 {
+			return Ok(String::new());
+		}
+		let text = self
+			.read_text_cancelled(path, Some(1), Some(max_lines), cancel)
+			.await?;
+		if text.len() <= max_bytes {
+			return Ok(text);
+		}
+		let mut end = max_bytes;
+		while end > 0 && !text.is_char_boundary(end) {
+			end -= 1;
+		}
+		Ok(text[..end].to_owned())
+	}
 	/// `read_ranges` raced against `cancel`; see
 	/// [`read_text_cancelled`](Workspace::read_text_cancelled).
 	async fn read_ranges_cancelled(
@@ -2520,6 +2551,21 @@ pub trait MemoryPort: Send + Sync {
 		query: &str,
 		cancel: CancelSignal,
 	) -> Result<Vec<MemoryHit>>;
+
+	/// Bounded recall: hosts override this to push `limit` into the store
+	/// query/backfill; the default truncates [`Self::recall`] for hosts
+	/// that only implement the unbounded trait method.
+	async fn recall_with_limit(
+		&self,
+		cwd: Option<&Path>,
+		query: &str,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<MemoryHit>> {
+		let mut hits = self.recall(cwd, query, cancel).await?;
+		hits.truncate(limit);
+		Ok(hits)
+	}
 
 	/// Resolve one record by id (`memory://<id>`). Hosts with a native
 	/// lookup override this; the default searches [`Self::recall`] hits

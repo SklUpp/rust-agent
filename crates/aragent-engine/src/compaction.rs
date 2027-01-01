@@ -112,6 +112,30 @@ fn mask_economy_sufficient(tokens_before: u64, tokens_after: u64) -> bool {
 	saved.saturating_mul(100) >= tokens_before.saturating_mul(COMPACTION_SHAKE_MIN_SAVINGS_PERCENT)
 }
 
+/// Convert a local `bytes / 4` token saving into provider token units
+/// without letting a multibyte-heavy estimate overshoot the provider's
+/// own context count: when the local context estimate exceeds the
+/// provider-reported `provider_before`, scale the saving proportionally
+/// to that estimate; otherwise the local estimate is conservative and
+/// the raw saving is used. Never exceeds `provider_before`.
+fn proportional_provider_savings(
+	provider_before: u64,
+	estimated_before: u64,
+	estimated_saved: u64,
+) -> u64 {
+	if provider_before == 0 || estimated_before == 0 || estimated_saved == 0 {
+		return 0;
+	}
+	let scaled = if estimated_before <= provider_before {
+		estimated_saved
+	} else {
+		let scaled = u128::from(provider_before).saturating_mul(u128::from(estimated_saved))
+			/ u128::from(estimated_before);
+		u64::try_from(scaled).unwrap_or(u64::MAX)
+	};
+	scaled.min(provider_before)
+}
+
 /// Progress guard: compaction counts as progress only when it shrinks the
 /// context below `percent` of its pre-compaction size.
 fn compaction_made_progress(tokens_before: u64, tokens_after: u64, percent: u32) -> bool {
@@ -395,8 +419,7 @@ pub(crate) fn superseded_read_results(prefix: &[HistoryEntry]) -> HashSet<usize>
 			message
 				.tool_call_id
 				.as_deref()
-				.and_then(|call_id| pending.get(call_id))
-				.cloned()
+				.and_then(|call_id| pending.remove(call_id))
 				.flatten()
 		} else {
 			None
@@ -688,6 +711,18 @@ impl SessionActor {
 		let usable_cap = self.usable_input_cap(model_id, ctx.as_ref());
 		let threshold_percent = self.latched.compaction_threshold_percent;
 		let mut tokens_before = original_tokens_before;
+		// Local bytes/4 estimate of the whole pre-mask context, used to
+		// keep mask savings proportional to provider-reported tokens.
+		let tools_tokens = self
+			.roster_latch
+			.as_ref()
+			.map_or(0, |latch| latch.tools_tokens);
+		let estimated_context_tokens = self
+			.history
+			.iter()
+			.map(|entry| estimate_message_tokens(&entry.message))
+			.fold(system_tokens, u64::saturating_add)
+			.saturating_add(tools_tokens);
 		// Stage 1 (`ContextMasked`): strictly at the compaction trigger, never
 		// per turn. Spill heavy old tool results in the dropped prefix to
 		// pinned artifacts and journal one mask event. If masking does not
@@ -704,7 +739,11 @@ impl SessionActor {
 				let planned_savings = candidates
 					.iter()
 					.fold(0u64, |total, candidate| total.saturating_add(candidate.saved_tokens));
-				let planned_after = tokens_before.saturating_sub(planned_savings);
+				let planned_after = tokens_before.saturating_sub(proportional_provider_savings(
+					tokens_before,
+					estimated_context_tokens,
+					planned_savings,
+				));
 				let reaches_below = !bypass_threshold
 					&& below_compaction_trigger(planned_after, window, threshold_percent, usable_cap);
 				let economy_ok = mask_economy_sufficient(tokens_before, planned_after);
@@ -749,7 +788,12 @@ impl SessionActor {
 					// savings: partial spill failures must not journal
 					// a mask that saves <10% while staying above the
 					// trigger (that would break the KV prefix twice).
-					let actual_after = original_tokens_before.saturating_sub(actual_savings);
+					let actual_after =
+						original_tokens_before.saturating_sub(proportional_provider_savings(
+							original_tokens_before,
+							estimated_context_tokens,
+							actual_savings,
+						));
 					let actual_below = !bypass_threshold
 						&& below_compaction_trigger(actual_after, window, threshold_percent, usable_cap);
 					if !masked_results.is_empty()
@@ -1209,5 +1253,39 @@ mod tests {
 		assert!(below_compaction_trigger(849, 1000, 85, None));
 		assert!(!below_compaction_trigger(100, 1000, 85, Some(100)));
 		assert!(below_compaction_trigger(99, 1000, 85, Some(100)));
+	}
+
+	#[test]
+	fn proportional_savings_scales_only_when_local_estimate_exceeds_provider() {
+		// Local bytes/4 estimate under provider count: conservative raw
+		// saving is kept (never scaled up).
+		assert_eq!(proportional_provider_savings(2000, 1000, 120), 120);
+		// Multibyte-heavy local estimate overshoots provider tokens:
+		// scale proportionally and never saturate past provider_before.
+		assert_eq!(proportional_provider_savings(900, 1800, 900), 450);
+		assert_eq!(proportional_provider_savings(900, 1000, 2000), 900);
+		assert_eq!(proportional_provider_savings(0, 1000, 100), 0);
+		assert_eq!(proportional_provider_savings(900, 0, 100), 0);
+		assert_eq!(proportional_provider_savings(900, 1000, 0), 0);
+	}
+
+	#[test]
+	fn superseded_read_results_drops_consumed_pending_call_ids() {
+		let mut assistant = Message::assistant("run", Vec::new());
+		assistant.tool_calls.push(crate::domain::ToolCall {
+			id:                "c1".to_string(),
+			name:              "read".to_string(),
+			arguments:         serde_json::json!({"path": "a.txt"}),
+			thought_signature: None,
+		});
+		let entries = vec![
+			HistoryEntry::new(1, None, assistant, 0),
+			HistoryEntry::new(2, None, Message::tool("c1", "first"), 0),
+			// A stray duplicate result with the same call id must not reuse
+			// the consumed pending mapping as a read result.
+			HistoryEntry::new(3, None, Message::tool("c1", "stray"), 0),
+		];
+		let superseded = superseded_read_results(&entries);
+		assert!(superseded.is_empty(), "stray duplicate has no paired read: {superseded:?}");
 	}
 }

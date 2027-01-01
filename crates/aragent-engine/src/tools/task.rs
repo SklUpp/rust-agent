@@ -174,6 +174,9 @@ pub struct SubagentOutcome {
 	/// Persisted child session id for drill-in; `None` for stub
 	/// spawners that run no real child journal.
 	pub child_session_id: Option<String>,
+	/// True when the child session journal contains external
+	/// content (web/MCP) and its report must taint the parent.
+	pub external_content: bool,
 }
 
 /// Host seam that runs one isolated child session turn and returns its
@@ -262,10 +265,11 @@ impl SubagentSemaphore {
 /// spawner seam, depth and shared semaphore; never part of
 /// `default_registry()`.
 pub struct TaskTool {
-	depth:     u32,
-	max_depth: u32,
-	spawner:   Arc<dyn SubagentSpawner>,
-	semaphore: Arc<SubagentSemaphore>,
+	depth:          u32,
+	max_depth:      u32,
+	spawner:        Arc<dyn SubagentSpawner>,
+	semaphore:      Arc<SubagentSemaphore>,
+	live_semaphore: Option<Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>>,
 }
 
 impl TaskTool {
@@ -276,7 +280,38 @@ impl TaskTool {
 		spawner: Arc<dyn SubagentSpawner>,
 		semaphore: Arc<SubagentSemaphore>,
 	) -> Self {
-		Self { depth, max_depth, spawner, semaphore }
+		Self { depth, max_depth, spawner, semaphore, live_semaphore: None }
+	}
+
+	/// Host-constructed variant whose concurrency gate follows live config
+	/// reloads (existing actors see a replaced semaphore on the next spawn).
+	#[must_use]
+	pub fn new_live(
+		depth: u32,
+		max_depth: u32,
+		spawner: Arc<dyn SubagentSpawner>,
+		live_semaphore: Arc<std::sync::RwLock<Arc<SubagentSemaphore>>>,
+	) -> Self {
+		let semaphore = Arc::clone(
+			&live_semaphore
+				.read()
+				.unwrap_or_else(std::sync::PoisonError::into_inner),
+		);
+		Self { depth, max_depth, spawner, semaphore, live_semaphore: Some(live_semaphore) }
+	}
+
+	fn semaphore(&self) -> Arc<SubagentSemaphore> {
+		self
+			.live_semaphore
+			.as_ref()
+			.map(|live| {
+				Arc::clone(
+					&*live
+						.read()
+						.unwrap_or_else(std::sync::PoisonError::into_inner),
+				)
+			})
+			.unwrap_or_else(|| Arc::clone(&self.semaphore))
 	}
 }
 
@@ -338,18 +373,19 @@ impl TaskTool {
 		// turn, so queued descendants could self-deadlock until the
 		// finish-wait timeout.
 		let permit = if self.depth > 0 {
-			self.semaphore.try_acquire()?
+			self.semaphore().try_acquire()?
 		} else {
-			self.semaphore.acquire(&ctx.cancel).await?
+			self.semaphore().acquire(&ctx.cancel).await?
 		};
 		let child_depth = self.depth.saturating_add(1);
 		let allowed_tools = role.allowed_tool_names(child_depth, self.max_depth);
 		let child_task = allowed_tools.iter().any(|name| name == "task").then(|| {
 			Arc::new(TaskTool {
-				depth:     child_depth,
-				max_depth: self.max_depth,
-				spawner:   Arc::clone(&self.spawner),
-				semaphore: Arc::clone(&self.semaphore),
+				depth:          child_depth,
+				max_depth:      self.max_depth,
+				spawner:        Arc::clone(&self.spawner),
+				semaphore:      self.semaphore(),
+				live_semaphore: self.live_semaphore.as_ref().map(Arc::clone),
 			}) as Arc<dyn Tool>
 		});
 		let request = SubagentRequest {
@@ -386,6 +422,7 @@ impl TaskTool {
 		};
 		let outcome = self.spawner.spawn(request).await?;
 		let usage = outcome.usage;
+		let child_external = outcome.external_content;
 		let child_session_id = outcome.child_session_id.clone();
 		let details = child_session_id
 			.as_ref()
@@ -402,6 +439,7 @@ impl TaskTool {
 					};
 					return Ok(ToolExecution::failed(error)
 						.with_usage(usage)
+						.with_external_content(child_external)
 						.with_details(details.clone()));
 				}
 				let reason = outcome
@@ -418,6 +456,7 @@ impl TaskTool {
 		};
 		Ok(ToolExecution::success(content, truncated)
 			.with_usage(usage)
+			.with_external_content(child_external)
 			.with_details(details))
 	}
 }
@@ -599,6 +638,7 @@ mod tests {
 				partial_text:     String::new(),
 				usage:            None,
 				child_session_id: None,
+				external_content: false,
 			})
 		}
 	}
@@ -820,6 +860,7 @@ mod tests {
 			partial_text:     "partial findings".to_string(),
 			usage:            None,
 			child_session_id: None,
+			external_content: false,
 		};
 		let tool = TaskTool::new(
 			0,
@@ -850,6 +891,7 @@ mod tests {
 			partial_text:     String::new(),
 			usage:            None,
 			child_session_id: None,
+			external_content: false,
 		};
 		let tool = TaskTool::new(
 			0,
@@ -870,6 +912,37 @@ mod tests {
 			.expect("empty partial is a failed execution carrying usage");
 		assert!(!execution.ok);
 		assert_eq!(execution.error.map(|error| error.code), Some(ErrorCode::Cancelled));
+	}
+
+	#[tokio::test]
+	async fn subagent_external_content_taints_parent_result() {
+		let outcome = SubagentOutcome {
+			status:           TurnStatus::Completed,
+			error:            None,
+			text:             "report".to_string(),
+			partial_text:     String::new(),
+			usage:            None,
+			child_session_id: None,
+			external_content: true,
+		};
+		let tool = TaskTool::new(
+			0,
+			MAX_SPAWN_DEPTH,
+			Arc::new(FixedSpawner(outcome)),
+			Arc::new(SubagentSemaphore::new(1)),
+		);
+		let (_cancel_tx, cancel_rx) = watch::channel(false);
+		let ctx = ToolContext::new(
+			Arc::new(StubWorkspace),
+			Arc::new(StubFileSearch),
+			cancel_rx,
+			ToolLimits::new(1024, 4096),
+		);
+		let execution = tool
+			.execute(&ctx, json!({"agent_type": "explorer", "prompt": "fetch"}))
+			.await
+			.expect("task result");
+		assert!(execution.external_content, "child taint must reach the parent journal");
 	}
 
 	#[test]

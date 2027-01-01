@@ -92,13 +92,11 @@ impl TurnAccumulator {
 					self.tool_errors = self.tool_errors.saturating_add(1);
 				}
 			},
-			EventKind::ContextCompacted { usage: Some(usage), model, .. } => {
+			EventKind::ContextCompacted { usage: Some(usage), .. } => {
 				// Folds attribute compaction usage to the latest turn; live,
-				// this accumulator is that turn.
+				// this accumulator is that turn. The summarizer's model is
+				// NOT the turn model (folds never overwrite it either).
 				add_usage(&mut self.usage, usage);
-				if model.is_some() {
-					self.model = model.clone();
-				}
 			},
 			_ => {},
 		}
@@ -357,7 +355,11 @@ impl SessionActor {
 		// steps only re-sanitize after a dirtying append.
 		let history = sanitize_history_entries(&history);
 		let seen_call_ids = Self::collect_call_ids(&history);
-		let external_content_tainted = Self::history_external_content_tainted(&history);
+		// Folded history has no per-result success flag, so taint cannot
+		// be decided here without false-tainting failed external calls;
+		// reopen paths seed the exact journal verdict right after
+		// construction (see `seed_external_content_taint`).
+		let external_content_tainted = false;
 		let snapshots = Arc::new(SnapshotStore::with_capacity(config.snapshot_cap_bytes));
 		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
 			user_seqs:        history
@@ -492,30 +494,6 @@ impl SessionActor {
 		}
 	}
 
-	/// Best-effort taint from folded history entries (reopen paths
-	/// override this with the exact journal recompute in
-	/// `seed_external_content_taint`): a tool row whose call id
-	/// belongs to an external-content tool call. Compacted-away
-	/// results are invisible here, which is exactly why the journal
-	/// seed exists.
-	fn history_external_content_tainted(history: &[HistoryEntry]) -> bool {
-		let external_ids: HashSet<&str> = history
-			.iter()
-			.flat_map(|entry| entry.message.tool_calls.iter())
-			.filter(|call| crate::text_safety::is_external_content_tool_name(&call.name))
-			.map(|call| call.id.as_str())
-			.collect();
-		!external_ids.is_empty()
-			&& history.iter().any(|entry| {
-				entry.message.role == MessageRole::Tool
-					&& entry
-						.message
-						.tool_call_id
-						.as_deref()
-						.is_some_and(|id| external_ids.contains(id))
-			})
-	}
-
 	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
 		history
 			.iter()
@@ -597,6 +575,16 @@ impl SessionActor {
 	}
 
 	pub(crate) async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
+		// Subagents inherit the parent's work registry subset without
+		// `web_fetch`; never let `read("http(s)://...")` reach the host
+		// fetch port through a shared router in that case. Derive a
+		// restricted router (cloning remaining handler `Arc`s) instead of
+		// mutating the parent's shared instance.
+		if (self.hard_step_cap.is_some() || crate::app_host::is_subagent_session_id(&self.session_id))
+			&& self.registry.by_name("web_fetch").is_none()
+		{
+			self.internal_urls = self.internal_urls.without_schemes(&["http", "https"]);
+		}
 		loop {
 			self.apply_pending_registry();
 			self.apply_pending_rename().await;
@@ -1516,13 +1504,81 @@ impl SessionActor {
 		}
 	}
 
-	/// Seed [`Self::masked_artifacts`] from a folded journal (open).
+	/// Seed [`Self::masked_artifacts`] from a folded journal (open),
+	/// replaying mask tracks and compaction prunes in journal order so a
+	/// later summary compaction drops artifacts it folded away while
+	/// keeping pins referenced by the surviving summary text.
 	pub(crate) fn seed_masked_artifacts(&mut self, events: &[JournalEvent]) {
+		self.seed_masked_artifacts_with_fork(events, None);
+	}
+
+	/// Fork-aware replay variant. A real fork journal is the copied prefix
+	/// (unchanged seqs `<= forked_from_seq`) followed by the child's own
+	/// events (`> forked_from_seq`); both ranges must replay, so the
+	/// boundary is only accepted for call-site compatibility. Disk unpins
+	/// are never issued during seeding.
+	pub(crate) fn seed_masked_artifacts_with_fork(
+		&mut self,
+		events: &[JournalEvent],
+		_forked_from_seq: Option<u64>,
+	) {
 		for event in events {
-			if let EventKind::ContextMasked { masked_results, .. } = &event.kind {
-				self.track_masked_artifacts(masked_results);
+			match &event.kind {
+				EventKind::ContextMasked { masked_results, .. } => {
+					self.track_masked_artifacts(masked_results);
+				},
+				EventKind::ContextCompacted { compacted_until_seq, summary, .. } => {
+					let _ = self.prune_masked_on_compaction(*compacted_until_seq, summary);
+				},
+				_ => {},
 			}
 		}
+	}
+
+	/// Distinct numeric `artifact://<id>` ids mentioned in `text`.
+	fn artifact_ids_in_text(text: &str) -> HashSet<String> {
+		let mut ids = HashSet::new();
+		let mut rest = text;
+		while let Some(position) = rest.find("artifact://") {
+			let after = &rest[position + "artifact://".len()..];
+			let end = after
+				.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+				.unwrap_or(after.len());
+			if end > 0 {
+				let id = &after[..end];
+				if id.parse::<u64>().is_ok() {
+					ids.insert(id.to_string());
+				}
+			}
+			rest = &after[end..];
+			if rest.is_empty() {
+				break;
+			}
+		}
+		ids
+	}
+
+	/// Apply one `ContextCompacted` prune to tracked masked artifacts:
+	/// entries past `until` stay live; entries folded into the prefix stay
+	/// pinned when the newly created summary references their id (keeping
+	/// their original tool seq so a later rewind between the tool result
+	/// and the summary still retains the pin), otherwise they are returned
+	/// for disk unpin.
+	fn prune_masked_on_compaction(&mut self, until: u64, summary: &str) -> Vec<String> {
+		let referenced = Self::artifact_ids_in_text(summary);
+		let mut keep = Vec::new();
+		let mut release = Vec::new();
+		for (seq, id) in std::mem::take(&mut self.masked_artifacts) {
+			if seq > until {
+				keep.push((seq, id));
+			} else if referenced.contains(&id) {
+				keep.push((seq, id));
+			} else {
+				release.push(id);
+			}
+		}
+		self.masked_artifacts = keep;
+		release
 	}
 
 	/// Unpin tracked artifacts whose `tool_seq` fails `retain`
@@ -1555,9 +1611,11 @@ impl SessionActor {
 			EventKind::ContextMasked { masked_results, .. } => {
 				self.track_masked_artifacts(masked_results);
 			},
-			EventKind::ContextCompacted { compacted_until_seq, .. } => {
-				let until = *compacted_until_seq;
-				self.unpin_masked_artifacts(|seq| seq > until).await;
+			EventKind::ContextCompacted { compacted_until_seq, summary, .. } => {
+				let released = self.prune_masked_on_compaction(*compacted_until_seq, summary);
+				for id in released {
+					self.artifact_store.unpin(&self.session_id, &id).await;
+				}
 			},
 			_ => {},
 		}
@@ -2159,6 +2217,14 @@ impl SessionActor {
 			None => live.execution_max_steps,
 		}
 		.max(1);
+		// Keep the latched config's max_steps aligned with the live
+		// ceiling for root sessions so `ToolContext::session_max_steps`
+		// (which reads `config.max_steps`) cannot clamp raised budgets
+		// to the open-time value. Subagent children keep their baked
+		// hard cap (`config.max_steps` was clamped at spawn).
+		if self.hard_step_cap.is_none() {
+			self.config.max_steps = live.execution_max_steps;
+		}
 		let mut state = TurnState::new(session_cap);
 		state.soft_cap = self.config.subagents.soft_cap;
 		self.last_turn_id = Some(turn_id.to_string());
@@ -2215,7 +2281,7 @@ impl SessionActor {
 			// config and refreshes the latched bands; if the bounded
 			// rebuild timed out, rebuild them here before this request.
 			context_blocks = if self.latched_bands.is_none() {
-				self.turn_context_blocks(&input.model, &cancel).await
+				self.turn_context_blocks(&effective_model, &cancel).await
 			} else {
 				self.latched_context_blocks()
 			};
@@ -2233,7 +2299,7 @@ impl SessionActor {
 				.or_else(|| live.execution_thinking_level.as_deref());
 			self.turn_thinking_level = thinking.map(str::to_string);
 			let mut request = self.build_model_request(
-				&input.model,
+				&effective_model,
 				&context_blocks,
 				thinking,
 				input.max_output_tokens,
@@ -2265,6 +2331,7 @@ impl SessionActor {
 				request.roster_fingerprint = crate::domain::roster_fingerprint(&request.tools);
 			}
 			effective_model = request.model.clone();
+			self.note_active_model(&effective_model);
 			let outcome = Self::consume_attempt(
 				Arc::clone(&self.model),
 				Arc::clone(&self.sink),

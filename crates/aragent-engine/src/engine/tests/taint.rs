@@ -168,3 +168,38 @@ async fn rewind_before_fetch_untaints_and_rewind_after_keeps_taint() {
 		.expect("rewind after fetch");
 	assert!(kept.external_content_tainted, "kept fetch must keep taint");
 }
+
+#[tokio::test]
+async fn append_tool_result_failed_external_name_taints_only_with_explicit_flag() {
+	let events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = rewind_test_actor("s-taint-append", Arc::clone(&events));
+	let cancel = tokio::sync::watch::channel(false).1;
+	let call = |id: &str| ToolCall {
+		id:                id.to_string(),
+		name:              "web_fetch".to_string(),
+		arguments:         json!({"url": "https://example.com"}),
+		thought_signature: None,
+	};
+
+	// Failed external-name call whose error was generated locally carries
+	// no external body; the ok gate keeps it from tainting permanently.
+	let local_failure = ToolExecution::failed(ApiError::internal("blocked before fetch"));
+	actor
+		.append_tool_result("t1", &call("c-local"), &local_failure, false, &cancel)
+		.await
+		.expect("append local failure");
+	assert!(!actor.external_content_tainted, "locally generated failure error must not taint");
+
+	// A failure that explicitly carries external server content still
+	// taints even with ok=false.
+	let external_failure =
+		ToolExecution::failed(ApiError::internal("upstream error body")).with_external_content(true);
+	actor
+		.append_tool_result("t1", &call("c-ext"), &external_failure, true, &cancel)
+		.await
+		.expect("append external failure");
+	assert!(
+		actor.external_content_tainted,
+		"failed external call with explicit external_content must taint"
+	);
+}
