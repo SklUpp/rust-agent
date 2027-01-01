@@ -1,0 +1,40 @@
+[package]
+name = "aragent-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "MCP client facade for aragent: Streamable HTTP transport over rmcp, config trust pinning, SSRF/redirect policy, tool-poisoning detection"
+
+[features]
+default = []
+# stdio (child-process) transport. Off by default so the Android/engine
+# library path never exposes process spawning; CLI hosts opt in.
+stdio = ["rmcp/transport-child-process"]
+
+[dependencies]
+# rmcp 3.17.1: Streamable HTTP client + reqwest transport with the
+# rustls-no-provider TLS stack (ring, matching the workspace reqwest).
+# No default features: avoids chrono (unmaintained, RUSTSEC-2026-0543),
+# the server/macros stack (schemars/uuid), and skill-digest. No `auth`
+# feature (no OAuth2 client flow; bearer tokens arrive via TokenProvider)
+# and no `elicitation` feature (we never declare elicitation capability).
+rmcp = { version = "3.17.1", default-features = false, features = [
+   "client",
+   "transport-streamable-http-client-reqwest",
+   "reqwest-tls-no-provider",
+] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

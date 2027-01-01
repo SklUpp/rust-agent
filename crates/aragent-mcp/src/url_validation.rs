@@ -1,0 +1,373 @@
+//! SSRF policy for MCP server URLs (streamable HTTP).
+//!
+//! Validation is syntactic: it classifies IP literals and well-known
+//! hostnames. It does not resolve DNS, so a public hostname that
+//! resolves to a private address (DNS rebinding) is a residual risk
+//! the transport layer would have to close with a resolving-client
+//! hook; the redirect policy re-validates every hop with this same
+//! check, which at least stops redirects to literal private targets.
+//!
+//! Defaults are fail-closed: loopback requires an explicit opt-in
+//! (`allow_loopback`), plain HTTP requires `allow_insecure_http`,
+//! and private / link-local / cloud-metadata / non-routable targets
+//! are always rejected.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use url::Url;
+
+/// Ports blocked by default on top of the address-class rules:
+/// infrastructure services an MCP endpoint never needs (SSH, Telnet,
+/// SMTP, Docker daemons, databases, caches, search clusters).
+/// Loopback dev servers conventionally use 3000/8000/8080/9000, which
+/// stay allowed when loopback is opted in.
+pub const DEFAULT_BLOCKED_PORTS: &[u16] =
+	&[22, 23, 25, 2375, 2376, 3306, 5432, 6379, 9200, 11211, 27017];
+
+/// URL acceptance policy for MCP endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlPolicy {
+	/// Allow loopback targets (`127.0.0.0/8`, `::1`, `localhost`).
+	/// Plain HTTP is accepted for loopback when this is set.
+	pub allow_loopback:      bool,
+	/// Allow plain HTTP to non-loopback hosts. Default false:
+	/// remote MCP endpoints must use HTTPS.
+	pub allow_insecure_http: bool,
+	/// Additional blocked ports (checked against the effective port,
+	/// including scheme defaults).
+	pub blocked_ports:       Vec<u16>,
+}
+
+impl Default for UrlPolicy {
+	fn default() -> Self {
+		Self {
+			allow_loopback:      false,
+			allow_insecure_http: false,
+			blocked_ports:       DEFAULT_BLOCKED_PORTS.to_vec(),
+		}
+	}
+}
+
+impl UrlPolicy {
+	/// Policy for a local development server: loopback allowed
+	/// (including plain HTTP), remote hosts still require HTTPS.
+	pub fn allow_loopback_dev() -> Self {
+		Self { allow_loopback: true, ..Self::default() }
+	}
+}
+
+/// Why a URL was rejected. Messages never echo credentials or query
+/// strings from the URL.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UrlValidationError {
+	#[error("invalid URL: {0}")]
+	InvalidUrl(String),
+	#[error("unsupported URL scheme (only http/https)")]
+	UnsupportedScheme,
+	#[error("URL has no host")]
+	MissingHost,
+	#[error("URLs with embedded credentials (userinfo) are rejected; use token_env/Keystore")]
+	UserinfoRejected,
+	#[error("loopback target rejected (allow_loopback is off)")]
+	LoopbackNotAllowed,
+	#[error("private address target rejected")]
+	PrivateAddressRejected,
+	#[error("link-local target rejected")]
+	LinkLocalRejected,
+	#[error("cloud metadata target rejected")]
+	MetadataRejected,
+	#[error("non-routable/reserved address target rejected")]
+	NonRoutableRejected,
+	#[error("single-label hostnames are rejected (use an FQDN or loopback IP)")]
+	SingleLabelHostRejected,
+	#[error("plain HTTP to a non-loopback host rejected (allow_insecure_http is off)")]
+	InsecureHttpRejected,
+	#[error("port {0} is blocked by policy")]
+	BlockedPort(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostClass {
+	Loopback,
+	Private,
+	LinkLocal,
+	Metadata,
+	NonRoutable,
+	Public,
+}
+
+fn classify_ipv4(ip: Ipv4Addr) -> HostClass {
+	if ip == Ipv4Addr::BROADCAST || ip.is_unspecified() {
+		return HostClass::NonRoutable;
+	}
+	if ip.is_loopback() {
+		return HostClass::Loopback;
+	}
+	// Cloud instance metadata endpoints in link-local/shared space.
+	if ip == Ipv4Addr::new(169, 254, 169, 254) || ip == Ipv4Addr::new(100, 100, 100, 200) {
+		return HostClass::Metadata;
+	}
+	if ip.is_private() {
+		return HostClass::Private;
+	}
+	if ip.is_link_local() {
+		return HostClass::LinkLocal;
+	}
+	let o = ip.octets();
+	// 100.64.0.0/10 shared address space (CGNAT; also used for
+	// provider metadata), 192.0.0.0/24 protocol assignments,
+	// 198.18.0.0/15 benchmarking, 240.0.0.0/4 reserved.
+	if (o[0] == 100 && (64..=127).contains(&o[1]))
+		|| (o[0] == 192 && o[1] == 0 && o[2] == 0)
+		|| (o[0] == 198 && (18..=19).contains(&o[1]))
+		|| o[0] >= 240
+	{
+		return HostClass::NonRoutable;
+	}
+	if ip.is_multicast() || ip.is_documentation() {
+		return HostClass::NonRoutable;
+	}
+	HostClass::Public
+}
+
+fn embedded_ipv4_class(segments: &[u16; 8]) -> Option<HostClass> {
+	// IPv4-mapped ::ffff:a.b.c.d and deprecated compatible ::a.b.c.d.
+	let mapped = segments[..5] == [0, 0, 0, 0, 0] && segments[5] == 0xffff;
+	let compatible = segments[..6] == [0, 0, 0, 0, 0, 0] && segments[6] != 0 && segments[6] != 1;
+	if mapped || compatible {
+		let ip = Ipv4Addr::new(
+			(segments[6] >> 8) as u8,
+			(segments[6] & 0xff) as u8,
+			(segments[7] >> 8) as u8,
+			(segments[7] & 0xff) as u8,
+		);
+		return Some(classify_ipv4(ip));
+	}
+	// 6to4 2002::/16 embeds the v4 endpoint in the next 32 bits.
+	if segments[0] == 0x2002 {
+		let ip = Ipv4Addr::new(
+			(segments[1] >> 8) as u8,
+			(segments[1] & 0xff) as u8,
+			(segments[2] >> 8) as u8,
+			(segments[2] & 0xff) as u8,
+		);
+		return Some(classify_ipv4(ip));
+	}
+	None
+}
+
+fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
+	if ip.is_unspecified() || ip.is_multicast() || ip.is_documentation() {
+		return HostClass::NonRoutable;
+	}
+	if ip.is_loopback() {
+		return HostClass::Loopback;
+	}
+	if let Some(class) = embedded_ipv4_class(&ip.segments()) {
+		return class;
+	}
+	if ip.is_unique_local() {
+		return HostClass::Private;
+	}
+	if ip.is_unicast_link_local() {
+		return HostClass::LinkLocal;
+	}
+	// 100::/64 discard-only prefix.
+	let segments = ip.segments();
+	if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
+		return HostClass::NonRoutable;
+	}
+	HostClass::Public
+}
+
+fn reject_for_class(class: HostClass) -> UrlValidationError {
+	match class {
+		HostClass::Private => UrlValidationError::PrivateAddressRejected,
+		HostClass::LinkLocal => UrlValidationError::LinkLocalRejected,
+		HostClass::Metadata => UrlValidationError::MetadataRejected,
+		_ => UrlValidationError::NonRoutableRejected,
+	}
+}
+
+/// Validate a parsed URL against `policy`.
+pub fn validate_url(url: &Url, policy: &UrlPolicy) -> Result<(), UrlValidationError> {
+	let scheme = url.scheme();
+	if scheme != "https" && scheme != "http" {
+		return Err(UrlValidationError::UnsupportedScheme);
+	}
+	if !url.username().is_empty() || url.password().is_some() {
+		return Err(UrlValidationError::UserinfoRejected);
+	}
+	let host = url.host_str().ok_or(UrlValidationError::MissingHost)?;
+	if let Some(port) = url.port_or_known_default() {
+		if policy.blocked_ports.contains(&port) {
+			return Err(UrlValidationError::BlockedPort(port));
+		}
+	}
+
+	if let Ok(ip) = host.parse::<IpAddr>() {
+		let class = match ip {
+			IpAddr::V4(v4) => classify_ipv4(v4),
+			IpAddr::V6(v6) => classify_ipv6(v6),
+		};
+		return match class {
+			HostClass::Public => {
+				if scheme == "http" && !policy.allow_insecure_http {
+					Err(UrlValidationError::InsecureHttpRejected)
+				} else {
+					Ok(())
+				}
+			},
+			HostClass::Loopback => {
+				if policy.allow_loopback {
+					Ok(())
+				} else {
+					Err(UrlValidationError::LoopbackNotAllowed)
+				}
+			},
+			other => Err(reject_for_class(other)),
+		};
+	}
+
+	// Hostname path.
+	let host_lower = host.to_ascii_lowercase();
+	if host_lower == "localhost" || host_lower.ends_with(".localhost") {
+		return if policy.allow_loopback {
+			Ok(())
+		} else {
+			Err(UrlValidationError::LoopbackNotAllowed)
+		};
+	}
+	if host_lower == "metadata.google.internal"
+		|| host_lower == "metadata"
+		|| host_lower == "instance-data"
+	{
+		return Err(UrlValidationError::MetadataRejected);
+	}
+	if !host_lower.contains('.') {
+		return Err(UrlValidationError::SingleLabelHostRejected);
+	}
+	if scheme == "http" && !policy.allow_insecure_http {
+		return Err(UrlValidationError::InsecureHttpRejected);
+	}
+	Ok(())
+}
+
+/// Parse and validate a server URL string.
+pub fn validate_server_url(raw: &str, policy: &UrlPolicy) -> Result<Url, UrlValidationError> {
+	let url = Url::parse(raw).map_err(|e| UrlValidationError::InvalidUrl(e.to_string()))?;
+	validate_url(&url, policy)?;
+	Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn check(raw: &str, policy: &UrlPolicy) -> Result<(), UrlValidationError> {
+		validate_server_url(raw, policy).map(|_| ())
+	}
+
+	#[test]
+	fn public_https_allowed_http_requires_opt_in() {
+		let strict = UrlPolicy::default();
+		assert!(check("https://mcp.example.com/mcp", &strict).is_ok());
+		assert_eq!(
+			check("http://mcp.example.com/mcp", &strict),
+			Err(UrlValidationError::InsecureHttpRejected)
+		);
+		let lax = UrlPolicy { allow_insecure_http: true, ..UrlPolicy::default() };
+		assert!(check("http://mcp.example.com/mcp", &lax).is_ok());
+		assert!(check("https://93.184.216.34/mcp", &strict).is_ok());
+	}
+
+	#[test]
+	fn loopback_requires_opt_in_and_blocks_sensitive_ports() {
+		let strict = UrlPolicy::default();
+		assert_eq!(
+			check("http://127.0.0.1:8000/mcp", &strict),
+			Err(UrlValidationError::LoopbackNotAllowed)
+		);
+		assert_eq!(
+			check("http://localhost:8000/mcp", &strict),
+			Err(UrlValidationError::LoopbackNotAllowed)
+		);
+		let dev = UrlPolicy::allow_loopback_dev();
+		assert!(check("http://127.0.0.1:8000/mcp", &dev).is_ok());
+		assert!(check("http://[::1]:3000/mcp", &dev).is_ok());
+		assert!(check("http://localhost:8080/mcp", &dev).is_ok());
+		// Explicit opt-in can still block a specific loopback port
+		// (e.g. a router admin UI exposed on a loopback alias).
+		let mut no_router = dev.clone();
+		no_router.blocked_ports.push(8000);
+		assert_eq!(
+			check("http://127.0.0.1:8000/mcp", &no_router),
+			Err(UrlValidationError::BlockedPort(8000))
+		);
+		assert_eq!(check("http://127.0.0.1:22/mcp", &dev), Err(UrlValidationError::BlockedPort(22)));
+	}
+
+	#[test]
+	fn private_link_local_and_metadata_always_rejected() {
+		let dev = UrlPolicy::allow_loopback_dev();
+		for raw in [
+			"https://192.168.1.10/mcp",
+			"https://10.0.0.5/mcp",
+			"https://172.16.0.9/mcp",
+			"https://[fd00::1]/mcp",
+		] {
+			assert_eq!(check(raw, &dev), Err(UrlValidationError::PrivateAddressRejected), "{raw}");
+		}
+		assert_eq!(
+			check("https://169.254.169.254/latest/meta-data/", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert_eq!(
+			check("https://100.100.100.200/mcp", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert_eq!(
+			check("https://169.254.1.1/mcp", &dev),
+			Err(UrlValidationError::LinkLocalRejected)
+		);
+		assert_eq!(
+			check("https://metadata.google.internal/mcp", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert_eq!(check("https://[fe80::1]/mcp", &dev), Err(UrlValidationError::LinkLocalRejected));
+	}
+
+	#[test]
+	fn mapped_and_normalized_forms_are_classified() {
+		let dev = UrlPolicy::allow_loopback_dev();
+		// IPv4-mapped private address must not slip through as IPv6.
+		assert_eq!(
+			check("https://[::ffff:192.168.0.1]/mcp", &dev),
+			Err(UrlValidationError::PrivateAddressRejected)
+		);
+		// WHATWG URL parsing normalizes 0x7f.1 to 127.0.0.1.
+		assert!(check("http://0x7f.1:8000/mcp", &dev).is_ok());
+		assert_eq!(
+			check("http://0.0.0.0:8000/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+	}
+
+	#[test]
+	fn rejects_userinfo_schemes_and_single_labels() {
+		let dev = UrlPolicy::allow_loopback_dev();
+		assert_eq!(
+			check("https://user:pass@mcp.example.com/mcp", &dev),
+			Err(UrlValidationError::UserinfoRejected)
+		);
+		assert_eq!(
+			check("ftp://mcp.example.com/mcp", &dev),
+			Err(UrlValidationError::UnsupportedScheme)
+		);
+		assert_eq!(
+			check("http://intranet/mcp", &dev),
+			Err(UrlValidationError::SingleLabelHostRejected)
+		);
+		assert!(check("not a url", &dev).is_err());
+	}
+}

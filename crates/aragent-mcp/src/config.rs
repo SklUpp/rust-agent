@@ -1,0 +1,458 @@
+//! MCP server configuration (`.mcp.json` / `[mcp]` equivalents),
+//! secret-material rejection, and config-trust snapshots.
+//!
+//! Trust model: a server config is only usable after the user
+//! reviews it. The review records a SHA-256 snapshot hash of the
+//! canonical config; any later change (new URL, added tool-filter,
+//! flipped `enabled`) changes the hash and the server is untrusted
+//! again until re-approved. Tokens are never part of the config:
+//! `token_env` names an environment variable, and values that look
+//! like secrets anywhere in the config are rejected at parse time.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::naming::NamingError;
+
+/// SHA-256 of `bytes` as lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+	use sha2::{Digest, Sha256};
+	let digest = Sha256::digest(bytes);
+	let mut out = String::with_capacity(64);
+	for byte in digest {
+		out.push_str(&format!("{byte:02x}"));
+	}
+	out
+}
+
+/// Canonical JSON: object keys sorted recursively, no insignificant
+/// whitespace. Two semantically equal configs hash identically
+/// regardless of key order or formatting.
+pub fn canonical_json(value: &Value) -> String {
+	let mut out = String::new();
+	write_canonical(value, &mut out);
+	out
+}
+
+fn write_canonical(value: &Value, out: &mut String) {
+	match value {
+		Value::Null => out.push_str("null"),
+		Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+		Value::Number(n) => out.push_str(&n.to_string()),
+		Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap_or_default()),
+		Value::Array(items) => {
+			out.push('[');
+			for (i, item) in items.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				write_canonical(item, out);
+			}
+			out.push(']');
+		},
+		Value::Object(map) => {
+			let mut keys: Vec<&String> = map.keys().collect();
+			keys.sort();
+			out.push('{');
+			for (i, key) in keys.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
+				}
+				out.push_str(&serde_json::to_string(key).unwrap_or_default());
+				out.push(':');
+				write_canonical(&map[*key], out);
+			}
+			out.push('}');
+		},
+	}
+}
+
+/// Snapshot hash of a JSON value (canonical form).
+pub fn snapshot_hash_from_value(value: &Value) -> String {
+	sha256_hex(canonical_json(value).as_bytes())
+}
+
+/// Snapshot hash of a `.mcp.json` document. JSON documents are hashed
+/// canonically (formatting-insensitive); non-JSON input falls back to
+/// the raw bytes so a format switch still changes the hash.
+pub fn snapshot_hash_from_bytes(bytes: &[u8]) -> String {
+	match serde_json::from_slice::<Value>(bytes) {
+		Ok(value) => snapshot_hash_from_value(&value),
+		Err(_) => sha256_hex(bytes),
+	}
+}
+
+/// Snapshot hash of a TOML document (parsed, then canonicalized).
+pub fn snapshot_hash_from_toml(text: &str) -> Result<String, ConfigError> {
+	let value: toml::Value = toml::from_str(text).map_err(|_| ConfigError::InvalidToml)?;
+	let json = serde_json::to_value(value).map_err(|_| ConfigError::InvalidToml)?;
+	Ok(snapshot_hash_from_value(&json))
+}
+
+/// Config parsing/validation failures. Messages never echo config
+/// values (they may contain secrets in a hostile file).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+	#[error("invalid JSON config document")]
+	InvalidJson,
+	#[error("invalid TOML config document")]
+	InvalidToml,
+	#[error("config document has no servers object (expected 'mcpServers' map)")]
+	MissingServers,
+	#[error("invalid server entry for '{0}'")]
+	InvalidServerEntry(String),
+	#[error("secret material is not allowed in config (key '{0}'); use token_env or Keystore")]
+	SecretMaterial(String),
+	#[error("invalid server/tool name: {0}")]
+	Naming(#[from] NamingError),
+	#[error(
+		"server config sets both 'url' (HTTP) and 'command' (stdio); exactly one transport is \
+		 allowed"
+	)]
+	BothTransports,
+	#[error("server config sets neither 'url' nor 'command'")]
+	NoTransport,
+	#[error("invalid token_env name (expected an env var name: [A-Za-z_][A-Za-z0-9_]*)")]
+	InvalidTokenEnvName,
+	#[error("invalid server URL: {0}")]
+	InvalidUrl(String),
+	#[error("server name is empty")]
+	EmptyServerName,
+}
+
+fn default_enabled() -> bool {
+	true
+}
+
+/// One configured MCP server. Serde field names are snake_case
+/// (`token_env`, alias `tokenEnv`); `.mcp.json` documents use the
+/// standard `{"mcpServers": { "<name>": { ... } }}` wrapper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerConfig {
+	/// Server name (the map key in a config file; authoritative).
+	#[serde(default)]
+	pub name:      String,
+	/// Streamable HTTP endpoint (mutually exclusive with `command`).
+	#[serde(default)]
+	pub url:       Option<String>,
+	/// Stdio executable (mutually exclusive with `url`); only usable
+	/// with the `stdio` feature.
+	#[serde(default)]
+	pub command:   Option<String>,
+	/// Arguments for the stdio executable.
+	#[serde(default)]
+	pub args:      Vec<String>,
+	/// Names of host environment variables to inherit into the stdio
+	/// child. Names only — values are read from the host environment
+	/// at spawn time, never stored in config.
+	#[serde(default)]
+	pub env:       Vec<String>,
+	/// Custom HTTP headers (Authorization/Cookie/etc. are rejected).
+	#[serde(default)]
+	pub headers:   BTreeMap<String, String>,
+	/// Name of the environment variable holding the bearer token.
+	#[serde(default, alias = "tokenEnv")]
+	pub token_env: Option<String>,
+	/// Whether the server may connect. Default true; trust approval
+	/// is tracked separately (see [`ConfigTrust`]).
+	#[serde(default = "default_enabled")]
+	pub enabled:   bool,
+}
+
+impl McpServerConfig {
+	/// Invariants that do not need a [`crate::UrlPolicy`]: name
+	/// shape, exactly one transport, token_env name shape, and no
+	/// secret-bearing headers. SSRF policy is applied at connect
+	/// time against the live URL.
+	pub fn validate(&self) -> Result<(), ConfigError> {
+		if self.name.is_empty() {
+			return Err(ConfigError::EmptyServerName);
+		}
+		crate::naming::validate_server_name(&self.name)?;
+		match (&self.url, &self.command) {
+			(Some(_), Some(_)) => return Err(ConfigError::BothTransports),
+			(None, None) => return Err(ConfigError::NoTransport),
+			_ => {},
+		}
+		if let Some(url) = &self.url {
+			let parsed = url::Url::parse(url).map_err(|e| ConfigError::InvalidUrl(e.to_string()))?;
+			if parsed.scheme() != "http" && parsed.scheme() != "https" {
+				return Err(ConfigError::InvalidUrl("unsupported scheme".to_owned()));
+			}
+		}
+		if let Some(command) = &self.command {
+			if command.trim().is_empty() {
+				return Err(ConfigError::NoTransport);
+			}
+		}
+		if let Some(var) = &self.token_env {
+			if !is_valid_env_var_name(var) {
+				return Err(ConfigError::InvalidTokenEnvName);
+			}
+		}
+		for header in self.headers.keys() {
+			if is_forbidden_key(header) {
+				return Err(ConfigError::SecretMaterial(header.clone()));
+			}
+		}
+		Ok(())
+	}
+
+	/// Whether this entry uses the stdio transport.
+	pub fn is_stdio(&self) -> bool {
+		self.command.is_some()
+	}
+}
+
+fn is_valid_env_var_name(name: &str) -> bool {
+	if name.is_empty() || name.len() > 128 {
+		return false;
+	}
+	let mut chars = name.chars();
+	match chars.next() {
+		Some(first) if first.is_ascii_alphabetic() || first == '_' => {},
+		_ => return false,
+	}
+	chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn normalized_key(key: &str) -> String {
+	key.chars()
+		.filter(|c| *c != '_' && *c != '-')
+		.flat_map(char::to_lowercase)
+		.collect()
+}
+
+fn is_forbidden_key(key: &str) -> bool {
+	let normalized = normalized_key(key);
+	matches!(
+		normalized.as_str(),
+		"authorization"
+			| "token"
+			| "accesstoken"
+			| "authtoken"
+			| "refreshtoken"
+			| "apikey"
+			| "password"
+			| "passwd"
+			| "secret"
+			| "clientsecret"
+			| "cookie"
+			| "setcookie"
+			| "privatekey"
+	) || normalized.ends_with("apikey")
+}
+
+/// Reject any config key that would carry secret material. Runs on
+/// the raw document before typed deserialization so unknown/nested
+/// fields cannot smuggle credentials in.
+fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
+	match value {
+		Value::Object(map) => {
+			for (key, child) in map {
+				if is_forbidden_key(key) {
+					return Err(ConfigError::SecretMaterial(key.clone()));
+				}
+				reject_secret_material(child)?;
+			}
+		},
+		Value::Array(items) => {
+			for item in items {
+				reject_secret_material(item)?;
+			}
+		},
+		_ => {},
+	}
+	Ok(())
+}
+
+fn servers_from_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	reject_secret_material(&value)?;
+	let servers = match value.get("mcpServers") {
+		Some(servers) => servers.clone(),
+		None => value,
+	};
+	let Value::Object(map) = servers else {
+		return Err(ConfigError::MissingServers);
+	};
+	let mut out = BTreeMap::new();
+	for (name, entry) in map {
+		let mut config: McpServerConfig = serde_json::from_value(entry)
+			.map_err(|_| ConfigError::InvalidServerEntry(name.clone()))?;
+		config.name = name.clone();
+		config.validate()?;
+		out.insert(name, config);
+	}
+	Ok(out)
+}
+
+/// Parse a `.mcp.json` document (`{"mcpServers": {...}}`, or a bare
+/// name→entry map).
+pub fn parse_mcp_json(bytes: &[u8]) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	let value: Value = serde_json::from_slice(bytes).map_err(|_| ConfigError::InvalidJson)?;
+	servers_from_value(value)
+}
+
+/// Parse the TOML equivalent: `[mcp.servers.<name>]` tables (a bare
+/// `[servers.<name>]` or direct name map is also accepted).
+pub fn parse_mcp_toml(text: &str) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	let value: toml::Value = toml::from_str(text).map_err(|_| ConfigError::InvalidToml)?;
+	let json = serde_json::to_value(value).map_err(|_| ConfigError::InvalidToml)?;
+	let inner = json
+		.get("mcp")
+		.and_then(|mcp| mcp.get("servers"))
+		.cloned()
+		.or_else(|| json.get("servers").cloned())
+		.unwrap_or(json);
+	servers_from_value(inner)
+}
+
+/// Per-server snapshot hash over the typed config.
+pub fn server_snapshot_hash(config: &McpServerConfig) -> String {
+	// McpServerConfig only holds plain data, so serialization
+	// cannot fail in practice; fall back to the name-keyed hash of
+	// the empty object rather than panicking.
+	let value = serde_json::to_value(config).unwrap_or(Value::Null);
+	snapshot_hash_from_value(&value)
+}
+
+/// Verdict of comparing a live config hash against the trusted one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrustVerdict {
+	/// No snapshot recorded for this server yet.
+	Unknown,
+	/// Hash matches the approved snapshot.
+	Trusted,
+	/// Hash differs from the approved snapshot.
+	Changed {
+		/// Approved snapshot hash.
+		expected: String,
+		/// Current config hash.
+		actual:   String,
+	},
+}
+
+/// Registry of approved config snapshots, keyed by server name.
+/// Serializable so the host can persist it (e.g. beside the engine
+/// config) and re-verify on every launch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigTrust {
+	entries: BTreeMap<String, String>,
+}
+
+impl ConfigTrust {
+	/// Empty registry (nothing trusted yet).
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Compare `current_hash` for `server` against the registry.
+	pub fn verdict(&self, server: &str, current_hash: &str) -> TrustVerdict {
+		match self.entries.get(server) {
+			None => TrustVerdict::Unknown,
+			Some(expected) if expected == current_hash => TrustVerdict::Trusted,
+			Some(expected) => {
+				TrustVerdict::Changed { expected: expected.clone(), actual: current_hash.to_owned() }
+			},
+		}
+	}
+
+	/// Record (approve) a snapshot hash for `server`.
+	pub fn record(&mut self, server: &str, hash: &str) {
+		self.entries.insert(server.to_owned(), hash.to_owned());
+	}
+
+	/// Forget the snapshot for `server` (re-trust required).
+	pub fn revoke(&mut self, server: &str) {
+		self.entries.remove(server);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn canonical_json_sorts_keys_recursively() {
+		let a: Value =
+			serde_json::from_str(r#"{"b": {"d": 1, "c": 2}, "a": [3, {"z": 0, "y": 9}]}"#).unwrap();
+		let b: Value =
+			serde_json::from_str(r#"{"a": [3, {"y": 9, "z": 0}], "b": {"c": 2, "d": 1}}"#).unwrap();
+		assert_eq!(canonical_json(&a), canonical_json(&b));
+		assert_eq!(snapshot_hash_from_value(&a), snapshot_hash_from_value(&b));
+	}
+
+	#[test]
+	fn snapshot_ignores_formatting_but_detects_changes() {
+		let compact = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp"}}}"#;
+		let pretty = b"{\n  \"mcpServers\" : { \"s\" : { \"url\" : \"https://x.example/mcp\" } }\n}";
+		assert_eq!(snapshot_hash_from_bytes(compact), snapshot_hash_from_bytes(pretty));
+		let changed = br#"{"mcpServers":{"s":{"url":"https://y.example/mcp"}}}"#;
+		assert_ne!(snapshot_hash_from_bytes(compact), snapshot_hash_from_bytes(changed));
+	}
+
+	#[test]
+	fn parses_mcp_json_and_rejects_secrets() {
+		let doc = br#"{"mcpServers":{"fs":{"url":"https://fs.example/mcp","token_env":"FS_TOKEN"}}}"#;
+		let servers = parse_mcp_json(doc).unwrap();
+		let fs = &servers["fs"];
+		assert_eq!(fs.name, "fs");
+		assert_eq!(fs.token_env.as_deref(), Some("FS_TOKEN"));
+		assert!(fs.enabled);
+
+		// Plaintext token in config: rejected before typed parsing.
+		let leaky = br#"{"mcpServers":{"fs":{"url":"https://fs.example/mcp","token":"abc"}}}"#;
+		assert!(matches!(parse_mcp_json(leaky), Err(ConfigError::SecretMaterial(_))));
+		let auth_header =
+            br#"{"mcpServers":{"fs":{"url":"https://fs.example/mcp","headers":{"Authorization":"Bearer x"}}}}"#;
+		assert!(matches!(parse_mcp_json(auth_header), Err(ConfigError::SecretMaterial(_))));
+		// stdio env object with a literal API key value: rejected.
+		let env_leak = br#"{"mcpServers":{"s":{"command":"srv","env":{"API_KEY":"k"}}}}"#;
+		assert!(matches!(parse_mcp_json(env_leak), Err(ConfigError::SecretMaterial(_))));
+	}
+
+	#[test]
+	fn parses_toml_equivalent() {
+		let text = "[mcp.servers.fs]\nurl = \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		let servers = parse_mcp_toml(text).unwrap();
+		assert_eq!(servers["fs"].url.as_deref(), Some("https://fs.example/mcp"));
+		assert_eq!(snapshot_hash_from_toml(text).unwrap().len(), 64);
+	}
+
+	#[test]
+	fn validates_transport_exclusivity_and_names() {
+		let mut config = McpServerConfig {
+			name:      "srv".to_owned(),
+			url:       Some("https://x.example/mcp".to_owned()),
+			command:   Some("srv-bin".to_owned()),
+			args:      Vec::new(),
+			env:       Vec::new(),
+			headers:   BTreeMap::new(),
+			token_env: None,
+			enabled:   true,
+		};
+		assert_eq!(config.validate(), Err(ConfigError::BothTransports));
+		config.command = None;
+		config.token_env = Some("9BAD".to_owned());
+		assert_eq!(config.validate(), Err(ConfigError::InvalidTokenEnvName));
+		config.token_env = None;
+		config.name = "bad name".to_owned();
+		assert!(matches!(config.validate(), Err(ConfigError::Naming(_))));
+	}
+
+	#[test]
+	fn trust_registry_verdicts() {
+		let mut trust = ConfigTrust::new();
+		assert_eq!(trust.verdict("s", "h1"), TrustVerdict::Unknown);
+		trust.record("s", "h1");
+		assert_eq!(trust.verdict("s", "h1"), TrustVerdict::Trusted);
+		assert_eq!(trust.verdict("s", "h2"), TrustVerdict::Changed {
+			expected: "h1".to_owned(),
+			actual:   "h2".to_owned(),
+		});
+		trust.revoke("s");
+		assert_eq!(trust.verdict("s", "h1"), TrustVerdict::Unknown);
+	}
+}

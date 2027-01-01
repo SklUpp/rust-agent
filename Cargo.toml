@@ -3,6 +3,7 @@ members = [
    "crates/aragent-engine",
    "crates/aragent-android",
    "crates/aragent-cli",
+   "crates/aragent-mcp",
    "crates/pi-ast",
    "crates/pi-builtins",
    "crates/pi-shell",
@@ -289,6 +290,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order", "raw_value"] }
+sha2 = "0.11"
 similar = "3.1.0"
 smallvec = { version = "1.15.1", features = ["serde", "write", "union", "const_new"] }
 thiserror = "2"
@@ -297,6 +299,7 @@ tokio-util = { version = "0.7", features = ["full"] }
 toml = "1.1"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tree-sitter = "0.25"
+url = "2.5"
 tree-sitter-astro = { version = "0.1.1", package = "tree-sitter-astro-next" }
 tree-sitter-bash = "0.25"
 tree-sitter-c = "0.24"
