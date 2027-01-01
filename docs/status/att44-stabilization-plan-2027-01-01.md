@@ -35,7 +35,7 @@ domain: cross-platform
 | 2 | Android P0: UTF-8 CoderResult, rememberSaveable, clearLogs path, R8 DTO keeps, WebView hardening | done (CI 53072811518) |
 | 3 | Rust P1: CI pi-shell, shadow walk/mutate/gitignore, artifacts next_id, web_search entities, engine batch/folds, deny matcher, memory_store, eval_kernel RAII | done (CI 53072811518) |
 | 4 | Android P1: cancelled Ask, FAB dock, image previews, customThinkingLevel SoT, hook_warnings проводка, гонки, AragentIcons | done (CI 53072811518) |
-| 5 | P2: perf/resources/diag/полировка | done (финальный CI после фикс-коммитов) |
+| 5 | P2: perf/resources/diag/полировка | done (CI 53078079966 success на HEAD 03246926) |
 
 ## Жёсткие границы (не делать)
 
@@ -181,6 +181,56 @@ domain: cross-platform
 
 Таблица: Батч | Пункт | Статус (Fixed / Already Fixed / Deferred +
 причина) | Изменённые файлы | Регрессионный тест.
+
+| Батч | Пункт | Статус | Изменённые файлы | Регрессионный тест |
+|---|---|---|---|---|
+| 0.1 | diag-watchdog в фоне; overflow-пробы при !foreground | Fixed | `ProcessDiagnostics.kt` (watchdogActive), `AgentChatViewModel.kt` (foreground-гейт) | `e201df3c`/`dfb4d78f`; CI |
+| 0.2 | rememberSaveable String (writeFullContent) | Fixed | `ChatToolCards.kt` (Boolean `showWriteFull`, текст из presentation) | `7aa1a2f2`; compile-only (UI) |
+| 0.3 | SSRF: диапазоны/redirect/rebinding | Already Fixed | — (подтверждено Batch 0) | `6411a343` юнит-тесты `ip_is_loopback_*` |
+| 0.3 | Порт роутера при `allow_local` | Fixed (1.7) | `web_fetch.rs`, `bridge.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
+| 0.4 | Go router Host/Origin middleware | Fixed (5.6) | `router-android/router.go` | `TestLoopbackHostOriginMiddleware` (`go test` в CI) |
+| 0.4 | WebView file/content access | Fixed (2.4) | `RouterScreen.kt` | compile; `RouterScreen` настройки |
+| 0.5 | Trust хук-скриптов вне `.aragent/hooks/` | Fixed (1.6) | `crates/aragent-engine/src/hooks.rs`, `crates/aragent-android/src/hooks.rs` | `external_workspace_script_edit_invalidates_trust`, `local_script_paths_normalizes_forms_and_covers_external_*` |
+| 0.6 | FGS type 14–16, смерть :server | Already Fixed | — (Batch 0: OK) | — |
+| 0.6 | PDEATHSIG (eval_kernel, pi-shell) | Fixed (3.8/3.9) | `eval_kernel/kernel.rs`, `pi-sys/src/process.rs`, `vendor/brush-core` | `escalation_guard_drop_flags_done_and_cancels_pending*`, `await parent_death_pre...`; CI Linux/Android |
+| 0.6 | R8 keeps kotlinx.serialization | Fixed (2.4) | `android/agent-app/proguard-rules.pro` | release build в CI (APK) |
+| 0.7 | busy_timeout; shadow GC | Already Fixed | — (Batch 0: OK) | — |
+| 0.8 | `AragentIcons` Language sign / HelpOutline | Fixed (4.7) | `AragentIcons.kt` | `AragentIconsTest.kt` (`languageMeridianStaysInsideViewportAndRing`) |
+| 1.1 | skills symlink_metadata до canonicalize + цикл-гард | Fixed | `crates/aragent-android/src/skills.rs` | `symlink_loop_does_not_recurse_and_real_skill_is_listed` |
+| 1.2 | config patch: секции из CONFIG_META, 4 ключа, reject permissions_failure до записи, AddOnly-сохранение | Fixed | `config_store.rs`, `bridge.rs` | `every_config_meta_key_patches_and_reads`, `set_raw_rejects_broken_permissions_before_write` |
+| 1.3 | binary patch cap до аллокации | Fixed | `crates/pi-vcs/src/git/patch.rs` | `binary_patch_header_over_cap_is_rejected_before_alloc` |
+| 1.4 | SSE cap в обычном режиме | Fixed | `crates/aragent-android/src/router/sse/framing.rs` | `sse_stream_rejects_event_exceeding_accumulated_limit` |
+| 1.5 | hashline checked_sub | Fixed | `crates/aragent-engine/src/edit_core/hashline/recovery.rs` | `duplicate_context_underflow_rejects_without_panic` |
+| 1.6 | hooks payload private/cacheDir O_EXCL 0600 RAII; iso exec; on_error block; read_whole; trust под lock | Fixed | `engine/src/hooks.rs`, `engine/src/ports.rs`, `android/src/hooks.rs`, `shell.rs`, `workspace.rs`, `workspace_manager.rs`, `cli/src/main.rs` | `hook_payload_staging_failure_respects_on_error_block`, `hook_command_runs_isolated_with_env_for_whole_command`, `shell_hook_payload_never_in_argv_private_0600_...`, `stage_private_file_creates_0600_exclusive_...` |
+| 1.7 | loopback-порт роутера в web_fetch | Fixed | `web_fetch.rs`, `bridge.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
+| 2.1 | UTF-8 CoderResult, pending ≤3B | Fixed | `AgentChatViewModel.kt` | `AttachmentParserTest.kt` (3 новых теста: chunk split, 0xFF 0xFE, binary без NUL) |
+| 2.2 | rememberSaveable → Boolean | Fixed | `ChatToolCards.kt` | `7aa1a2f2` |
+| 2.3 | clearLogs filesDir/router/logs | Fixed | `DiagnosticsExporter.kt` | `DiagnosticsExporterTest.kt` |
+| 2.4 | R8 keeps + WebView flags | Fixed | `proguard-rules.pro`, `RouterScreen.kt` | release build CI; compile |
+| 3.1 | CI `-p pi-shell` | Fixed | `.github/workflows/android-apk.yml` | CI `Rust host tests` (a) — `pi-shell` tests run (починены в `03246926`) |
+| 3.2 | shadow walk `.gitignore` pruning, mutate lock-возраст, gitconfig atomic, checkout symlink guard, nested `.gitignore` | Fixed | `pi-vcs/src/git/shadow.rs`, `mutate.rs` | `ignored_directory_is_not_walked`, `tracked_file_under_ignored_dir_is_still_hashed`, `delete_checkpoints_keeps_fresh_orphan_lock_for_inflight_*`, `config_set_writes_atomically_without_temp_*`, `checkout_rejects_symlink_ancestor_when_deleting_*`, `clean_respects_nested_gitignore_and_root_*`, `orphan_lock_is_stale_after_age` |
+| 3.3 | artifacts: персистентный next_id, validate `unpin`, `put_reserved` без thread+sleep | Fixed | `artifacts.rs` | `next_id_survives_lru_eviction_and_*`, `unpin_rejects_non_digit_*` |
+| 3.4 | decode_html_entities без `;` | Fixed | `web_search.rs` | `decode_html_entities_leaves_bare_ampersands_intact` |
+| 3.5 | engine: wrap-up hard retry cap, cancelled Shared slot_executed=false, concurrent task call_id/progress, subagent shadow skip, dispose children, folds model/Ttsr | Fixed | `turn_loop.rs`, `tool_scheduler.rs`, `app_host.rs`, `ports/folds.rs`, `session_actor.rs` | `refund_restores_wrap_up_eligibility_up_to_hard_cap_*`, `ttsr_injection_materializes_reminder_in_history_only_not_timeline` |
+| 3.6 | deny matcher `dd of=`/`of=/dev/`, `=` не резать | Fixed | `engine/src/policy.rs` | `deny_matches_dd_of_equals_argument_in_same_simple_command` (с `timeout -k`/табами) |
+| 3.7 | memory_store: RRF порог, backfill бюджет/лимит, memory_edit atomic, reflect hybrid/limit/query, auto_vacuum до WAL + VACUUM | Fixed | `memory_store.rs` | `hybrid_recall_drops_noisy_semantic_hits_below_*`, `backfill_failure_timeout_and_cancel_fall_back_to_*`, `memory_edit_rejects_invalid_importance_without_partial_*`, `reflect_uses_hybrid_recall_via_embedding_*`, `reflect_forwards_limit_not_store_*`, `open_at_vacuum_converts_existing_nonincremental_db_*`, `hybrid_recall_drops_noisy_semantic_hits_below_*` |
+| 3.8 | eval_kernel RAII aborted SIGKILL + pool cap | Fixed | `eval_kernel/kernel.rs`, `runners/prelude_core.py` | `escalation_guard_drop_flags_done_and_cancels_pending_kill` |
+| 3.9 | pi-sys PDEATHSIG | Fixed | `pi-sys/src/process.rs` | `parent_death_...` (CI Linux) |
+| 4.1 | Cancelled Ask очищает ask/pendingAsks | Fixed | `AgentChatViewModel.kt`, `AskCoordinator.kt`, `AgentSheets.kt` | `Att44Batch4Test.kt`, `AskCoordinatorFenceTest.kt` |
+| 4.2 | Dock баннеров/Todo в Column, FAB в Box LazyColumn | Fixed | `AgentChatScreen.kt` | `db7314ac` (UI compile + detekt) |
+| 4.3 | превью >128KiB: dataBase64 из live + decodeStagedThumbnail | Fixed | `AgentChatViewModel.kt`, `ChatTimelineComponents.kt` | `Att44Batch4Test.kt` (`mergedAttachmentsFillEmptyLiveFromLocalAndKeepStagedOnlyLive`) |
+| 4.4 | customThinkingLevel SoT + ModelPickerRow else | Fixed | `AndroidAgentRuntime.kt`, `ModelPickerSheet.kt` | `fe91de63` |
+| 4.5 | hook_warnings/hook_pending_next_session DTO→state→баннер | Fixed | `ProtocolDtos.kt`, `AgentChatViewModel.kt`, `AgentChatScreen.kt` | `hookWarningsParseCodeAndMessageSkippingBlankAndNonObject`, `withHookWarningsRequiresActiveMatchedAndClearsOnEmptyStatus` |
+| 4.6 | ContextMasked чистит atCompaction; badgeAnchor lastOrNull; recoverGatesOnForeground idle+sync; sessionId-гарды; rewind ранняя ошибка; без var-мутаций; withSelectedModel; selectPermissionMode fail-closed; orphan stagedPath | Fixed | `AgentChatViewModel.kt`, `AskCoordinator.kt`, `AgentChatScreen.kt`, `AskCoordinatorFenceTest.kt` | `foregroundRecoveryResyncsTurnFinishedInBackgroundAndSkipsIdleSynced`, `orphanedStagedAfterDropCoversNoRestoreAndCapTrim`, `sendFailureRestoreIsSessionGuardedAndQueuedSendKeepsRunning`, `timeoutReconcileHelpersAdvanceHeadAndSpareNonHead`, `AskCoordinatorFenceTest.kt` |
+| 4.7 | AragentIcons Language dy1 −4.5; HelpOutline | Fixed | `AragentIcons.kt` | `AragentIconsTest.kt` |
+| 5.1 | BlobStore evict только при переполнении бюджета | Fixed | `store/blob.rs` | `5045ddb7` (логика; CI) |
+| 5.2 | TurnDigest без Main-парсинга >64KiB; previewGrepTrailer; grepTrailer в FullView | Fixed | `TurnDigest.kt`, `ChatToolCards.kt`, `ChatToolCardsTurnDigestTest.kt` | `dfb4d78f`/`cdb21007`; `ChatToolCardsTurnDigestTest` |
+| 5.3 | percent==null не рисуется как 0 | Fixed | `ToolContainer.kt` | `ToolContainerTest.kt` |
+| 5.4 | DiagLog.flush перед kill; AIDL setVerboseUntil | Fixed | `AgentService.kt`, `IAgentService.aidl`, `AgentNative.kt`, `DiagLog.kt`, `bridge.rs` | `4744fed7`/`974b39b8` (CI compile) |
+| 5.5 | knownToolCalls бюджет; staged GC; Keystore DiagLog+UI; clearOpenCodeKey рестарт; RouterScreenLog→DiagLog; watchdog | Fixed | `AgentChatViewModel.kt`, `AgentService.kt`, `RouterCredentials.kt`, `RouterSessionController.kt`, `RouterScreen.kt`, `ProcessDiagnostics.kt` | `AgentServiceStagingGcTest.kt`; `6f53c7d0` (ProviderException) |
+| 5.6 | log.rs reopen с бэкоффом; exact_cycle gate; read_ranges без хвоста; pi-vcs cli stdin select!; cli first_user_text cap; web_fetch host:port; find warn@64; ApplyScope web/embeddings Restart; engine.rs Queue comment; runner_qjs удалён; MarkdownParser 4-backtick/~~~; Go router Host/Origin; UI-мелочи | Fixed | `log.rs`, `turn_loop.rs`, `workspace.rs`, `pi-vcs/src/git/cli.rs`, `cli/src/main.rs`, `tools/web_fetch.rs`, `tools/find.rs`, `config.rs`, `config_meta.rs`, `engine.rs`, `eval_kernel/runners/runner_qjs.js` (deleted), `MarkdownParser.kt`, `router-android/router.go`, `RichContent.kt`, `AgentSheets.kt`, `strings.xml`, `SyntaxHighlighter.kt` | `9dd03ec9`, `399da539`, `5045ddb7`, `2d3baa9e`, `TestLoopbackHostOriginMiddleware`, `MarkdownParserTest.kt`, `CompactionUxTest.kt` |
+| 5.6 | Go router runtime verbose API | Deferred (hard boundary #7) | — | — (verbose применяется к `:server`; протокол роутера не переписывался) |
+| Фин. | Гейты | CI 53078079966 success на 03246926 | локально: rustfmt/ktlint/detekt(exit 0)/gofmt/gen-dto/contracts/check-docs/diff-check | — |
 
 ## Результаты исполнения (2027-01-01)
 
