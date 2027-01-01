@@ -183,6 +183,11 @@ fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
 	}
 	// NAT64 well-known prefix 64:ff9b::/96: embeds an IPv4 endpoint in
 	// the low 32 bits; classify by the embedded address.
+	if segments[..3] == [0x0064, 0xff9b, 0x0001] {
+		// Local-use NAT64 64:ff9b:1::/48 (RFC 8215): non-routable site
+		// translation prefix, never a direct endpoint.
+		return HostClass::NonRoutable;
+	}
 	if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
 		let ip = Ipv4Addr::new(
 			(segments[6] >> 8) as u8,

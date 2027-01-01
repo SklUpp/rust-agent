@@ -25,9 +25,18 @@ pub enum TokenError {
 pub struct SecretToken(String);
 
 impl SecretToken {
-	/// Wrap a token value obtained from a provider.
+	/// Wrap a token value obtained from a provider. The value is
+	/// trimmed; empty/whitespace-only values are stored empty and
+	/// rejected centrally by `resolve_token` (and by
+	/// [`EnvTokenProvider`]/[`CallbackTokenProvider`] at sourcing
+	/// time) — never sent as `Authorization: Bearer `.
 	pub fn new(value: String) -> Self {
-		Self(value)
+		Self(value.trim().to_owned())
+	}
+
+	/// Whether the (trimmed) token value is empty.
+	pub fn is_empty(&self) -> bool {
+		self.0.is_empty()
 	}
 
 	/// The token value, for the transport's Authorization header.
@@ -85,7 +94,8 @@ impl TokenProvider for EnvTokenProvider {
 			return Ok(None);
 		};
 		match std::env::var(var) {
-			Ok(value) if !value.is_empty() => Ok(Some(SecretToken::new(value))),
+			Ok(value) if !value.trim().is_empty() => Ok(Some(SecretToken::new(value))),
+			Ok(_) => Err(TokenError::EmptyToken),
 			_ => Err(TokenError::MissingEnvValue),
 		}
 	}
@@ -137,6 +147,13 @@ pub fn resolve_token(
 		Some(provider) => provider.token_for(server_name, token_env)?,
 		None => None,
 	};
+	// Central whitespace/empty rejection: covers custom providers
+	// that bypass the built-in sourcing checks.
+	if let Some(token) = &resolved {
+		if token.is_empty() {
+			return Err(TokenError::EmptyToken);
+		}
+	}
 	if token_env.is_some() && resolved.is_none() {
 		return Err(TokenError::TokenRequired);
 	}
@@ -184,6 +201,32 @@ mod tests {
 		assert_eq!(provider.token_for("srv", None), Err(TokenError::EmptyToken));
 		let provider = CallbackTokenProvider::new(|_| Ok(Some(String::new())));
 		assert_eq!(provider.token_for("srv", None), Err(TokenError::EmptyToken));
+	}
+
+	#[test]
+	fn whitespace_tokens_rejected_everywhere() {
+		// Env provider: whitespace-only value.
+		let var = "ARAGENT_MCP_TEST_WS_TOKEN";
+		// SAFETY: uniquely named test var; removed below.
+		unsafe { std::env::set_var(var, "   ") };
+		assert_eq!(EnvTokenProvider.token_for("srv", Some(var)), Err(TokenError::EmptyToken));
+		// SAFETY: same test var.
+		unsafe { std::env::remove_var(var) };
+		// Custom provider returning an empty SecretToken: resolve_token
+		// rejects centrally even without token_env.
+		struct EmptyProvider;
+		impl TokenProvider for EmptyProvider {
+			fn token_for(
+				&self,
+				_server: &str,
+				_env: Option<&str>,
+			) -> Result<Option<SecretToken>, TokenError> {
+				Ok(Some(SecretToken::new("  ".to_owned())))
+			}
+		}
+		assert_eq!(resolve_token("srv", None, Some(&EmptyProvider)), Err(TokenError::EmptyToken));
+		// SecretToken::new trims surrounding whitespace.
+		assert_eq!(SecretToken::new(" abc ".to_owned()).expose(), "abc");
 	}
 
 	#[test]

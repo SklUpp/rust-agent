@@ -131,14 +131,14 @@ pub struct ConnectOptions {
 	pub budget:            ToolBudget,
 	/// Tagger applied to all external content.
 	pub taint_tagger:      Arc<dyn TaintTagger>,
-	/// Optional config-trust registry. When present, connect
-	/// always requires verdict [`TrustVerdict::Trusted`] for the
-	/// live config snapshot (unknown/changed configs are refused).
+	/// Config-trust registry. **Required** on every connect unless
+	/// `skip_config_trust` is set: the live config snapshot must
+	/// verdict [`TrustVerdict::Trusted`] (unknown/changed configs
+	/// are refused). Hosts pass their persisted registry here.
 	pub config_trust:      Option<ConfigTrust>,
-	/// Explicit dev opt-out: when true, config-trust checks are
-	/// skipped entirely even if `config_trust` is present. Default
-	/// false (trust enforced whenever a registry is supplied).
-	/// Only for local development against untrusted configs.
+	/// Explicit opt-out: the *only* bypass of config trust.
+	/// Default false. Set only for ephemeral/dev configs with no
+	/// registry (e.g. tests, local dev servers).
 	pub skip_config_trust: bool,
 }
 
@@ -391,11 +391,14 @@ fn preflight(config: &McpServerConfig, options: &ConnectOptions) -> Result<(), M
 			options.max_redirect_hops
 		)));
 	}
-	// Config trust is enforced whenever a registry is supplied
-	// (default-safe); `skip_config_trust` is the explicit dev
-	// opt-out for ephemeral/dev configs with no registry.
+	// Config trust is fail-closed by default: a registry is
+	// required and the live snapshot must verdict Trusted.
+	// `skip_config_trust` is the only bypass (dev/ephemeral).
 	if !options.skip_config_trust {
-		if let Some(trust) = &options.config_trust {
+		let Some(trust) = &options.config_trust else {
+			return Err(ConfigError::TrustRequired.into());
+		};
+		{
 			let current = server_snapshot_hash(config);
 			match trust.verdict(&config.name, &current) {
 				TrustVerdict::Trusted => {},
@@ -1371,7 +1374,11 @@ mod tests {
 	}
 
 	fn mock_options() -> ConnectOptions {
-		ConnectOptions { url_policy: UrlPolicy::allow_loopback_dev(), ..ConnectOptions::default() }
+		ConnectOptions {
+			url_policy: UrlPolicy::allow_loopback_dev(),
+			skip_config_trust: true,
+			..ConnectOptions::default()
+		}
 	}
 
 	async fn connect_mock(mock: &MockServer) -> McpClient {
@@ -1473,8 +1480,14 @@ mod tests {
 			token_env: Some("MOCK_TOKEN".to_owned()),
 			enabled:   true,
 		};
-		// token_env configured but no provider: fail closed.
-		match McpClient::connect_http(&config, &ConnectOptions::default(), None).await {
+		// No trust registry and no opt-out: refused before anything.
+		assert!(matches!(
+			McpClient::connect_http(&config, &ConnectOptions::default(), None).await,
+			Err(McpError::Config(ConfigError::TrustRequired))
+		));
+		// With the dev opt-out, token_env without provider: fail closed.
+		let dev_options = ConnectOptions { skip_config_trust: true, ..ConnectOptions::default() };
+		match McpClient::connect_http(&config, &dev_options, None).await {
 			Err(McpError::Token(crate::token::TokenError::TokenRequired)) => {},
 			Err(other) => panic!("expected TokenRequired, got {other:?}"),
 			Ok(_) => panic!("unexpectedly connected without a token"),
@@ -1486,7 +1499,7 @@ mod tests {
 			Err(McpError::Config(ConfigError::ServerDisabled))
 		));
 		config.enabled = true;
-		let mut options = ConnectOptions::default();
+		let mut options = ConnectOptions { skip_config_trust: true, ..ConnectOptions::default() };
 		options.max_redirect_hops = 99;
 		assert!(matches!(
 			McpClient::connect_http(&config, &options, None).await,

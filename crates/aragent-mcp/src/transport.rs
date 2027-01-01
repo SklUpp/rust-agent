@@ -25,10 +25,13 @@ pub const MAX_REDIRECT_HOPS: usize = 5;
 /// forever.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Overall per-request timeout (including body read for ordinary
-/// responses; the SSE GET stream is consumed separately by rmcp
-/// with its own idle handling).
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Idle read timeout: applies to each read and resets on progress
+/// (reqwest `read_timeout`). There is deliberately **no** total
+/// request timeout: the same client carries the long-lived GET SSE
+/// stream and streamed POST responses, which a total deadline
+/// would abort mid-session. A stalled server still fails on the
+/// first idle gap.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Redirect bounds + the SSRF policy applied to every hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,10 +134,9 @@ pub fn mcp_redirect_policy(config: RedirectPolicyConfig) -> reqwest::redirect::P
 		let decision =
 			decide_redirect(attempt.status().as_u16(), attempt.previous(), attempt.url(), &config);
 		if decision.strip_sensitive_headers {
-			// reqwest removes Authorization/Cookie/etc. from the
-			// followed request on origin change (its
-			// remove_sensitive_headers); nothing to mutate here.
-			tracing::debug!("mcp redirect crosses origin; sensitive headers will be stripped");
+			// Cross-origin redirects are refused by decide_redirect,
+			// so this only fires on error paths; nothing to mutate.
+			tracing::debug!("mcp redirect rejected by origin policy");
 		}
 		match decision.action {
 			RedirectAction::Follow => attempt.follow(),
@@ -244,7 +246,7 @@ pub fn build_http_client(
 		.redirect(mcp_redirect_policy(redirect.clone()))
 		.dns_resolver(ValidatingResolver::new(redirect.url_policy.clone()))
 		.connect_timeout(CONNECT_TIMEOUT)
-		.timeout(REQUEST_TIMEOUT)
+		.read_timeout(READ_TIMEOUT)
 		.pool_max_idle_per_host(0)
 		.build()
 }
@@ -391,23 +393,22 @@ mod tests {
 
 	#[test]
 	fn http_client_is_proxy_free_and_bounded() {
-		// System proxy env must not change resolution: the client is
-		// built with .no_proxy(), and the validating resolver still
-		// applies to direct connections. (Proxies are read once at
-		// builder time from the process env; this test only asserts
-		// the client builds with proxy env present.)
-		// SAFETY: uniquely-named test vars; restored below.
-		unsafe {
-			std::env::set_var("ARAGENT_MCP_TEST_HTTPS_PROXY", "http://127.0.0.1:9");
-			std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
-		}
+		// The client is built with .no_proxy(), so system proxy env
+		// cannot change resolution. Preserve and restore any existing
+		// value (never clobber the runner's proxy config) and only
+		// assert construction succeeds with proxy env present.
+		// SAFETY: single writer in this test binary; restored below.
+		let previous = unsafe { std::env::var("HTTPS_PROXY").ok() };
+		unsafe { std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9") };
 		let client = build_http_client(&RedirectPolicyConfig::default());
 		unsafe {
-			std::env::remove_var("ARAGENT_MCP_TEST_HTTPS_PROXY");
-			std::env::remove_var("HTTPS_PROXY");
+			match &previous {
+				Some(value) => std::env::set_var("HTTPS_PROXY", value),
+				None => std::env::remove_var("HTTPS_PROXY"),
+			}
 		}
 		assert!(client.is_ok());
 		assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(10));
-		assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(60));
+		assert_eq!(READ_TIMEOUT, Duration::from_secs(60));
 	}
 }

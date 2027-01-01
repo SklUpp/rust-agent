@@ -129,8 +129,10 @@ pub enum ConfigError {
 	ServerDisabled,
 	#[error("server URL must not embed credentials (userinfo); use token_env or Keystore")]
 	UrlUserinfoRejected,
-	#[error("invalid env entry (bad name, forbidden name, or oversized value)")]
+	#[error("invalid env entry (bad name or oversized value)")]
 	InvalidEnvName,
+	#[error("config trust registry required (or set skip_config_trust for dev)")]
+	TrustRequired,
 }
 
 /// Bound + unicode-clean a config key/name before echoing it in an
@@ -287,14 +289,26 @@ impl McpServerConfig {
 				return Err(ConfigError::SecretMaterial(bounded_key(header)));
 			}
 		}
+		// Env variable *names* are identifiers (an inherit name like
+		// GITHUB_TOKEN is how stdio servers get host credentials
+		// without plaintext in config) — never name-scanned. Literal
+		// values are value-scanned for bearer patterns (the raw
+		// document scan does the same; this is belt-and-braces for
+		// programmatically built configs).
 		for name in &self.env.inherit {
-			if !is_valid_env_var_name(name) || is_forbidden_key(name) {
+			if !is_valid_env_var_name(name) {
 				return Err(ConfigError::InvalidEnvName);
 			}
 		}
 		for (name, value) in &self.env.values {
-			if !is_valid_env_var_name(name) || is_forbidden_key(name) || value.len() > 4096 {
+			if !is_valid_env_var_name(name) || value.len() > 4096 || looks_like_secret_value(value) {
 				return Err(ConfigError::InvalidEnvName);
+			}
+		}
+		// Args are value-scanned too (typed-level; raw scan is primary).
+		for arg in &self.args {
+			if looks_like_secret_value(arg) {
+				return Err(ConfigError::SecretMaterial("args".to_owned()));
 			}
 		}
 		Ok(())
@@ -451,25 +465,172 @@ fn is_secret_like_header(name: &str) -> bool {
 	is_forbidden_key(name)
 }
 
-/// Reject any config key that would carry secret material. Runs on
-/// the raw document before typed deserialization so unknown/nested
-/// fields cannot smuggle credentials in.
-fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
+/// Credential values in free-form string slots (args, header
+/// values): anything that looks like an embedded bearer token or a
+/// `key=value` credential assignment. Ordinary values (`--port`,
+/// `8080`, `debug`) pass.
+fn looks_like_secret_value(text: &str) -> bool {
+	let lower = text.to_ascii_lowercase();
+	let trimmed = lower.trim();
+	if trimmed.starts_with("bearer ") {
+		return true;
+	}
+	for needle in ["--token=", "--api-key=", "--apikey=", "--password=", "--secret=", "--passwd="] {
+		if trimmed.contains(needle) {
+			return true;
+		}
+	}
+	// `key value` forms: `--token abc`, `--api-key abc`, ...
+	for needle in ["--token ", "--api-key ", "--apikey ", "--password ", "--secret "] {
+		if trimmed.contains(needle) {
+			return true;
+		}
+	}
+	false
+}
+
+/// Schema fields of [`McpServerConfig`] — never secret-rejected by
+/// name (`token_env` names an env var; it is not material).
+const SERVER_SCHEMA_KEYS: &[&str] =
+	&["name", "url", "command", "args", "env", "headers", "token_env", "tokenenv", "enabled"];
+
+fn is_schema_key(key: &str) -> bool {
+	let normalized = normalized_key(key);
+	SERVER_SCHEMA_KEYS.contains(&normalized.as_str())
+}
+
+/// Scan one server entry object with schema context:
+///
+/// - server-id map keys and `env` variable names are identifiers (an inherit
+///   name like `GITHUB_TOKEN` is a name, not material);
+/// - `headers` keys are credential-scanned (custom credential headers like
+///   `Token-Foo` are rejected by name; values are value-scanned for bearer
+///   material);
+/// - `args` values are value-scanned for token-like patterns;
+/// - any other (unknown) field key is credential-scanned by name, so `api_key =
+///   "…"` / `password = "…"` cannot smuggle secrets through unrecognized
+///   fields. Unknown non-secret fields are ignored by typed parsing
+///   (forward-compatible).
+fn scan_server_entry(entry: &Value) -> Result<(), ConfigError> {
+	let Value::Object(map) = entry else {
+		return Ok(());
+	};
+	for (key, child) in map {
+		if is_schema_key(key) {
+			match normalized_key(key).as_str() {
+				"headers" => scan_headers(child)?,
+				"args" => scan_args(child)?,
+				// env identifiers + literal values: names are never
+				// scanned (identifiers); literal values are trusted
+				// plaintext config (documented residual risk — the
+				// secret-bearing *names* for bearer tokens use
+				// token_env/Keystore; env literals still go through
+				// the value pattern scan below via scan_env_values).
+				"env" => scan_env_values(child)?,
+				_ => {},
+			}
+			continue;
+		}
+		if is_forbidden_key(key) {
+			return Err(ConfigError::SecretMaterial(bounded_key(key)));
+		}
+		// Unknown field: still scan nested maps for credential keys.
+		scan_object(child)?;
+	}
+	Ok(())
+}
+
+fn scan_headers(value: &Value) -> Result<(), ConfigError> {
+	let Value::Object(map) = value else {
+		return Ok(());
+	};
+	for (name, val) in map {
+		if is_secret_like_header(name) {
+			return Err(ConfigError::SecretMaterial(bounded_key(name)));
+		}
+		if let Value::String(text) = val {
+			if looks_like_secret_value(text) {
+				return Err(ConfigError::SecretMaterial(bounded_key(name)));
+			}
+		}
+	}
+	Ok(())
+}
+
+fn scan_args(value: &Value) -> Result<(), ConfigError> {
+	let Value::Array(items) = value else {
+		return Ok(());
+	};
+	for item in items {
+		if let Value::String(text) = item {
+			if looks_like_secret_value(text) {
+				return Err(ConfigError::SecretMaterial("args".to_owned()));
+			}
+		}
+	}
+	Ok(())
+}
+
+/// Literal env values (object form) are value-scanned for bearer
+/// patterns only; keys are identifiers and never name-scanned.
+/// Inherit-name arrays are pure identifiers (no scan).
+fn scan_env_values(value: &Value) -> Result<(), ConfigError> {
+	let Value::Object(map) = value else {
+		return Ok(());
+	};
+	for (name, val) in map {
+		if let Value::String(text) = val {
+			if looks_like_secret_value(text) {
+				return Err(ConfigError::SecretMaterial(bounded_key(name)));
+			}
+		}
+	}
+	Ok(())
+}
+
+/// Generic object scan for unknown/nested maps (outside server
+/// entries): credential keys rejected; nested values recursed.
+fn scan_object(value: &Value) -> Result<(), ConfigError> {
 	match value {
 		Value::Object(map) => {
 			for (key, child) in map {
-				if is_forbidden_key(key) || is_secret_like_header(key) {
+				if is_forbidden_key(key) {
 					return Err(ConfigError::SecretMaterial(bounded_key(key)));
 				}
-				reject_secret_material(child)?;
+				scan_object(child)?;
 			}
 		},
 		Value::Array(items) => {
 			for item in items {
-				reject_secret_material(item)?;
+				scan_object(item)?;
 			}
 		},
 		_ => {},
+	}
+	Ok(())
+}
+
+/// Reject secret material in a parse document. Schema-aware (see
+/// [`scan_server_entry`]): runs before typed deserialization so
+/// unknown fields cannot smuggle credentials, while schema field
+/// names (`token_env`, …), server ids, and env variable *names*
+/// are identifiers, not material.
+fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
+	let Some(servers) = value.get("mcpServers").or_else(|| value.get("servers")) else {
+		// Bare server map: every top-level key is a server id.
+		let Value::Object(map) = value else {
+			return scan_object(value);
+		};
+		for (_id, entry) in map {
+			scan_server_entry(entry)?;
+		}
+		return Ok(());
+	};
+	let Value::Object(map) = servers else {
+		return scan_object(value);
+	};
+	for (_id, entry) in map {
+		scan_server_entry(entry)?;
 	}
 	Ok(())
 }
@@ -654,9 +815,10 @@ mod tests {
 		let auth_header =
             br#"{"mcpServers":{"fs":{"url":"https://fs.example/mcp","headers":{"Authorization":"Bearer x"}}}}"#;
 		assert!(matches!(parse_mcp_json(auth_header), Err(ConfigError::SecretMaterial(_))));
-		// stdio env object with a literal API key value: rejected.
-		let env_leak = br#"{"mcpServers":{"s":{"command":"srv","env":{"API_KEY":"k"}}}}"#;
-		assert!(matches!(parse_mcp_json(env_leak), Err(ConfigError::SecretMaterial(_))));
+		// Env keys are identifiers (never name-scanned); a bearer
+		// literal value is rejected by the value pattern scan.
+		let env_bearer = br#"{"mcpServers":{"s":{"command":"srv","env":{"API_KEY":"Bearer abc"}}}}"#;
+		assert!(matches!(parse_mcp_json(env_bearer), Err(ConfigError::SecretMaterial(_))));
 	}
 
 	#[test]
@@ -700,9 +862,10 @@ mod tests {
 		// Invalid env names are rejected at validate time.
 		let bad_name = br#"{"mcpServers":{"s":{"command":"srv","env":{"9BAD":"x"}}}}"#;
 		assert_eq!(parse_mcp_json(bad_name), Err(ConfigError::InvalidEnvName));
-		// The array form must not smuggle a secret-named variable.
-		let secret_name = br#"{"mcpServers":{"s":{"command":"srv","env":["MY_API_KEY"]}}}"#;
-		assert_eq!(parse_mcp_json(secret_name), Err(ConfigError::InvalidEnvName));
+		// Secret-named variables are identifiers: inherit by name is
+		// the sanctioned way to hand stdio servers host credentials.
+		let token_inherit = br#"{"mcpServers":{"s":{"command":"srv","env":["GITHUB_TOKEN"]}}}"#;
+		assert!(parse_mcp_json(token_inherit).is_ok());
 	}
 
 	#[test]
@@ -833,25 +996,17 @@ mod tests {
 	}
 
 	#[test]
-	fn env_names_with_secret_substrings_rejected_and_legit_keys_pass() {
+	fn env_names_are_identifiers_and_legit_keys_pass() {
+		// Env keys/inherit names are never name-scanned.
 		for name in
 			["DB_PASSWORD", "MYSQL_ROOT_PASSWORD", "REDIS_PASSWORD", "APP_SECRET", "GIT_TOKEN"]
 		{
 			let doc =
 				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":{{"{name}":"v"}}}}}}}}"#);
-			assert!(
-				matches!(parse_mcp_json(doc.as_bytes()), Err(ConfigError::SecretMaterial(_))),
-				"{name}"
-			);
+			assert!(parse_mcp_json(doc.as_bytes()).is_ok(), "{name}");
 			let array_doc =
 				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":["{name}"]}}}}}}"#);
-			assert!(
-				matches!(
-					parse_mcp_json(array_doc.as_bytes()),
-					Err(ConfigError::SecretMaterial(_) | ConfigError::InvalidEnvName)
-				),
-				"{name}"
-			);
+			assert!(parse_mcp_json(array_doc.as_bytes()).is_ok(), "{name}");
 		}
 		// Legitimate keys/names pass (no over-broad rejection).
 		for ok in ["PATH", "HOME", "LOG_LEVEL", "LANG", "model", "url", "args", "X-Trace-Id"] {
@@ -860,10 +1015,38 @@ mod tests {
 		let doc =
 			br#"{"mcpServers":{"s":{"command":"srv","env":{"LOG_LEVEL":"debug","PATH":"/usr/bin"}}}}"#;
 		assert!(parse_mcp_json(doc).is_ok());
+		// Server ids are identifiers: "auth"/"session-store" pass.
+		let auth_id = br#"{"mcpServers":{"auth":{"url":"https://x.example/mcp"}}}"#;
+		assert!(parse_mcp_json(auth_id).is_ok());
+		let session_id = br#"{"mcpServers":{"session-store":{"url":"https://x.example/mcp"}}}"#;
+		assert!(parse_mcp_json(session_id).is_ok());
+		// token_env is a schema field, never secret material.
+		let tokened =
+			br#"{"mcpServers":{"s":{"url":"https://x.example/mcp","token_env":"FS_TOKEN"}}}"#;
+		assert!(parse_mcp_json(tokened).is_ok());
+		// Unknown credential fields are still rejected by name.
+		let unknown = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp","api_key":"k"}}}"#;
+		assert!(matches!(parse_mcp_json(unknown), Err(ConfigError::SecretMaterial(_))));
+		// Token-like args and bearer header values are rejected.
+		for args_doc in [
+			br#"{"mcpServers":{"s":{"command":"srv","args":["--token=abc"]}}}"#,
+			br#"{"mcpServers":{"s":{"command":"srv","args":["--api-key","abc"]}}}"#,
+			br#"{"mcpServers":{"s":{"command":"srv","args":["--password=abc"]}}}"#,
+		] {
+			assert!(
+				matches!(parse_mcp_json(args_doc), Err(ConfigError::SecretMaterial(_))),
+				"{args_doc:?}"
+			);
+		}
+		let ok_args = br#"{"mcpServers":{"s":{"command":"srv","args":["--port","8080"]}}}"#;
+		assert!(parse_mcp_json(ok_args).is_ok());
+		let bearer_header =
+			br#"{"mcpServers":{"s":{"url":"https://x.example/mcp","headers":{"X-Trace":"Bearer abc"}}}}"#;
+		assert!(matches!(parse_mcp_json(bearer_header), Err(ConfigError::SecretMaterial(_))));
 	}
 
 	#[test]
-	fn parses_full_toml_mcp_servers_with_budget() {
+	fn full_toml_minimal_config_parses() {
 		let ok = "[mcp]\nallow_local = false\n\n[mcp_servers.fs]\nurl = \
 		          \"https://x.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
 		assert!(parse_mcp_toml_full(ok).is_ok());
