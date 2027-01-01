@@ -1499,35 +1499,39 @@ mod tests {
 			Err(McpError::Config(ConfigError::ServerDisabled))
 		));
 		config.enabled = true;
+		// Hop clamp (fresh options; skip=true so trust cannot mask it).
 		let mut options = ConnectOptions { skip_config_trust: true, ..ConnectOptions::default() };
 		options.max_redirect_hops = 99;
 		assert!(matches!(
 			McpClient::connect_http(&config, &options, None).await,
 			Err(McpError::Connect(_))
 		));
-		options.max_redirect_hops = 5;
-		// Registry present but server unknown/not trusted: refused
-		// before any network use (enforced even without an opt-in).
-		options.config_trust = Some(crate::config::ConfigTrust::new());
+		// Unknown snapshot: fresh options, skip=false — refused in
+		// preflight with a Connect error, no network attempted.
+		let unknown_options = ConnectOptions {
+			config_trust: Some(crate::config::ConfigTrust::new()),
+			..ConnectOptions::default()
+		};
 		assert!(matches!(
-			McpClient::connect_http(&config, &options, None).await,
-			Err(McpError::Connect(_))
+			McpClient::connect_http(&config, &unknown_options, None).await,
+			Err(McpError::Connect(message)) if message.contains("not trusted")
 		));
 		// Changed snapshot (recorded hash differs): also refused.
 		let mut trust = crate::config::ConfigTrust::new();
 		trust.record("mock", "stale-hash");
-		options.config_trust = Some(trust);
+		let changed_options =
+			ConnectOptions { config_trust: Some(trust), ..ConnectOptions::default() };
 		assert!(matches!(
-			McpClient::connect_http(&config, &options, None).await,
-			Err(McpError::Connect(_))
+			McpClient::connect_http(&config, &changed_options, None).await,
+			Err(McpError::Connect(message)) if message.contains("changed since approval")
 		));
-		// Explicit dev opt-out skips the registry check; the next
-		// failure is the URL policy (default rejects plain http to a
-		// public host), proving preflight passed trust.
-		options.skip_config_trust = true;
+		// Explicit dev opt-out (fresh, skip=true) skips the registry
+		// check; the next failure is the URL policy (default rejects
+		// plain http to a public host), proving preflight passed trust.
+		let dev_options = ConnectOptions { skip_config_trust: true, ..ConnectOptions::default() };
 		config.url = Some("http://mcp.example.com/mcp".to_owned());
 		assert!(matches!(
-			McpClient::connect_http(&config, &options, None).await,
+			McpClient::connect_http(&config, &dev_options, None).await,
 			Err(McpError::Url(_))
 		));
 	}

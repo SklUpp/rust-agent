@@ -195,8 +195,10 @@ impl std::fmt::Debug for McpServerConfig {
 /// (`"env": ["LOG_LEVEL"]`, values read from the host environment at
 /// spawn time) and the standard `.mcp.json` object form
 /// (`"env": {"LOG_LEVEL": "debug"}`) whose literal values are passed
-/// to the child. Secret-like keys are rejected by the config scan
-/// either way; client bearer tokens never belong here (use
+/// to the child. Variable *names* are identifiers and are never
+/// name-scanned (inheriting `GITHUB_TOKEN` by name is the sanctioned
+/// path); literal *values* are value-scanned for bearer/token
+/// patterns. Client bearer tokens never belong here (use
 /// `token_env`/Keystore).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StdioEnv {
@@ -284,8 +286,11 @@ impl McpServerConfig {
 				return Err(ConfigError::InvalidTokenEnvName);
 			}
 		}
-		for header in self.headers.keys() {
+		for (header, value) in &self.headers {
 			if is_forbidden_key(header) || is_secret_like_header(header) {
+				return Err(ConfigError::SecretMaterial(bounded_key(header)));
+			}
+			if looks_like_secret_value(value) {
 				return Err(ConfigError::SecretMaterial(bounded_key(header)));
 			}
 		}
@@ -305,11 +310,10 @@ impl McpServerConfig {
 				return Err(ConfigError::InvalidEnvName);
 			}
 		}
-		// Args are value-scanned too (typed-level; raw scan is primary).
-		for arg in &self.args {
-			if looks_like_secret_value(arg) {
-				return Err(ConfigError::SecretMaterial("args".to_owned()));
-			}
+		// Args are scanned too (typed-level; raw scan is primary):
+		// `--flag=value`, bare `--flag value` pairs, token shapes.
+		if args_contain_secret(&self.args) {
+			return Err(ConfigError::SecretMaterial("args".to_owned()));
 		}
 		Ok(())
 	}
@@ -466,27 +470,79 @@ fn is_secret_like_header(name: &str) -> bool {
 }
 
 /// Credential values in free-form string slots (args, header
-/// values): anything that looks like an embedded bearer token or a
-/// `key=value` credential assignment. Ordinary values (`--port`,
-/// `8080`, `debug`) pass.
+/// values): bearer material, `key=value` credential assignments,
+/// and well-known token shapes. Best-effort heuristic — it cannot
+/// prove a plaintext value is *not* a secret; literal env values
+/// remain trusted plaintext config (documented residual). Ordinary
+/// values (`--port`, `8080`, `debug`) pass.
 fn looks_like_secret_value(text: &str) -> bool {
 	let lower = text.to_ascii_lowercase();
 	let trimmed = lower.trim();
 	if trimmed.starts_with("bearer ") {
 		return true;
 	}
-	for needle in ["--token=", "--api-key=", "--apikey=", "--password=", "--secret=", "--passwd="] {
+	// key=value assignments (with or without leading dashes).
+	for needle in
+		["token=", "api_key=", "apikey=", "password=", "passwd=", "secret=", "access_token=", "auth="]
+	{
 		if trimmed.contains(needle) {
 			return true;
 		}
 	}
-	// `key value` forms: `--token abc`, `--api-key abc`, ...
-	for needle in ["--token ", "--api-key ", "--apikey ", "--password ", "--secret "] {
-		if trimmed.contains(needle) {
+	// Well-known token prefixes (requires a body after the prefix so
+	// innocuous words like `sk-learn` do not trip: `sk-` needs at
+	// least 10 following chars).
+	for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-"]
+	{
+		if trimmed.contains(prefix) {
 			return true;
 		}
+	}
+	if let Some(pos) = trimmed.find("sk-") {
+		if trimmed.len() - pos - 3 >= 10 {
+			return true;
+		}
+	}
+	// JWT shape: three base64url segments, first starting `eyJ`
+	// ({"…"} JSON header). Split on '.'.
+	let segments: Vec<&str> = trimmed.split('.').collect();
+	if segments.len() == 3
+		&& segments[0].starts_with("eyj")
+		&& segments.iter().all(|s| {
+			!s.is_empty()
+				&& s
+					.bytes()
+					.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+		}) {
+		return true;
 	}
 	false
+}
+
+/// Credential flag names (without dashes, lowercase): exact match
+/// against the flag token. `--api-key-file`/`--token-file` and
+/// other `-file`/`-path` variants are *not* credential flags.
+const SECRET_FLAG_NAMES: &[&str] =
+	&["token", "api-key", "apikey", "password", "passwd", "secret", "auth", "access-token"];
+
+/// Whether one argv element is a credential flag (`--token`,
+/// `--api-key`, `-password`), in `flag=value` or bare form.
+/// Case-insensitive. Non-secret flags (`--port`, `--api-key-file`)
+/// return false.
+fn is_secret_flag(arg: &str) -> bool {
+	let lowered = arg.trim().trim_start_matches('-').to_ascii_lowercase();
+	let name = lowered.split('=').next().unwrap_or("");
+	SECRET_FLAG_NAMES.contains(&name)
+}
+
+/// Scan argv for credential material: `flag=value`, bare
+/// `flag` followed by any value element, and value-pattern hits on
+/// any element. A bare credential flag at end-of-argv is rejected
+/// too (it would take a value at runtime).
+fn args_contain_secret(args: &[String]) -> bool {
+	args
+		.iter()
+		.any(|arg| looks_like_secret_value(arg) || is_secret_flag(arg))
 }
 
 /// Schema fields of [`McpServerConfig`] — never secret-rejected by
@@ -561,12 +617,13 @@ fn scan_args(value: &Value) -> Result<(), ConfigError> {
 	let Value::Array(items) = value else {
 		return Ok(());
 	};
-	for item in items {
-		if let Value::String(text) = item {
-			if looks_like_secret_value(text) {
-				return Err(ConfigError::SecretMaterial("args".to_owned()));
-			}
-		}
+	let strings: Vec<String> = items
+		.iter()
+		.filter_map(Value::as_str)
+		.map(str::to_owned)
+		.collect();
+	if args_contain_secret(&strings) {
+		return Err(ConfigError::SecretMaterial("args".to_owned()));
 	}
 	Ok(())
 }
@@ -610,27 +667,100 @@ fn scan_object(value: &Value) -> Result<(), ConfigError> {
 	Ok(())
 }
 
+/// Whether `value` looks like a server map (name → entry objects).
+/// Used to disambiguate a root `servers`/`mcpServers` key between
+/// "container of servers" and "a server literally named servers".
+fn looks_like_server_map(value: &Value) -> bool {
+	let Value::Object(map) = value else {
+		return false;
+	};
+	map.values().all(|entry| entry.is_object())
+}
+
+/// Scan a server-name → entry map with per-entry schema context.
+fn scan_server_map(value: &Value) -> Result<(), ConfigError> {
+	let Value::Object(map) = value else {
+		return Ok(());
+	};
+	for (_id, entry) in map {
+		scan_server_entry(entry)?;
+	}
+	Ok(())
+}
+
+/// Scan the `[mcp]` global budget table: schema fields
+/// (`max_schema_tokens`, `allow_tools`, `deny_tools`, `allow_local`)
+/// pass; a nested `servers` map (TOML `[mcp.servers.<id>]` form) is
+/// scanned as a server map; any other key is credential-scanned
+/// (so `token = "…"` there is rejected).
+fn scan_global_mcp(value: &Value) -> Result<(), ConfigError> {
+	let Value::Object(map) = value else {
+		return Ok(());
+	};
+	for (key, child) in map {
+		match normalized_key(key).as_str() {
+			"maxschematokens" | "allowtools" | "denytools" | "allowlocal" => {},
+			"servers" => scan_server_map(child)?,
+			_ => {
+				if is_forbidden_key(key) {
+					return Err(ConfigError::SecretMaterial(bounded_key(key)));
+				}
+				scan_object(child)?;
+			},
+		}
+	}
+	Ok(())
+}
+
 /// Reject secret material in a parse document. Schema-aware (see
 /// [`scan_server_entry`]): runs before typed deserialization so
 /// unknown fields cannot smuggle credentials, while schema field
 /// names (`token_env`, …), server ids, and env variable *names*
 /// are identifiers, not material.
+///
+/// Container recognition mirrors the parsers: JSON `mcpServers`,
+/// TOML `mcp_servers` / `mcp.servers` / `servers`, plus bare root
+/// name maps. A root key literally named `servers`/`mcpServers`
+/// that is itself a server entry (has `url`/`command`) is scanned
+/// as a bare server *and* as a container (both interpretations),
+/// so neither shape can hide credentials.
 fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
-	let Some(servers) = value.get("mcpServers").or_else(|| value.get("servers")) else {
-		// Bare server map: every top-level key is a server id.
-		let Value::Object(map) = value else {
-			return scan_object(value);
-		};
-		for (_id, entry) in map {
-			scan_server_entry(entry)?;
-		}
+	let Value::Object(root) = value else {
 		return Ok(());
 	};
-	let Value::Object(map) = servers else {
-		return scan_object(value);
-	};
-	for (_id, entry) in map {
-		scan_server_entry(entry)?;
+	// TOML global table.
+	if let Some(global) = root.get("mcp") {
+		scan_global_mcp(global)?;
+	}
+	// Explicit containers.
+	for container_key in ["mcpServers", "mcp_servers", "servers"] {
+		if let Some(container) = root.get(container_key) {
+			let is_entry = container
+				.as_object()
+				.is_some_and(|table| table.contains_key("url") || table.contains_key("command"));
+			if is_entry {
+				// A server literally named like the container key:
+				// scan it as an entry too.
+				scan_server_entry(container)?;
+			}
+			if looks_like_server_map(container) {
+				scan_server_map(container)?;
+			}
+		}
+	}
+	// Bare root server map: every table that looks like a server
+	// entry (has url/command) gets entry scanning; container/global
+	// keys already handled above are excluded.
+	for (id, entry) in root {
+		if matches!(id.as_str(), "mcp" | "mcpServers" | "mcp_servers" | "servers") {
+			continue;
+		}
+		if entry
+			.as_object()
+			.is_some_and(|table| table.contains_key("url") || table.contains_key("command"))
+		{
+			scan_server_entry(entry)?;
+		}
 	}
 	Ok(())
 }
@@ -993,6 +1123,66 @@ mod tests {
 				"error must not echo secret values: {error}"
 			);
 		}
+	}
+
+	#[test]
+	fn toml_containers_scan_entries_not_identifiers() {
+		// [mcp_servers.*] and [mcp.servers.*] shapes: token_env and
+		// env identifiers pass; credential headers still rejected.
+		let text = "[mcp_servers.fs]\nurl = \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		assert!(parse_mcp_toml_full(text).is_ok());
+		let nested = "[mcp.servers.fs]\nurl = \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		assert!(parse_mcp_toml_full(nested).is_ok());
+		let envs = "[mcp_servers.s]\ncommand = \"srv\"\nenv = [\"GITHUB_TOKEN\"]\n";
+		let parsed = parse_mcp_toml_full(envs).unwrap();
+		assert_eq!(parsed.servers["s"].env.inherit, ["GITHUB_TOKEN"]);
+		let auth_id = "[mcp_servers.auth]\nurl = \"https://x.example/mcp\"\n";
+		assert!(parse_mcp_toml_full(auth_id).is_ok());
+		let session_id = "[mcp_servers.session-store]\nurl = \"https://x.example/mcp\"\n";
+		assert!(parse_mcp_toml_full(session_id).is_ok());
+		let bad_header = "[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\n[mcp_servers.fs.headers]\nAuthorization = \"Bearer x\"\n";
+		assert!(matches!(parse_mcp_toml_full(bad_header), Err(ConfigError::SecretMaterial(_))));
+		// Global [mcp] schema fields parse alongside servers.
+		let global = "[mcp]\nmax_schema_tokens = 128\nallow_tools = [\"read\"]\n\n[mcp_servers.fs]\nurl = \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		let full = parse_mcp_toml_full(global).unwrap();
+		assert_eq!(full.budget.max_schema_tokens, 128);
+		assert_eq!(full.budget.allow_tools, ["read"]);
+	}
+
+	#[test]
+	fn server_id_named_like_container_scanned_both_ways() {
+		// A bare server literally named "servers": its entry must be
+		// scanned as an entry (unknown credential field rejected).
+		let doc = br#"{"servers":{"url":"https://x.example/mcp","api_key":"k"}}"#;
+		assert!(matches!(parse_mcp_json(doc), Err(ConfigError::SecretMaterial(_))));
+		let ok_doc = br#"{"servers":{"url":"https://x.example/mcp","token_env":"T"}}"#;
+		assert!(parse_mcp_json(ok_doc).is_ok());
+	}
+
+	#[test]
+	fn value_patterns_reject_common_token_shapes() {
+		for value in [
+			"ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+			"github_pat_11ABCDEFG0abcdefghijklmnopqrstuvwxyz",
+			"sk-abcdefghijklmnopqrstuvwxyz012345",
+			"xoxb-123456789012-abcdefghijkl",
+			"token=abc123",
+			"api_key=abc123",
+			"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart",
+			"Bearer abc123",
+		] {
+			assert!(looks_like_secret_value(value), "{value}");
+		}
+		for benign in ["--port", "8080", "debug", "/usr/bin", "sk-learn"] {
+			assert!(!looks_like_secret_value(benign), "{benign}");
+		}
+		// Separate-flag argv forms.
+		assert!(args_contain_secret(&["--api-key".to_owned(), "abc".to_owned()]));
+		assert!(args_contain_secret(&["--token".to_owned(), "secret".to_owned()]));
+		assert!(args_contain_secret(&["--Token=abc".to_owned()]));
+		assert!(!args_contain_secret(&["--api-key-file".to_owned(), "path".to_owned()]));
+		assert!(!args_contain_secret(&["--token-file".to_owned(), "path".to_owned()]));
+		assert!(!args_contain_secret(&["--port".to_owned(), "8080".to_owned()]));
 	}
 
 	#[test]

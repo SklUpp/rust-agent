@@ -1,12 +1,11 @@
 //! HTTP transport hardening for the Streamable HTTP client: a
 //! bounded redirect policy that only follows body-preserving
-//! redirects (307/308), re-validates every target with the SSRF
-//! policy, and relies on reqwest to strip sensitive headers
-//! (`Authorization`, `Cookie`, ...) whenever a redirect crosses an
-//! origin or downgrades the scheme. reqwest performs that stripping
-//! internally (`remove_sensitive_headers` in its redirect module,
-//! verified against reqwest 0.13.5); [`decide_redirect`] surfaces the
-//! same decision so it is unit-testable without a live server.
+//! same-origin redirects (307/308), re-validates every target with
+//! the SSRF policy, and **refuses cross-origin redirects outright**
+//! (reqwest strips only its built-in sensitive headers, while rmcp
+//! attaches `Mcp-Session-Id` per request — forwarding it to another
+//! origin would leak session material). [`decide_redirect`] surfaces
+//! the decision so it is unit-testable without a live server.
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
