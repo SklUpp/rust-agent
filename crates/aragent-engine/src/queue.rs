@@ -23,7 +23,10 @@ pub(crate) enum ActorCommand {
 	/// Swap the actor registry and clear the roster latch (MCP
 	/// roster refresh, ATT-45 8.3). Mid-turn arrivals park here and
 	/// are applied when the turn drains.
-	SetToolRegistry { registry: std::sync::Arc<crate::ports::ToolRegistry>, reply: oneshot::Sender<()> },
+	SetToolRegistry {
+		registry: std::sync::Arc<crate::ports::ToolRegistry>,
+		reply:    oneshot::Sender<()>,
+	},
 	Shutdown { reply: oneshot::Sender<()> },
 }
 

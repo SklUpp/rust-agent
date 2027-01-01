@@ -6,7 +6,7 @@
 //! marks successful output as external content (taint), and spills
 //! oversized output through the artifact store like `web_fetch`.
 
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 use serde_json::Value;
 
@@ -25,6 +25,9 @@ pub const MCP_MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Whether `name` is a legal exposed MCP tool name: exactly
 /// `mcp__<server>__<tool>` with non-empty, separator-safe segments.
+/// Mirrors `aragent-mcp` naming (`[A-Za-z0-9_-]` only, server ≤64
+/// bytes, tool ≤128 bytes) so both layers agree on what is
+/// registrable — dots and overlong segments are rejected here.
 #[must_use]
 pub fn is_valid_mcp_exposed_name(name: &str) -> bool {
 	let Some(rest) = name.strip_prefix("mcp__") else {
@@ -35,14 +38,39 @@ pub fn is_valid_mcp_exposed_name(name: &str) -> bool {
 	};
 	!server.is_empty()
 		&& !tool.is_empty()
+		&& server.len() <= 64
+		&& tool.len() <= 128
 		&& !server.contains("__")
 		&& !tool.contains("__")
 		&& server
 			.chars()
-			.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+			.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
 		&& tool
 			.chars()
-			.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+			.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+}
+
+/// Recursively strip invisible/bidi controls from every string
+/// value and object key in a server-advertised schema. The engine
+/// owns unicode cleanup for any `McpPort` implementation (ATT-45
+/// 7.3/8.2), so schema titles/defaults/enum values never reach the
+/// model roster verbatim.
+fn clean_schema_strings(value: Value) -> Value {
+	match value {
+		Value::String(text) => {
+			Value::String(crate::text_safety::strip_external_invisible_owned(text))
+		},
+		Value::Array(items) => Value::Array(items.into_iter().map(clean_schema_strings).collect()),
+		Value::Object(map) => {
+			let mut cleaned = serde_json::Map::with_capacity(map.len());
+			for (key, val) in map {
+				let key = crate::text_safety::strip_external_invisible_owned(key);
+				cleaned.insert(key, clean_schema_strings(val));
+			}
+			Value::Object(cleaned)
+		},
+		other => other,
+	}
 }
 
 /// Build the engine exposed name for one `(server, raw tool)`.
@@ -107,9 +135,11 @@ impl McpToolProxy {
 		}
 		// Descriptions are server-controlled prompt text: strip
 		// invisible/bidi controls before they can reach the model
-		// roster (ATT-45 7.3/8.2), exactly like tool results.
+		// roster (ATT-45 7.3/8.2), exactly like tool results. The
+		// schema is cleaned recursively for the same reason.
 		let description = crate::text_safety::strip_external_invisible_owned(description);
-		Ok(Self { server, raw_name: name, exposed_name, description, schema: input_schema })
+		let schema = clean_schema_strings(input_schema);
+		Ok(Self { server, raw_name: name, exposed_name, description, schema })
 	}
 
 	#[must_use]
@@ -137,7 +167,12 @@ impl Tool for McpToolProxy {
 	}
 
 	fn concurrency(&self) -> ToolConcurrency {
-		ToolConcurrency::Shared
+		// Exclusive: MCP calls must always take the sequential
+		// `execute_call` path, where `mcp_call_block_reason` + the
+		// Prompt-mode guard + approval re-verification run per call.
+		// The parallel `Shared` batch launches `Allow` slots
+		// concurrently with no roster gate (review P1).
+		ToolConcurrency::Exclusive
 	}
 
 	/// MCP approvals must show the full JSON arguments, never a
@@ -154,8 +189,7 @@ impl Tool for McpToolProxy {
 		if !args.is_object() {
 			return Err(ApiError::invalid_request("mcp tool arguments must be a JSON object"));
 		}
-		let serialized_len =
-			serde_json::to_string(args).map_or(usize::MAX, |text| text.len());
+		let serialized_len = serde_json::to_string(args).map_or(usize::MAX, |text| text.len());
 		let cap = MCP_MAX_ARGS_BYTES.min(max_text_bytes.max(1));
 		if serialized_len > cap {
 			return Err(ApiError::invalid_request(format!(
@@ -184,12 +218,9 @@ impl Tool for McpToolProxy {
 			// External-content hygiene (ATT-45 7.3/8.2): strip
 			// invisible/bidi controls from untrusted server output
 			// before it reaches the model, exactly like web_fetch.
-			let cleaned =
-				crate::text_safety::strip_external_invisible_owned(outcome.content.clone());
+			let cleaned = crate::text_safety::strip_external_invisible_owned(outcome.content.clone());
 			if cleaned.len() > MCP_MAX_RESULT_BYTES {
-				return Err(ApiError::invalid_request(
-					"mcp tool result exceeds maximum size",
-				));
+				return Err(ApiError::invalid_request("mcp tool result exceeds maximum size"));
 			}
 			if outcome.is_error {
 				// Server-reported errors carry no fetched body:
@@ -247,8 +278,8 @@ mod tests {
 
 	use super::*;
 	use crate::ports::{
-		ArtifactMeta, ArtifactRef, ArtifactStore, CancelSignal, FileSearch, McpCallOutcome,
-		McpPort, ResolvedArtifact, ToolLimits, Workspace,
+		ArtifactMeta, ArtifactRef, ArtifactStore, CancelSignal, FileSearch, McpCallOutcome, McpPort,
+		ResolvedArtifact, ToolLimits, Workspace,
 	};
 
 	struct StubWorkspace;
@@ -436,6 +467,41 @@ mod tests {
 		assert!(!is_valid_mcp_exposed_name("fs__read"));
 		assert!(!is_valid_mcp_exposed_name("mcp__fs__re__ad"));
 		assert!(!is_valid_mcp_exposed_name("mcp__fs__read file"));
+		// Aligned with `aragent-mcp` naming: dots rejected, server
+		// ≤64 bytes, tool ≤128 bytes (P3).
+		assert!(!is_valid_mcp_exposed_name("mcp__my.srv__read"));
+		assert!(!is_valid_mcp_exposed_name("mcp__fs__read.txt"));
+		assert!(is_valid_mcp_exposed_name(&format!("mcp__{}__read", "a".repeat(64))));
+		assert!(!is_valid_mcp_exposed_name(&format!("mcp__{}__read", "a".repeat(65))));
+		assert!(is_valid_mcp_exposed_name(&format!("mcp__fs__{}", "t".repeat(128))));
+		assert!(!is_valid_mcp_exposed_name(&format!("mcp__fs__{}", "t".repeat(129))));
+	}
+
+	#[test]
+	fn proxy_is_exclusive_and_schema_is_unicode_cleaned() {
+		// Exclusive keeps MCP calls on the sequential gated path
+		// (never the parallel Shared batch) — P1.
+		let mut tool = exposed("fs", "read");
+		tool.input_schema = json!({
+			"type": "object",
+			"properties": {
+				"path": {
+					"title": "Pa\u{E0001}th\u{202E}",
+					"default": "a\u{200B}b",
+					"enum": ["x\u{2066}y"]
+				}
+			}
+		});
+		let proxy = McpToolProxy::new(tool).expect("proxy");
+		assert_eq!(proxy.concurrency(), ToolConcurrency::Exclusive);
+		let schema = proxy.schema();
+		let rendered = serde_json::to_string(&schema).expect("schema json");
+		assert!(!rendered.contains('\u{E0001}'), "tag char stripped: {rendered}");
+		assert!(!rendered.contains('\u{202E}'), "bidi stripped: {rendered}");
+		assert!(!rendered.contains('\u{200B}'), "ZWSP stripped: {rendered}");
+		assert!(!rendered.contains('\u{2066}'), "isolate stripped: {rendered}");
+		assert_eq!(schema["properties"]["path"]["default"], "ab");
+		assert_eq!(schema["properties"]["path"]["enum"][0], "xy");
 	}
 
 	#[test]
@@ -517,10 +583,11 @@ mod tests {
 		assert!(execution.external_content, "successful MCP output taints");
 		let content = execution.content.expect("content");
 		assert_eq!(content, "hello world", "invisible controls stripped: {content:?}");
-		assert_eq!(
-			*calls.lock().expect("calls"),
-			vec![("fs".to_string(), "read".to_string(), json!({"path": "a.txt"}))]
-		);
+		assert_eq!(*calls.lock().expect("calls"), vec![(
+			"fs".to_string(),
+			"read".to_string(),
+			json!({"path": "a.txt"})
+		)]);
 	}
 
 	#[tokio::test]
@@ -544,11 +611,8 @@ mod tests {
 	#[tokio::test]
 	async fn execute_spills_oversized_output_to_artifact_store() {
 		let big = "x".repeat(200_000);
-		let port = Arc::new(FakeMcpPort {
-			content:  big,
-			is_error: false,
-			calls:    Mutex::new(Vec::new()),
-		});
+		let port =
+			Arc::new(FakeMcpPort { content: big, is_error: false, calls: Mutex::new(Vec::new()) });
 		let store = Arc::new(RecordingStore { puts: Mutex::new(Vec::new()) });
 		let puts = Arc::clone(&store.puts);
 		let (_rx, ctx) = ctx_with(port, store, 1024);
@@ -569,7 +633,11 @@ mod tests {
 		assert!(port.list_servers().await.expect("list").is_empty());
 		assert!(port.exposed_tools().await.expect("exposed").is_empty());
 		assert_eq!(
-			port.set_enabled("fs", true).await.expect_err("unavailable").code,
+			port
+				.set_enabled("fs", true)
+				.await
+				.expect_err("unavailable")
+				.code,
 			crate::domain::ErrorCode::Unavailable
 		);
 	}

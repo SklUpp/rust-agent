@@ -506,14 +506,18 @@ mod tests {
 		assert!(capped.ends_with("\n… [truncated]"), "{capped}");
 		assert_eq!(capped.len(), 160 + "\n… [truncated]".len());
 		assert_eq!(approval_prompt_text("bash", &long), format!("bash {}", "x".repeat(200)));
-		// MCP summaries bypass the cap: full JSON arguments reach
-		// approvals/policy verbatim (ATT-45 8.2), even past 2000 bytes.
+		// MCP summaries bypass the cap only at approval scale
+		// (2000): full JSON arguments reach approvals/policy
+		// verbatim (ATT-45 8.2), even past 2000 bytes. The live
+		// 160-byte `ToolStarted` summary stays bounded (P3).
 		let mcp_payload = "y".repeat(3000);
 		let mcp_args = json!({"payload": mcp_payload, "nested": {"k": [1, 2, 3]}});
 		let mcp_summary = summarize_tool("mcp__srv__tool", &mcp_args);
-		assert!(mcp_summary.contains(&"y".repeat(3000)), "mcp summary uncapped");
-		assert!(mcp_summary.contains("\"nested\":{\"k\":[1,2,3]}"), "{mcp_summary}");
-		assert!(approval_prompt_text("mcp__srv__tool", &mcp_args).contains(&"y".repeat(3000)));
+		assert_eq!(mcp_summary.len(), 160 + "\n… [truncated]".len(), "live mcp summary capped");
+		assert!(!mcp_summary.contains(&"y".repeat(3000)), "live summary truncated");
+		let approval_summary = approval_prompt_text("mcp__srv__tool", &mcp_args);
+		assert!(approval_summary.contains(&"y".repeat(3000)), "approval uncapped");
+		assert!(approval_summary.contains("\"nested\":{\"k\":[1,2,3]}"), "{approval_summary}");
 
 		let approval_long = json!({"command": "x".repeat(2100)});
 		let approval = approval_prompt_text("bash", &approval_long);

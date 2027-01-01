@@ -504,15 +504,15 @@ pub struct McpToolView {
 /// when the warning is hash-related.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct McpWarningView {
-	pub code:           String,
+	pub code:          String,
 	#[serde(default)]
-	pub server:         String,
+	pub server:        String,
 	#[serde(default)]
-	pub message:        String,
+	pub message:       String,
 	#[serde(default)]
-	pub hash:           Option<String>,
+	pub hash:          Option<String>,
 	#[serde(default)]
-	pub expected_hash:  Option<String>,
+	pub expected_hash: Option<String>,
 }
 
 /// `mcp.list` params: intentionally empty (roster has no options).
