@@ -245,6 +245,10 @@ pub(crate) struct SessionActor {
 	/// [`UnavailableSessionSearchPort`]; `session.open` replaces it
 	/// with the host's port).
 	pub(crate) session_search: Arc<dyn SessionSearchPort>,
+	/// Host MCP seam snapshotted at open (defaults to
+	/// [`UnavailableMcpPort`]); dynamic `mcp__*` tools dispatch
+	/// through it per call via [`ToolContext::mcp`].
+	pub(crate) mcp: Arc<dyn crate::ports::McpPort>,
 	/// Staged ast_edit preview batches awaiting write xd://resolve|reject
 	/// (session-scoped like the legacy PendingStore; newest applies first —
 	/// legacy `crates/pi-agent/src/tools/pending.rs:267,291-295`). Owned
@@ -282,6 +286,9 @@ pub(crate) struct SessionActor {
 	/// Rename requested mid-turn (last wins); answered immediately,
 	/// journaled at the loop top after the turn finishes.
 	pending_rename: Arc<std::sync::Mutex<Option<String>>>,
+	/// Registry swap requested mid-turn (last wins); applied at the
+	/// loop top after the turn drains (MCP roster refresh).
+	pending_registry: Arc<std::sync::Mutex<Option<Arc<crate::ports::ToolRegistry>>>>,
 	/// Layered extension points snapshotted from `AppHost::set_hooks`
 	/// when the actor is opened (same lifetime rule as `eval_kernel`).
 	pub(crate) hooks: Arc<HookPipeline>,
@@ -400,6 +407,7 @@ impl SessionActor {
 			snapshots,
 			git: Arc::new(UnavailableGitPort),
 			session_search: Arc::new(UnavailableSessionSearchPort),
+			mcp: Arc::new(crate::ports::UnavailableMcpPort),
 			staging_store: Arc::new(StagingStore::new()),
 			hashline_registers: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
 			hashline_failures: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -412,6 +420,7 @@ impl SessionActor {
 			cancel_slot,
 			pending_followups: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
 			pending_rename: Arc::new(std::sync::Mutex::new(None)),
+			pending_registry: Arc::new(std::sync::Mutex::new(None)),
 			hooks: Arc::new(HookPipeline::default()),
 			turn_accounting: None,
 			current_step_index: 0,
@@ -588,22 +597,30 @@ impl SessionActor {
 
 	pub(crate) async fn run(mut self, mut rx: mpsc::Receiver<ActorCommand>) {
 		loop {
+			self.apply_pending_registry();
 			self.apply_pending_rename().await;
 			while let Some(queued) = self.pop_followup() {
 				if matches!(self.run_queued(&queued, &mut rx).await, TurnInterrupt::Shutdown) {
+					self.apply_pending_registry();
 					self.apply_pending_rename().await;
 					return;
 				}
 			}
 			let Some(command) = rx.recv().await else {
+				self.apply_pending_registry();
 				self.apply_pending_rename().await;
 				break;
 			};
 			match command {
 				ActorCommand::Shutdown { reply } => {
+					self.apply_pending_registry();
 					self.apply_pending_rename().await;
 					let _ = reply.send(());
 					break;
+				},
+				ActorCommand::SetToolRegistry { registry, reply } => {
+					self.swap_tool_registry(registry);
+					let _ = reply.send(());
 				},
 				ActorCommand::QueueList { reply } => {
 					let _ = reply.send(snapshot_queue(&self.pending_followups));
@@ -1021,6 +1038,7 @@ impl SessionActor {
 		let records = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.prompt_records)));
 		let followups = Arc::clone(&self.pending_followups);
 		let pending_rename = Arc::clone(&self.pending_rename);
+		let pending_registry = Arc::clone(&self.pending_registry);
 		// Extracted like the other shared state: the turn future
 		// holds `&mut self`, so command arms must go through locals.
 		let hooks_pipeline = Arc::clone(&self.hooks);
@@ -1144,6 +1162,15 @@ impl SessionActor {
 							hooks_pipeline.set_enabled(enabled);
 							let _ = reply.send(hooks_pipeline.is_enabled());
 						},
+						Some(ActorCommand::SetToolRegistry { registry, reply }) => {
+							// The running turn borrows the registry, so
+							// the swap parks (last wins) and applies at
+							// the loop top when the turn drains.
+							*pending_registry
+								.lock()
+								.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(registry);
+							let _ = reply.send(());
+						},
 						Some(ActorCommand::Rewind { seq, mode, reply }) => {
 							// Validate first: an invalid seq must not
 							// abort the running turn. A valid seq cancels
@@ -1193,6 +1220,34 @@ impl SessionActor {
 				},
 			}
 		}
+	}
+
+	/// Swap the actor registry and clear the latched roster so the
+	/// next turn rebuilds definitions from the new tool set (MCP
+	/// roster refresh). Mid-turn the registry is borrowed by the
+	/// running turn, so swaps park in `pending_registry` (last wins)
+	/// and apply at the loop top once the turn drains.
+	pub(crate) fn swap_tool_registry(&mut self, registry: Arc<crate::ports::ToolRegistry>) {
+		self.registry = registry;
+		self.roster_latch = None;
+	}
+
+	fn apply_pending_registry(&mut self) {
+		let pending = self
+			.pending_registry
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.take();
+		if let Some(registry) = pending {
+			self.swap_tool_registry(registry);
+		}
+	}
+
+	fn stash_pending_registry(&self, registry: Arc<crate::ports::ToolRegistry>) {
+		*self
+			.pending_registry
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(registry);
 	}
 
 	fn take_pending_rename(&self) -> Option<String> {

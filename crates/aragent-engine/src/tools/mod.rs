@@ -13,6 +13,7 @@ mod find;
 mod git;
 mod glob;
 mod grep;
+mod mcp;
 mod memory_edit;
 mod read;
 mod recall;
@@ -43,6 +44,7 @@ pub use find::FindTool;
 pub use git::GitTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
+pub use mcp::{McpToolProxy, is_valid_mcp_exposed_name, mcp_exposed_name, mcp_tool_proxies};
 pub use memory_edit::MemoryEditTool;
 pub use read::{ParsedTarget as ReadParsedTarget, ReadTool, TargetKind};
 pub use recall::RecallTool;
@@ -109,6 +111,22 @@ pub fn shared_registry() -> &'static ToolRegistry {
 #[must_use]
 pub fn shared_registry_arc() -> Arc<ToolRegistry> {
 	Arc::new(default_registry())
+}
+
+/// Registry with dynamic MCP proxies appended after the builtins
+/// (registration order is stable: builtins first, then host-exposed
+/// MCP tools in host order). Duplicate exposed names keep the first
+/// registration, matching [`ToolRegistry::new`].
+#[must_use]
+pub fn registry_with_mcp_tools(
+	base: ToolRegistry,
+	tools: Vec<crate::ports::McpExposedTool>,
+) -> ToolRegistry {
+	let mut registry = base;
+	for proxy in crate::tools::mcp_tool_proxies(tools) {
+		registry = registry.with_tool(proxy);
+	}
+	registry
 }
 
 /// Resolve and validate one tool call exactly once: object-shape
@@ -485,6 +503,14 @@ mod tests {
 		assert!(capped.ends_with("\n… [truncated]"), "{capped}");
 		assert_eq!(capped.len(), 160 + "\n… [truncated]".len());
 		assert_eq!(approval_prompt_text("bash", &long), format!("bash {}", "x".repeat(200)));
+		// MCP summaries bypass the cap: full JSON arguments reach
+		// approvals/policy verbatim (ATT-45 8.2), even past 2000 bytes.
+		let mcp_payload = "y".repeat(3000);
+		let mcp_args = json!({"payload": mcp_payload, "nested": {"k": [1, 2, 3]}});
+		let mcp_summary = summarize_tool("mcp__srv__tool", &mcp_args);
+		assert!(mcp_summary.contains(&"y".repeat(3000)), "mcp summary uncapped");
+		assert!(mcp_summary.contains("\"nested\":{\"k\":[1,2,3]}"), "{mcp_summary}");
+		assert!(approval_prompt_text("mcp__srv__tool", &mcp_args).contains(&"y".repeat(3000)));
 
 		let approval_long = json!({"command": "x".repeat(2100)});
 		let approval = approval_prompt_text("bash", &approval_long);

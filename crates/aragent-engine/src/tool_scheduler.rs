@@ -632,6 +632,7 @@ impl SessionActor {
 		ctx.snapshots = Arc::clone(&self.snapshots);
 		ctx.git = Arc::clone(&self.git);
 		ctx.session_search = Arc::clone(&self.session_search);
+		ctx.mcp = Arc::clone(&self.mcp);
 		ctx.todo_state = Arc::clone(&self.todo_phases);
 		ctx.staging_store = Arc::clone(&self.staging_store);
 		ctx.hashline_registers = Arc::clone(&self.hashline_registers);

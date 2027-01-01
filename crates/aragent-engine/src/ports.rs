@@ -1000,6 +1000,11 @@ pub struct ToolContext<'a> {
 	/// Session-scoped spilled-output store (`artifact://<id>`); default
 	/// [`UnavailableArtifactStore`].
 	pub artifact_store:     Arc<dyn ArtifactStore>,
+	/// Host MCP client seam (ATT-45 8.2/8.3); default
+	/// [`UnavailableMcpPort`] (no servers, mutations unavailable).
+	/// The actor clones the bundle's port into every context like
+	/// `session_search`; dynamic `mcp__*` tools call through it.
+	pub mcp:                Arc<dyn McpPort>,
 	/// Scheme-keyed internal URL router consulted by `read` before any
 	/// filesystem probe; default empty (unknown schemes are protocol errors).
 	pub internal_urls:      Arc<InternalUrlRouter>,
@@ -1073,6 +1078,7 @@ impl<'a> ToolContext<'a> {
 			git: Arc::new(UnavailableGitPort),
 			session_search: Arc::new(UnavailableSessionSearchPort),
 			artifact_store: Arc::new(UnavailableArtifactStore),
+			mcp: Arc::new(UnavailableMcpPort),
 			internal_urls: Arc::new(InternalUrlRouter::new()),
 			todo_state: Arc::new(std::sync::Mutex::new(Vec::new())),
 			staging_store: Arc::new(crate::tools::StagingStore::new()),
@@ -2731,6 +2737,102 @@ impl WebFetchPort for UnavailableWebFetchPort {
 			ErrorCode::Unavailable,
 			"web_fetch is not configured in this host (no URL fetch adapter)",
 		))
+	}
+}
+
+/// One exposed MCP tool handed to the engine registry: the raw
+/// server-side `name` plus the engine-facing `exposed_name`
+/// (`mcp__<server>__<tool>`). `input_schema` is the server-advertised
+/// JSON Schema for the tool's arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpExposedTool {
+	pub server:       String,
+	pub name:         String,
+	pub exposed_name: String,
+	pub description:  String,
+	pub input_schema: Value,
+}
+
+/// Outcome of one MCP `tools/call`: the flattened text content and
+/// whether the server reported it as an error. Error outcomes must
+/// never be marked external content by engine tools (they carry no
+/// trusted fetched body; a failed call still carries the server's
+/// error text, but the taint contract keys on success).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpCallOutcome {
+	pub content:  String,
+	pub is_error: bool,
+}
+
+/// Host MCP client seam (ATT-45 8.2/8.3): server roster/trust/
+/// enablement for `mcp.list`/`mcp.trust`/`mcp.set_enabled`/
+/// `mcp.refresh` RPCs, plus the exposed-tool surface and call
+/// dispatch for dynamic `mcp__*` tools. The engine owns exposed-name
+/// validation, unicode cleanup, taint, spill and approval; the host
+/// (aragent-mcp) owns transport, config trust pinning and SSRF.
+/// Implementations MUST enforce exact-hash trust (`trust` rejects
+/// unless `expected_hash` equals the server's current snapshot hash)
+/// and blank-server rejection.
+#[async_trait]
+pub trait McpPort: Send + Sync {
+	/// Current server roster with trust/tool/warning views.
+	async fn list_servers(&self) -> Result<Vec<crate::protocol::McpServerView>>;
+	/// Re-read config / reconnect one server (`None` = every server).
+	async fn refresh(&self, server: Option<&str>) -> Result<()>;
+	/// Enable or disable one server.
+	async fn set_enabled(&self, server: &str, enabled: bool) -> Result<()>;
+	/// Trust one server's current snapshot; `expected_hash` must match
+	/// exactly (a mismatch or blank hash is `InvalidRequest`).
+	async fn trust(&self, server: &str, expected_hash: &str) -> Result<()>;
+	/// Tools the engine may register as dynamic `mcp__*` tools now.
+	async fn exposed_tools(&self) -> Result<Vec<McpExposedTool>>;
+	/// Call one raw server tool with object arguments.
+	async fn call_tool(
+		&self,
+		server: &str,
+		name: &str,
+		args: Value,
+		cancel: CancelSignal,
+	) -> Result<McpCallOutcome>;
+}
+
+/// Default [`McpPort`] for hosts without an MCP adapter: empty
+/// roster/exposed surface, mutations and calls unavailable (never a
+/// panic). `mcp.list` against this port returns empty servers and
+/// every other `mcp.*` method is `Unavailable`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnavailableMcpPort;
+
+#[async_trait]
+impl McpPort for UnavailableMcpPort {
+	async fn list_servers(&self) -> Result<Vec<crate::protocol::McpServerView>> {
+		Ok(Vec::new())
+	}
+
+	async fn refresh(&self, _server: Option<&str>) -> Result<()> {
+		Err(ApiError::new(ErrorCode::Unavailable, "mcp is not configured in this host"))
+	}
+
+	async fn set_enabled(&self, _server: &str, _enabled: bool) -> Result<()> {
+		Err(ApiError::new(ErrorCode::Unavailable, "mcp is not configured in this host"))
+	}
+
+	async fn trust(&self, _server: &str, _expected_hash: &str) -> Result<()> {
+		Err(ApiError::new(ErrorCode::Unavailable, "mcp is not configured in this host"))
+	}
+
+	async fn exposed_tools(&self) -> Result<Vec<McpExposedTool>> {
+		Ok(Vec::new())
+	}
+
+	async fn call_tool(
+		&self,
+		_server: &str,
+		_name: &str,
+		_args: Value,
+		_cancel: CancelSignal,
+	) -> Result<McpCallOutcome> {
+		Err(ApiError::new(ErrorCode::Unavailable, "mcp is not configured in this host"))
 	}
 }
 

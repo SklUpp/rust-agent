@@ -615,6 +615,10 @@ pub(crate) fn approval_prompt_text_with(
 /// Delegate to the named tool's own `Tool::summarize`; unknown names
 /// fall back to the bare name (the former match's `_` arm). The cap
 /// truncation is unchanged from the former name-switch implementation.
+/// MCP tools (`mcp__*`) are exempt from the cap: their `summarize`
+/// carries the full JSON arguments and approvals/policy must see
+/// every argument verbatim (ATT-45 8.2) — the prompt reaches the
+/// user untruncated so no argument can hide behind an ellipsis.
 fn summarize_tool_capped_with(
 	registry: &crate::ports::ToolRegistry,
 	name: &str,
@@ -624,6 +628,9 @@ fn summarize_tool_capped_with(
 	let raw = registry
 		.by_name(name)
 		.map_or_else(|| name.to_string(), |tool| tool.summarize(args));
+	if name.starts_with("mcp__") {
+		return raw;
+	}
 	let (text, _) = truncate_text(&raw, cap);
 	text
 }

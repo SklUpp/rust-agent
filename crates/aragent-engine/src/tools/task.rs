@@ -115,6 +115,7 @@ pub struct SubagentPorts {
 	pub eval_kernel:    Option<Arc<dyn EvalKernelPort>>,
 	pub git:            Arc<dyn GitPort>,
 	pub session_search: Arc<dyn SessionSearchPort>,
+	pub mcp:            Arc<dyn crate::ports::McpPort>,
 	pub artifact_store: Arc<dyn ArtifactStore>,
 	pub internal_urls:  Arc<InternalUrlRouter>,
 }
@@ -373,6 +374,7 @@ impl TaskTool {
 				eval_kernel:    ctx.eval_kernel.clone(),
 				git:            Arc::clone(&ctx.git),
 				session_search: Arc::clone(&ctx.session_search),
+				mcp:            Arc::clone(&ctx.mcp),
 				artifact_store: Arc::clone(&ctx.artifact_store),
 				internal_urls:  Arc::clone(&ctx.internal_urls),
 			},
