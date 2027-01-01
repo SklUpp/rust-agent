@@ -94,6 +94,8 @@ pub trait CommandFgControlExt {
 	fn take_foreground(&mut self);
 	/// Arranges for the command to become a session leader when it is executed.
 	fn lead_session(&mut self);
+	/// Arms `PR_SET_PDEATHSIG` in the child (no-op on this platform).
+	fn arm_pdeathsig(&mut self);
 }
 
 impl CommandFgControlExt for std::process::Command {
@@ -105,6 +107,10 @@ impl CommandFgControlExt for std::process::Command {
 	fn lead_session(&mut self) {
 		// NOTE: no sessions on Windows; group/console flags are applied
 		// uniformly by `sys::process::spawn`.
+	}
+
+	fn arm_pdeathsig(&mut self) {
+		// NOTE: no PR_SET_PDEATHSIG on Windows (job objects instead).
 	}
 }
 
