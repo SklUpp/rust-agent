@@ -80,6 +80,13 @@ data class ChatTurnSummary(
     /** Provider-native or engine-measured decode span (ms), summed per
      *  turn; preferred denominator for footer throughput when present. */
     val generationMs: Long? = null,
+    /** Output tokens belonging to assistant requests that reported a
+     *  timed decode span; keeps untimed/tool-step tokens out of the
+     *  footer's tok/s numerator. */
+    val timedTokensOut: Long? = null,
+    /** Decode span (ms) of just the timed requests covered by
+     *  [timedTokensOut]; null falls back to [generationMs]. */
+    val timedGenerationMs: Long? = null,
     /** Provider-reported cost summed over requests that reported one. */
     val cost: Double? = null,
     val premiumRequests: Long? = null,
@@ -110,6 +117,15 @@ internal fun turnFooterCacheRead(summary: ChatTurnSummary): Long? =
  *  engine-measured generation time, else the summed request duration. */
 internal fun turnFooterDurationMs(summary: ChatTurnSummary): Long? =
     summary.generationMs ?: summary.requestDurationMs
+
+/** Speed rate: when timed assistant requests exist, count only their
+ *  output tokens against their decode span; otherwise use legacy
+ *  turn-wide numbers. */
+internal fun turnFooterSpeedRate(summary: ChatTurnSummary): Double? {
+    val tokens = if (summary.timedGenerationMs != null) summary.timedTokensOut else summary.tokensOut
+    val duration = summary.timedGenerationMs ?: turnFooterDurationMs(summary)
+    return turnFooterRate(tokens, duration)
+}
 
 /** Turn output speed (tok/s): `tokensOut * 1000 / durationMs`, null when
  *  either input is absent or below the meaningful-rate floors
@@ -142,7 +158,7 @@ internal fun turnFooterCollapsedSegmentKeys(
     if (turnFooterCacheRead(summary) != null) {
         add("cache")
     }
-    if (turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary)) != null) {
+    if (turnFooterSpeedRate(summary) != null) {
         add(SPEED_SEGMENT_KEY)
     }
 }
@@ -205,7 +221,7 @@ fun ChatTurnFooter(
     val placeholder = stringResource(R.string.chat_metrics_placeholder)
     val metricStyle = MaterialTheme.typography.labelSmall.tnum
     val timeStyle = MaterialTheme.typography.labelSmall.tnum
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha75)
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
     val iconSm = LocalAragentDimensTokens.current.iconSm
     val cacheIconSize = CACHE_ICON_DP.dp
     val segmentsByKey = buildMap<String, TurnMetricSegment> {
@@ -247,7 +263,7 @@ fun ChatTurnFooter(
                 ),
             )
         }
-        turnFooterRate(summary.tokensOut, turnFooterDurationMs(summary))?.let { rate ->
+        turnFooterSpeedRate(summary)?.let { rate ->
             // Bolt icon + bare number; unit only in description.
             val rateText = formatRate(rate)
             put(
@@ -327,7 +343,9 @@ fun ChatTurnFooter(
                 Text(
                     text = time,
                     style = timeStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                        alpha = AragentAlpha.alpha60,
+                    ),
                     maxLines = 1,
                     softWrap = false,
                 )

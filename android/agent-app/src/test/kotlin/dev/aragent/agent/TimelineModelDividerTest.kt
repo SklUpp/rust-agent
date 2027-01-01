@@ -48,8 +48,9 @@ class TimelineModelDividerTest {
             listOf("model-divider-a2", "model-divider-a5"),
             dividers.map { it.key },
         )
-        // Existing row keys are untouched; the divider is inserted before
-        // the first assistant row carrying the new model.
+        // Existing row keys are untouched; a model switch between turns
+        // lands right under the previous turn footer, before the next
+        // user prompt.
         assertEquals("a2", dividers.first().anchorKey)
         assertEquals(
             listOf(
@@ -58,8 +59,12 @@ class TimelineModelDividerTest {
             ),
             rows.filterNot { it is TimelineRow.ModelDivider }.map { it.key },
         )
-        val a2Index = rows.indexOfFirst { it.key == "model-divider-a2" }
-        assertEquals("a2", rows[a2Index + 1].key)
+        val a2DividerIndex = rows.indexOfFirst { it.key == "model-divider-a2" }
+        assertEquals("turn-meta-a1", rows[a2DividerIndex - 1].key)
+        assertEquals("u2", rows[a2DividerIndex + 1].key)
+        val a5DividerIndex = rows.indexOfFirst { it.key == "model-divider-a5" }
+        assertEquals("a4", rows[a5DividerIndex - 1].key)
+        assertEquals("a5", rows[a5DividerIndex + 1].key)
     }
 
     @Test

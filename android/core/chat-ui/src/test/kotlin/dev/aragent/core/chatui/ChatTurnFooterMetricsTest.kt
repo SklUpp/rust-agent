@@ -212,6 +212,16 @@ class ChatTurnFooterMetricsTest {
     }
 
     @Test
+    fun speedUsesOnlyTimedRequestsWhenTimedSpanExists() {
+        val mixed = summary(tokensOut = 188L, generationMs = 465L).copy(
+            timedTokensOut = 81L,
+            timedGenerationMs = 465L,
+        )
+        assertEquals(81.0 * 1000.0 / 465.0, turnFooterSpeedRate(mixed)!!, 0.0001)
+        assertEquals(465L, turnFooterDurationMs(mixed))
+    }
+
+    @Test
     fun rateHidesBelowFiveTokensOrUnderOneHundredMs() {
         assertNull(turnFooterRate(4L, 5_000L))
         assertNull(turnFooterRate(0L, 5_000L))

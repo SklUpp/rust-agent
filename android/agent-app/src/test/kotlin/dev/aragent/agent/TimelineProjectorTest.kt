@@ -38,7 +38,7 @@ class TimelineProjectorTest {
             .map { it.message }
         assertEquals(listOf("user", "status", "compaction", "cancel"), texts.map { it.role })
         assertEquals("boom", texts[1].text)
-        assertEquals("Context compacted | 100 → 40 tokens", texts[2].text)
+        assertEquals("100 → 40", texts[2].text)
         assertEquals("interrupted turn t9 (no turn.finished)", texts[3].text)
         // No snapshot scalar: falls back to the last timeline row's ts (15),
         // not the injected wall clock.
@@ -107,15 +107,15 @@ class TimelineProjectorTest {
     @Test
     fun compactionNoteCountsOnlyWhenBothPresent() {
         assertEquals(
-            "Context compacted | 100 → 40 tokens",
+            "100 → 40",
             projector.compactionNote(100, 40, id = "c", createdAt = 1L).text,
         )
         assertEquals(
-            "Context compacted",
+            "",
             projector.compactionNote(null, 40, id = "c", createdAt = 1L).text,
         )
         assertEquals(
-            "Context compacted",
+            "",
             projector.compactionNote(0, 0, id = "c", createdAt = 1L).text,
         )
     }
@@ -620,6 +620,7 @@ class TimelineProjectorTest {
         assertEquals("user", (result.timeline[1] as ChatTimelineItem.Message).message.role)
         assertEquals("c2", (result.timeline[2] as ChatTimelineItem.Tool).tool.id)
     }
+
 
     @Test
     fun mergedThinkingSumsGenerationMs() {

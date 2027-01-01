@@ -75,19 +75,18 @@ class RowsGroupingTest {
     }
 
     @Test
-    fun singleToolFormsTurnDigestWithoutStandaloneEntry() {
-        // Owner rule: tool cards live only in the actions list —
-        // even a lone tool gets the turn digest, never a
-        // standalone inline entry in the text stream.
+    fun singleToolStaysStandaloneEntryWithoutDigest() {
+        // A lone tool call is a normal tool card, never a one-item
+        // actions digest list.
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), assistant("a1")),
             running = true,
         )
-        val headers = headersOf(rows)
-        assertEquals(1, headers.size)
-        assertEquals(listOf("t1"), headers[0].tools.map { it.id })
-        assertEquals(listOf("t1"), digestToolsOf(rows).map { it.tool.id })
-        assertTrue(toolEntriesOf(rows).isEmpty())
+        assertTrue(headersOf(rows).isEmpty())
+        assertTrue(digestToolsOf(rows).isEmpty())
+        val entries = toolEntriesOf(rows)
+        assertEquals(1, entries.size)
+        assertEquals("t1", (entries.single().entry as ChatTimelineItem.Tool).tool.id)
     }
 
     @Test
@@ -418,10 +417,10 @@ class RowsGroupingTest {
             ),
             running = true,
         )
-        assertTrue(toolEntriesOf(rows).isEmpty())
-        val kept = digestToolsOf(rows).single().tool
-        assertEquals("todo1", kept.id)
-        assertEquals("{\"op\":\"view\"}", kept.args)
+        assertTrue(digestToolsOf(rows).isEmpty())
+        val kept = toolEntriesOf(rows).single().entry as ChatTimelineItem.Tool
+        assertEquals("todo1", kept.tool.id)
+        assertEquals("{\"op\":\"view\"}", kept.tool.args)
     }
 
     @Test
@@ -449,8 +448,12 @@ class RowsGroupingTest {
             listOf(user("u1"), tool("todo1", "todo")),
             running = true,
         )
-        assertTrue(toolEntriesOf(before).isEmpty())
-        assertEquals(listOf("todo1"), digestToolsOf(before).map { it.tool.id })
+        assertTrue(headersOf(before).isEmpty())
+        assertTrue(digestToolsOf(before).isEmpty())
+        assertEquals(
+            listOf("todo1"),
+            toolEntriesOf(before).map { (it.entry as ChatTimelineItem.Tool).tool.id },
+        )
         val after = buildTimelineRows(
             listOf(
                 user("u1"),

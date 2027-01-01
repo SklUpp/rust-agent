@@ -267,9 +267,9 @@ internal class TimelineProjector(
         createdAt: Long? = null,
     ): ChatMessage {
         val text = if (tokensBefore != null && tokensAfter != null && tokensBefore > 0L) {
-            "Context compacted | $tokensBefore → $tokensAfter tokens"
+            "$tokensBefore → $tokensAfter"
         } else {
-            "Context compacted"
+            ""
         }
         return ChatMessage(
             id = id,
@@ -575,6 +575,25 @@ internal fun TimelineRow.assistantModelOrNull(): String? {
         ?.takeIf { it.isNotBlank() }
 }
 
+private fun TimelineRow.isCompactionNotice(): Boolean =
+    this is TimelineRow.Entry && entry.isCompactionEntry()
+
+/** Inserts the model-switch notice under the footer of the turn that just
+ *  ended (after any compaction notices already there), else before [row]. */
+private fun insertModelDivider(
+    target: ArrayList<TimelineRow>,
+    divider: TimelineRow.ModelDivider,
+) {
+    val footerIndex = target.indexOfLast { it is TimelineRow.TurnFooter }
+    if (footerIndex < 0) {
+        target += divider
+        return
+    }
+    var insertAt = footerIndex + 1
+    while (insertAt < target.size && target[insertAt].isCompactionNotice()) insertAt++
+    target.add(insertAt, divider)
+}
+
 /** Inserts [TimelineRow.ModelDivider] before an assistant row whenever
  *  its model differs from the previous assistant row's model. Existing
  *  row objects (and keys) are reused untouched; the input list is
@@ -590,9 +609,12 @@ internal fun insertModelDividers(rows: List<TimelineRow>): List<TimelineRow> {
             if (previousModel != null && model != previousModel) {
                 val target = result ?: ArrayList<TimelineRow>(rows.size + 1).also {
                     it.addAll(rows.subList(0, index))
+                    result = it
                 }
-                result = target
-                target += TimelineRow.ModelDivider(model = model, anchorKey = row.key)
+                insertModelDivider(
+                    target,
+                    TimelineRow.ModelDivider(model = model, anchorKey = row.key),
+                )
             }
             lastModel = model
         }
@@ -630,9 +652,8 @@ internal fun mergeFeedRowsWithModelDivider(
         )
         val combined = ArrayList<TimelineRow>(historyRows.size + tailRows.size + 1)
         combined.addAll(historyRows)
-        combined.addAll(tailRows.subList(0, firstTailIndex))
         combined += divider
-        combined.addAll(tailRows.subList(firstTailIndex, tailRows.size))
+        combined.addAll(tailRows)
         combined
     } else {
         historyRows + tailRows
@@ -645,6 +666,11 @@ internal data class ThinkingSegment(
     val entry: ChatTimelineItem,
     val thinkingParts: List<String> = emptyList(),
 )
+
+internal fun ChatTimelineItem.isCompactionEntry(): Boolean {
+    val message = (this as? ChatTimelineItem.Message)?.message ?: return false
+    return message.role == "compaction"
+}
 
 internal fun ChatTimelineItem.isThinkingOnlyEntry(): Boolean {
     val message = (this as? ChatTimelineItem.Message)?.message ?: return false
@@ -871,26 +897,44 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
  *  Blank ids (legacy/optimistic) split as before. Leading non-user
  *  entries share a leading turn so replayed/legacy timelines still show
  *  their metadata. */
+private fun ChatTimelineItem.turnIdOrBlank(): String = when (this) {
+    is ChatTimelineItem.Message -> message.turnId
+    is ChatTimelineItem.Tool -> tool.turnId
+    is ChatTimelineItem.BashResult -> ""
+}
+
+private fun startsTurnSegment(
+    entry: ChatTimelineItem,
+    currentTurnId: String,
+    hasCurrent: Boolean,
+): Boolean {
+    val entryTurnId = entry.turnIdOrBlank()
+    val turnChanged = currentTurnId.isNotBlank() &&
+        entryTurnId.isNotBlank() &&
+        entryTurnId != currentTurnId
+    if (turnChanged) return true
+    val startsUserMessage = entry is ChatTimelineItem.Message && entry.message.role == "user"
+    return startsUserMessage && hasCurrent &&
+        (
+            currentTurnId.isBlank() ||
+                entryTurnId.isBlank() ||
+                entryTurnId != currentTurnId
+            )
+}
+
 private fun splitTimelineTurns(timeline: List<ChatTimelineItem>): List<List<ChatTimelineItem>> {
     if (timeline.isEmpty()) return emptyList()
     val turns = ArrayList<List<ChatTimelineItem>>()
     var current = ArrayList<ChatTimelineItem>()
+    var currentTurnId = ""
     for (entry in timeline) {
-        val startsTurn = entry is ChatTimelineItem.Message && entry.message.role == "user"
-        if (startsTurn && current.isNotEmpty()) {
-            val segmentTurnId = current.firstOrNull {
-                it is ChatTimelineItem.Message && it.message.role == "user"
-            }?.let { (it as ChatTimelineItem.Message).message.turnId }.orEmpty()
-            val entryTurnId = (entry as? ChatTimelineItem.Message)?.message?.turnId.orEmpty()
-            if (
-                segmentTurnId.isBlank() ||
-                entryTurnId.isBlank() ||
-                entryTurnId != segmentTurnId
-            ) {
-                turns += current
-                current = ArrayList()
-            }
+        if (startsTurnSegment(entry, currentTurnId, current.isNotEmpty())) {
+            turns += current
+            current = ArrayList()
+            currentTurnId = ""
         }
+        val entryTurnId = entry.turnIdOrBlank()
+        if (entryTurnId.isNotBlank()) currentTurnId = entryTurnId
         current += entry
     }
     if (current.isNotEmpty()) turns += current
@@ -1024,38 +1068,62 @@ internal fun buildTimelineRows(
                 .filterIsInstance<ChatTimelineItem.Tool>()
                 .map { it.tool }
         }
-        var digestEmitted = false
-        mergedByStep.forEach { (_, merged) ->
-            val entries = merged.map { it.entry }
-            entries.forEachIndexed { i, entry ->
-                if (entry is ChatTimelineItem.Tool) {
-                    if (!digestEmitted && turnTools.isNotEmpty()) {
-                        val turnKey = turnTools.first().id
-                        rows += TimelineRow.TurnDigestHeader(
-                            turnKey = turnKey,
-                            summary = turn.summary ?: ChatTurnSummary(),
-                            tools = turnTools,
+        val compactionEntries = turn.steps.flatMap { step ->
+            step.items.filter { it.isCompactionEntry() }
+        }
+        if (turnTools.size == 1) {
+            // A single tool call is a normal standalone tool card, never
+            // a one-item actions digest list.
+            mergedByStep.forEach { (_, merged) ->
+                val entries = merged.map { it.entry }
+                entries.forEachIndexed { i, entry ->
+                    if (!entry.isCompactionEntry() &&
+                        !entry.isBlankAssistantEmission(merged[i].thinkingParts)
+                    ) {
+                        rows += TimelineRow.Entry(
+                            entry,
+                            thinkingParts = merged[i].thinkingParts,
                         )
-                        turnTools.forEach { tool ->
-                            rows += TimelineRow.DigestTool(
-                                turnKey = turnKey,
-                                tool = tool,
-                            )
-                        }
-                        digestEmitted = true
                     }
-                } else if (!entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
-                    rows += TimelineRow.Entry(
-                        entry,
-                        thinkingParts = merged[i].thinkingParts,
-                    )
+                }
+            }
+        } else {
+            var digestEmitted = false
+            mergedByStep.forEach { (_, merged) ->
+                val entries = merged.map { it.entry }
+                entries.forEachIndexed { i, entry ->
+                    if (entry.isCompactionEntry()) {
+                        // Compaction notices render under the footer of the
+                        // turn that ended before compaction.
+                    } else if (entry is ChatTimelineItem.Tool) {
+                        if (!digestEmitted && turnTools.isNotEmpty()) {
+                            val turnKey = turnTools.first().id
+                            rows += TimelineRow.TurnDigestHeader(
+                                turnKey = turnKey,
+                                summary = turn.summary ?: ChatTurnSummary(),
+                                tools = turnTools,
+                            )
+                            turnTools.forEach { tool ->
+                                rows += TimelineRow.DigestTool(
+                                    turnKey = turnKey,
+                                    tool = tool,
+                                )
+                            }
+                            digestEmitted = true
+                        }
+                    } else if (!entry.isBlankAssistantEmission(merged[i].thinkingParts)) {
+                        rows += TimelineRow.Entry(
+                            entry,
+                            thinkingParts = merged[i].thinkingParts,
+                        )
+                    }
                 }
             }
         }
         if (!active) {
             turn.summary?.let { summary ->
                 val lastEntryKey = turn.steps.lastOrNull()
-                    ?.items?.lastOrNull()?.key
+                    ?.items?.lastOrNull { !it.isCompactionEntry() }?.key
                     ?: turn.userMessage?.let { ChatTimelineItem.Message(it).key }
                     ?: ""
                 rows += TimelineRow.TurnFooter(
@@ -1064,6 +1132,11 @@ internal fun buildTimelineRows(
                     tools = segmentTools,
                 )
             }
+        }
+        // Status notices (compaction) always follow the turn footer so the
+        // reader sees "turn finished -> model switch / compaction -> next".
+        compactionEntries.forEach { entry ->
+            rows += TimelineRow.Entry(entry)
         }
     }
     return insertModelDividers(rows)
@@ -1180,14 +1253,17 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     var startedAt: Long? = null
     var finishedAt: Long? = null
     var hasAssistant = false
+    var assistantRequests = 0
     var hasFailed = false
     var hasCancelled = false
     var hasInterrupted = false
     var tokensIn: Long? = null
     var tokensOut: Long? = null
-    var cacheRead: Long? = null
+    var lastRequestCacheRead: Long? = null
     var requestDurationMs: Long? = null
     var generationMs: Long? = null
+    var timedTokensOut: Long? = null
+    var timedGenerationMs: Long? = null
     var cost: Double? = null
     var premiumRequests: Long? = null
     fun record(ts: Long?) {
@@ -1213,14 +1289,21 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                     }
                     message.isAssistantTurnMessage() -> {
                         hasAssistant = true
+                        assistantRequests++
                         if (message.errorMessage != null || message.stopReason == "error") {
                             hasFailed = true
                         }
                         message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
                         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
-                        message.cacheRead?.let { cacheRead = (cacheRead ?: 0L) + it }
+                        lastRequestCacheRead = message.cacheRead
                         message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
-                        message.generationMs?.let { generationMs = (generationMs ?: 0L) + it }
+                        message.generationMs?.let { span ->
+                            generationMs = (generationMs ?: 0L) + span
+                            timedGenerationMs = (timedGenerationMs ?: 0L) + span
+                            message.tokensOut?.let { tokens ->
+                                timedTokensOut = (timedTokensOut ?: 0L) + tokens
+                            }
+                        }
                         message.cost?.let { cost = (cost ?: 0.0) + it }
                         message.premiumRequests?.let { premiumRequests = (premiumRequests ?: 0L) + it }
                     }
@@ -1248,9 +1331,14 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             hasAssistant = hasAssistant,
             tokensIn = engine.tokensIn,
             tokensOut = engine.tokensOut,
-            cacheRead = engine.cacheReadTokens,
+            // Single-request turns use the authoritative backend summary;
+            // multi-step turns show the last request's cache hit instead of
+            // summing every step of the turn.
+            cacheRead = if (assistantRequests > 1) lastRequestCacheRead else engine.cacheReadTokens,
             requestDurationMs = engine.durationMs,
             generationMs = engine.generationMs,
+            timedTokensOut = timedTokensOut,
+            timedGenerationMs = timedGenerationMs,
             cost = engine.cost,
             premiumRequests = engine.premiumRequests,
             outcome = outcomeForStatus(engine.status)
@@ -1266,9 +1354,11 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             hasAssistant = hasAssistant,
             tokensIn = tokensIn,
             tokensOut = tokensOut,
-            cacheRead = cacheRead,
+            cacheRead = lastRequestCacheRead,
             requestDurationMs = requestDurationMs,
             generationMs = generationMs,
+            timedTokensOut = timedTokensOut,
+            timedGenerationMs = timedGenerationMs,
             cost = cost,
             premiumRequests = premiumRequests,
             outcome = localOutcome(hasFailed, hasInterrupted, hasCancelled),
