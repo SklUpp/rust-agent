@@ -820,17 +820,29 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 				let is_shell = SHELLS.contains(&interpreter);
 				index += 1;
 				let mut saw_c = false;
-				while index < tokens.len() && tokens[index].starts_with('-') && tokens[index].len() > 1
-				{
-					let flag = tokens[index].clone();
-					index += 1;
-					if flag == "-c" {
-						saw_c = true;
-					}
-					// Shell `-o name` takes a separate argument.
-					if is_shell && flag == "-o" && index < tokens.len() {
+				loop {
+					let mut arg_flag = false;
+					while index < tokens.len()
+						&& tokens[index].starts_with('-')
+						&& tokens[index].len() > 1
+					{
+						let flag = tokens[index].clone();
 						index += 1;
+						if flag == "-c" {
+							saw_c = true;
+						}
+						// Flags taking a separate argument: shell
+						// `-o name`, python `-w`/`-x` (tokens are
+						// lowercased). Flag runs are unfolded and
+						// sorted, so the argument may follow other
+						// flags (`-euo pipefail -c "…"`).
+						arg_flag |= (is_shell && flag == "-o")
+							|| (!is_shell && matches!(flag.as_str(), "-w" | "-x"));
 					}
+					if !arg_flag || saw_c || index >= tokens.len() {
+						break;
+					}
+					index += 1;
 				}
 				if !saw_c {
 					break;
@@ -2230,6 +2242,9 @@ mod tests {
 		assert!(deny_command_matches("bash -c \"dd if=img of=disk.img\"", &defaults));
 		assert!(deny_command_matches("sh -c 'dd if=img of=disk.img'", &defaults));
 		assert!(deny_command_matches("sudo sh -c \"dd if=img of=disk.img\"", &defaults));
+		// Argument-taking flags before -c must not stop the scan.
+		assert!(deny_command_matches("bash -euo pipefail -c \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("python3 -W ignore -c \"dd if=img of=disk.img\"", &defaults));
 		// Python eval/subprocess snippets carrying the command as
 		// a string argument.
 		assert!(deny_command_matches("eval(\"dd if=img of=disk.img\")", &defaults));
