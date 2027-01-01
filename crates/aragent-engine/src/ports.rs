@@ -975,68 +975,68 @@ impl ToolLimits {
 /// the engine overrides every field per call.
 #[derive(Clone)]
 pub struct ToolContext<'a> {
-	pub workspace:          Arc<dyn Workspace>,
-	pub file_search:        Arc<dyn FileSearch>,
-	pub shell:              Arc<dyn Shell>,
-	pub ask:                Arc<dyn AskPort>,
-	pub web_search:         Arc<dyn WebSearchPort>,
-	pub web_fetch:          Arc<dyn WebFetchPort>,
-	pub memory:             Arc<dyn MemoryPort>,
+	pub workspace: Arc<dyn Workspace>,
+	pub file_search: Arc<dyn FileSearch>,
+	pub shell: Arc<dyn Shell>,
+	pub ask: Arc<dyn AskPort>,
+	pub web_search: Arc<dyn WebSearchPort>,
+	pub web_fetch: Arc<dyn WebFetchPort>,
+	pub memory: Arc<dyn MemoryPort>,
 	/// Host embedding seam for Stage-2 reranking (`web_fetch`); the
 	/// default [`UnavailableEmbeddingPort`] keeps the BM25-only result.
-	pub embeddings:         Arc<dyn EmbeddingPort>,
-	pub eval_kernel:        Option<Arc<dyn EvalKernelPort>>,
+	pub embeddings: Arc<dyn EmbeddingPort>,
+	pub eval_kernel: Option<Arc<dyn EvalKernelPort>>,
 	/// Session-scoped read-side snapshot store (hashline `seen_lines`
 	/// provenance; owned by the actor, cleared on rewind, byte cap from
 	/// `EngineConfig::snapshot_cap_bytes`).
-	pub snapshots:          Arc<SnapshotStore>,
+	pub snapshots: Arc<SnapshotStore>,
 	/// Workspace-rooted git seam (default [`UnavailableGitPort`]); the
 	/// actor clones the bundle's port into every context.
-	pub git:                Arc<dyn GitPort>,
+	pub git: Arc<dyn GitPort>,
 	/// Cross-session journal search/export seam (default
 	/// [`UnavailableSessionSearchPort`]); the actor clones the bundle's
 	/// port into every context like `git`.
-	pub session_search:     Arc<dyn SessionSearchPort>,
+	pub session_search: Arc<dyn SessionSearchPort>,
 	/// Session-scoped spilled-output store (`artifact://<id>`); default
 	/// [`UnavailableArtifactStore`].
-	pub artifact_store:     Arc<dyn ArtifactStore>,
+	pub artifact_store: Arc<dyn ArtifactStore>,
 	/// Host MCP client seam (ATT-45 8.2/8.3); default
 	/// [`UnavailableMcpPort`] (no servers, mutations unavailable).
 	/// The actor clones the bundle's port into every context like
 	/// `session_search`; dynamic `mcp__*` tools call through it.
-	pub mcp:                Arc<dyn McpPort>,
+	pub mcp: Arc<dyn McpPort>,
 	/// Scheme-keyed internal URL router consulted by `read` before any
 	/// filesystem probe; default empty (unknown schemes are protocol errors).
-	pub internal_urls:      Arc<InternalUrlRouter>,
-	pub todo_state:         Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
+	pub internal_urls: Arc<InternalUrlRouter>,
+	pub todo_state: Arc<std::sync::Mutex<Vec<crate::todo::TodoPhase>>>,
 	/// Staged ast_edit preview batches awaiting `write xd://resolve` /
 	/// `xd://reject` (D7 [`crate::tools::StagingStore`]: cap 4,
 	/// generation-guarded, cleared on rewind alongside the hashline
 	/// registers below).
-	pub staging_store:      Arc<crate::tools::StagingStore>,
+	pub staging_store: Arc<crate::tools::StagingStore>,
 	/// Per-session hashline clipboard registers (`CUT … @name` →
 	/// `PUT … @name` across calls; actor-owned like `staging_store`,
 	/// cleared on `session.rewind` alongside it).
 	pub hashline_registers: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 	/// Consecutive hashline failure counter shared with the actor;
 	/// reset on success, model switch, and file-restoring rewind.
-	pub hashline_failures:  Arc<std::sync::atomic::AtomicUsize>,
-	pub edit_settings:      crate::edit_core::EditSettings,
-	pub session_id:         String,
+	pub hashline_failures: Arc<std::sync::atomic::AtomicUsize>,
+	pub edit_settings: crate::edit_core::EditSettings,
+	pub session_id: String,
 	/// Model id of the turn that built this context (empty when
 	/// unknown); `task` passes it to subagents as their fallback model.
-	pub model:              String,
+	pub model: String,
 	/// Thinking level of the current parent turn/step (inherited by
 	/// Reviewer subagents at the same model).
-	pub thinking_level:     Option<String>,
+	pub thinking_level: Option<String>,
 	/// Effective `max_steps` of the owning session (invalid/unknown
 	/// sessions leave `None`); `task` forwards it as the parent cap so
 	/// nested spawns never exceed the invoking session's own budget.
-	pub session_max_steps:  Option<usize>,
+	pub session_max_steps: Option<usize>,
 	/// Canonical workspace id of the owning session (bundle
 	/// `workspace_id` or stored header workspace), used by `task` to
 	/// create child sessions in the parent's workspace.
-	pub workspace_name:     String,
+	pub workspace_name: String,
 	/// External-content taint of the owning session at context
 	/// build time (ATT-45 7.3): true once any `web_fetch` /
 	/// `web_search` / MCP result is journaled in this session.
@@ -1046,15 +1046,15 @@ pub struct ToolContext<'a> {
 	/// Live `memory.allow_from_external_content` snapshot for this
 	/// call (the key is `Live`-scoped, read per context build).
 	pub allow_from_external_content: bool,
-	pub call_id:            Option<String>,
-	pub cancel_slot:        Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
-	pub cancel:             CancelSignal,
-	pub progress:           ToolProgress,
-	pub invoker:            Arc<dyn ToolInvoker>,
-	pub depth:              u32,
-	pub parent_call_id:     Option<String>,
-	pub limits:             ToolLimits,
-	_marker:                PhantomData<&'a ()>,
+	pub call_id: Option<String>,
+	pub cancel_slot: Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
+	pub cancel: CancelSignal,
+	pub progress: ToolProgress,
+	pub invoker: Arc<dyn ToolInvoker>,
+	pub depth: u32,
+	pub parent_call_id: Option<String>,
+	pub limits: ToolLimits,
+	_marker: PhantomData<&'a ()>,
 }
 
 impl<'a> ToolContext<'a> {

@@ -12,14 +12,37 @@ use crate::{
 };
 
 pub(crate) enum ActorCommand {
-	Prompt { input: TurnPromptInput, reply: oneshot::Sender<Result<(String, Option<u64>)>> },
-	Rename { title: String, reply: oneshot::Sender<Result<()>> },
-	QueueList { reply: oneshot::Sender<Vec<QueuedPromptView>> },
-	QueueDrop { prompt_id: String, reply: oneshot::Sender<bool> },
-	Status { reply: oneshot::Sender<SessionStatusView> },
-	Rewind { seq: u64, mode: RewindMode, reply: oneshot::Sender<Result<String>> },
-	Compact { model: Option<String>, reply: oneshot::Sender<Result<bool>> },
-	SetHooksEnabled { enabled: bool, reply: oneshot::Sender<bool> },
+	Prompt {
+		input: TurnPromptInput,
+		reply: oneshot::Sender<Result<(String, Option<u64>)>>,
+	},
+	Rename {
+		title: String,
+		reply: oneshot::Sender<Result<()>>,
+	},
+	QueueList {
+		reply: oneshot::Sender<Vec<QueuedPromptView>>,
+	},
+	QueueDrop {
+		prompt_id: String,
+		reply:     oneshot::Sender<bool>,
+	},
+	Status {
+		reply: oneshot::Sender<SessionStatusView>,
+	},
+	Rewind {
+		seq:   u64,
+		mode:  RewindMode,
+		reply: oneshot::Sender<Result<String>>,
+	},
+	Compact {
+		model: Option<String>,
+		reply: oneshot::Sender<Result<bool>>,
+	},
+	SetHooksEnabled {
+		enabled: bool,
+		reply:   oneshot::Sender<bool>,
+	},
 	/// Swap the actor registry and clear the roster latch (MCP
 	/// roster refresh, ATT-45 8.3). Mid-turn arrivals park here and
 	/// are applied when the turn drains.
@@ -27,7 +50,9 @@ pub(crate) enum ActorCommand {
 		registry: std::sync::Arc<crate::ports::ToolRegistry>,
 		reply:    oneshot::Sender<()>,
 	},
-	Shutdown { reply: oneshot::Sender<()> },
+	Shutdown {
+		reply: oneshot::Sender<()>,
+	},
 }
 
 /// Wire view of one queued prompt (`queue.list`): the pre-generated

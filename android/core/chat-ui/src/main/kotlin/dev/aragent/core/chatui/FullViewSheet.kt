@@ -160,6 +160,7 @@ internal fun FullViewSheet(
         },
     ) {
         FullViewDialogContent(
+            modifier = Modifier.weight(1f),
             tabs = tabs,
             activeIndex = activeIndex,
             activeTab = activeTab,
@@ -179,6 +180,7 @@ internal fun FullViewSheet(
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
 private fun FullViewDialogContent(
+    modifier: Modifier = Modifier,
     tabs: List<FullViewTab>,
     activeIndex: Int,
     activeTab: FullViewTab?,
@@ -192,8 +194,7 @@ private fun FullViewDialogContent(
     val spacing = LocalAragentSpacingTokens.current
     val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
     Column(
-        modifier = Modifier
-            .weight(1f)
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = spacing.md, vertical = spacing.sm),
         verticalArrangement = Arrangement.spacedBy(spacing.sm),

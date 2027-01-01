@@ -161,13 +161,14 @@ fn embedded_ipv4_class(segments: &[u16; 8]) -> Option<HostClass> {
 }
 
 fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
-	if ip.is_unspecified() || ip.is_multicast() || ip.is_documentation() {
+	let segments = ip.segments();
+	if ip.is_unspecified() || ip.is_multicast() || (segments[0] == 0x2001 && segments[1] == 0x0db8) {
 		return HostClass::NonRoutable;
 	}
 	if ip.is_loopback() {
 		return HostClass::Loopback;
 	}
-	if let Some(class) = embedded_ipv4_class(&ip.segments()) {
+	if let Some(class) = embedded_ipv4_class(&segments) {
 		return class;
 	}
 	if ip.is_unique_local() {
@@ -176,7 +177,6 @@ fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
 	if ip.is_unicast_link_local() {
 		return HostClass::LinkLocal;
 	}
-	let segments = ip.segments();
 	// 100::/64 discard-only prefix.
 	if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
 		return HostClass::NonRoutable;
@@ -232,8 +232,8 @@ pub fn validate_url(url: &Url, policy: &UrlPolicy) -> Result<(), UrlValidationEr
 	// `url.host()` (not `host_str()`) so IPv6 literals arrive as
 	// parsed addresses instead of bracketed strings.
 	match host {
-		Host::Ipv4(v4) => return check_ip_class(classify_ipv4(*v4), scheme, policy),
-		Host::Ipv6(v6) => return check_ip_class(classify_ipv6(*v6), scheme, policy),
+		Host::Ipv4(v4) => return check_ip_class(classify_ipv4(v4), scheme, policy),
+		Host::Ipv6(v6) => return check_ip_class(classify_ipv6(v6), scheme, policy),
 		Host::Domain(domain) => {
 			return check_hostname(domain, scheme, policy);
 		},
