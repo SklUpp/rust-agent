@@ -850,27 +850,76 @@ async fn mcp_remembered_approval_still_reverifies() {
 }
 
 #[tokio::test]
-async fn mcp_call_without_prompt_mode_is_denied() {
-	// YOLO + Allow policy must still not execute an MCP tool without
-	// interactive approval: execute_after_approval is only reached
-	// via an Ask verdict, so force Ask via a per-tool override and
-	// confirm the non-Prompt guard denies before any prompt/port.
+async fn mcp_allow_always_is_never_remembered() {
 	let state = callable_state();
-	let policy = ToolPolicy::from_app_config(&crate::config::AppConfig {
-		permissions_mode: PermissionMode::Yolo,
-		permissions_tool_overrides: BTreeMap::from([(
-			"mcp__fs__read".to_string(),
-			PolicyAction::Ask,
-		)]),
-		..crate::config::AppConfig::default()
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::AllowAlways {
+			patterns: vec!["mcp__fs__read:mcp://*".to_string()],
+		})),
 	});
+	let prompts = Arc::clone(&approval.prompts);
+	let mut responses = std::collections::VecDeque::new();
+	responses.push_back(tool_response());
+	responses.push_back(scripted_response("turn one", None));
+	responses.push_back(tool_response());
+	responses.push_back(scripted_response("turn two", None));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		prompt_policy(),
+		approval,
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	host.set_mcp(Some(Arc::new(FakeMcpPort::new(Arc::clone(&state)))));
+	let session_id = create_session(&host).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read it", "model": "m"}),
+		)
+		.await
+		.expect("prompt one");
+	wait_for_completed(&sink_events, 1).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "read again", "model": "m"}),
+		)
+		.await
+		.expect("prompt two");
+	wait_for_completed(&sink_events, 2).await;
+	assert_eq!(prompts.lock().expect("prompts").len(), 2, "each MCP call re-prompts");
+	assert_eq!(state.lock().expect("state").calls.len(), 2, "both approved calls run");
+}
+
+#[tokio::test]
+async fn mcp_prompt_mode_allow_override_still_requires_approval() {
+	let state = callable_state();
 	let approval = Arc::new(RecordingApproval {
 		prompts:  Arc::new(Mutex::new(Vec::new())),
 		decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
 	});
 	let prompts = Arc::clone(&approval.prompts);
-	let (host, sink_events, session_id) =
-		prompt_mode_host(state.clone(), approval, Arc::new(policy)).await;
+	let policy = Arc::new(ToolPolicy::from_app_config(&crate::config::AppConfig {
+		permissions_mode: PermissionMode::Prompt,
+		permissions_tool_overrides: BTreeMap::from([(
+			"mcp__fs__read".to_string(),
+			PolicyAction::Allow,
+		)]),
+		..crate::config::AppConfig::default()
+	}));
+	let (host, sink_events, session_id) = prompt_mode_host(state.clone(), approval, policy).await;
 	host
 		.execute(
 			"turn.prompt",
@@ -879,13 +928,75 @@ async fn mcp_call_without_prompt_mode_is_denied() {
 		.await
 		.expect("prompt");
 	wait_for_completed(&sink_events, 1).await;
-	assert!(prompts.lock().expect("prompts").is_empty(), "guard denies before prompting");
-	assert!(state.lock().expect("state").calls.is_empty(), "guard denies before port");
-	let results = tool_result_texts(&sink_events.lock().expect("events"));
-	assert!(
-		results.iter().any(|t| t.contains("prompt mode")),
-		"non-Prompt guard reason surfaced: {results:?}"
+	assert_eq!(
+		prompts.lock().expect("prompts").len(),
+		1,
+		"Prompt-mode Allow override must still prompt for mcp__*"
 	);
+	let calls = state.lock().expect("state").calls.clone();
+	assert_eq!(calls.len(), 1, "approved call reaches the port");
+}
+
+#[tokio::test]
+async fn mcp_call_without_prompt_mode_is_denied() {
+	// YOLO/Accept (default Allow or explicit Ask/Allow overrides) must
+	// fail closed without prompting or touching the port.
+	let policies = [
+		ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Yolo,
+			..crate::config::AppConfig::default()
+		}),
+		ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Yolo,
+			permissions_tool_overrides: BTreeMap::from([(
+				"mcp__fs__read".to_string(),
+				PolicyAction::Ask,
+			)]),
+			..crate::config::AppConfig::default()
+		}),
+		ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			..crate::config::AppConfig::default()
+		}),
+		ToolPolicy::from_app_config(&crate::config::AppConfig {
+			permissions_mode: PermissionMode::Accept,
+			permissions_tool_overrides: BTreeMap::from([(
+				"mcp__fs__read".to_string(),
+				PolicyAction::Allow,
+			)]),
+			..crate::config::AppConfig::default()
+		}),
+	];
+	for policy in policies {
+		let state = callable_state();
+		let approval = Arc::new(RecordingApproval {
+			prompts:  Arc::new(Mutex::new(Vec::new())),
+			decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+		});
+		let prompts = Arc::clone(&approval.prompts);
+		let (host, sink_events, session_id) =
+			prompt_mode_host(state.clone(), approval, Arc::new(policy)).await;
+		host
+			.execute(
+				"turn.prompt",
+				json!({
+					"session_id": session_id,
+					"prompt_id": "p1",
+					"text": "read it",
+					"model": "m"
+				}),
+			)
+			.await
+			.expect("prompt");
+		wait_for_completed(&sink_events, 1).await;
+		assert!(prompts.lock().expect("prompts").is_empty(), "guard denies before prompting");
+		assert!(state.lock().expect("state").calls.is_empty(), "guard denies before port");
+		let results = tool_result_texts(&sink_events.lock().expect("events"));
+		assert!(
+			results.iter().any(|t| t.contains("prompt mode")),
+			"non-Prompt guard reason surfaced: {results:?}"
+		);
+	}
 }
 
 #[tokio::test]

@@ -815,6 +815,12 @@ pub fn parse_config_text(text: &str) -> Result<ParsedConfig, toml::de::Error> {
 			}
 			continue;
 		};
+		// Dynamic `[mcp_servers.<id>]` tables are owned and validated
+		// by the MCP config loader; do not warn on each server id.
+		if section == "mcp_servers" {
+			keys.push(section.clone());
+			continue;
+		}
 		let is_permissions = section == "permissions";
 		for (name, value) in section_table {
 			let key_name = dotted(section, name);
@@ -1209,6 +1215,23 @@ fn apply_field(
 			let n = as_u64(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
 			patch.hooks_shell_timeout_ms = Some(clamp(n, 100, 30_000));
 		},
+		// MCP sections are consumed by the MCP host config loader, not
+		// the engine `AppConfig` patch; validate shape here so a
+		// malformed file warns instead of silently passing.
+		"mcp.max_schema_tokens" => {
+			as_u64(value).ok_or_else(|| bad_type(meta.key, "a non-negative integer"))?;
+		},
+		"mcp.allow_tools" | "mcp.deny_tools" => {
+			as_str_vec(value).ok_or_else(|| bad_type(meta.key, "an array of strings"))?;
+		},
+		"mcp.allow_local" => {
+			as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?;
+		},
+		"mcp.servers" | "mcp_servers.servers" => {
+			if !value.is_table() {
+				return Err(bad_type(meta.key, "a table of server entries"));
+			}
+		},
 		_ => {
 			// Unreachable while CONFIG_META and apply_field agree;
 			// treat as salvage so hosts surface future drift.
@@ -1359,9 +1382,9 @@ mod tests {
 
 	#[test]
 	fn every_appconfig_field_has_meta_and_parser() {
-		// 61 keys: the META registry must cover every AppConfig
-		// field exactly once, and diff_keys must agree.
-		assert_eq!(crate::config_meta::CONFIG_META.len(), 61);
+		// 67 keys: 61 AppConfig fields plus the [mcp]/[mcp_servers]
+		// config tables consumed by the MCP host loader.
+		assert_eq!(crate::config_meta::CONFIG_META.len(), 67);
 		let default = AppConfig::default();
 		let mut other = default.clone();
 		other.execution_max_steps += 1;
@@ -1825,6 +1848,10 @@ fn toml_value_hint(config: &AppConfig, key: &str) -> String {
 		"hooks.soft_mode" => config.hooks_soft_mode.to_string(),
 		"hooks.soft_double_remind" => config.hooks_soft_double_remind.to_string(),
 		"hooks.shell_timeout_ms" => config.hooks_shell_timeout_ms.to_string(),
+		"mcp.max_schema_tokens" => "0".to_string(),
+		"mcp.allow_tools" | "mcp.deny_tools" => "[]".to_string(),
+		"mcp.allow_local" => "false".to_string(),
+		"mcp.servers" | "mcp_servers.servers" => "{}".to_string(),
 		_ => "\"\"".to_string(),
 	}
 }

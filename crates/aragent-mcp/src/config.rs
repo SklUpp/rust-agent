@@ -195,9 +195,9 @@ impl std::fmt::Debug for McpServerConfig {
 /// (`"env": ["LOG_LEVEL"]`, values read from the host environment at
 /// spawn time) and the standard `.mcp.json` object form
 /// (`"env": {"LOG_LEVEL": "debug"}`) whose literal values are passed
-/// to the child. Variable *names* are identifiers and are never
-/// name-scanned (inheriting `GITHUB_TOKEN` by name is the sanctioned
-/// path); literal *values* are value-scanned for bearer/token
+/// to the child. Inherit *names* are identifiers and allowed (handing
+/// `GITHUB_TOKEN` by name is the sanctioned path); literal object
+/// entries reject credential-named keys and value-scan for bearer/token
 /// patterns. Client bearer tokens never belong here (use
 /// `token_env`/Keystore).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -311,6 +311,9 @@ impl McpServerConfig {
 		for (name, value) in &self.env.values {
 			if !is_valid_env_var_name(name) || value.len() > 4096 {
 				return Err(ConfigError::InvalidEnvName);
+			}
+			if is_forbidden_key(name) {
+				return Err(ConfigError::SecretMaterial(bounded_key(name)));
 			}
 			if looks_like_secret_value(value) {
 				return Err(ConfigError::SecretMaterial(bounded_key(name)));
@@ -454,9 +457,13 @@ const SECRET_NEEDLES: &[&str] = &[
 
 fn is_forbidden_key(key: &str) -> bool {
 	let normalized = normalized_key(key);
+	// `*_tokens` count fields (`max_output_tokens`, `reserve_tokens`,
+	// `keep_recent_tokens`) are numeric limits, not credentials; only
+	// the `token` needle treats a trailing plural `tokens` as benign.
+	let token_counter = normalized.ends_with("tokens");
 	if SECRET_NEEDLES
 		.iter()
-		.any(|needle| normalized.contains(needle))
+		.any(|needle| (*needle != "token" || !token_counter) && normalized.contains(needle))
 	{
 		return true;
 	}
@@ -478,9 +485,8 @@ fn is_secret_like_header(name: &str) -> bool {
 /// Credential values in free-form string slots (args, header
 /// values): bearer material, `key=value` credential assignments,
 /// and well-known token shapes. Best-effort heuristic — it cannot
-/// prove a plaintext value is *not* a secret; literal env values
-/// remain trusted plaintext config (documented residual). Ordinary
-/// values (`--port`, `8080`, `debug`) pass.
+/// prove a plaintext value is *not* a secret. Ordinary values
+/// (`--port`, `8080`, `debug`) pass.
 fn looks_like_secret_value(text: &str) -> bool {
 	let lower = text.to_ascii_lowercase();
 	let trimmed = lower.trim();
@@ -498,33 +504,37 @@ fn looks_like_secret_value(text: &str) -> bool {
 			return true;
 		}
 	}
-	// `sk-` only at a token boundary and with a real body: flags like
-	// `--task-timeout-ms` or paths containing `...sk-...` are not keys.
-	let bytes = trimmed.as_bytes();
-	for (pos, _) in trimmed.match_indices("sk-") {
-		let boundary = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
-		let body = &trimmed[pos + 3..];
-		if boundary
-			&& body.len() >= 10
-			&& body
-				.bytes()
-				.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-		{
+	// `sk-` and JWTs are checked per whitespace/delimiter token (and
+	// per `key=value` half), never against the whole string: flags
+	// like `--task-timeout-ms` or long paths cannot trip them.
+	for token in trimmed
+		.split(|c: char| {
+			c.is_whitespace()
+				|| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>')
+		})
+		.flat_map(|token| token.split('='))
+		.filter(|token| !token.is_empty())
+	{
+		if let Some(body) = token.strip_prefix("sk-") {
+			if body.len() >= 10
+				&& body
+					.bytes()
+					.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+			{
+				return true;
+			}
+		}
+		let segments: Vec<&str> = token.split('.').collect();
+		if segments.len() == 3
+			&& segments[0].starts_with("eyj")
+			&& segments.iter().all(|s| {
+				!s.is_empty()
+					&& s
+						.bytes()
+						.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+			}) {
 			return true;
 		}
-	}
-	// JWT shape: three base64url segments, first starting `eyJ`
-	// ({"…"} JSON header). Split on '.'.
-	let segments: Vec<&str> = trimmed.split('.').collect();
-	if segments.len() == 3
-		&& segments[0].starts_with("eyj")
-		&& segments.iter().all(|s| {
-			!s.is_empty()
-				&& s
-					.bytes()
-					.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-		}) {
-		return true;
 	}
 	false
 }
@@ -602,6 +612,12 @@ const SECRET_FLAG_NAMES: &[&str] = &[
 	"bearer-token",
 	"credential",
 	"secret-key",
+	"api_key",
+	"access_token",
+	"client_secret",
+	"auth_token",
+	"bearer_token",
+	"secret_key",
 ];
 
 /// Whether one argv element is a credential flag (`--token`,
@@ -666,12 +682,9 @@ fn scan_server_entry(entry: &Value) -> Result<(), ConfigError> {
 						}
 					}
 				},
-				// env identifiers + literal values: names are never
-				// scanned (identifiers); literal values are trusted
-				// plaintext config (documented residual risk — the
-				// secret-bearing *names* for bearer tokens use
-				// token_env/Keystore; env literals still go through
-				// the value pattern scan below via scan_env_values).
+				// env: inherit array names are identifiers; literal
+				// object form rejects credential keys and token-like
+				// values (bearer material belongs in token_env).
 				"env" => scan_env_values(child)?,
 				_ => {},
 			}
@@ -718,14 +731,18 @@ fn scan_args(value: &Value) -> Result<(), ConfigError> {
 	Ok(())
 }
 
-/// Literal env values (object form) are value-scanned for bearer
-/// patterns only; keys are identifiers and never name-scanned.
-/// Inherit-name arrays are pure identifiers (no scan).
+/// Env policy split: `env: [...]` inherit arrays are pure variable
+/// names (any valid identifier, including `GITHUB_TOKEN`, is allowed);
+/// `env: {...}` literal objects reject credential-named keys and
+/// secret-looking values.
 fn scan_env_values(value: &Value) -> Result<(), ConfigError> {
 	let Value::Object(map) = value else {
 		return Ok(());
 	};
 	for (name, val) in map {
+		if is_forbidden_key(name) {
+			return Err(ConfigError::SecretMaterial(bounded_key(name)));
+		}
 		if let Value::String(text) = val {
 			if looks_like_secret_value(text) {
 				return Err(ConfigError::SecretMaterial(bounded_key(name)));
@@ -837,7 +854,7 @@ fn scan_global_mcp(value: &Value) -> Result<(), ConfigError> {
 /// that is itself a server entry (has `url`/`command`) is scanned
 /// as a bare server *and* as a container (both interpretations),
 /// so neither shape can hide credentials.
-fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
+fn reject_secret_material(value: &Value, standalone_json: bool) -> Result<(), ConfigError> {
 	let Value::Object(root) = value else {
 		return Ok(());
 	};
@@ -878,18 +895,24 @@ fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
 		}
 		if looks_like_server_entry(entry) {
 			scan_server_entry(entry)?;
+			continue;
+		}
+		// Standalone `.mcp.json` documents are MCP-only: reject
+		// top-level credential keys there. Full `config.toml` files
+		// carry unrelated sections (`[permissions]`, model token
+		// counters, ...) that must not be name-scanned.
+		if standalone_json {
+			if is_forbidden_key(id) {
+				return Err(ConfigError::SecretMaterial(bounded_key(id)));
+			}
+			scan_object(entry)?;
 		}
 	}
 	Ok(())
 }
 
-fn servers_from_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
-	reject_secret_material(&value)?;
-	let servers = match value.get("mcpServers") {
-		Some(servers) => servers.clone(),
-		None => value,
-	};
-	let Value::Object(map) = servers else {
+fn parse_server_entries(value: Value) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	let Value::Object(map) = value else {
 		return Err(ConfigError::MissingServers);
 	};
 	let mut out = BTreeMap::new();
@@ -903,10 +926,22 @@ fn servers_from_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>,
 	Ok(out)
 }
 
+fn servers_from_value(value: Value) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	// Unwrap the standard container only when `mcpServers` is not
+	// itself a server entry (a bare server literally named
+	// `mcpServers` has `url`/`command` directly under that key).
+	let servers = match value.get("mcpServers") {
+		Some(servers) if !looks_like_server_entry(servers) => servers.clone(),
+		_ => value,
+	};
+	parse_server_entries(servers)
+}
+
 /// Parse a `.mcp.json` document (`{"mcpServers": {...}}`, or a bare
 /// name→entry map).
 pub fn parse_mcp_json(bytes: &[u8]) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
 	let value: Value = serde_json::from_slice(bytes).map_err(|_| ConfigError::InvalidJson)?;
+	reject_secret_material(&value, true)?;
 	servers_from_value(value)
 }
 
@@ -920,38 +955,53 @@ pub fn parse_mcp_json(bytes: &[u8]) -> Result<BTreeMap<String, McpServerConfig>,
 /// style document that also carries a `[mcp]` table, only root
 /// tables carrying a `url`/`command` key count as bare servers, so
 /// unrelated application sections are ignored. Secret-bearing keys
-/// (`token`, `api_key`, `authorization`, ...) are rejected anywhere
-/// in the document via the secret-material scan; unknown non-secret
-/// keys are ignored.
+/// (`token`, `api_key`, `authorization`, ...) are rejected in the MCP
+/// sections (and in standalone `.mcp.json` documents); non-MCP
+/// application sections in `config.toml` are never name-scanned, so
+/// count fields like `max_output_tokens` remain valid. Unknown
+/// non-secret MCP keys are ignored.
 pub fn parse_mcp_toml_full(text: &str) -> Result<McpConfigFile, ConfigError> {
 	let value: toml::Value = toml::from_str(text).map_err(|_| ConfigError::InvalidToml)?;
 	let json = serde_json::to_value(value).map_err(|_| ConfigError::InvalidToml)?;
-	reject_secret_material(&json)?;
-	let budget = global_from_mcp_value(json.get("mcp"))?;
+	reject_secret_material(&json, false)?;
+	let mcp_value = json.get("mcp");
+	let mcp_entry = mcp_value.is_some_and(looks_like_server_entry);
+	let mcp_global = mcp_value.is_some_and(looks_like_global_mcp);
+	let budget = if mcp_entry && !mcp_global {
+		McpGlobalConfig::default()
+	} else {
+		global_from_mcp_value(mcp_value)?
+	};
 	let container = json
 		.get("mcp_servers")
 		.cloned()
-		.or_else(|| json.get("mcp").and_then(|mcp| mcp.get("servers")).cloned())
+		.or_else(|| {
+			json
+				.get("mcp")
+				.filter(|_| !mcp_entry || mcp_global)
+				.and_then(|mcp| mcp.get("servers"))
+				.cloned()
+		})
 		.or_else(|| json.get("servers").cloned());
 	let servers = match container {
-		Some(container) => servers_from_value(container)?,
-		None if json.get("mcp").is_some() => {
+		Some(container) => parse_server_entries(container)?,
+		None => {
 			let Value::Object(root) = &json else {
 				return Err(ConfigError::InvalidToml);
 			};
 			let candidates: serde_json::Map<String, Value> = root
 				.iter()
-				.filter(|(key, entry)| {
-					!matches!(key.as_str(), "mcp" | "mcp_servers" | "servers")
-						&& entry.as_object().is_some_and(|table| {
-							table.contains_key("url") || table.contains_key("command")
-						})
+				.filter(|(key, entry)| match key.as_str() {
+					// A bare `[mcp]` server table is included when it is
+					// not a global `[mcp]` settings table.
+					"mcp" => mcp_entry && !mcp_global,
+					"mcp_servers" | "servers" => false,
+					_ => looks_like_server_entry(entry),
 				})
 				.map(|(key, entry)| (key.clone(), entry.clone()))
 				.collect();
-			servers_from_value(Value::Object(candidates))?
+			parse_server_entries(Value::Object(candidates))?
 		},
-		None => servers_from_value(json.clone())?,
 	};
 	Ok(McpConfigFile { servers, budget })
 }
@@ -970,6 +1020,20 @@ pub fn server_snapshot_hash(config: &McpServerConfig) -> String {
 	// cannot fail in practice; fall back to the name-keyed hash of
 	// the empty object rather than panicking.
 	let value = serde_json::to_value(config).unwrap_or(Value::Null);
+	snapshot_hash_from_value(&value)
+}
+
+/// Snapshot hash covering both one server and the global `[mcp]`
+/// budget/policy. Editing allow/deny lists or the schema budget must
+/// invalidate every approval instead of silently changing exposure.
+pub fn server_snapshot_hash_with_global(
+	config: &McpServerConfig,
+	global: &McpGlobalConfig,
+) -> String {
+	let value = serde_json::json!({
+		"server": serde_json::to_value(config).unwrap_or(Value::Null),
+		"global": serde_json::to_value(global).unwrap_or(Value::Null),
+	});
 	snapshot_hash_from_value(&value)
 }
 
@@ -1063,8 +1127,8 @@ mod tests {
 		let auth_header =
             br#"{"mcpServers":{"fs":{"url":"https://fs.example/mcp","headers":{"Authorization":"Bearer x"}}}}"#;
 		assert!(matches!(parse_mcp_json(auth_header), Err(ConfigError::SecretMaterial(_))));
-		// Env keys are identifiers (never name-scanned); a bearer
-		// literal value is rejected by the value pattern scan.
+		// Literal env object entries reject credential-named keys and
+		// bearer-looking values (inherit arrays are names only).
 		let env_bearer = br#"{"mcpServers":{"s":{"command":"srv","env":{"API_KEY":"Bearer abc"}}}}"#;
 		assert!(matches!(parse_mcp_json(env_bearer), Err(ConfigError::SecretMaterial(_))));
 	}
@@ -1324,16 +1388,23 @@ mod tests {
 
 	#[test]
 	fn env_names_are_identifiers_and_legit_keys_pass() {
-		// Env keys/inherit names are never name-scanned.
+		// Inherit arrays name host variables to pass through: any
+		// valid identifier (including credential-looking names) is
+		// allowed.
 		for name in
 			["DB_PASSWORD", "MYSQL_ROOT_PASSWORD", "REDIS_PASSWORD", "APP_SECRET", "GIT_TOKEN"]
 		{
-			let doc =
-				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":{{"{name}":"v"}}}}}}}}"#);
-			assert!(parse_mcp_json(doc.as_bytes()).is_ok(), "{name}");
 			let array_doc =
 				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":["{name}"]}}}}}}"#);
 			assert!(parse_mcp_json(array_doc.as_bytes()).is_ok(), "{name}");
+			// Literal object env keys are not inherit names: secret-like
+			// keys are rejected outright (values belong in token_env).
+			let doc =
+				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":{{"{name}":"v"}}}}}}}}"#);
+			assert!(
+				matches!(parse_mcp_json(doc.as_bytes()), Err(ConfigError::SecretMaterial(_))),
+				"{name}"
+			);
 		}
 		// Legitimate keys/names pass (no over-broad rejection).
 		for ok in ["PATH", "HOME", "LOG_LEVEL", "LANG", "model", "url", "args", "X-Trace-Id"] {
@@ -1400,6 +1471,72 @@ mod tests {
 		let ok = "[mcp]\nallow_local = false\n\n[mcp_servers.fs]\nurl = \
 		          \"https://x.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
 		assert!(parse_mcp_toml_full(ok).is_ok());
+	}
+
+	#[test]
+	fn non_mcp_toml_sections_and_token_counters_are_not_name_scanned() {
+		// Full config.toml with unrelated sections and *_tokens count
+		// fields must parse: only MCP sections are secret-scanned.
+		assert!(!is_forbidden_key("max_output_tokens"));
+		assert!(!is_forbidden_key("reserve_tokens"));
+		assert!(!is_forbidden_key("keep_recent_tokens"));
+		assert!(is_forbidden_key("api_token"));
+		assert!(is_forbidden_key("refresh_tokens_secret"));
+		let text = "[compaction]\nkeep_recent_tokens = 2048\nmax_output_tokens = 1024\n\
+		            [permissions]\nmax_output_tokens = 512\nreserve_tokens = 128\n\n\
+		            [mcp]\nallow_local = false\n\n[mcp_servers.fs]\nurl = \
+		            \"https://fs.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
+		let full = parse_mcp_toml_full(text).unwrap();
+		assert_eq!(full.servers.len(), 1);
+		assert_eq!(full.servers["fs"].token_env.as_deref(), Some("FS_TOKEN"));
+	}
+
+	#[test]
+	fn standalone_json_scans_top_level_and_env_literal_keys() {
+		let top = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp"}},"api_token":"leak"}"#;
+		assert!(matches!(parse_mcp_json(top), Err(ConfigError::SecretMaterial(_))));
+		let obj_env = br#"{"mcpServers":{"s":{"command":"srv","env":{"API_KEY":"plain-value"}}}}"#;
+		assert!(matches!(parse_mcp_json(obj_env), Err(ConfigError::SecretMaterial(_))));
+		let arr_env = br#"{"mcpServers":{"s":{"command":"srv","env":["API_KEY"]}}}"#;
+		assert!(parse_mcp_json(arr_env).is_ok());
+	}
+
+	#[test]
+	fn bare_mcp_server_entry_and_container_parsing_are_not_confused() {
+		// Bare TOML server named `mcp` with url/command (not global).
+		let bare = "[mcp]\nurl = \"https://mcp.example/mcp\"\n";
+		let full = parse_mcp_toml_full(bare).unwrap();
+		assert_eq!(full.servers.len(), 1);
+		assert_eq!(full.servers["mcp"].url.as_deref(), Some("https://mcp.example/mcp"));
+		// A TOML server named `mcpServers` inside mcp_servers must not
+		// be unwrapped as the JSON container key.
+		let nested = "[mcp_servers.mcpServers]\nurl = \"https://x.example/mcp\"\n";
+		let full = parse_mcp_toml_full(nested).unwrap();
+		assert!(full.servers.contains_key("mcpServers"));
+		// JSON bare server literally named mcpServers (entry, not map).
+		let json = br#"{"mcpServers":{"url":"https://x.example/mcp","token_env":"T"}}"#;
+		let parsed = parse_mcp_json(json).unwrap();
+		assert_eq!(parsed.len(), 1);
+		assert_eq!(parsed["mcpServers"].url.as_deref(), Some("https://x.example/mcp"));
+	}
+
+	#[test]
+	fn secret_values_match_tokens_not_whole_strings_and_underscore_flags() {
+		assert!(looks_like_secret_value("prefix sk-abcdefghijklmnop1234 suffix"));
+		assert!(looks_like_secret_value("x=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart"));
+		assert!(!looks_like_secret_value("path/to/task-timeout-ms"));
+		assert!(!looks_like_secret_value("file.sk-learn.not-a-token"));
+		for flag in [
+			"--api_key",
+			"--access_token",
+			"--client_secret",
+			"--auth_token",
+			"--bearer_token",
+			"--secret_key",
+		] {
+			assert!(is_secret_flag(flag), "{flag}");
+			assert!(args_contain_secret(&[flag.to_owned(), "value".to_owned()]), "{flag}");
+		}
 	}
 
 	#[test]

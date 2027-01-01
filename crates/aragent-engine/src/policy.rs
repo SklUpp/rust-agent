@@ -483,7 +483,8 @@ pub fn call_subjects(tool: &str, args: &Value) -> Vec<CallSubject> {
 		"task" => vec![subject(tool, None, None, Capability::Meta)],
 		// Dynamic MCP tools are gated by exposed tool name (prefix
 		// match in `action_for`); the capability is MCP so hosts can
-		// special-case external-server calls in policy/approval.
+		// special-case external-server calls in policy/approval, and
+		// `AllowAlways` never matches/records these subjects.
 		tool if tool.starts_with("mcp__") => {
 			vec![subject(tool, Some("mcp".to_string()), None, Capability::Mcp)]
 		},
@@ -727,31 +728,333 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 		}
 		depth == 0
 	}
-	/// Split a command line into simple commands on `;`, `&&`, `||`,
-	/// `|`, and newlines. A pattern must match inside one simple
-	/// command, never across a separator.
+	/// Extract the inner text of a quoted string following a shell/python
+	/// `-c` flag (`sh -c "…"`, `bash -lc "…"`, `python3 -W ignore -c "…"`).
+	/// Only the first command head (after assignments/wrappers) counts so
+	/// `grep -c "dd of=…"` is never treated as code.
+	fn dash_c_strings(simple: &str) -> Vec<String> {
+		const WRAPPERS: &[&str] = &[
+			"sudo", "env", "command", "exec", "nohup", "nice", "stdbuf", "timeout", "time", "xargs",
+			"doas",
+		];
+		const SHELLS: &[&str] =
+			&["sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish", "csh", "tcsh"];
+		const PYTHONS: &[&str] = &["python", "python2", "python3", "py", "pypy", "pypy3"];
+		let chars: Vec<char> = simple.chars().collect();
+		let mut words: Vec<(String, bool)> = Vec::new();
+		let mut i = 0;
+		while i < chars.len() {
+			while i < chars.len() && chars[i].is_whitespace() {
+				i += 1;
+			}
+			if i >= chars.len() {
+				break;
+			}
+			if chars[i] == '\'' || chars[i] == '"' {
+				let quote = chars[i];
+				i += 1;
+				let mut word = String::new();
+				while i < chars.len() {
+					if quote == '"' && chars[i] == '\\' && i + 1 < chars.len() {
+						word.push(chars[i]);
+						word.push(chars[i + 1]);
+						i += 2;
+						continue;
+					}
+					if chars[i] == quote {
+						i += 1;
+						break;
+					}
+					word.push(chars[i]);
+					i += 1;
+				}
+				words.push((word, true));
+			} else {
+				let mut word = String::new();
+				while i < chars.len() && !chars[i].is_whitespace() {
+					if chars[i] == '\'' || chars[i] == '"' {
+						let quote = chars[i];
+						i += 1;
+						while i < chars.len() && chars[i] != quote {
+							word.push(chars[i]);
+							i += 1;
+						}
+						if i < chars.len() {
+							i += 1;
+						}
+						continue;
+					}
+					word.push(chars[i]);
+					i += 1;
+				}
+				words.push((word, false));
+			}
+		}
+		let mut idx = 0;
+		loop {
+			if idx >= words.len() {
+				return Vec::new();
+			}
+			let (word, quoted) = &words[idx];
+			if !quoted && word.contains('=') && is_assignment(word) {
+				idx += 1;
+				continue;
+			}
+			let base = basename(word).to_string();
+			if !WRAPPERS.contains(&base.as_str()) {
+				if !(SHELLS.contains(&base.as_str()) || PYTHONS.contains(&base.as_str())) {
+					return Vec::new();
+				}
+				let mut saw_c = false;
+				for (word, quoted) in &words[idx + 1..] {
+					if !*quoted && word.starts_with('-') && word.len() > 1 {
+						if !word.starts_with("--") && word.trim_start_matches('-').contains('c') {
+							saw_c = true;
+						}
+						continue;
+					}
+					if saw_c && *quoted {
+						return vec![word.clone()];
+					}
+				}
+				return Vec::new();
+			}
+			// Mirror command_candidate_indices wrapper handling:
+			// skip wrapper flags that take a separate argument
+			// (`sudo -u user`, `timeout -k 5`, `nice -n 5`) and
+			// `timeout`'s duration operand before the real command.
+			let is_timeout = base == "timeout";
+			idx += 1;
+			while idx < words.len() {
+				let (word, quoted) = &words[idx];
+				if !quoted && word.contains('=') && is_assignment(word) {
+					idx += 1;
+					continue;
+				}
+				if !*quoted && word.starts_with('-') && word.len() > 1 {
+					let flag = word.as_str();
+					let flag_takes_arg = match base.as_str() {
+						"timeout" => matches!(flag, "-k" | "-s"),
+						"nice" | "xargs" => flag == "-n",
+						"time" => false,
+						_ => matches!(flag, "-u" | "-g" | "-h" | "-p"),
+					};
+					idx += 1;
+					if flag_takes_arg && idx < words.len() {
+						idx += 1;
+					}
+					continue;
+				}
+				break;
+			}
+			if is_timeout && idx < words.len() {
+				idx += 1;
+			}
+		}
+	}
+
+	/// Split a command line into simple commands on `;`, `&&`, `||`, `|`,
+	/// and newlines while respecting POSIX quotes. POSIX subshells
+	/// `( … )`, command substitutions `$( … )` and backticks are also
+	/// split recursively so a denied command cannot hide inside them;
+	/// brace groups `{ …; }` contribute their inner commands while the
+	/// original text is kept (fork-bomb patterns like `:(){` match the
+	/// original tokens). Quoted strings are only re-parsed when they are
+	/// an inline shell/python `-c` code argument.
 	fn simple_commands(command: &str) -> Vec<String> {
-		let mut simples = Vec::new();
+		simple_commands_at(command, 0)
+	}
+	fn simple_commands_at(command: &str, depth: usize) -> Vec<String> {
+		if depth > 16 {
+			// Bound adversarial nesting: still expose the inner text so a
+			// dangerous command buried under hundreds of parens is denied.
+			let trimmed = command.trim().trim_matches(|c| c == '(' || c == ')').trim();
+			return if trimmed.is_empty() {
+				Vec::new()
+			} else {
+				vec![trimmed.to_string()]
+			};
+		}
+		fn find_matching(chars: &[char], start: usize, open: char, close: char) -> (String, usize) {
+			let mut depth = 1usize;
+			let mut i = start;
+			let mut quote: Option<char> = None;
+			while i < chars.len() {
+				let c = chars[i];
+				if let Some(q) = quote {
+					if c == '\\' && q == '"' && i + 1 < chars.len() {
+						i += 2;
+						continue;
+					}
+					if c == q {
+						quote = None;
+					}
+					i += 1;
+					continue;
+				}
+				match c {
+					'\'' | '"' => quote = Some(c),
+					'\\' => {
+						i += 1;
+					},
+					c if c == open => depth += 1,
+					c if c == close => {
+						depth -= 1;
+						if depth == 0 {
+							return (chars[start..i].iter().collect(), i + 1);
+						}
+					},
+					_ => {},
+				}
+				i += 1;
+			}
+			(chars[start..].iter().collect(), chars.len())
+		}
+		fn take_backtick(chars: &[char], start: usize) -> (String, usize) {
+			let mut i = start;
+			let mut inner = String::new();
+			while i < chars.len() {
+				if chars[i] == '\\' && i + 1 < chars.len() {
+					inner.push(chars[i]);
+					inner.push(chars[i + 1]);
+					i += 2;
+					continue;
+				}
+				if chars[i] == '`' {
+					return (inner, i + 1);
+				}
+				inner.push(chars[i]);
+				i += 1;
+			}
+			(inner, chars.len())
+		}
+		let chars: Vec<char> = command.chars().collect();
+		let mut simples: Vec<String> = Vec::new();
+		let mut extras: Vec<String> = Vec::new();
 		let mut current = String::new();
-		let mut chars = command.chars().peekable();
-		while let Some(c) = chars.next() {
+		let mut quote: Option<char> = None;
+		let mut i = 0usize;
+		while i < chars.len() {
+			let c = chars[i];
+			if let Some(q) = quote {
+				if c == '\\' && q == '"' && i + 1 < chars.len() {
+					current.push(c);
+					current.push(chars[i + 1]);
+					i += 2;
+					continue;
+				}
+				if c == q {
+					quote = None;
+					current.push(c);
+					i += 1;
+					continue;
+				}
+				if q == '"' && c == '$' && chars.get(i + 1) == Some(&'(') {
+					let (inner, next) = find_matching(&chars, i + 2, '(', ')');
+					extras.extend(simple_commands_at(&inner, depth + 1));
+					current.push(' ');
+					i = next;
+					continue;
+				}
+				if q == '"' && c == '`' {
+					let (inner, next) = take_backtick(&chars, i + 1);
+					extras.extend(simple_commands_at(&inner, depth + 1));
+					current.push(' ');
+					i = next;
+					continue;
+				}
+				current.push(c);
+				i += 1;
+				continue;
+			}
 			match c {
-				';' | '\n' => simples.push(std::mem::take(&mut current)),
+				'\'' | '"' => {
+					quote = Some(c);
+					current.push(c);
+					i += 1;
+				},
+				'\\' if i + 1 < chars.len() => {
+					current.push(c);
+					current.push(chars[i + 1]);
+					i += 2;
+				},
+				'$' if chars.get(i + 1) == Some(&'(') => {
+					let (inner, next) = find_matching(&chars, i + 2, '(', ')');
+					extras.extend(simple_commands_at(&inner, depth + 1));
+					current.push(' ');
+					i = next;
+				},
+				'`' => {
+					let (inner, next) = take_backtick(&chars, i + 1);
+					extras.extend(simple_commands_at(&inner, depth + 1));
+					current.push(' ');
+					i = next;
+				},
+				'(' => {
+					let prev = current.chars().last();
+					let function_definition = chars.get(i + 1) == Some(&')')
+						&& prev.is_some_and(|p| p.is_alphanumeric() || p == '_');
+					if function_definition {
+						current.push('(');
+						i += 1;
+						continue;
+					}
+					let (inner, next) = find_matching(&chars, i + 1, '(', ')');
+					extras.extend(simple_commands_at(&inner, depth + 1));
+					// Keep the original span too: `:(){ ... }` must
+					// match fork-bomb patterns even though `(` is not
+					// preceded by an identifier.
+					current.extend(&chars[i..next]);
+					i = next;
+				},
+				'{' => {
+					let at_boundary = current.is_empty()
+						|| current
+							.chars()
+							.last()
+							.is_some_and(|p| p.is_whitespace() || matches!(p, ';' | '&' | '|'));
+					let is_variable = i > 0 && chars[i - 1] == '$';
+					if at_boundary && !is_variable {
+						let (inner, next) = find_matching(&chars, i + 1, '{', '}');
+						extras.extend(simple_commands_at(&inner, depth + 1));
+						current.extend(&chars[i..next]);
+						i = next;
+					} else {
+						current.push('{');
+						i += 1;
+					}
+				},
+				';' | '\n' => {
+					simples.push(std::mem::take(&mut current));
+					i += 1;
+				},
 				'|' => {
-					if chars.peek() == Some(&'|') {
-						chars.next();
+					if chars.get(i + 1) == Some(&'|') {
+						i += 1;
 					}
 					simples.push(std::mem::take(&mut current));
+					i += 1;
 				},
-				'&' if chars.peek() == Some(&'&') => {
-					chars.next();
+				'&' if chars.get(i + 1) == Some(&'&') => {
+					i += 1;
 					simples.push(std::mem::take(&mut current));
+					i += 1;
 				},
-				_ => current.push(c),
+				_ => {
+					current.push(c);
+					i += 1;
+				},
 			}
 		}
 		simples.push(current);
-		simples
+		simples.extend(extras);
+		let mut out = simples.clone();
+		for simple in &simples {
+			for inner in dash_c_strings(simple) {
+				out.extend(simple_commands_at(&inner, depth + 1));
+			}
+		}
+		out
 	}
 	/// True for a leading `NAME=value` assignment token (already
 	/// lowercased by `tokens`).
@@ -1366,15 +1669,31 @@ impl Policy for ToolPolicy {
 	}
 
 	fn record_allow_always(&self, patterns: &[String]) {
+		// MCP tool approvals are never remembered, regardless of the
+		// caller: an external server can change tools at any time, so
+		// every `mcp__*` call must re-prompt.
 		let mut cache = self
 			.allow_always
 			.write()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		cache.extend(patterns.iter().cloned());
+		cache.extend(
+			patterns
+				.iter()
+				.filter(|pattern| !pattern.starts_with("mcp__"))
+				.cloned(),
+		);
 	}
 
 	fn allow_always_matches(&self, subjects: &[CallSubject]) -> bool {
 		if subjects.is_empty() {
+			return false;
+		}
+		// Unpinned/remembered MCP approvals are forbidden: always
+		// prompt for external-server tools.
+		if subjects
+			.iter()
+			.any(|subject| subject.tool.starts_with("mcp__") || subject.capability == Capability::Mcp)
+		{
 			return false;
 		}
 		let cache = self
@@ -2240,6 +2559,62 @@ mod tests {
 		assert!(deny_command_matches("dd if=/dev/zero of = /dev/sda bs=4M", &defaults));
 		assert!(deny_command_matches("sudo dd of=/dev/mmcblk0 if=img bs=4M", &defaults));
 		assert!(!deny_command_matches("cat mkfs.rs", &defaults));
+	}
+
+	#[test]
+	fn allow_always_never_matches_or_records_mcp_subjects() {
+		let policy = ToolPolicy::new(PolicyConfig::default());
+		let subjects = call_subjects("mcp__fs__read", &json!({"path": "a.txt"}));
+		policy
+			.record_allow_always(&["mcp__fs__read:mcp://*".to_string(), "write:src/a.rs".to_string()]);
+		assert!(!policy.allow_always_matches(&subjects));
+		assert_eq!(
+			policy
+				.allow_always
+				.read()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.len(),
+			1
+		);
+		assert!(policy.allow_always_matches(&call_subjects("write", &json!({"path": "src/a.rs"}))));
+	}
+
+	#[test]
+	fn deny_matches_nested_subshells_braces_and_quoted_bypasses() {
+		let defaults = crate::config::default_deny_commands();
+		// POSIX subshell / command substitution / backticks / brace groups.
+		assert!(deny_command_matches("(dd if=img of=disk.img)", &defaults));
+		assert!(deny_command_matches("echo $(dd if=img of=disk.img)", &defaults));
+		assert!(deny_command_matches("echo `dd if=img of=disk.img`", &defaults));
+		assert!(deny_command_matches("{ dd if=img of=disk.img; }", &defaults));
+		assert!(deny_command_matches("(echo ok; (dd if=img of=/dev/sda))", &defaults));
+		// Quoted separators stay inside one simple command; an inline
+		// shell/python code string is still inspected.
+		assert!(!deny_command_matches("echo \"dd if=img; of=disk.img\"", &defaults));
+		assert!(deny_command_matches("sh -c \"dd if=img; of=/dev/sda\"", &defaults));
+		assert!(deny_command_matches(
+			"python3 -c \"import os; os.system('dd if=img of=/dev/sda')\"",
+			&defaults
+		));
+		assert!(!deny_command_matches("grep -c \"dd if=img of=disk.img\" log.txt", &defaults));
+		// Fork bomb variants keep matching and nested bodies are scanned.
+		assert!(deny_command_matches(":(){ :|:& };:", &defaults));
+		assert!(deny_command_matches(":() { :|:& };:", &defaults));
+		assert!(deny_command_matches("( :(){ :|:& };: )", &defaults));
+		assert!(!deny_command_matches("echo ':()'", &defaults));
+		// Wrapper flags/operands before `sh -c` must not stop parsing
+		// of the quoted code string.
+		assert!(deny_command_matches("timeout 5 sh -c 'echo hi; dd if=img of=disk.img'", &defaults));
+		assert!(deny_command_matches(
+			"sudo -u user sh -c 'echo hi; dd if=img of=disk.img'",
+			&defaults
+		));
+		// Deeply nested parentheses terminate (bounded recursion) and
+		// still expose the dangerous inner command.
+		let deep = format!("{}dd if=img of=disk.img{}", "(".repeat(1000), ")".repeat(1000));
+		assert!(deny_command_matches(&deep, &defaults));
+		let benign_deep = format!("{}echo hi{}", "(".repeat(1000), ")".repeat(1000));
+		assert!(!deny_command_matches(&benign_deep, &defaults));
 	}
 
 	#[test]

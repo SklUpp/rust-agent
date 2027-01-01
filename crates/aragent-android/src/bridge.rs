@@ -508,10 +508,12 @@ impl EventDrain {
 		// take still runs while an ordinary marker is parked in
 		// `overflow_pending`: its counters merge into the new marker
 		// so durable drops are never stranded behind the parked one.
-		// An ordinary marker keeps the old placement: appended when it
-		// fits without a held lookahead, else parked in
+		// An ordinary marker keeps the original TAIL placement: it is
+		// held until after the queued backlog loop and appended only
+		// when it fits without a lookahead, else parked in
 		// `overflow_pending` behind every queued real event.
 		let mut head_marker: Option<Box<RawValue>> = None;
+		let mut tail_marker: Option<(Box<RawValue>, u64)> = None;
 		let had_pending = self.overflow_pending.is_some();
 		// One packed take: durable subset and total are read
 		// atomically, so no interleaving can lose or
@@ -537,16 +539,7 @@ impl EventDrain {
 				self.overflow_pending = Some((dropped, 0));
 			} else {
 				tracing::warn!(ev = "bridge.overflow_drain", dropped = dropped);
-				let marker = raw_event(overflow_marker(dropped, 0));
-				let cost = batch_event_cost(&marker);
-				if self.pending.is_none()
-					&& (events.is_empty() || parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
-				{
-					parcel_bytes = parcel_bytes.saturating_add(cost);
-					events.push(marker);
-				} else {
-					self.overflow_pending = Some((dropped, 0));
-				}
+				tail_marker = Some((raw_event(overflow_marker(dropped, 0)), dropped));
 			}
 		}
 		if let Some(marker) = head_marker {
@@ -563,6 +556,17 @@ impl EventDrain {
 			events.push(event);
 			if parcel_bytes >= self.cap_parcel_bytes {
 				break;
+			}
+		}
+		if let Some((marker, dropped)) = tail_marker {
+			let cost = batch_event_cost(&marker);
+			if self.pending.is_none()
+				&& (events.is_empty() || parcel_bytes.saturating_add(cost) <= self.cap_parcel_bytes)
+			{
+				parcel_bytes = parcel_bytes.saturating_add(cost);
+				events.push(marker);
+			} else {
+				self.overflow_pending = Some((dropped, 0));
 			}
 		}
 		let has_more = self.has_pending();
@@ -1079,18 +1083,17 @@ mod event_batch_tests {
 		drain.overflow_store(3, 0);
 		let batch = drain.drain_batch();
 		assert_eq!(batch.events.len(), 2);
-		// The swap runs before the backlog loop, so an ordinary marker
-		// lands first in the batch it is swapped in (it still trails
-		// the events already queued in earlier batches).
+		// Ordinary drop markers keep TAIL placement: the queued backlog
+		// leads the batch and the marker follows it.
+		assert_eq!(batch.events[0].get(), "12345");
 		assert!(
-			batch.events[0]
+			batch.events[1]
 				.get()
 				.contains(r#""type":"bridge.overflow""#),
 			"{}",
-			batch.events[0].get()
+			batch.events[1].get()
 		);
-		assert!(batch.events[0].get().contains(r#""dropped":3"#), "{}", batch.events[0].get());
-		assert_eq!(batch.events[1].get(), "12345");
+		assert!(batch.events[1].get().contains(r#""dropped":3"#), "{}", batch.events[1].get());
 		assert!(!batch.has_more);
 		let again = drain.drain_batch();
 		assert!(again.events.is_empty() && !again.has_more, "marker must not repeat");
@@ -1109,26 +1112,36 @@ mod event_batch_tests {
 		let mut drain = drain_with(payloads, ENVELOPE_RESERVE_BYTES + 44);
 		drain.overflow_store(2, 0);
 
-		// The swap precedes the backlog loop, so the marker leads the
-		// first batch (its plain cost alone exceeds this cap, so it
-		// travels alone); queued events follow in order across the
-		// remaining batches.
+		// Ordinary marker stays behind the queued events: the first batches
+		// deliver the backlog, then the marker is appended once it fits (or
+		// parked when the next event is held as lookahead).
 		let first = drain.drain_batch();
-		assert_eq!(first.events.len(), 1, "marker travels alone under this cap");
+		assert_eq!(first.events.len(), 2, "two queued events lead");
 		assert!(
-			first.events[0]
-				.get()
-				.contains(r#""type":"bridge.overflow""#),
-			"{}",
-			first.events[0].get()
+			!first
+				.events
+				.iter()
+				.any(|event| event.get().contains("bridge.overflow"))
 		);
-		assert!(first.events[0].get().contains(r#""dropped":2"#), "{}", first.events[0].get());
 		assert!(first.has_more);
 		let second = drain.drain_batch();
 		assert_eq!(second.events.len(), 2);
+		assert!(
+			!second
+				.events
+				.iter()
+				.any(|event| event.get().contains("bridge.overflow")),
+			"backlog drains before the ordinary marker"
+		);
 		assert!(second.has_more);
 		let third = drain.drain_batch();
-		assert_eq!(third.events.len(), 2);
+		assert_eq!(third.events.len(), 1, "marker alone once the backlog is drained");
+		assert!(
+			third.events[0]
+				.get()
+				.contains(r#""type":"bridge.overflow""#)
+		);
+		assert!(third.events[0].get().contains(r#""dropped":2"#));
 		assert!(!third.has_more);
 	}
 
@@ -1492,6 +1505,7 @@ impl Bridge {
 			GatewayWebSearch::new(router_url.clone(), router_api_key.clone())?
 				.with_ddg_fallback(app_config.web_search_fallback_ddg),
 		);
+		let router_port = crate::web_fetch::router_port_from_url(&router_url);
 		// URL fetch has no gateway/credential dependency: it builds its TLS
 		// client per hop inside the adapter with SSRF validation.
 		let web_fetch: Arc<dyn WebFetchPort> = Arc::new({
@@ -1499,7 +1513,7 @@ impl Bridge {
 				GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local);
 			// The local Go router port must stay unreachable from
 			// web_fetch even with web.fetch_allow_local = true.
-			if let Some(port) = crate::web_fetch::router_port_from_url(&router_url) {
+			if let Some(port) = router_port {
 				fetcher = fetcher.with_blocked_loopback_port(port);
 			}
 			fetcher
@@ -1564,12 +1578,23 @@ impl Bridge {
 		host.set_embeddings(embeddings);
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
-		// Host-global port (`None` workspace): per-session `.mcp.json`
-		// project servers are not bound because `SessionPorts` snapshots
-		// one host-wide `McpPort` per session; binding the initial
-		// workspace would leak its project servers into other sessions.
-		match crate::mcp_adapter::AndroidMcpPort::load(&config_paths.global, &config_root, None) {
-			Ok(port) => host.set_mcp(Some(Arc::new(port) as Arc<dyn aragent_engine::McpPort>)),
+		// The workspace manager allows only the seeded workspace (the
+		// host has a single workspace root), so the host-global port can
+		// safely bind the optional project `.mcp.json`; `mcp.refresh`
+		// re-reads it without a restart.
+		match crate::mcp_adapter::AndroidMcpPort::load(
+			&config_paths.global,
+			&config_root,
+			Some(Path::new(&workspace_dir)),
+		) {
+			Ok(port) => {
+				let port = if let Some(port_number) = router_port {
+					port.block_port(port_number)
+				} else {
+					port
+				};
+				host.set_mcp(Some(Arc::new(port) as Arc<dyn aragent_engine::McpPort>));
+			},
 			Err(error) => {
 				tracing::warn!(error = %error, "mcp host load failed; MCP disabled");
 				host.set_mcp(None);

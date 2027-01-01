@@ -43,8 +43,8 @@ pub use client::{
 pub use config::{
 	ConfigError, ConfigTrust, McpConfigFile, McpGlobalConfig, McpServerConfig, StdioEnv,
 	TrustVerdict, canonical_json, parse_mcp_json, parse_mcp_toml, parse_mcp_toml_full,
-	server_snapshot_hash, sha256_hex, snapshot_hash_from_bytes, snapshot_hash_from_toml,
-	snapshot_hash_from_value,
+	server_snapshot_hash, server_snapshot_hash_with_global, sha256_hex, snapshot_hash_from_bytes,
+	snapshot_hash_from_toml, snapshot_hash_from_value,
 };
 pub use content::{
 	CleanedText, DefaultTaintTagger, TaggedText, Taint, TaintTagger, clean_external_text,

@@ -306,7 +306,11 @@ fn redact_token_shapes(text: &str) -> String {
 	out =
 		redact_with(&out, |s, i| prefixed_run(s, i, &["glpat-"], 20, is_alnum_or_dash_or_underscore));
 	out = redact_with(&out, |s, i| prefixed_run(s, i, &["dop_v1_"], 20, is_alnum));
-	redact_with(&out, |s, i| prefixed_run(s, i, &["AIza"], 30, is_alnum_or_dash_or_underscore))
+	out = redact_with(&out, |s, i| prefixed_run(s, i, &["hf_", "r8_", "sbp_"], 20, is_alnum));
+	out = redact_with(&out, |s, i| prefixed_run(s, i, &["gsk_"], 20, is_alnum));
+	redact_with(&out, |s, i| {
+		prefixed_run(s, i, &["xai-", "pplx-", "pypi-", "ya29."], 20, is_alnum_or_dash_or_underscore)
+	})
 }
 
 fn is_word_boundary_before(text: &str, index: usize) -> bool {
@@ -481,8 +485,11 @@ fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)
 	if key_end < start + 2 || key_end > text.len() || bytes[key_end - 1] != b'"' {
 		return None;
 	}
-	let key = &text[start + 1..key_end - 1];
-	if key.contains('\\') || !is_sensitive_key(key) {
+	let raw_key = &text[start + 1..key_end - 1];
+	let Some(key) = decode_json_key(raw_key) else {
+		return None;
+	};
+	if !is_sensitive_key(&key) {
 		return None;
 	}
 	let mut sep = key_end;
@@ -518,6 +525,55 @@ fn match_json_sensitive_value(text: &str, start: usize) -> Option<(usize, usize)
 	// redact the token itself.
 	let value_end = consume_secret_value(text, sep, false);
 	(value_end > sep).then_some((sep, value_end))
+}
+
+/// Decode JSON string escapes in a quoted object key so `\u0074oken`
+/// and similar spellings are classified like their literal forms.
+fn decode_json_key(raw: &str) -> Option<String> {
+	let mut out = String::with_capacity(raw.len());
+	let mut chars = raw.chars().peekable();
+	while let Some(ch) = chars.next() {
+		if ch != '\\' {
+			out.push(ch);
+			continue;
+		}
+		match chars.next()? {
+			'"' => out.push('"'),
+			'\\' => out.push('\\'),
+			'/' => out.push('/'),
+			'b' => out.push('\u{0008}'),
+			'f' => out.push('\u{000c}'),
+			'n' => out.push('\n'),
+			'r' => out.push('\r'),
+			't' => out.push('\t'),
+			'u' => {
+				let code = read_hex4(&mut chars)?;
+				if (0xd800..=0xdbff).contains(&code) {
+					if chars.next()? != '\\' || chars.next()? != 'u' {
+						return None;
+					}
+					let low = read_hex4(&mut chars)?;
+					if !(0xdc00..=0xdfff).contains(&low) {
+						return None;
+					}
+					let scalar = 0x10000 + (((code - 0xd800) as u32) << 10) + (low - 0xdc00) as u32;
+					out.push(char::from_u32(scalar)?);
+				} else {
+					out.push(char::from_u32(code as u32)?);
+				}
+			},
+			_ => return None,
+		}
+	}
+	Some(out)
+}
+
+fn read_hex4(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u16> {
+	let mut value = 0u16;
+	for _ in 0..4 {
+		value = (value << 4) | chars.next()?.to_digit(16)? as u16;
+	}
+	Some(value)
 }
 
 fn is_ident(b: u8) -> bool {
@@ -803,5 +859,27 @@ mod tests {
 		assert_eq!(redact_secrets(&slack), slack);
 		let discord = "xdiscord.com/api/webhooks/123456789012345678/abcDEF1234567890abcDEF1234";
 		assert_eq!(redact_secrets(discord), discord);
+	}
+
+	#[test]
+	fn escaped_json_keys_and_new_token_prefixes_are_redacted() {
+		// JSON keys may spell sensitive names with \uXXXX escapes.
+		assert_redacted(r#"{"\u0074oken":"hunter2hunter2"}"#, "hunter2hunter2");
+		assert_redacted(r#"{"pass\u0077ord":"hunter2hunter2"}"#, "hunter2hunter2");
+		assert_redacted(r#"{"\u0061pi_key":"hunter2hunter2"}"#, "hunter2hunter2");
+		// Non-sensitive escaped keys stay untouched.
+		assert_eq!(redact_secrets(r#"{"\u006eame":"value"}"#), r#"{"\u006eame":"value"}"#);
+		for (token, secret) in [
+			("hf_1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("gsk_1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("xai-1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("pplx-1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("r8_1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("ya29.1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("sbp_1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+			("pypi-1234567890abcdefghijklmnop", "1234567890abcdefghijklmnop"),
+		] {
+			assert_redacted(&format!("prefix {token} suffix"), secret);
+		}
 	}
 }

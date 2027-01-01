@@ -43,10 +43,9 @@ use std::{
 
 use aragent_mcp::{
 	ConfigError, ConfigTrust, ConnectOptions, ContentChunk, EnvTokenProvider, McpClient, McpError,
-	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, TaggedText, Taint, TokenProvider,
-	ToolBudget, ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy,
-	clean_external_text, exposed_tool_name, parse_mcp_json, parse_mcp_toml_full,
-	server_snapshot_hash,
+	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, Taint, TokenProvider, ToolBudget,
+	ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy, clean_external_text,
+	exposed_tool_name, parse_mcp_json, parse_mcp_toml_full, server_snapshot_hash_with_global,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -583,16 +582,73 @@ fn call_view(outcome: ToolCallOutcome) -> McpCallView {
 	}
 }
 
+/// Read the global TOML (when it has MCP sections) and the optional
+/// project `.mcp.json`, with project servers overriding global ids.
+fn read_mcp_config(
+	global_config_path: &Path,
+	workspace_root: Option<&Path>,
+) -> Result<(McpGlobalConfig, BTreeMap<String, (McpServerConfig, ConfigSource)>), McpHostError> {
+	let mut global = McpGlobalConfig::default();
+	let mut servers: BTreeMap<String, (McpServerConfig, ConfigSource)> = BTreeMap::new();
+	if global_config_path.exists() {
+		let text = std::fs::read_to_string(global_config_path).map_err(|e| {
+			McpHostError::Io(bounded(format!("read {}: {e}", global_config_path.display())))
+		})?;
+		if global_config_has_mcp_sections(&text) {
+			let parsed = parse_mcp_toml_full(&text)?;
+			global = parsed.budget;
+			for (id, config) in parsed.servers {
+				servers.insert(id, (config, ConfigSource::GlobalToml));
+			}
+		}
+	}
+	if let Some(workspace) = workspace_root {
+		let project_path = workspace.join(".mcp.json");
+		if project_path.exists() {
+			let bytes = std::fs::read(&project_path).map_err(|e| {
+				McpHostError::Io(bounded(format!("read {}: {e}", project_path.display())))
+			})?;
+			for (id, config) in parse_mcp_json(&bytes)? {
+				servers.insert(id, (config, ConfigSource::ProjectJson));
+			}
+		}
+	}
+	Ok((global, servers))
+}
+
+/// Plan for connecting one server outside the host mutex.
+pub struct ConnectPlan {
+	config:   McpServerConfig,
+	options:  ConnectOptions,
+	pins:     ToolPinStore,
+	provider: Option<Arc<dyn TokenProvider>>,
+}
+
+/// Result of preparing a call under the host mutex: either a connected
+/// client to use for I/O, or a plan to connect first.
+pub enum CallStart {
+	Ready(McpClient),
+	NeedConnect(Box<ConnectPlan>),
+}
+
 /// App-host MCP service. Single-owner (`&mut self` methods): the
 /// bridge serializes access; connections are lazy.
 pub struct McpHost {
 	state_dir:          PathBuf,
 	global_config_path: PathBuf,
+	workspace_root:     Option<PathBuf>,
 	global:             McpGlobalConfig,
 	servers:            BTreeMap<String, ServerState>,
 	trust:              ConfigTrust,
 	pins:               BTreeMap<String, ToolPinStore>,
 	token_provider:     Option<Arc<dyn TokenProvider>>,
+	/// Extra ports blocked by the URL policy (e.g. the app's local
+	/// model-router port so MCP servers cannot reach it even when
+	/// loopback endpoints are allowed).
+	blocked_ports:      Vec<u16>,
+	/// Per-server operation locks so callers can serialize one server's
+	/// network work without holding the host-wide mutex across I/O.
+	call_locks:         BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl fmt::Debug for McpHost {
@@ -627,46 +683,28 @@ impl McpHost {
 		state_dir: &Path,
 		workspace_root: Option<&Path>,
 	) -> Result<Self, McpHostError> {
+		let (global, desired) = read_mcp_config(global_config_path, workspace_root)?;
 		let mut servers: BTreeMap<String, ServerState> = BTreeMap::new();
-		let mut global = McpGlobalConfig::default();
-		if global_config_path.exists() {
-			let text = std::fs::read_to_string(global_config_path).map_err(|e| {
-				McpHostError::Io(bounded(format!("read {}: {e}", global_config_path.display())))
-			})?;
-			if global_config_has_mcp_sections(&text) {
-				let parsed = parse_mcp_toml_full(&text)?;
-				global = parsed.budget;
-				for (id, config) in parsed.servers {
-					servers.insert(id.clone(), ServerState::new(id, config, ConfigSource::GlobalToml));
-				}
-			}
-		}
-		if let Some(workspace) = workspace_root {
-			let project_path = workspace.join(".mcp.json");
-			if project_path.exists() {
-				let bytes = std::fs::read(&project_path).map_err(|e| {
-					McpHostError::Io(bounded(format!("read {}: {e}", project_path.display())))
-				})?;
-				for (id, config) in parse_mcp_json(&bytes)? {
-					servers.insert(id.clone(), ServerState::new(id, config, ConfigSource::ProjectJson));
-				}
-			}
+		for (id, (config, source)) in desired {
+			servers.insert(id.clone(), ServerState::new(id, config, source));
 		}
 		let trust = load_trust(&state_dir.join(TRUST_FILE))?;
 		let pins = load_pins(&state_dir.join(PINS_FILE))?;
 		let mut host = Self {
 			state_dir: state_dir.to_path_buf(),
 			global_config_path: global_config_path.to_path_buf(),
+			workspace_root: workspace_root.map(Path::to_path_buf),
 			global,
 			servers,
 			trust,
 			pins,
 			token_provider: Some(Arc::new(EnvTokenProvider) as Arc<dyn TokenProvider>),
+			blocked_ports: Vec::new(),
+			call_locks: BTreeMap::new(),
 		};
 		for state in host.servers.values_mut() {
-			let verdict = host
-				.trust
-				.verdict(&state.id, &server_snapshot_hash(&state.config));
+			let current = server_snapshot_hash_with_global(&state.config, &host.global);
+			let verdict = host.trust.verdict(&state.id, &current);
 			state.status = initial_status(&state.config, &verdict).to_owned();
 		}
 		Ok(host)
@@ -679,6 +717,14 @@ impl McpHost {
 		self.token_provider = provider;
 	}
 
+	/// Block an additional port in the MCP URL policy (for example
+	/// the host's local model-router port).
+	pub fn block_port(&mut self, port: u16) {
+		if !self.blocked_ports.contains(&port) {
+			self.blocked_ports.push(port);
+		}
+	}
+
 	/// Global `[mcp]` settings in effect.
 	pub fn global_config(&self) -> &McpGlobalConfig {
 		&self.global
@@ -687,6 +733,11 @@ impl McpHost {
 	fn build_connect_options(&self) -> ConnectOptions {
 		let mut url_policy = UrlPolicy::default();
 		url_policy.allow_loopback = self.global.allow_local;
+		url_policy
+			.blocked_ports
+			.extend(self.blocked_ports.iter().copied());
+		url_policy.blocked_ports.sort_unstable();
+		url_policy.blocked_ports.dedup();
 		ConnectOptions {
 			url_policy,
 			budget: self.global.to_tool_budget(),
@@ -696,7 +747,7 @@ impl McpHost {
 	}
 
 	fn verdict_for(&self, state: &ServerState) -> (TrustVerdict, String) {
-		let current = server_snapshot_hash(&state.config);
+		let current = server_snapshot_hash_with_global(&state.config, &self.global);
 		(self.trust.verdict(&state.id, &current), current)
 	}
 
@@ -772,14 +823,25 @@ impl McpHost {
 	}
 
 	fn persist_state(&self) -> Result<(), McpHostError> {
+		self.persist_state_values(&self.trust, &self.pins)
+	}
+
+	/// Persist the supplied trust/pin snapshots. Callers compute the
+	/// next values and persist them *before* mutating in-memory state
+	/// so a failed write leaves the host unchanged.
+	fn persist_state_values(
+		&self,
+		trust: &ConfigTrust,
+		pins: &BTreeMap<String, ToolPinStore>,
+	) -> Result<(), McpHostError> {
 		std::fs::create_dir_all(&self.state_dir).map_err(|e| {
 			McpHostError::Io(bounded(format!("mkdir {}: {e}", self.state_dir.display())))
 		})?;
-		let trust_json = serde_json::to_string_pretty(&self.trust)
+		let trust_json = serde_json::to_string_pretty(trust)
 			.map_err(|_| McpHostError::Io("serialize trust store failed".to_owned()))?;
 		crate::config_store::write_atomic(&self.state_dir.join(TRUST_FILE), &trust_json)
 			.map_err(|e| McpHostError::Io(bounded(e)))?;
-		let pins_json = serde_json::to_string_pretty(&self.pins)
+		let pins_json = serde_json::to_string_pretty(pins)
 			.map_err(|_| McpHostError::Io("serialize pin store failed".to_owned()))?;
 		crate::config_store::write_atomic(&self.state_dir.join(PINS_FILE), &pins_json)
 			.map_err(|e| McpHostError::Io(bounded(e)))?;
@@ -829,6 +891,7 @@ impl McpHost {
 			(state.config.clone(), self.pins.get(id).cloned().unwrap_or_default())
 		};
 		let mut options = self.build_connect_options();
+		options.trust_snapshot = Some(server_snapshot_hash_with_global(&config, &self.global));
 		// The explicit `trust` flow has already verified the exact
 		// snapshot hash above but records trust only after listing
 		// succeeds, so its connect must bypass the registry preflight.
@@ -944,15 +1007,61 @@ impl McpHost {
 		}
 	}
 
+	/// Re-read the global and project config files, keeping
+	/// unchanged server states (and live clients), closing removed
+	/// or reconfigured clients, and letting new servers enter with
+	/// their trust-derived initial status. A parse/IO error leaves
+	/// the running host untouched.
+	async fn reload_config(&mut self) -> Result<(), McpHostError> {
+		let (global, desired) =
+			read_mcp_config(&self.global_config_path, self.workspace_root.as_deref())?;
+		let global_changed = self.global != global;
+		let mut old = std::mem::take(&mut self.servers);
+		let mut next = BTreeMap::new();
+		for (id, (config, source)) in desired {
+			if let Some(mut prev) = old.remove(&id) {
+				if prev.config == config && prev.source == source {
+					if global_changed {
+						prev.clear_listing();
+						let current = server_snapshot_hash_with_global(&prev.config, &global);
+						let verdict = self.trust.verdict(&prev.id, &current);
+						prev.status = initial_status(&prev.config, &verdict).to_owned();
+					}
+					next.insert(id, prev);
+					continue;
+				}
+				if let Some(mut client) = prev.client.take() {
+					let _ = client.close().await;
+				}
+			}
+			let mut state = ServerState::new(id.clone(), config, source);
+			let current = server_snapshot_hash_with_global(&state.config, &global);
+			let verdict = self.trust.verdict(&state.id, &current);
+			state.status = initial_status(&state.config, &verdict).to_owned();
+			next.insert(id, state);
+		}
+		for (_, mut removed) in old {
+			if let Some(mut client) = removed.client.take() {
+				let _ = client.close().await;
+			}
+		}
+		self.global = global;
+		self.servers = next;
+		Ok(())
+	}
+
 	/// Refresh one server (or all when `server` is `None`) and
-	/// return the views. Network/connect failures are captured
-	/// per-server as `status: "error"` plus a bounded, secret-free
-	/// message instead of aborting the whole refresh; only an
-	/// unknown server id is an `Err`.
+	/// return the views. Re-reads the config files first so edits to
+	/// `config.toml`/`.mcp.json` become visible without restart.
+	/// Network/connect failures are captured per-server as
+	/// `status: "error"` plus a bounded, secret-free message instead
+	/// of aborting the whole refresh; only an unknown server id is an
+	/// `Err`.
 	pub async fn refresh(
 		&mut self,
 		server: Option<&str>,
 	) -> Result<Vec<McpServerView>, McpHostError> {
+		self.reload_config().await?;
 		let ids: Vec<String> = match server {
 			Some(id) => {
 				if !self.servers.contains_key(id) {
@@ -1039,9 +1148,9 @@ impl McpHost {
 	/// inexact `expected_hash` (pass the view's `trust_hash`), and
 	/// refuses disabled servers. This is the only path that resets
 	/// pins; changed descriptors are never auto-pinned elsewhere.
-	/// On a connect/list failure nothing is recorded or pinned. On
-	/// a persistence failure the in-memory trust/pins are updated
-	/// but an `Err` is returned so the caller can retry.
+	/// On a connect/list or persistence failure nothing is recorded,
+	/// pinned, or mutated in memory; an `Err` is returned so the
+	/// caller can retry against an unchanged state.
 	pub async fn trust(&mut self, server: &str, expected_hash: &str) -> Result<(), McpHostError> {
 		if expected_hash.trim().is_empty() {
 			return Err(McpHostError::BlankTrustHash);
@@ -1055,7 +1164,7 @@ impl McpHost {
 		if !config.enabled {
 			return Err(McpHostError::DisabledServer(server.to_owned()));
 		}
-		let current = server_snapshot_hash(&config);
+		let current = server_snapshot_hash_with_global(&config, &self.global);
 		if expected_hash.trim() != current {
 			return Err(McpHostError::TrustHashMismatch);
 		}
@@ -1085,16 +1194,23 @@ impl McpHost {
 		};
 		let mut store = ToolPinStore::new();
 		store.pin_all(&tools.iter().map(to_pinned).collect::<Vec<_>>());
+		// Persist the proposed stores BEFORE mutating memory: a failed
+		// write must not leave the host claiming trust/pins it did not
+		// durably record.
+		let mut next_pins = self.pins.clone();
+		next_pins.insert(server.to_owned(), store.clone());
+		let mut next_trust = self.trust.clone();
+		next_trust.record(server, &current);
+		self.persist_state_values(&next_trust, &next_pins)?;
+		self.pins = next_pins;
+		self.trust = next_trust;
 		if let Some(client) = self
 			.servers
 			.get_mut(server)
 			.and_then(|state| state.client.as_mut())
 		{
-			client.restore_pins(store.clone());
+			client.restore_pins(store);
 		}
-		self.pins.insert(server.to_owned(), store);
-		self.trust.record(server, &current);
-		self.persist_state()?;
 		self.ingest(server, &tools);
 		Ok(())
 	}
@@ -1130,27 +1246,44 @@ impl McpHost {
 			}
 			return Ok(());
 		}
+		let verdict = self
+			.servers
+			.get(server)
+			.map(|state| self.verdict_for(state).0);
 		if let Some(state) = self.servers.get_mut(server) {
-			let verdict = self.verdict_for(state).0;
-			state.status = initial_status(&state.config, &verdict).to_owned();
+			if let Some(verdict) = verdict {
+				state.status = initial_status(&state.config, &verdict).to_owned();
+			}
 			state.error = None;
 		}
 		Ok(())
 	}
 
-	/// Call `raw_tool` (raw name; exposed `mcp__<server>__<tool>`
-	/// names are also accepted by the client layer) on `server`.
-	/// Connects lazily; only enabled + trusted servers can call,
-	/// and budget-denied or rug-pulled tools are refused before
-	/// the wire. `cancelled` is checked before connecting and
-	/// before the call itself.
-	pub async fn call(
+	/// Per-server operation lock: serialize one server's network call
+	/// without holding the host-wide mutex across I/O.
+	pub fn server_op_lock(
+		&mut self,
+		server: &str,
+	) -> Result<Arc<tokio::sync::Mutex<()>>, McpHostError> {
+		if !self.servers.contains_key(server) {
+			return Err(McpHostError::UnknownServer(server.to_owned()));
+		}
+		Ok(self
+			.call_locks
+			.entry(server.to_owned())
+			.or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+			.clone())
+	}
+
+	/// Validate a call and either hand back the existing client (taken
+	/// out of host state for I/O without the global lock) or a plan to
+	/// connect outside the lock.
+	pub fn begin_call(
 		&mut self,
 		server: &str,
 		raw_tool: &str,
-		args: Map<String, Value>,
 		cancelled: &AtomicBool,
-	) -> Result<McpCallView, McpHostError> {
+	) -> Result<CallStart, McpHostError> {
 		check_cancelled(cancelled)?;
 		let (enabled, verdict, denied) = {
 			let state = self
@@ -1173,20 +1306,92 @@ impl McpHost {
 		if denied == Some(true) {
 			return Err(McpHostError::ToolDenied(bounded(format!("{server}:{raw_tool}"))));
 		}
-		if let Some(tools) = self.ensure_connected(server, false).await? {
-			self.ingest(server, &tools);
+		let state = self
+			.servers
+			.get_mut(server)
+			.ok_or_else(|| McpHostError::UnknownServer(server.to_owned()))?;
+		if let Some(client) = state.client.take() {
+			return Ok(CallStart::Ready(client));
 		}
-		check_cancelled(cancelled)?;
-		let Some(client) = self.take_client(server) else {
-			return Err(McpHostError::Connect("server is not connected".to_owned()));
-		};
-		match client.call_tool(raw_tool, args).await {
+		let config = state.config.clone();
+		let pins = self.pins.get(server).cloned().unwrap_or_default();
+		let mut options = self.build_connect_options();
+		options.trust_snapshot = Some(server_snapshot_hash_with_global(&config, &self.global));
+		let provider = self.token_provider.clone();
+		Ok(CallStart::NeedConnect(Box::new(ConnectPlan { config, options, pins, provider })))
+	}
+
+	/// Connect and list a server outside the host mutex.
+	pub async fn connect_plan(
+		plan: ConnectPlan,
+	) -> Result<(McpClient, Vec<ToolDescriptor>), McpHostError> {
+		let mut client = McpClient::connect(&plan.config, &plan.options, plan.provider.as_deref())
+			.await
+			.map_err(|error| McpHostError::Connect(bounded(format!("{error}"))))?;
+		client.restore_pins(plan.pins);
+		match client.list_tools_all().await {
+			Ok(tools) => Ok((client, tools)),
+			Err(error) => {
+				let _ = client.close().await;
+				Err(McpHostError::Connect(bounded(format!("{error}"))))
+			},
+		}
+	}
+
+	/// Install the result of [`Self::connect_plan`] and classify the new
+	/// listing; callers must re-run [`Self::begin_call`] afterwards so
+	/// fresh denied/rug-pull state is re-checked before the wire.
+	pub fn finish_connect_call(
+		&mut self,
+		server: &str,
+		result: Result<(McpClient, Vec<ToolDescriptor>), McpHostError>,
+	) -> Result<(), McpHostError> {
+		match result {
+			Ok((client, tools)) => {
+				if let Some(state) = self.servers.get_mut(server) {
+					state.client = Some(client);
+				} else {
+					return Err(McpHostError::UnknownServer(server.to_owned()));
+				}
+				self.ingest(server, &tools);
+				Ok(())
+			},
+			Err(error) => {
+				let message = bounded(format!("{error}"));
+				if let Some(state) = self.servers.get_mut(server) {
+					state.status = STATUS_ERROR.to_owned();
+					state.error = Some(message);
+				}
+				Err(error)
+			},
+		}
+	}
+
+	/// Restore a client after a cancelled call without mutating listing
+	/// state (the client is still healthy; only the request was aborted).
+	pub fn restore_client(&mut self, server: &str, client: McpClient) {
+		if let Some(state) = self.servers.get_mut(server) {
+			if state.client.is_none() {
+				state.client = Some(client);
+			}
+		}
+	}
+
+	/// Apply one call outcome to host state and return the mapped view.
+	pub fn finish_call(
+		&mut self,
+		server: &str,
+		raw_tool: &str,
+		client: McpClient,
+		result: Result<ToolCallOutcome, McpError>,
+	) -> Result<McpCallView, McpHostError> {
+		match result {
 			Ok(outcome) => {
-				self.put_client(server, client);
+				self.restore_client(server, client);
 				Ok(call_view(outcome))
 			},
 			Err(McpError::RugPull(_)) => {
-				self.put_client(server, client);
+				self.restore_client(server, client);
 				if let Some(state) = self.servers.get_mut(server) {
 					state.rug_pull = true;
 					if !state
@@ -1212,10 +1417,42 @@ impl McpHost {
 						state.error = Some(message.clone());
 					}
 				} else {
-					self.put_client(server, client);
+					self.restore_client(server, client);
 				}
 				Err(McpHostError::Connect(message))
 			},
+		}
+	}
+
+	/// Call `raw_tool` (raw name; exposed `mcp__<server>__<tool>`
+	/// names are also accepted by the client layer) on `server`.
+	/// Connects lazily; only enabled + trusted servers can call,
+	/// and budget-denied or rug-pulled tools are refused before
+	/// the wire. `cancelled` is checked before connecting and
+	/// before the call itself.
+	pub async fn call(
+		&mut self,
+		server: &str,
+		raw_tool: &str,
+		args: Map<String, Value>,
+		cancelled: &AtomicBool,
+	) -> Result<McpCallView, McpHostError> {
+		check_cancelled(cancelled)?;
+		let mut args = Some(args);
+		loop {
+			match self.begin_call(server, raw_tool, cancelled)? {
+				CallStart::Ready(client) => {
+					let args = args
+						.take()
+						.ok_or_else(|| McpHostError::Connect("call arguments missing".to_owned()))?;
+					let result = client.call_tool(raw_tool, args).await;
+					return self.finish_call(server, raw_tool, client, result);
+				},
+				CallStart::NeedConnect(plan) => {
+					let connected = Self::connect_plan(*plan).await;
+					self.finish_connect_call(server, connected)?;
+				},
+			}
 		}
 	}
 }
@@ -1539,7 +1776,7 @@ mod tests {
 		            \"https://x.example/mcp\"\n";
 		let mut host = load_host(&root, toml);
 		let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
-		let current = server_snapshot_hash(&host.servers["srv"].config);
+		let current = server_snapshot_hash_with_global(&host.servers["srv"].config, &host.global);
 		host.trust.record("srv", &current);
 		host.ingest("srv", &[descriptor("srv", "search", "Search things", schema.clone())]);
 		let tools = host.exposed_tool_descriptors().await;
@@ -1549,5 +1786,108 @@ mod tests {
 		assert_eq!(tools[0].exposed_name, "mcp__srv__search");
 		assert_eq!(tools[0].description, "Search things");
 		assert_eq!(tools[0].input_schema, schema);
+	}
+
+	#[tokio::test]
+	async fn global_budget_change_invalidates_server_trust() {
+		let root = temp_root("global-budget-trust");
+		let toml_a = "[mcp]\nallow_tools = [\"search\"]\n\n[mcp_servers.srv]\nurl = \
+		             \"https://x.example/mcp\"\n";
+		let mut host = load_host(&root, toml_a);
+		let view = host.list_views().remove(0);
+		let hash = view.trust_hash.expect("hash");
+		host.trust.record("srv", &hash);
+		// Same server block, only the global allow-list changed: the
+		// approval must flip to changed instead of silently widening
+		// exposure.
+		let toml_b = "[mcp]\nallow_tools = [\"search\", \"write\"]\n\n[mcp_servers.srv]\nurl = \
+		             \"https://x.example/mcp\"\n";
+		write(&root.join("config.toml"), toml_b);
+		let views = host.refresh(None).await.expect("refresh");
+		let view = &views[0];
+		assert_eq!(view.status, "changed");
+		let warning = &view.warnings[0];
+		assert_eq!(warning.code, "mcp_untrusted");
+		assert_eq!(warning.expected_hash.as_deref(), Some(hash.as_str()));
+		assert_ne!(warning.hash.as_deref(), Some(hash.as_str()));
+	}
+
+	#[tokio::test]
+	async fn refresh_rereads_config_files_without_restart() {
+		let root = temp_root("refresh-reload");
+		let toml_a = "[mcp_servers.a]\nurl = \"https://a.example/mcp\"\n";
+		let mut host = load_host(&root, toml_a);
+		assert_eq!(host.list_views().len(), 1);
+
+		let toml_ab = "[mcp_servers.a]\nurl = \"https://a2.example/mcp\"\n\
+		               \n[mcp_servers.b]\nurl = \"https://b.example/mcp\"\n";
+		write(&root.join("config.toml"), toml_ab);
+		let views = host.refresh(None).await.unwrap();
+		assert_eq!(views.len(), 2, "new server visible after refresh");
+		let a = views.iter().find(|v| v.id == "a").unwrap();
+		assert_eq!(a.url.as_deref(), Some("https://a2.example/mcp"));
+		assert_eq!(a.status, "untrusted");
+		assert!(views.iter().any(|v| v.id == "b" && v.status == "untrusted"));
+
+		write(&root.join("config.toml"), toml_a);
+		let views = host.refresh(None).await.unwrap();
+		assert_eq!(views.len(), 1, "removed server dropped after refresh");
+		assert_eq!(views[0].id, "a");
+
+		// A broken config fails the refresh and leaves the host intact.
+		write(&root.join("config.toml"), "[mcp_servers.a\nurl = \"x\"\n");
+		assert!(matches!(host.refresh(None).await, Err(McpHostError::Config(_))));
+		assert_eq!(host.list_views().len(), 1);
+	}
+
+	#[test]
+	fn full_app_config_token_counters_do_not_block_mcp_load() {
+		let root = temp_root("token-counters");
+		let toml = "[compaction]\nkeep_recent_tokens = 2048\nmax_output_tokens = 1024\n\
+		            [permissions]\nreserve_tokens = 128\n\n[mcp]\nallow_local = false\n\n\
+		            [mcp_servers.srv]\nurl = \"https://x.example/mcp\"\n";
+		let host = load_host(&root, toml);
+		let views = host.list_views();
+		assert_eq!(views.len(), 1);
+		assert_eq!(views[0].id, "srv");
+		assert_eq!(views[0].url.as_deref(), Some("https://x.example/mcp"));
+	}
+
+	#[test]
+	fn begin_call_rechecks_denied_tools_before_connect() {
+		let root = temp_root("begin-call-denied");
+		let toml =
+			"[mcp]\ndeny_tools = [\"read\"]\n\n[mcp_servers.srv]\nurl = \"https://x.example/mcp\"\n";
+		let mut host = load_host(&root, toml);
+		let hash = host.list_views()[0].trust_hash.clone().unwrap();
+		host.trust.record("srv", &hash);
+		host.ingest("srv", &[descriptor("srv", "read", "reads", json!({"type": "object"}))]);
+		assert!(host.list_views()[0].tools[0].denied);
+		let cancelled = AtomicBool::new(false);
+		assert!(matches!(
+			host.begin_call("srv", "read", &cancelled),
+			Err(McpHostError::ToolDenied(_))
+		));
+		assert!(host.servers["srv"].client.is_none(), "denied tool must not connect");
+	}
+
+	#[test]
+	fn blocked_router_port_rejected_even_with_allow_local() {
+		let root = temp_root("blocked-router");
+		let mut host = load_host(
+			&root,
+			"[mcp]\nallow_local = true\n\n[mcp_servers.srv]\nurl = \"https://x.example/mcp\"\n",
+		);
+		host.block_port(8299);
+		let options = host.build_connect_options();
+		assert!(options.url_policy.allow_loopback);
+		assert!(options.url_policy.blocked_ports.contains(&8299));
+		assert!(matches!(
+			aragent_mcp::validate_server_url("http://127.0.0.1:8299/mcp", &options.url_policy),
+			Err(aragent_mcp::UrlValidationError::BlockedPort(8299))
+		));
+		assert!(
+			aragent_mcp::validate_server_url("http://127.0.0.1:8301/mcp", &options.url_policy).is_ok()
+		);
 	}
 }

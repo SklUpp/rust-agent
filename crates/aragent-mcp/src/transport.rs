@@ -284,6 +284,24 @@ mod tests {
 	}
 
 	#[test]
+	fn same_origin_308_followed_and_cross_origin_307_refused() {
+		let prev = vec![url("https://mcp.example.com/mcp")];
+		let same = decide_redirect(308, &prev, &url("https://mcp.example.com/v2"), &config());
+		assert_eq!(same, RedirectDecision {
+			action:                  RedirectAction::Follow,
+			strip_sensitive_headers: false,
+		});
+		let cross = decide_redirect(307, &prev, &url("https://other.example.net/mcp"), &config());
+		assert_eq!(cross.action, RedirectAction::Error);
+		assert!(cross.strip_sensitive_headers);
+		// First hop has no previous origin; SSRF validation still applies.
+		let first = decide_redirect(307, &[], &url("https://mcp.example.com/next"), &config());
+		assert_eq!(first.action, RedirectAction::Follow);
+		let blocked = decide_redirect(307, &[], &url("http://127.0.0.1:8000/mcp"), &config());
+		assert_eq!(blocked.action, RedirectAction::Error);
+	}
+
+	#[test]
 	fn method_rewriting_redirects_stop() {
 		let prev = vec![url("https://mcp.example.com/mcp")];
 		for status in [301, 302, 303] {

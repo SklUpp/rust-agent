@@ -210,6 +210,19 @@ impl SessionActor {
 					executed: false,
 				});
 			}
+			// MCP calls always require interactive approval; a YOLO or
+			// Accept `Allow` verdict must not bypass the Prompt mode floor
+			// (mirrors the nested `xd://` invoker and approval path).
+			if !matches!(self.policy.mode(), crate::policy::PermissionMode::Prompt) {
+				return Ok(ExecutedCall {
+					execution: ToolExecution::failed(ApiError::new(
+						ErrorCode::Denied,
+						"mcp tool requires interactive approval (prompt mode)",
+					)),
+					arguments,
+					executed: false,
+				});
+			}
 		}
 		let prepared = match prepare_depth0_call(&self.registry, &call.name, &arguments, &self.config)
 		{
@@ -252,12 +265,19 @@ impl SessionActor {
 		}
 		let subjects =
 			subjects_for_call(&prepared, &self.staging_store, self.workspace.guest_mount());
-		let action = self.policy.evaluate_subjects_parsed_known(
+		let mut action = self.policy.evaluate_subjects_parsed_known(
 			&subjects,
 			prepared.parsed(),
 			prepared.arguments(),
 			true,
 		);
+		// MCP calls always require interactive approval. Even an
+		// explicit `Allow` verdict (e.g. a per-tool override in Prompt
+		// mode) is routed through the approval path; non-Prompt modes
+		// already failed closed above.
+		if call.name.starts_with("mcp__") && action == PolicyAction::Allow {
+			action = PolicyAction::Ask;
+		}
 		match action {
 			PolicyAction::Deny => {
 				tracing::info!(
@@ -320,12 +340,12 @@ impl SessionActor {
 		cancel: &CancelSignal,
 		cancelled: &mut bool,
 	) -> (ToolExecution, bool) {
-		// MCP calls always prompt for approval (ATT-45 8.2): the
-		// ApprovalPortAsk path is reachable only via the Prompt-mode
-		// floor, so a remembered `AllowAlways` (or any other Ask
-		// source, e.g. a protected-write artifact) must never skip
-		// the full-arguments prompt for an external-server tool.
-		// Non-MCP calls are untouched.
+		// MCP calls always prompt for approval: only Prompt mode is
+		// allowed (Yolo/Accept fail closed in `execute_call` and the
+		// nested invoker), MCP approvals are never remembered as
+		// `AllowAlways`, and an explicit Allow override is routed
+		// here as Ask. The full-arguments prompt is unavoidable for
+		// an external-server tool; non-MCP calls are untouched.
 		if prepared.name().starts_with("mcp__")
 			&& !matches!(self.policy.mode(), crate::policy::PermissionMode::Prompt)
 		{
@@ -371,8 +391,13 @@ impl SessionActor {
 				true,
 			);
 		}
-		let (always_patterns, origin, tier) =
+		let (mut always_patterns, origin, tier) =
 			approval_context(&subjects, &self.session_id, self.policy.protected_floor(&subjects));
+		// MCP approvals are never remembered: AllowAlways is not
+		// offered and any client-supplied pattern is filtered out.
+		if prepared.name().starts_with("mcp__") {
+			always_patterns.clear();
+		}
 		let offered_patterns = always_patterns.clone();
 		let prompt = ApprovalPrompt {
 			session_id: self.session_id.clone(),
@@ -426,11 +451,14 @@ impl SessionActor {
 			ApprovalDecision::AllowAlways { patterns } => {
 				// Only patterns the prompt actually offered may be
 				// remembered; the wire decision is client-controlled.
-				let remembered: Vec<String> = patterns
-					.into_iter()
-					.filter(|pattern| offered_patterns.contains(pattern))
-					.collect();
-				self.policy.record_allow_always(&remembered);
+				// MCP calls are never remembered (re-prompt every call).
+				if !prepared.name().starts_with("mcp__") {
+					let remembered: Vec<String> = patterns
+						.into_iter()
+						.filter(|pattern| offered_patterns.contains(pattern))
+						.collect();
+					self.policy.record_allow_always(&remembered);
+				}
 				(
 					self
 						.run_prepared(prepared, cancel, turn_id, &call.id, cancelled)
@@ -1018,12 +1046,18 @@ impl ToolInvoker for ActorToolInvoker {
 			}
 			let subjects =
 				subjects_for_call(&prepared, &ctx.staging_store, ctx.workspace.guest_mount());
-			match self.policy.evaluate_subjects_parsed_known(
+			let mut action = self.policy.evaluate_subjects_parsed_known(
 				&subjects,
 				prepared.parsed(),
 				prepared.arguments(),
 				true,
-			) {
+			);
+			// Nested MCP calls require the same interactive approval
+			// floor as depth-0: never execute a bare Allow verdict.
+			if name.starts_with("mcp__") && action == PolicyAction::Allow {
+				action = PolicyAction::Ask;
+			}
+			match action {
 				PolicyAction::Deny => {
 					tracing::info!(
 						ev = "policy.deny",
@@ -1064,11 +1098,14 @@ impl ToolInvoker for ActorToolInvoker {
 						}
 					}
 					if !remembered {
-						let (always_patterns, origin, tier) = approval_context(
+						let (mut always_patterns, origin, tier) = approval_context(
 							&subjects,
 							&ctx.session_id,
 							self.policy.protected_floor(&subjects),
 						);
+						if name.starts_with("mcp__") {
+							always_patterns.clear();
+						}
 						let offered_patterns = always_patterns.clone();
 						let prompt = ApprovalPrompt {
 							session_id: ctx.session_id.clone(),
@@ -1107,11 +1144,14 @@ impl ToolInvoker for ActorToolInvoker {
 								);
 							},
 							ApprovalDecision::AllowAlways { patterns } => {
-								let remembered: Vec<String> = patterns
-									.into_iter()
-									.filter(|pattern| offered_patterns.contains(pattern))
-									.collect();
-								self.policy.record_allow_always(&remembered);
+								// MCP approvals are never remembered.
+								if !name.starts_with("mcp__") {
+									let remembered: Vec<String> = patterns
+										.into_iter()
+										.filter(|pattern| offered_patterns.contains(pattern))
+										.collect();
+									self.policy.record_allow_always(&remembered);
+								}
 								// Trust can change while the prompt is
 								// open: re-verify before executing,
 								// mirroring depth-0 approval re-check.

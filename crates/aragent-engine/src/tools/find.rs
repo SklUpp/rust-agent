@@ -585,6 +585,8 @@ async fn execute_with_budget(
 	let started = Instant::now();
 	let max = ctx.limits.max_output_bytes;
 	let parsed = parse_args(&args)?;
+	// Ask for one past the cap so a truncated candidate universe is
+	// visible instead of silently reporting complete coverage.
 	let listed = ctx
 		.file_search
 		.list_files(
@@ -592,10 +594,11 @@ async fn execute_with_budget(
 			parsed.path.as_deref(),
 			parsed.hidden,
 			true,
-			MAX_FIND_CANDIDATES,
+			MAX_FIND_CANDIDATES.saturating_add(1),
 			ctx.cancel.clone(),
 		)
 		.await?;
+	let universe_capped = listed.paths.len() > MAX_FIND_CANDIDATES;
 	let allowed: Option<HashSet<String>> = match &parsed.scope {
 		FindScope::All => None,
 		FindScope::Git(scope) => Some(ctx.git.files_for_scope(scope).await?.into_iter().collect()),
@@ -613,7 +616,7 @@ async fn execute_with_budget(
 		FindScope::Git(_) => None,
 	};
 	let mut candidates: Vec<Candidate> = Vec::new();
-	for path in listed.paths {
+	for path in listed.paths.into_iter().take(MAX_FIND_CANDIDATES) {
 		if path.ends_with('/') || path.is_empty() {
 			continue;
 		}
@@ -696,17 +699,19 @@ async fn execute_with_budget(
 		}
 		visited += 1;
 		let path = candidates[index].path.clone();
+		let remaining = budget.total_bytes - scanned_bytes;
+		let cap = remaining.min(budget.per_file_bytes);
+		// The byte budget is enforced at the read layer: a file is
+		// never materialized past the remaining scan budget.
 		let text = match ctx
 			.workspace
-			.read_text_cancelled(&path, Some(1), Some(MAX_FIND_SCAN_LINES), ctx.cancel.clone())
+			.read_text_prefix_cancelled(&path, MAX_FIND_SCAN_LINES, cap, ctx.cancel.clone())
 			.await
 		{
 			Ok(text) => text,
 			Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
 			Err(_) => continue,
 		};
-		let remaining = budget.total_bytes - scanned_bytes;
-		let cap = remaining.min(budget.per_file_bytes);
 		let end = floor_char_boundary(&text, cap);
 		let truncated = &text[..end];
 		scanned_bytes += truncated.len();
@@ -725,6 +730,9 @@ async fn execute_with_budget(
 		byte_limit_hit || (visited < scan_order.len() && scanned_bytes >= budget.total_bytes);
 	let boosts = repo_map_boosts(&scanned, &parsed.keywords);
 	let boosted = boosts.len();
+	// Post-loop analysis is inside the same wall-clock envelope: if
+	// it pushed past the budget, report that honestly.
+	let time_limit_hit = time_limit_hit || started.elapsed() >= budget.total_time;
 	if !boosts.is_empty() {
 		for candidate in &mut candidates {
 			if let Some(boost) = boosts.get(&candidate.path) {
@@ -753,9 +761,19 @@ async fn execute_with_budget(
 	let count = formatted.len();
 	let legacy_cap_bound = scan_order.len() < candidate_count;
 	let limit_bound = byte_limit_hit || time_limit_hit || legacy_cap_bound;
-	let incomplete = limit_bound || visited < scan_order.len() || scanned_files < candidate_count;
+	let incomplete = limit_bound
+		|| visited < scan_order.len()
+		|| scanned_files < candidate_count
+		|| universe_capped;
 	let coverage_note = (weak_path_match || incomplete).then(|| {
-		let mut note = format!("scanned {scanned_files} of {candidate_count} total files");
+		let mut note = if universe_capped {
+			format!(
+				"scanned {scanned_files} of at least {candidate_count} total files (walker capped at \
+				 {MAX_FIND_CANDIDATES})"
+			)
+		} else {
+			format!("scanned {scanned_files} of {candidate_count} total files")
+		};
 		if limit_bound {
 			note.push_str(&format!("; content scan capped at {visited}/{candidate_count} files"));
 		}
@@ -1198,6 +1216,30 @@ mod tests {
 		);
 		let details = result.details.expect("details");
 		assert_eq!(details["scanned"], json!(0));
+	}
+
+	#[tokio::test]
+	async fn walker_cap_is_reported_honestly() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let paths: Vec<String> = (0..=MAX_FIND_CANDIDATES)
+			.map(|i| format!("f{i:04}.txt"))
+			.collect();
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let budget = ScanBudget {
+			total_bytes:    1024 * 1024,
+			total_time:     Duration::ZERO,
+			per_file_bytes: 1024,
+		};
+		let result = execute_with_budget(&ctx, json!({"query": "needle"}), budget)
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(
+			content.contains("walker capped at 2000"),
+			"truncated universe must be disclosed: {content}"
+		);
+		assert!(content.contains("at least 2000"), "candidate total is a lower bound: {content}");
+		assert!(!content.contains("coverage complete"), "{content}");
 	}
 
 	#[tokio::test]

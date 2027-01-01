@@ -382,13 +382,14 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	} else {
 		Arc::new(UnavailableWebSearchPort)
 	};
+	let router_port = aragent_android::web_fetch::router_port_from_url(&args.api_url);
 	let web_fetch: Arc<dyn WebFetchPort> = if args.no_web {
 		Arc::new(aragent_engine::UnavailableWebFetchPort)
 	} else {
 		let mut fetcher = GatewayWebFetch::new().with_allow_local(app_config.web_fetch_allow_local);
 		// Same guard as the Android bridge: the local router port stays
 		// unreachable from web_fetch even with web.fetch_allow_local.
-		if let Some(port) = aragent_android::web_fetch::router_port_from_url(&args.api_url) {
+		if let Some(port) = router_port {
 			fetcher = fetcher.with_blocked_loopback_port(port);
 		}
 		Arc::new(fetcher)
@@ -416,6 +417,20 @@ async fn run() -> Result<TurnStatus, Box<dyn std::error::Error + Send + Sync>> {
 	host.reload_config(app_config);
 	host.set_git(Some(initial.git.clone()));
 	host.set_session_search(Some(search_store.clone()));
+	match aragent_android::mcp_adapter::AndroidMcpPort::load(
+		&config_paths.global,
+		&config_root,
+		Some(&workspace),
+	) {
+		Ok(port) => {
+			let port = match router_port {
+				Some(port_number) => port.block_port(port_number),
+				None => port,
+			};
+			host.set_mcp(Some(Arc::new(port) as Arc<dyn aragent_engine::McpPort>));
+		},
+		Err(error) => eprintln!("warning: mcp host load failed; MCP disabled: {error}"),
+	}
 	if !args.no_memory {
 		host.set_memory(memory);
 	}

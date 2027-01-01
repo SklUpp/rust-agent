@@ -5,11 +5,10 @@
 //! gates and taint; this adapter only forwards roster/trust/call
 //! operations and maps host views/errors onto the engine protocol.
 //!
-//! Project `.mcp.json` loading is workspace-scoped in `McpHost`; the
-//! Android bridge binds one host-global port (global `[mcp]` config
-//! only) because `SessionPorts` snapshots a single `McpPort` per
-//! session. Project servers therefore require a per-workspace port
-//! reload, which this adapter does not expose yet.
+//! The Android bridge binds one host-global port to the seeded
+//! workspace (the workspace manager only permits that root), so global
+//! `[mcp]` config and the workspace `.mcp.json` are both visible; MCP
+//! refreshes re-read both files without restarting the host.
 
 use std::{
 	path::Path,
@@ -29,7 +28,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
-use crate::mcp_host::{McpCallView, McpHost, McpHostError};
+use crate::mcp_host::{CallStart, McpCallView, McpHost, McpHostError};
 #[cfg(test)]
 use crate::mcp_host::{McpContentView, McpTaintView};
 
@@ -53,6 +52,48 @@ impl AndroidMcpPort {
 	) -> std::result::Result<Self, McpHostError> {
 		let host = McpHost::load(global_config_path, state_dir, workspace_root)?;
 		Ok(Self::new(host))
+	}
+
+	/// Add a loopback port that MCP URLs may never target.
+	pub fn block_port(mut self, port: u16) -> Self {
+		self.host.get_mut().block_port(port);
+		self
+	}
+
+	/// Acquire the per-server operation locks (sorted by server id) so
+	/// refresh/trust/enable work cannot race an in-flight call that has
+	/// temporarily taken its client out of host state. Locks are always
+	/// acquired before the global host mutex (same order as call_tool),
+	/// so there is no lock-order inversion.
+	async fn lock_servers(&self, server: Option<&str>) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+		let ids: Vec<String> = {
+			let host = self.host.lock().await;
+			match server {
+				Some(id) => {
+					if host.servers.contains_key(id) {
+						vec![id.to_owned()]
+					} else {
+						Vec::new()
+					}
+				},
+				None => {
+					let mut ids: Vec<String> = host.servers.keys().cloned().collect();
+					ids.sort();
+					ids
+				},
+			}
+		};
+		let mut guards = Vec::with_capacity(ids.len());
+		for id in ids {
+			let lock = {
+				let mut host = self.host.lock().await;
+				host.server_op_lock(&id).ok()
+			};
+			if let Some(lock) = lock {
+				guards.push(lock.lock_owned().await);
+			}
+		}
+		guards
 	}
 }
 
@@ -159,22 +200,26 @@ impl McpPort for AndroidMcpPort {
 	}
 
 	async fn refresh(&self, server: Option<&str>) -> Result<()> {
+		let _guards = self.lock_servers(server).await;
 		let mut host = self.host.lock().await;
 		host.refresh(server).await.map_err(map_error)?;
 		Ok(())
 	}
 
 	async fn set_enabled(&self, server: &str, enabled: bool) -> Result<()> {
+		let _guards = self.lock_servers(Some(server)).await;
 		let mut host = self.host.lock().await;
 		host.set_enabled(server, enabled).await.map_err(map_error)
 	}
 
 	async fn trust(&self, server: &str, expected_hash: &str) -> Result<()> {
+		let _guards = self.lock_servers(Some(server)).await;
 		let mut host = self.host.lock().await;
 		host.trust(server, expected_hash).await.map_err(map_error)
 	}
 
 	async fn exposed_tools(&self) -> Result<Vec<McpExposedTool>> {
+		let _guards = self.lock_servers(None).await;
 		let mut host = self.host.lock().await;
 		let tools = host.exposed_tool_descriptors().await;
 		Ok(tools
@@ -211,12 +256,64 @@ impl McpPort for AndroidMcpPort {
 				flag.store(true, Ordering::Relaxed);
 			})
 		};
-		let result = {
-			let mut host = self.host.lock().await;
-			host.call(server, name, args, &cancelled).await
-		};
+		let mut cancel_select = cancel.clone();
+		let mut args = Some(args);
+		let result: std::result::Result<McpCallView, ApiError> = async {
+			// Serialize per-server work without holding the global host
+			// mutex across network I/O; the host lock is only taken for
+			// short state snapshots/updates.
+			let op_lock = {
+				let mut host = self.host.lock().await;
+				host.server_op_lock(server).map_err(map_error)?
+			};
+			let _op_guard = op_lock.lock_owned().await;
+			loop {
+				let start = {
+					let mut host = self.host.lock().await;
+					host
+						.begin_call(server, name, &cancelled)
+						.map_err(map_error)?
+				};
+				match start {
+					CallStart::Ready(client) => {
+						let call_args = args
+							.take()
+							.ok_or_else(|| ApiError::invalid_request("MCP call arguments missing"))?;
+						let outcome = tokio::select! {
+							biased;
+							_ = wait_cancelled(&mut cancel_select) => None,
+							result = client.call_tool(name, call_args) => Some(result),
+						};
+						let mut host = self.host.lock().await;
+						return match outcome {
+							Some(result) => host
+								.finish_call(server, name, client, result)
+								.map_err(map_error),
+							None => {
+								host.restore_client(server, client);
+								Err(ApiError::cancelled())
+							},
+						};
+					},
+					CallStart::NeedConnect(plan) => {
+						let connected = tokio::select! {
+							biased;
+							_ = wait_cancelled(&mut cancel_select) => return Err(ApiError::cancelled()),
+							result = McpHost::connect_plan(*plan) => result,
+						};
+						let mut host = self.host.lock().await;
+						host
+							.finish_connect_call(server, connected)
+							.map_err(map_error)?;
+						// Loop: begin_call re-validates denied/rug-pull
+						// state from the freshly ingested listing.
+					},
+				}
+			}
+		}
+		.await;
 		watcher.abort();
-		let view = result.map_err(map_error)?;
+		let view = result?;
 		Ok(flatten_call(view))
 	}
 }

@@ -140,6 +140,10 @@ pub struct ConnectOptions {
 	/// Default false. Set only for ephemeral/dev configs with no
 	/// registry (e.g. tests, local dev servers).
 	pub skip_config_trust: bool,
+	/// Optional host-computed snapshot hash (for example a server
+	/// plus its global budget/policy). When `None` the preflight
+	/// hashes the server config alone.
+	pub trust_snapshot:    Option<String>,
 }
 
 impl Default for ConnectOptions {
@@ -151,6 +155,7 @@ impl Default for ConnectOptions {
 			taint_tagger:      Arc::new(DefaultTaintTagger),
 			config_trust:      None,
 			skip_config_trust: false,
+			trust_snapshot:    None,
 		}
 	}
 }
@@ -164,6 +169,7 @@ impl std::fmt::Debug for ConnectOptions {
 			.field("taint_tagger", &"<tagger>")
 			.field("config_trust", &self.config_trust.as_ref().map(|_| "<registry>"))
 			.field("skip_config_trust", &self.skip_config_trust)
+			.field("trust_snapshot", &self.trust_snapshot.as_ref().map(|_| "<hash>"))
 			.finish()
 	}
 }
@@ -363,19 +369,26 @@ struct CachedDescriptor {
 	schema_tokens: usize,
 }
 
-/// A connected MCP server session.
-pub struct McpClient {
-	server_name:    String,
-	service:        Option<RunningService<RoleClient, McpClientHandler>>,
-	budget:         ToolBudget,
-	taint_tagger:   Arc<dyn TaintTagger>,
-	pins:           Arc<Mutex<ToolPinStore>>,
+/// Pinning/caching state guarded by one mutex so a listing update,
+/// pin restore, and call-gate snapshot are mutually atomic (no torn
+/// view where pins changed but the cache/latch did not).
+struct PinState {
+	pins:           ToolPinStore,
 	/// Raw name -> cache entry from the most recent listing.
-	last_tools:     Arc<Mutex<BTreeMap<String, CachedDescriptor>>>,
+	last_tools:     BTreeMap<String, CachedDescriptor>,
 	/// Latched rug-pull report: set when a listing diverges from
 	/// the pins; blocks every call until `reset_pins` succeeds
 	/// with a fresh listing.
-	rug_pull_latch: Arc<Mutex<Option<RugPullReport>>>,
+	rug_pull_latch: Option<RugPullReport>,
+}
+
+/// A connected MCP server session.
+pub struct McpClient {
+	server_name:  String,
+	service:      Option<RunningService<RoleClient, McpClientHandler>>,
+	budget:       ToolBudget,
+	taint_tagger: Arc<dyn TaintTagger>,
+	pin_state:    Arc<Mutex<PinState>>,
 }
 
 /// Connect preflight shared by both transports: config validity,
@@ -399,7 +412,10 @@ fn preflight(config: &McpServerConfig, options: &ConnectOptions) -> Result<(), M
 			return Err(ConfigError::TrustRequired.into());
 		};
 		{
-			let current = server_snapshot_hash(config);
+			let current = options
+				.trust_snapshot
+				.clone()
+				.unwrap_or_else(|| server_snapshot_hash(config));
 			match trust.verdict(&config.name, &current) {
 				TrustVerdict::Trusted => {},
 				TrustVerdict::Unknown => {
@@ -630,13 +646,15 @@ impl McpClient {
 		service: RunningService<RoleClient, McpClientHandler>,
 	) -> Self {
 		Self {
-			server_name:    config.name.clone(),
-			service:        Some(service),
-			budget:         options.budget.clone(),
-			taint_tagger:   Arc::clone(&options.taint_tagger),
-			pins:           Arc::new(Mutex::new(ToolPinStore::new())),
-			last_tools:     Arc::new(Mutex::new(BTreeMap::new())),
-			rug_pull_latch: Arc::new(Mutex::new(None)),
+			server_name:  config.name.clone(),
+			service:      Some(service),
+			budget:       options.budget.clone(),
+			taint_tagger: Arc::clone(&options.taint_tagger),
+			pin_state:    Arc::new(Mutex::new(PinState {
+				pins:           ToolPinStore::new(),
+				last_tools:     BTreeMap::new(),
+				rug_pull_latch: None,
+			})),
 		}
 	}
 
@@ -734,11 +752,12 @@ impl McpClient {
 				.insert(raw_name, CachedDescriptor { hash: descriptor.pinned().hash(), schema_tokens });
 			descriptors.push(descriptor);
 		}
-		// Latch against the pin baseline (lock order: pins, latch).
+		// Latch and cache update happen atomically under one lock.
 		{
 			let pinned: Vec<PinnedToolDescriptor> =
 				descriptors.iter().map(ToolDescriptor::pinned).collect();
-			let report = lock(&self.pins).verify(&pinned);
+			let mut state = lock(&self.pin_state);
+			let report = state.pins.verify(&pinned);
 			// Latch any divergence vs the pin baseline — including
 			// "everything is added" when no baseline exists yet — so
 			// calls stay blocked until `pin_current_tools` or
@@ -746,10 +765,10 @@ impl McpClient {
 			// latch is informational; the call gate rejects unpinned
 			// tools regardless.)
 			if !report.is_clean() {
-				*lock(&self.rug_pull_latch) = Some(report);
+				state.rug_pull_latch = Some(report);
 			}
+			state.last_tools = cache;
 		}
-		*lock(&self.last_tools) = cache;
 		Ok(descriptors)
 	}
 
@@ -797,21 +816,22 @@ impl McpClient {
 
 	/// Current pin store snapshot for persistence by the host.
 	pub fn pin_store(&self) -> ToolPinStore {
-		lock(&self.pins).clone()
+		lock(&self.pin_state).pins.clone()
 	}
 
 	/// Replace the pin store (e.g. restored from persistence) and
 	/// clear any latched rug pull. The next listing re-latches if
 	/// it diverges from these pins.
 	pub fn restore_pins(&self, store: ToolPinStore) {
-		*lock(&self.pins) = store;
-		*lock(&self.rug_pull_latch) = None;
+		let mut state = lock(&self.pin_state);
+		state.pins = store;
+		state.rug_pull_latch = None;
 	}
 
 	/// Whether a rug pull is currently latched (see
 	/// [`Self::rug_pull_report`]).
 	pub fn rug_pull_latched(&self) -> bool {
-		lock(&self.rug_pull_latch).is_some()
+		lock(&self.pin_state).rug_pull_latch.is_some()
 	}
 
 	/// List first, then atomically swap in a fresh pin baseline
@@ -823,8 +843,11 @@ impl McpClient {
 		let count = pinned.len();
 		let mut fresh = ToolPinStore::new();
 		fresh.pin_all(&pinned);
-		*lock(&self.pins) = fresh;
-		*lock(&self.rug_pull_latch) = None;
+		{
+			let mut state = lock(&self.pin_state);
+			state.pins = fresh;
+			state.rug_pull_latch = None;
+		}
 		Ok(count)
 	}
 
@@ -840,11 +863,12 @@ impl McpClient {
 	/// A divergent listing also latches (see `fetch_tools`).
 	pub async fn rug_pull_report(&self) -> Result<RugPullReport, McpError> {
 		let tools = self.fetch_tools().await?;
-		if let Some(latched) = lock(&self.rug_pull_latch).clone() {
-			return Ok(latched);
-		}
 		let pinned: Vec<PinnedToolDescriptor> = tools.iter().map(ToolDescriptor::pinned).collect();
-		Ok(lock(&self.pins).verify(&pinned))
+		let state = lock(&self.pin_state);
+		if let Some(latched) = &state.rug_pull_latch {
+			return Ok(latched.clone());
+		}
+		Ok(state.pins.verify(&pinned))
 	}
 
 	/// Re-pin from a fresh listing, clearing the latch. Lists
@@ -877,9 +901,14 @@ impl McpClient {
 			validate_tool_name(name)?;
 			name.to_owned()
 		};
-		let cached = lock(&self.last_tools).get(&raw_name).cloned();
-		let pins_snapshot = lock(&self.pins).clone();
-		let latch = lock(&self.rug_pull_latch).clone();
+		let (cached, pins_snapshot, latch) = {
+			let state = lock(&self.pin_state);
+			(
+				state.last_tools.get(&raw_name).cloned(),
+				state.pins.clone(),
+				state.rug_pull_latch.clone(),
+			)
+		};
 		check_call_gate(&raw_name, &self.budget, latch.as_ref(), cached.as_ref(), &pins_snapshot)?;
 
 		let exposed_name = exposed_tool_name(&self.server_name, &raw_name)?;
