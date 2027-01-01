@@ -811,6 +811,7 @@ fun AgentChatScreen(
                     AgentMcpScreen(
                         state = state.mcpUiState,
                         onRefresh = viewModel::refreshMcp,
+                        onRefreshServer = viewModel::refreshMcpServer,
                         onSetEnabled = viewModel::setMcpEnabled,
                         onTrust = viewModel::trustMcp,
                         modifier = Modifier.weight(1f).fillMaxWidth(),

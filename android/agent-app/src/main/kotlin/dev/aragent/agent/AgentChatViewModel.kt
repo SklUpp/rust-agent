@@ -966,11 +966,48 @@ internal fun canTrustMcp(server: McpServerView, expectedHash: String?): Boolean 
 
 /** Decodes a raw `mcp.list` result object; null when absent or
  *  malformed (callers surface the generic MCP error, never a
- *  half-trusted list). */
+ *  half-trusted list). Lenient about unknown keys (the engine may
+ *  add fields ahead of the generated DTOs) but still strict about
+ *  required fields — a server missing `id`/`transport` is malformed. */
 internal fun decodeMcpListResult(result: JsonObject?): McpListResult? =
     result?.let { element ->
-        runCatching { Json.decodeFromJsonElement<McpListResult>(element) }.getOrNull()
+        runCatching { mcpListJson.decodeFromJsonElement<McpListResult>(element) }.getOrNull()
     }
+
+private val mcpListJson = Json { ignoreUnknownKeys = true }
+
+/** Applies a finished `mcp.list` fetch (pure): success replaces the
+ *  snapshot (busy flags preserved so in-flight toggles stay fenced);
+ *  failure keeps the snapshot, clears loading, and sets [error]. */
+internal fun mcpUiStateAfterList(
+    current: McpUiState,
+    decoded: McpListResult?,
+    error: String,
+): McpUiState =
+    if (decoded == null) {
+        current.copy(loading = false, error = error)
+    } else {
+        McpUiState(
+            servers = sortedMcpServers(decoded.servers),
+            loading = false,
+            busyServerIds = current.busyServerIds,
+        )
+    }
+
+/** Pure fence for `mcp.trust`: the server must still be in the
+ *  current snapshot and [canTrustMcp] must hold for [expectedHash]
+ *  (exact hash shown to the user). A missing server or stale hash
+ *  refuses before any RPC is sent. */
+internal fun canTrustMcpIn(state: McpUiState, serverId: String, expectedHash: String?): Boolean {
+    val current = state.servers.firstOrNull { it.id == serverId.trim() } ?: return false
+    return canTrustMcp(current, expectedHash)
+}
+
+/** Pure reset applied at every session boundary: MCP state is
+ *  session-scoped UI surface, so a switch/reopen drops the previous
+ *  snapshot (the composition effect refetches on next open). */
+internal fun AgentChatUiState.withoutMcpState(): AgentChatUiState =
+    if (mcpUiState == McpUiState()) this else copy(mcpUiState = McpUiState())
 
 /** One visible project-hook warning (`session.status` `hook_warnings`
  *  entry: string `code` + `message`). */
@@ -1673,7 +1710,9 @@ class AgentChatViewModel(
     fun openMcp() {
         if (!canNavigateToMcp(_state.value)) return
         _state.update { it.copy(destination = AppDestination.Mcp) }
-        refreshMcp()
+        // No fetch here: AgentMcpScreen's composition effect is the
+        // single trigger (also covers process-death restore, where
+        // openMcp never runs).
     }
 
     fun closeMcp() {
@@ -1701,23 +1740,61 @@ class AgentChatViewModel(
                 }
                 .getOrNull()
             val decoded = decodeMcpListResult(result)
+            val genericError = resources.getString(R.string.mcp_error_generic)
             _state.update { state ->
-                if (decoded == null) {
-                    state.copy(
-                        mcpUiState = state.mcpUiState.copy(
-                            loading = false,
-                            error = resources.getString(R.string.mcp_error_generic),
-                        ),
-                    )
-                } else {
-                    state.copy(
-                        mcpUiState = McpUiState(
-                            servers = sortedMcpServers(decoded.servers),
-                            loading = false,
-                            busyServerIds = state.mcpUiState.busyServerIds,
-                        ),
-                    )
+                state.copy(mcpUiState = mcpUiStateAfterList(state.mcpUiState, decoded, genericError))
+            }
+        }
+    }
+
+    /** Refreshes one server globally (`server == null` → `mcp.refresh`
+     *  with `{}`) or per server (`{"server": id}`): calls the runtime
+     *  `mcp.refresh` seam, then refetches `mcp.list`. A failed refresh
+     *  still refetches (the list is authoritative); the failure only
+     *  surfaces when the list itself cannot be loaded. */
+    fun refreshMcpServer(server: String?) {
+        val id = server?.trim()?.takeIf { it.isNotEmpty() }
+        if (id != null && id in _state.value.mcpUiState.busyServerIds) return
+        if (id != null) markMcpBusy(id)
+        _state.update { state ->
+            state.copy(mcpUiState = state.mcpUiState.copy(loading = true, error = null))
+        }
+        viewModelScope.launch {
+            try {
+                val refreshed = runCatching { runtime.refreshMcp(id) }
+                    .onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        DiagLog.w(
+                            "viewmodel",
+                            "mcp_refresh_failed",
+                            "mcp.refresh failed: ${failure.message}",
+                            mapOf("err" to failure.javaClass.simpleName),
+                            failure,
+                        )
+                    }
+                    .getOrDefault(false)
+                if (!refreshed) {
+                    DiagLog.w("viewmodel", "mcp_refresh_failed", "mcp.refresh not acknowledged")
                 }
+                val result = runCatching { runtime.mcpList() }
+                    .onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        DiagLog.w(
+                            "viewmodel",
+                            "mcp_list_failed",
+                            "mcp.list failed: ${failure.message}",
+                            mapOf("err" to failure.javaClass.simpleName),
+                            failure,
+                        )
+                    }
+                    .getOrNull()
+                val decoded = decodeMcpListResult(result)
+                val genericError = resources.getString(R.string.mcp_error_generic)
+                _state.update { state ->
+                    state.copy(mcpUiState = mcpUiStateAfterList(state.mcpUiState, decoded, genericError))
+                }
+            } finally {
+                if (id != null) clearMcpBusy(id)
             }
         }
     }
@@ -1730,29 +1807,32 @@ class AgentChatViewModel(
         if (id in _state.value.mcpUiState.busyServerIds) return
         markMcpBusy(id)
         viewModelScope.launch {
-            val applied = runCatching { runtime.setMcpEnabled(id, enabled) }
-                .onFailure { failure ->
-                    if (failure is CancellationException) throw failure
-                    DiagLog.w(
-                        "viewmodel",
-                        "mcp_set_enabled_failed",
-                        "mcp.set_enabled failed: ${failure.message}",
-                        mapOf("err" to failure.javaClass.simpleName),
-                        failure,
-                    )
+            try {
+                val applied = runCatching { runtime.setMcpEnabled(id, enabled) }
+                    .onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        DiagLog.w(
+                            "viewmodel",
+                            "mcp_set_enabled_failed",
+                            "mcp.set_enabled failed: ${failure.message}",
+                            mapOf("err" to failure.javaClass.simpleName),
+                            failure,
+                        )
+                    }
+                    .getOrDefault(false)
+                if (applied) {
+                    refreshMcp()
+                } else {
+                    _state.update { state ->
+                        state.copy(
+                            mcpUiState = state.mcpUiState.copy(
+                                error = resources.getString(R.string.mcp_error_generic),
+                            ),
+                        )
+                    }
                 }
-                .getOrDefault(false)
-            clearMcpBusy(id)
-            if (applied) {
-                refreshMcp()
-            } else {
-                _state.update { state ->
-                    state.copy(
-                        mcpUiState = state.mcpUiState.copy(
-                            error = resources.getString(R.string.mcp_error_generic),
-                        ),
-                    )
-                }
+            } finally {
+                clearMcpBusy(id)
             }
         }
     }
@@ -1765,31 +1845,38 @@ class AgentChatViewModel(
         val id = server.trim()
         val hash = expectedHash?.trim()?.takeIf { it.isNotEmpty() }
         if (id.isEmpty() || hash == null || id in _state.value.mcpUiState.busyServerIds) return
+        // Exact-hash fence against the live snapshot: a missing
+        // server or a stale hash (changed since render) returns
+        // silently without sending `mcp.trust`.
+        if (!canTrustMcpIn(_state.value.mcpUiState, id, hash)) return
         markMcpBusy(id)
         viewModelScope.launch {
-            val applied = runCatching { runtime.trustMcp(id, hash) }
-                .onFailure { failure ->
-                    if (failure is CancellationException) throw failure
-                    DiagLog.w(
-                        "viewmodel",
-                        "mcp_trust_failed",
-                        "mcp.trust failed: ${failure.message}",
-                        mapOf("err" to failure.javaClass.simpleName),
-                        failure,
-                    )
+            try {
+                val applied = runCatching { runtime.trustMcp(id, hash) }
+                    .onFailure { failure ->
+                        if (failure is CancellationException) throw failure
+                        DiagLog.w(
+                            "viewmodel",
+                            "mcp_trust_failed",
+                            "mcp.trust failed: ${failure.message}",
+                            mapOf("err" to failure.javaClass.simpleName),
+                            failure,
+                        )
+                    }
+                    .getOrDefault(false)
+                if (applied) {
+                    refreshMcp()
+                } else {
+                    _state.update { state ->
+                        state.copy(
+                            mcpUiState = state.mcpUiState.copy(
+                                error = resources.getString(R.string.mcp_error_generic),
+                            ),
+                        )
+                    }
                 }
-                .getOrDefault(false)
-            clearMcpBusy(id)
-            if (applied) {
-                refreshMcp()
-            } else {
-                _state.update { state ->
-                    state.copy(
-                        mcpUiState = state.mcpUiState.copy(
-                            error = resources.getString(R.string.mcp_error_generic),
-                        ),
-                    )
-                }
+            } finally {
+                clearMcpBusy(id)
             }
         }
     }
@@ -2978,6 +3065,7 @@ class AgentChatViewModel(
             }
             base.copy(
                 sessionId = header.sessionId,
+                mcpUiState = McpUiState(),
                 input = draftForOpen.first,
                 pendingAttachments = draftForOpen.second,
                 configPending = configPendingAfterBoundary(
@@ -3325,6 +3413,7 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 sessionId = null,
+                mcpUiState = McpUiState(),
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 configPending = configPendingAfterBoundary(
@@ -4040,6 +4129,7 @@ class AgentChatViewModel(
         _state.update {
             it.copy(
                 sessionId = sessionId,
+                mcpUiState = McpUiState(),
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 configPending = configPendingAfterBoundary(

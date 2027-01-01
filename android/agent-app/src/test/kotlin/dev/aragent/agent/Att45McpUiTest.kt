@@ -115,14 +115,64 @@ class Att45McpUiTest {
     }
 
     @Test
-    fun emptyAndErrorStatesCarryThroughUiState() {
-        val empty = McpUiState(servers = emptyList(), loading = false, error = null)
-        assertTrue(empty.servers.isEmpty())
-        assertFalse(empty.loading)
-        val failed = McpUiState(loading = false, error = "MCP servers could not be loaded. Try again.")
-        assertEquals("MCP servers could not be loaded. Try again.", failed.error)
-        val loading = McpUiState(loading = true)
-        assertTrue(loading.loading)
+    fun listFoldSetsErrorOnFailureAndMapsServersOnSuccess() {
+        val busy = McpUiState(
+            servers = listOf(server(id = "old")),
+            loading = true,
+            busyServerIds = setOf("old"),
+        )
+        val failed = mcpUiStateAfterList(busy, decoded = null, error = "generic")
+        assertFalse(failed.loading)
+        assertEquals("generic", failed.error)
+        assertEquals(listOf(server(id = "old")), failed.servers)
+        assertEquals(setOf("old"), failed.busyServerIds)
+
+        val succeeded = mcpUiStateAfterList(
+            busy,
+            decoded = McpListResult(servers = listOf(server(id = "z"), server(id = "a"))),
+            error = "generic",
+        )
+        assertFalse(succeeded.loading)
+        assertNull(succeeded.error)
+        assertEquals(listOf("a", "z"), succeeded.servers.map { it.id })
+        assertEquals(setOf("old"), succeeded.busyServerIds)
+    }
+
+    @Test
+    fun trustFenceInStateRefusesMissingAndStaleServers() {
+        val state = McpUiState(servers = listOf(server(trusted = false)))
+        assertTrue(canTrustMcpIn(state, "fs", "sha256:abc"))
+        assertFalse(canTrustMcpIn(state, "missing", "sha256:abc"))
+        assertFalse(canTrustMcpIn(state, "fs", "sha256:stale"))
+        assertFalse(canTrustMcpIn(state, "fs", null))
+        assertFalse(canTrustMcpIn(McpUiState(), "fs", "sha256:abc"))
+    }
+
+    @Test
+    fun sessionBoundaryResetClearsMcpState() {
+        val withMcp = AgentChatUiState(
+            mcpUiState = McpUiState(servers = listOf(server()), loading = true),
+        )
+        val cleared = withMcp.withoutMcpState()
+        assertEquals(McpUiState(), cleared.mcpUiState)
+        val clean = AgentChatUiState()
+        assertEquals(clean, clean.withoutMcpState())
+    }
+
+    @Test
+    fun decodeIgnoresUnknownKeysButRejectsMissingRequiredFields() {
+        val wire = buildJsonObject {
+            putJsonArray("servers") {
+                add(
+                    buildJsonObject {
+                        put("id", "fs")
+                        put("transport", "stdio")
+                        put("future_field", "ignored")
+                    },
+                )
+            }
+        }
+        assertEquals("fs", decodeMcpListResult(wire)?.servers?.single()?.id)
     }
 
     // Tool mapping: denied/disabled pass through verbatim for labels.

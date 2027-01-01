@@ -48,10 +48,13 @@ import dev.aragent.core.ui.stripeAwareShape
 internal fun AgentMcpScreen(
     state: McpUiState,
     onRefresh: () -> Unit,
+    onRefreshServer: (String?) -> Unit,
     onSetEnabled: (String, Boolean) -> Unit,
     onTrust: (String, String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Single fetch trigger: composition entry (also covers
+    // process-death restore, where openMcp never runs).
     LaunchedEffect(Unit) { onRefresh() }
     val spacing = LocalAragentSpacingTokens.current
     Column(
@@ -61,33 +64,34 @@ internal fun AgentMcpScreen(
             .padding(horizontal = spacing.lg, vertical = spacing.sm),
         verticalArrangement = Arrangement.spacedBy(spacing.md),
     ) {
-        McpHeader(onRefresh = onRefresh, loading = state.loading)
+        McpHeader(onRefresh = { onRefreshServer(null) }, loading = state.loading)
         val error = state.error
         if (error != null) {
             McpWarningBanner(
                 text = error,
                 onActionLabel = stringResource(R.string.mcp_retry),
-                onAction = onRefresh,
+                onAction = { onRefreshServer(null) },
             )
         }
-        McpBody(state = state, onSetEnabled = onSetEnabled, onTrust = onTrust)
+        McpBody(
+            state = state,
+            onRefreshServer = onRefreshServer,
+            onSetEnabled = onSetEnabled,
+            onTrust = onTrust,
+        )
     }
 }
 
 @Composable
 @Suppress("FunctionNaming")
 private fun McpHeader(onRefresh: () -> Unit, loading: Boolean) {
+    // The destination chrome in AgentChatScreen already renders the
+    // title; this row is only the global refresh action.
     Row(
         modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = stringResource(R.string.mcp_title),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
         IconButton(
             onClick = onRefresh,
             enabled = !loading,
@@ -107,6 +111,7 @@ private fun McpHeader(onRefresh: () -> Unit, loading: Boolean) {
 @Suppress("FunctionNaming", "LongParameterList")
 private fun McpBody(
     state: McpUiState,
+    onRefreshServer: (String?) -> Unit,
     onSetEnabled: (String, Boolean) -> Unit,
     onTrust: (String, String?) -> Unit,
 ) {
@@ -126,6 +131,7 @@ private fun McpBody(
             McpServerCard(
                 server = server,
                 busy = server.id in state.busyServerIds,
+                onRefreshServer = onRefreshServer,
                 onSetEnabled = onSetEnabled,
                 onTrust = onTrust,
             )
@@ -151,6 +157,7 @@ private fun McpEmptyText() {
 private fun McpServerCard(
     server: McpServerView,
     busy: Boolean,
+    onRefreshServer: (String?) -> Unit,
     onSetEnabled: (String, Boolean) -> Unit,
     onTrust: (String, String?) -> Unit,
 ) {
@@ -168,7 +175,12 @@ private fun McpServerCard(
             McpServerStatus(server)
             McpServerWarnings(server)
             McpToolList(server)
-            McpTrustAction(server = server, busy = busy, onTrust = onTrust)
+            McpServerActions(
+                server = server,
+                busy = busy,
+                onRefreshServer = onRefreshServer,
+                onTrust = onTrust,
+            )
         }
     }
 }
@@ -256,9 +268,10 @@ private fun McpServerWarnings(server: McpServerView) {
 
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
-private fun McpTrustAction(
+private fun McpServerActions(
     server: McpServerView,
     busy: Boolean,
+    onRefreshServer: (String?) -> Unit,
     onTrust: (String, String?) -> Unit,
 ) {
     val expectedHash = expectedMcpTrustHash(server)
@@ -267,6 +280,19 @@ private fun McpTrustAction(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                strokeWidth = LocalAragentSpacingTokens.current.xxs,
+            )
+        }
+        TextButton(
+            onClick = { onRefreshServer(server.id) },
+            enabled = !busy,
+            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+        ) {
+            Text(text = stringResource(R.string.mcp_refresh))
+        }
         TextButton(
             onClick = { onTrust(server.id, expectedHash) },
             enabled = !busy && expectedHash != null,
