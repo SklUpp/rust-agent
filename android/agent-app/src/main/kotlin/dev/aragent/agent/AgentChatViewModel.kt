@@ -1414,6 +1414,8 @@ class AgentChatViewModel(
     private val rewindController = RewindController()
     private var connectJob: Job? = null
     private var currentAssistantMessageId: String? = null
+    private val visualDeltas = VisualDeltaBuffer()
+    private var visualFlushJob: Job? = null
     private var sessionsRequestGeneration = 0L
     private val knownToolCalls = mutableMapOf<String, ToolCallInfo>()
     /** Pre-id `tool.arguments_delta` fragments buffered by
@@ -1680,6 +1682,7 @@ class AgentChatViewModel(
         pendingPartialArgs.clear()
         clearPendingOverflow()
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         resetReplayWatermark()
         // An in-flight ask response must not resurrect the prompt into
@@ -1717,6 +1720,7 @@ class AgentChatViewModel(
     override fun onCleared() {
         activeTurnStarted = false
         clearPendingOverflow()
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         resetReplayWatermark()
         _state.update {
@@ -2724,6 +2728,7 @@ class AgentChatViewModel(
         val restoredModel = snapshot.lastModel?.takeIf { it.isNotBlank() }
         val draftForOpen = savedDraft(header.sessionId)
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         knownToolCalls.clear()
         resetReplayWatermark(header.sessionId, replay.maxSeq)
@@ -3084,6 +3089,7 @@ class AgentChatViewModel(
         pendingPartialArgs.clear()
         clearPendingOverflow()
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         knownToolCalls.clear()
         messageSeqById.clear()
@@ -3631,6 +3637,7 @@ class AgentChatViewModel(
         saveCurrentDraft()
         pendingPartialArgs.clear()
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         knownToolCalls.clear()
         messageSeqById.clear()
@@ -3797,6 +3804,7 @@ class AgentChatViewModel(
         clearPendingOverflow()
         runtime.setLastOpenedSessionId(sessionId)
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         messageSeqById.clear()
         knownToolCalls.clear()
@@ -4267,6 +4275,7 @@ class AgentChatViewModel(
         pendingPartialArgs.clear()
         clearPendingOverflow()
         activeTurnStarted = false
+        discardPendingVisualDeltas()
         currentAssistantMessageId = null
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
@@ -4359,12 +4368,39 @@ class AgentChatViewModel(
 
     private fun appendAssistantDelta(delta: String) {
         if (delta.isEmpty()) return
+        visualDeltas.appendText(delta)
+        scheduleVisualFlush()
+    }
+
+    private fun appendAssistantReasoning(delta: String) {
+        if (delta.isEmpty()) return
+        visualDeltas.appendReasoning(delta)
+        scheduleVisualFlush()
+    }
+
+    private fun scheduleVisualFlush() {
+        if (visualFlushJob?.isActive == true) return
+        visualFlushJob = viewModelScope.launch {
+            delay(VISUAL_FLUSH_WINDOW_MS)
+            flushVisualDeltas()
+        }
+    }
+
+    /** Publishes buffered deltas in ONE state mutation, preserving
+     *  exact text order. Called by the visual window timer and
+     *  immediately before any non-delta event is applied. */
+    private fun flushVisualDeltas() {
+        val runningJob = visualFlushJob
+        visualFlushJob = null
+        runningJob?.cancel()
+        val chunks = visualDeltas.drain()
+        if (chunks.isEmpty()) return
         var assignedId = currentAssistantMessageId
         _state.update { state ->
-            val result = appendedAssistantDelta(
+            val result = applyVisualDeltas(
                 timeline = state.timeline,
                 existingId = currentAssistantMessageId,
-                delta = delta,
+                chunks = chunks,
                 fallbackTs = nowMs(),
             )
             assignedId = result.second
@@ -4375,22 +4411,10 @@ class AgentChatViewModel(
         currentAssistantMessageId = assignedId
     }
 
-    private fun appendAssistantReasoning(delta: String) {
-        if (delta.isEmpty()) return
-        var assignedId = currentAssistantMessageId
-        _state.update { state ->
-            val result = appendedAssistantReasoning(
-                timeline = state.timeline,
-                existingId = currentAssistantMessageId,
-                delta = delta,
-                fallbackTs = nowMs(),
-            )
-            assignedId = result.second
-            // Reasoning resuming after a retry cutoff supersedes the
-            // retry-wait row (same reason as appendAssistantDelta).
-            state.copy(timeline = result.first, retryWait = null)
-        }
-        currentAssistantMessageId = assignedId
+    private fun discardPendingVisualDeltas() {
+        visualFlushJob?.cancel()
+        visualFlushJob = null
+        visualDeltas.clear()
     }
 
     /** A malformed `ask.requested` frame has no DTO card; cancel the
@@ -4424,6 +4448,9 @@ class AgentChatViewModel(
         ) {
             return false
         }
+        // Ordering + immediacy: terminal/tool/approval/ask/error
+        // events must see every buffered delta before they apply.
+        flushVisualDeltas()
         if (event.durableSeqOrNull() != null && !acceptDurableEvent(event)) return false
         if (event is AgentEvent.RetryWait || _state.value.retryWait != null) {
             val now = nowMs()
@@ -4646,6 +4673,7 @@ class AgentChatViewModel(
                     } ?: state
                 }
                 applyContextUpdate(contextUpdate(decoded.context))
+                discardPendingVisualDeltas()
                 currentAssistantMessageId = null
             }
             is AgentEvent.ToolStarted -> {
@@ -4970,6 +4998,7 @@ class AgentChatViewModel(
                     )
                 }
                 activeTurnStarted = false
+                discardPendingVisualDeltas()
                 currentAssistantMessageId = null
                 pendingPartialArgs.clear()
                 val noticeCreatedAt = event.ts.takeIf { it > 0L } ?: nowMs()
@@ -5075,6 +5104,7 @@ class AgentChatViewModel(
                 // Timeline truncation itself is NOT done locally (tool/
                 // notice rows carry no reliable seq to cut on).
                 activeTurnStarted = false
+                discardPendingVisualDeltas()
                 currentAssistantMessageId = null
                 pendingPartialArgs.clear()
                 askCoordinator.invalidateAsk()
@@ -5240,6 +5270,7 @@ class AgentChatViewModel(
 
     companion object {
         private const val POLL_INTERVAL_MS = 120L
+        private const val VISUAL_FLUSH_WINDOW_MS = 40L
         private const val POLL_INTERVAL_IDLE_MS = 400L
         private const val POLL_INTERVAL_BACKGROUND_MS = 1000L
         private const val OVERFLOW_STALE_RUNNING_QUIET_MS = 30_000L

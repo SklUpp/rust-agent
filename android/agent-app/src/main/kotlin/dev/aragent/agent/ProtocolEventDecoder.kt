@@ -402,54 +402,67 @@ internal class ProtocolEventDecoder(
 ) {
     fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
         if (events.isEmpty()) return false
-        var acceptedAny = false
+        val applier = BatchApplier(batchEpoch)
+        for (raw in events) applier.accept(raw)
+        return applier.finish()
+    }
 
-        // Consecutive deltas of one kind coalesce into a single
-        // append per run (one state update + string concat per
-        // poll batch instead of per token); switching kinds
-        // flushes the pending run first, preserving append order.
-        // At most one buffer is non-empty at a time.
-        val deltaBuffer = StringBuilder()
-        val reasoningBuffer = StringBuilder()
+    /** One drained batch: consecutive deltas of one kind (and
+     *  consecutive `tool.update` chunks for one call) coalesce into a
+     *  single append per run; switching kinds flushes the pending run
+     *  first, preserving append order. */
+    private inner class BatchApplier(private val batchEpoch: Long) {
+        private var acceptedAny = false
+        private val deltaBuffer = StringBuilder()
+        private val reasoningBuffer = StringBuilder()
+        private val toolUpdates = ToolUpdateCoalescer { event ->
+            val accepted = applyEvent(event)
+            if (accepted) acceptedAny = true
+            accepted
+        }
 
-        fun flushDeltas() {
-            if (deltaBuffer.isEmpty()) return
-            val text = deltaBuffer.toString()
-            deltaBuffer.setLength(0)
-            appendDelta(text)
-        }
-        fun flushReasoning() {
-            if (reasoningBuffer.isEmpty()) return
-            val text = reasoningBuffer.toString()
-            reasoningBuffer.setLength(0)
-            appendReasoning(text)
-        }
-        for (raw in events) {
+        fun accept(raw: JsonObject) {
             val event = decodeAgentEvent(raw)
             if (event == null) {
-                // A malformed/unknown frame never applies; if it claimed to
-                // be a delta, flush pending runs like any other non-delta
-                // boundary so ordering stays conservative.
-                val rawType = raw.stringOrNull("type")
-                if (rawType == "ask.requested") {
-                    val sessionId = raw.stringOrNull("session_id")
-                    val requestId = raw.stringOrNull("request_id")?.takeIf { it.isNotBlank() }
-                    if (requestId != null && !isStaleBatch(batchEpoch, sessionId)) {
-                        onMalformedAsk(requestId, sessionId)
-                    }
-                }
-                if (rawType == "assistant.delta" || rawType == "assistant.reasoning_delta") {
-                    flushDeltas()
-                    flushReasoning()
-                }
-                continue
+                acceptMalformed(raw)
+                return
             }
+            dispatch(event)
+        }
+
+        fun finish(): Boolean {
+            flushAllStreaming()
+            return acceptedAny
+        }
+
+        private fun acceptMalformed(raw: JsonObject) {
+            // A malformed/unknown frame never applies; if it claimed to
+            // be a delta, flush pending runs like any other non-delta
+            // boundary so ordering stays conservative.
+            val rawType = raw.stringOrNull("type")
+            if (rawType == "ask.requested") {
+                val sessionId = raw.stringOrNull("session_id")
+                val requestId = raw.stringOrNull("request_id")?.takeIf { it.isNotBlank() }
+                if (requestId != null && !isStaleBatch(batchEpoch, sessionId)) {
+                    onMalformedAsk(requestId, sessionId)
+                }
+            }
+            if (rawType == "assistant.delta" ||
+                rawType == "assistant.reasoning_delta" ||
+                rawType == "tool.update"
+            ) {
+                flushAllStreaming()
+            }
+        }
+
+        private fun dispatch(event: AgentEvent) {
             when (event) {
                 is AgentEvent.AssistantDelta -> {
+                    toolUpdates.flush()
                     if (!canAcceptDelta(event.sessionId)) {
                         flushDeltas()
                         flushReasoning()
-                        continue
+                        return
                     }
                     acceptedAny = true
                     flushReasoning()
@@ -457,37 +470,102 @@ internal class ProtocolEventDecoder(
                 }
                 is AgentEvent.AssistantReasoningDelta -> {
                     flushDeltas()
+                    toolUpdates.flush()
                     if (canAcceptDelta(event.sessionId)) {
                         acceptedAny = true
                         if (event.text.isNotEmpty()) reasoningBuffer.append(event.text)
                     }
                 }
-                else -> {
+                is AgentEvent.ToolUpdate -> {
                     flushDeltas()
                     flushReasoning()
-                    if (isStaleBatch(batchEpoch, event.sessionIdOrNull())) {
-                        // Batch was drained before suppression began (parsed
-                        // during suspension): its events — durable
-                        // (assistant.message, tool.result, …) and ephemeral
-                        // (approval.requested, ask.requested, turn.started, …)
-                        // alike — predate the rewind reload and must not be
-                        // applied on top of it. Pre-rewind approval/ask would
-                        // otherwise surface after unsuppress. Every event
-                        // reaching this guard from a mismatched-epoch batch is
-                        // pre-bump for the target session: assistant.delta /
-                        // reasoning_delta are consumed above (fenced by
-                        // canAcceptDelta), and the only other delta is
-                        // tool.arguments_delta, whose handler has no seq fence
-                        // — exempting it would let a stale pre-rewind fragment
-                        // create a phantom preview row.
-                        continue
-                    }
+                    toolUpdates.append(event)
+                }
+                else -> {
+                    flushAllStreaming()
+                    if (staleBatch(event)) return
                     if (applyEvent(event)) acceptedAny = true
                 }
             }
         }
-        flushDeltas()
-        flushReasoning()
-        return acceptedAny
+
+        private fun staleBatch(event: AgentEvent): Boolean {
+            // Batch was drained before suppression began (parsed during
+            // suspension): its events — durable (assistant.message,
+            // tool.result, …) and ephemeral (approval.requested,
+            // ask.requested, turn.started, …) alike — predate the rewind
+            // reload and must not be applied on top of it. Pre-rewind
+            // approval/ask would otherwise surface after unsuppress.
+            // Every event reaching this guard from a mismatched-epoch
+            // batch is pre-bump for the target session: assistant.delta /
+            // reasoning_delta are consumed above (fenced by
+            // canAcceptDelta), and the only other delta is
+            // tool.arguments_delta, whose handler has no seq fence —
+            // exempting it would let a stale pre-rewind fragment create a
+            // phantom preview row.
+            return isStaleBatch(batchEpoch, event.sessionIdOrNull())
+        }
+
+        private fun flushDeltas() {
+            if (deltaBuffer.isEmpty()) return
+            val text = deltaBuffer.toString()
+            deltaBuffer.setLength(0)
+            appendDelta(text)
+        }
+
+        private fun flushReasoning() {
+            if (reasoningBuffer.isEmpty()) return
+            val text = reasoningBuffer.toString()
+            reasoningBuffer.setLength(0)
+            appendReasoning(text)
+        }
+
+        private fun flushAllStreaming() {
+            flushDeltas()
+            flushReasoning()
+            toolUpdates.flush()
+        }
+    }
+}
+
+/** Coalesces a consecutive run of `tool.update` chunks for one
+ *  (session, call) pair before handing it to the host handler. */
+private class ToolUpdateCoalescer(
+    private val onFlush: (AgentEvent.ToolUpdate) -> Boolean,
+) {
+    private val buffer = StringBuilder()
+    private var sessionId = ""
+    private var callId = ""
+
+    fun append(event: AgentEvent.ToolUpdate) {
+        if (event.text.isEmpty()) {
+            flush()
+            onFlush(event)
+            return
+        }
+        if (buffer.isNotEmpty() && (sessionId != event.sessionId || callId != event.callId)) {
+            flush()
+        }
+        sessionId = event.sessionId
+        callId = event.callId
+        buffer.append(event.text)
+    }
+
+    fun flush() {
+        if (buffer.isEmpty() || callId.isEmpty()) {
+            clear()
+            return
+        }
+        val text = buffer.toString()
+        val session = sessionId
+        val call = callId
+        clear()
+        onFlush(AgentEvent.ToolUpdate(session, call, text))
+    }
+
+    private fun clear() {
+        buffer.setLength(0)
+        sessionId = ""
+        callId = ""
     }
 }
