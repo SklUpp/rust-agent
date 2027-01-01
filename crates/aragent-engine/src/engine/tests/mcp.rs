@@ -490,7 +490,7 @@ async fn mcp_call_fails_closed_when_untrusted_or_rug_pull() {
 
 #[test]
 fn mcp_policy_known_and_overrides() {
-	use crate::policy::Policy as _;
+	use crate::ports::Policy as _;
 	// The scheduler judges via subjects (known=true only when the
 	// tool is in the actor registry); MCP exposed names must also
 	// count as known so Prompt mode can floor them at Ask instead

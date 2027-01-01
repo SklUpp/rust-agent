@@ -49,7 +49,6 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Menu
@@ -338,7 +337,6 @@ private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 64.dp
 private val TOPBAR_CONTEXT_PILL_WIDTH = 136.dp
 private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 6.dp
 private val TOPBAR_CONTEXT_MIN_VISIBLE_FILL = 2.dp
-private const val TOPBAR_CONTEXT_BAR_CORNER_PERCENT = 50
 
 /** TopBar scrim below the bar while the feed can scroll back to older
  *  rows: hairline plus a 10dp fade from the theme scrim token. */
@@ -1070,12 +1068,8 @@ private fun TopBarContextMeter(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
     BoxWithConstraints(
-        modifier = modifier
-            .height(TOPBAR_CONTEXT_BREAKDOWN_HEIGHT)
-            .clip(RoundedCornerShape(percent = TOPBAR_CONTEXT_BAR_CORNER_PERCENT))
-            .background(trackColor),
+        modifier = modifier.height(TOPBAR_CONTEXT_BREAKDOWN_HEIGHT),
     ) {
         val hasUsage = percent > 0 || usedTokens > 0L
         if (!hasUsage) return@BoxWithConstraints
@@ -1695,6 +1689,12 @@ private fun ChatContent(
             // at the error threshold.
             val ctxPercent = state.contextPercent
             val ctxBreakdown = state.contextBreakdown
+            Row(
+                modifier = Modifier
+                    .width(TOPBAR_CONTEXT_PILL_WIDTH)
+                    .height(LocalAragentDimensTokens.current.touchTarget),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             if (ctxPercent != null) {
                 val ctxColor = when {
                     ctxPercent >= TOPBAR_CONTEXT_ERROR_PERCENT -> MaterialTheme.colorScheme.error
@@ -1752,6 +1752,7 @@ private fun ChatContent(
                         maxLines = 1,
                     )
                 }
+            }
             }
             if (state.connected && state.sessionId != null) {
                 val compactDescription = stringResource(R.string.context_compact_action)

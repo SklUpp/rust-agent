@@ -87,5 +87,5 @@ internal fun applyVisualDeltas(
         currentTimeline = result.first
         currentId = result.second
     }
-    return currentTimeline to currentId
+    return currentTimeline to (currentId ?: "")
 }

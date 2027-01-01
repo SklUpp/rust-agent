@@ -755,8 +755,10 @@ fn load_semantic_merge(
 	let connection = open_index_db(dir)?;
 	let load = load_semantic_rows(&connection, model)?;
 	let semantic_keys = semantic_order(query_vector, &load.rows, &load.vectors);
-	let needs_backfill =
-		load.has_missing && (!load.has_any || (lexical_keys.is_empty() && semantic_keys.is_empty()));
+	// Any missing embedding deserves the bounded backfill, not only an
+	// empty result: after the first batch exists a lexical hit must not
+	// starve newer journal events from ever being embedded.
+	let needs_backfill = load.has_missing;
 	let merged = rrf_merge(lexical_keys, &semantic_keys, limit);
 	Ok((merged, load.rows, needs_backfill))
 }
@@ -1459,6 +1461,17 @@ mod tests {
 			"at most one bounded backfill batch per search"
 		);
 		assert_eq!(index_counts(&dir, "s-many").1, SESSION_EMBED_BACKFILL_LIMIT as i64);
+		// A lexical hit must not stop the bounded backfill from covering
+		// events that are still missing embeddings.
+		let _ = store
+			.search("rust", 5, watch_cancel())
+			.await
+			.expect("second search");
+		assert_eq!(
+			index_counts(&dir, "s-many").1,
+			20,
+			"remaining missing events are embedded on the next bounded search"
+		);
 		let _ = fs::remove_dir_all(&dir);
 	}
 

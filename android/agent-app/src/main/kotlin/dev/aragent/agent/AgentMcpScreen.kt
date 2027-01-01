@@ -365,7 +365,7 @@ private fun McpWarningBanner(
         Box(modifier = Modifier.fillMaxWidth()) {
             LeftStripe(
                 color = LocalStatusColors.current.warning,
-                modifier = Alignment.CenterStart,
+                modifier = Modifier.align(Alignment.CenterStart),
             )
             Row(
                 modifier = Modifier.padding(
