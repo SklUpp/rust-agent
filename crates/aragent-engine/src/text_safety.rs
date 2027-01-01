@@ -14,6 +14,12 @@
 //! session is tainted and `memory.allow_from_external_content` is
 //! false, memory writes (`retain`, `memory_edit` update) are blocked
 //! by [`external_content_write_block`] — deletes stay allowed.
+//!
+//! Scope boundary: taint is a property of the owning session's
+//! journal. Cross-session surfaces (`session_search`, `session_export`,
+//! artifacts owned by another session) and user-pasted content are
+//! outside this model; the gate stops the direct fetch-to-memory path,
+//! not whole-system information flow.
 
 use std::borrow::Cow;
 
