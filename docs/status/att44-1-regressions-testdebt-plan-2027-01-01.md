@@ -13,113 +13,120 @@ domain: cross-platform
 - База: HEAD `5fa2399a` (полный патч ATT-44 `b95c0e0b..5fa2399a`, 47
   коммитов, CI `53094954614` 21/21 success).
 - Источник: промпт владельца ATT-44.1 (2027-01-01).
+- Исполнено: HEAD `3b781879`, полный CI `53103166345` (workflow_dispatch;
+  на момент записи in_progress, Rust/Kotlin/JVM jobs green; итог
+  обновляется по завершении).
 
 ## Границы
 
 - Без лишнего рефакторинга.
 - НЕ трогать `preserve-and-continue`, `!emitted` overflow guard и
-  бэклог `PLAN.md`.
+  бэклог `PLAN.md` (не тронуты).
 - Гейты на Termux: `rustfmt`, `ktlint`, `detekt`, `gofmt`,
   `gen-protocol-dto --check`, `enumerate-contracts --check`,
-  `check-docs.py`, `git diff --check`; тяжёлое — CI
-  `workflow_dispatch` (все 21 джоба зелёные).
-- Каждый P1/P2 — с регрессионным тестом.
+  `check-docs.py`, `git diff --check` — зелёные; тяжёлое — CI
+  `workflow_dispatch` (итог по завершении).
+- Каждый P1/P2 — с регрессионным тестом (P2.4/P2.5 точечные — с
+  тестами там, где менялось поведение).
 
 ## Трекер
 
 | Блок | Скоуп | Статус |
 |---|---|---|
-| 1 | P1: баги/регрессии (5 пунктов) | pending |
-| 2 | P2: гонки, парсер, IPC, мелочи, сверка трекера | pending |
-| 3 | Критичный тест-долг (3 пункта) | pending |
+| 1 | P1: баги/регрессии (5 пунктов) | done (5/5 Fixed) |
+| 2 | P2: гонки, парсер, IPC, мелочи, сверка трекера | done (5/5 Fixed) |
+| 3 | Критичный тест-долг (3 пункта) | done (3/3) |
 
 ## Блок 1 — P1
 
-- [ ] 1.1 `HookWarningsBanner` на открытии/создании сессии
-  (`AgentChatViewModel.kt`): `openSessionInternal`/создание сессии
-  синхронизируют `hookWarnings` + `hookPendingNextSession` (из ответа
-  `session.open` или неблокирующий `fetchSessionStatus(sessionId)`
-  после открытия); `confirmHookTrust()`/`setHooksEnabled()` при
-  `applied == false` выставляют `state.error` вместо тихого return.
-  Тест: открытие с `hooks_untrusted` заполняет `state.hookWarnings`;
-  `confirmHookTrust` с ошибкой RPC выставляет `state.error` и не гасит
-  баннер.
-- [ ] 1.2 `PR_SET_PDEATHSIG` гоночный `getppid()` и аудит
-  `spawn_blocking` (`eval_kernel/kernel.rs`,
-  `crates/vendor/brush-core/src/sys/unix/commands.rs`,
-  `crates/pi-sys/src/process.rs`): `parent_pid = std::process::id()`
-  до `pre_exec`; все call-site'ы проверены на запуск долгоживущих
-  детей с эфемерного `spawn_blocking`-потока (Linux/Android
-  `PR_SET_PDEATHSIG` = смерть родительского OS-потока/TID); для
-  `pi-sys` Linux unit-тест; тест, что `eval_kernel` переживает >10 с
-  работы под Tokio.
-- [ ] 1.3 Обход `"dd of="` через `sh -c` / `bash -c` / `eval`
-  (`crates/aragent-engine/src/policy.rs`): `sh`/`bash`/`subprocess.run`
-  и Python `eval`-сниппет с `dd if=img of=disk.img` блокируются; все
-  negative-кейсы (`echo "size of /dev/null"`, `echo of=disk.img`,
-  `dd if=img; echo of=disk.img`) сохранены. Тесты на `sh -c`,
-  `bash -lc`, Python eval-сниппет.
-- [ ] 1.4 Потеря эмбеддинга после `memory_edit(Update)`
-  (`crates/aragent-android/src/memory_store.rs`): после успешного
-  `edit_visible` с изменённым `content` — best-effort пересчёт
-  эмбеддинга одной записи (короткий таймаут + cancel, вне
-  SQLite-транзакции). Тест: 2 записи с эмбеддингами →
-  `memory_edit(Update)` 1-й → `recall` по семантически близкому
-  (лексически отсутствующему) запросу находит обновлённую запись.
-- [ ] 1.5 Ложный `total_lines` в `read_ranges_sync` для файлов > 4 MiB
-  (`crates/aragent-android/src/workspace.rs`,
-  `crates/aragent-engine/src/tools/read.rs`): явный признак
-  незавершённого подсчёта (`total_lines_capped` / `Option<usize>`) и
-  корректный вывод `read`. Тест: `:1-10` из файла > 4 MiB не
-  рапортует «всего 10 строк».
+- [x] 1.1 `HookWarningsBanner` на открытии/создании сессии:
+  fire-and-forget `sessionStatusProbe` после `openSessionInternal` и
+  создание сессии синхронизирует `hookWarnings`/`hookPendingNextSession`
+  (`stateAfterSessionStatusProbe` с session-guard); `confirmHookTrust`
+  (`applyHookTrust`) и `setHooksEnabled` при `applied == false`
+  выставляют `state.error` через `hookActionErrorState`.
+  Коммиты `f0050435`, `67ce90b0`; тесты `Att441VmTest`.
+- [x] 1.2 `PR_SET_PDEATHSIG`: `parent_pid = std::process::id()` до
+  `pre_exec` в `eval_kernel/kernel.rs` и
+  `brush-core/sys/unix/commands.rs`; проверены call-site'ы (дети не
+  стартуют с эфемерного spawn_blocking-потока); Linux-тесты в
+  `pi-sys/src/process.rs` и тест живучести `eval_kernel` >10 c под
+  Tokio. Коммит `420fbbf1`; P3 ревью (Race на pre_exec) —
+  задокументировано, не блокирует.
+- [x] 1.3 Обход `"dd of="` через `sh -c`/`bash -c`/`eval`:
+  `policy.rs` распознаёт интерпретаторы+Pуthon `eval`, разворачивает
+  флаги (`-euo pipefail -c`, `-W ignore -c`), negative-кейсы сохранены.
+  Коммиты `e569ad02`, `b86496d8`; тесты в `policy.rs`.
+- [x] 1.4 Потеря эмбеддинга после `memory_edit(Update)`:
+  best-effort re-embed одной записи вне транзакции (короткий таймаут +
+  cancel); ревью-гонка закрыта: `edit_visible_with_change` возвращает
+  `body_changed` из транзакции (без pre-read), запись вектора идёт
+  через `put_embedding_if_body_unchanged` (проверка body в Immediate-
+  транзакции). Коммиты `b39aaf23`, `bef27135`; тесты
+  `memory_edit_update_reembeds_edited_record_for_semantic_recall`,
+  `memory_edit_update_keeps_edit_when_reembed_fails`,
+  `guarded_put_embedding_skips_stale_body_snapshot`. Ревью SHIP.
+- [x] 1.5 `read_ranges_sync` > 4 MiB: явный признак усечённого подсчёта
+  (`total_lines_capped`), вывод `tools/read.rs` не рапортует «всего 10
+  строк». Коммит `6b4f79bc`; тест в workspace/read.
 
 ## Блок 2 — P2
 
-- [ ] 2.1 `AgentChatViewModel.kt` (утечка staged-файлов при смене
-  сессии): в error-ветке `sendMessage` при
-  `updated.sessionId != sessionId` удалять только `attachments`
-  неудавшейся отправки, никогда `pendingBefore`; в
-  `reconcileQueuedPromptsAfterCancel` удаляемые staged вычислять
-  только при `updated.sessionId == sessionId`. Тест: ошибка
-  `sendMessage` после смены сессии не удаляет `pendingBefore` старой.
-- [ ] 2.2 `MarkdownParser.kt`: закрывающий fence требует
-  `trimmed.substring(fence.second).isBlank()` (```` ````markdown ````
-  внутри ``` и `~~~kotlin` внутри `~~~` не закрывают блок). Тесты в
-  `MarkdownParserTest.kt`.
-- [ ] 2.3 `IAgentService.aidl` / `AgentDiagnosticsScreen.kt` /
-  `AndroidAgentRuntime.kt`: `setVerboseUntil` неблокирующий для UI
-  (`oneway void` или `Dispatchers.IO`); сноска в Diagnostics, что
-  режим применяется к UI и `:server` (роутер требует перезапуска).
-- [ ] 2.4 Мелочи: `tools/find.rs:549` лишняя точка (`note: {warning}`);
-  `android/agent-app/proguard-rules.pro:40`
-  `kotlinx.serialization.KSerializer`; `router-android/router.go:1068`
-  ровно одна схема `http://`/`https://` + тест
-  `http://https://127.0.0.1:8090`.
-- [ ] 2.5 Сверка 2 расхождений трекера: `aragent-cli/src/main.rs`
-  `first_user_text` реально ограничен по длине (иначе ограничить как
-  в `store/journal.rs` + тест); `chat_status_context` в
-  `core/chat-ui` vs `agent-app` строковых ресурсах (унифицировать
-  `%1$s`, если ещё `%1$d%%`).
+- [x] 2.1 staged-файлы при смене сессии: error-ветка `sendMessage`
+  удаляет только `attachments` неудачи при смене сессии (никогда
+  `pendingBefore`); `reconcileQueuedPromptsAfterCancel` удаляет staged
+  только при совпадении `beforeState.sessionId == sessionId ==
+  updated.sessionId`. Коммиты `f0050435`, `3b781879`; тест
+  `cancelReconcileAfterSessionSwitchDeletesNothing` + sendMessage кейс.
+- [x] 2.2 `MarkdownParser.kt`: закрывающий fence требует blank
+  remainder (```` ````markdown ```` внутри ``` и `~~~kotlin` внутри
+  `~~~` не закрывают); зеркалирование в `MarkdownCache.stableBoundary`
+  и `markdownToPlainText` (ревью-находки: backtick в info только у
+  backtick-заборов, P2 `3b781879`). Тесты в `MarkdownParserTest.kt`,
+  `MessageActionBarTest.kt`; ревью SHIP.
+- [x] 2.3 `setVerboseUntil` — `oneway void` в `IAgentService.aidl`,
+  вызов не блокирует UI; сноска в Diagnostics про UI + `:server` и
+  перезапуск для роутера. Коммит `4aad105b`.
+- [x] 2.4 Мелочи: `find.rs` `note: {warning}`; `proguard-rules.pro`
+  `kotlinx.serialization.KSerializer`; `router.go` ровно одна схема
+  `http://`/`https://` + тест `http://https://127.0.0.1:8090`
+  (`router_test.go`). Коммиты в составе среза Att441Misc.
+- [x] 2.5 Сверка трекера: `first_user_text` в `aragent-cli/src/main.rs`
+  ограничен по длине (`c0f688be`, тест); `chat_status_context` в
+  `core/chat-ui` (`%1$s`, совпадает с agent-app; `%1$d%%` дубль
+  удалён) — сверено.
 
 ## Блок 3 — тест-долг
 
-- [ ] 3.1 Выделенный тест `foreground`-гейта overflow-проб
-  (`AgentChatViewModel`): при `foreground == false`
-  `canResyncOverflowNow` = false и фоновые пробы не уходят в runtime.
-- [ ] 3.2 `badgeAnchorTurnId`: чистая
-  `internal fun resolveBadgeAnchorTurnId(...)` в `AgentChatScreen.kt`
-  + unit-тест (валидный anchor, устаревший/выпавший → fallback на
-  последний `TurnFooter`, пустой список).
-- [ ] 3.3 Баннер `confirmHookTrust`: при `running == true` не гасится;
-  при `idle` + ошибке `openSessionInternal` остаётся; при `idle` +
-  успешном `open` снимается.
+- [x] 3.1 Тест foreground-гейта overflow-проб: `overflowResyncEligible`
+  (`canResyncOverflowNow` делегирует) + фоновые пробы не уходят;
+  `Att441VmTest.kt`. Коммит `f0050435`.
+- [x] 3.2 `badgeAnchorTurnId`: чистая `internal fun
+  resolveBadgeAnchorTurnId(...)` в `AgentChatScreen.kt` + unit-тест
+  (валидный anchor, устаревший → fallback, пустой список).
+  Коммит `4aad105b`.
+- [x] 3.3 Баннер `confirmHookTrust`: `running == true` не гасится;
+  idle + ошибка open — остаётся; idle + успех — снимается
+  (`hookTrustReopenEligible`/`hookTrustReopenClearedBanner`).
+  Коммиты `f0050435`, `67ce90b0`; тесты `Att441VmTest.kt`.
 
 ## Верификация
 
-- Локально: `rustfmt --edition 2024 --check`, `ktlint --editorconfig
-  .editorconfig`, detekt jar с baseline, `gofmt`, `gen-protocol-dto
-  --check`, `enumerate-contracts --check`, `check-docs.py`,
-  `git diff --check`.
-- CI: `workflow_dispatch` Android APK, все 21 джоба зелёные.
-- По завершении обновить этот файл и старый
-  `att44-stabilization-plan-2027-01-01.md`, вывести сводку по пунктам.
+- Локально: `rustfmt --edition 2024 --check` (изменённые файлы; для
+  `crates/pi-sys/src/process.rs` stable rustfmt шумит на pre-existing
+  nightly-стиле `struct_field_align_threshold=20` — CI Rust format
+  green), `ktlint --editorconfig .editorconfig` (exit 0),
+  `detekt-cli-1.23.8` с baseline (exit 0), `gofmt` (clean),
+  `gen-protocol-dto --check` OK, `enumerate-contracts --check` OK,
+  `check-docs.py` OK (97 docs), `git diff --check` OK.
+- CI: `workflow_dispatch` `53103166345` на `3b781879` — на момент
+  записи in_progress: green — Detect changed areas, Go router, License,
+  Python/QuickJS eval runtime, native git, Kotlin format/lint, Kotlin
+  compile, Rust format/clippy, Rust host tests (a)/(b), JVM unit tests
+  (ui/json/router-ui/agent-app/chat-ui), Build libaragent_android.so;
+  в работе — Android lint, Agent engine host tests, aragent-cli, Build
+  Aragent APK.
+- Независимое ревью: `ReviewAtt441Deepseek`, `ReviewAtt441Vm`,
+  `ReviewAtt441Memory` — SHIP; P2/P3 закрыты коммитом `3b781879`.
+- Остаточные (б) вне скоупа: stale-put возможен в `backfill`/`retain`
+  (существовало до `bef27135`), Pi P3 race `pre_exec` — не блокеры.
