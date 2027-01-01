@@ -66,6 +66,10 @@ pub const EMBED_BACKFILL_LIMIT: usize = 8;
 /// Wall-clock budget for one lazy backfill embedding call. On expiry the
 /// caller silently falls back to its lexical FTS result.
 pub const EMBED_BACKFILL_BUDGET: Duration = Duration::from_secs(3);
+/// Wall-clock budget for the best-effort single-record re-embed after a
+/// content-changing `memory_edit(Update)`. On expiry or failure the edit
+/// is kept and the record simply has no stored embedding.
+pub const EMBED_EDIT_REEMBED_BUDGET: Duration = Duration::from_secs(3);
 /// Character cap for one embedding input text.
 const EMBED_INPUT_CHARS: usize = 4000;
 /// Token cap for one FTS query tokenization.
@@ -825,9 +829,10 @@ impl MemoryStore {
 	/// sanitized body; finite confidence in `0.0..=1.0` — never clamped),
 	/// so a rejected edit can never leave a half-applied write behind. A
 	/// body change invalidates stored embeddings in the same transaction;
-	/// they are recomputed lazily by the next hybrid-recall backfill. A
-	/// confidence-only change keeps the (still valid) embedding and does
-	/// not bump `updated_at`.
+	/// they are recomputed lazily by the next hybrid-recall backfill. An
+	/// unchanged body (or a confidence-only change) keeps the (still
+	/// valid) embedding; the confidence-only case also does not bump
+	/// `updated_at`.
 	pub fn edit_visible(
 		&self,
 		id: &str,
@@ -866,6 +871,9 @@ impl MemoryStore {
 			let current = load_record(&transaction, &id)?
 				.ok_or_else(|| MemoryStoreError::NotFound("memory record not found".to_string()))?;
 			ensure_visible(&current, cwd)?;
+			let body_changed = body
+				.as_deref()
+				.is_some_and(|body_text| body_text != current.body.as_str());
 			let mut dedupe_key: Option<String> = None;
 			if let Some(body_text) = body.as_deref() {
 				let key = record_dedupe_key(
@@ -911,7 +919,7 @@ impl MemoryStore {
 				},
 				(None, None) => {},
 			}
-			if body.is_some() {
+			if body_changed {
 				transaction
 					.execute("DELETE FROM memory_embeddings WHERE memory_id = ?1", params![id])?;
 			}
@@ -2282,7 +2290,7 @@ impl MemoryPort for SqliteMemoryPort {
 		let id = id.to_string();
 		let content = content.map(str::to_string);
 		let replacement_id = replacement_id.map(str::to_string);
-		self
+		let (message, pending_embed) = self
 			.run_blocking(move |store| match op {
 				MemoryEditOp::Update => {
 					if content.is_none() && importance.is_none() {
@@ -2302,16 +2310,31 @@ impl MemoryPort for SqliteMemoryPort {
 							"importance must be a finite number in 0.0..=1.0",
 						));
 					}
-					store
+					// Capture the pre-edit body so an unchanged body can
+					// skip the re-embed below (its embedding stays valid).
+					// A failed pre-read is ignored: `edit_visible` then
+					// surfaces the authoritative not-found/visibility error.
+					let previous_body = store
+						.get_visible(&id, cwd.as_deref())
+						.ok()
+						.map(|record| record.body);
+					let record = store
 						.edit_visible(&id, cwd.as_deref(), content.as_deref(), importance)
 						.map_err(port_error)?;
-					Ok(format!("Memory {id} updated."))
+					let changed =
+						content.is_some() && previous_body.as_deref() != Some(record.body.as_str());
+					let pending_embed = if changed {
+						Some((record.id.clone(), embedding_document_text(&record)))
+					} else {
+						None
+					};
+					Ok((format!("Memory {id} updated."), pending_embed))
 				},
 				MemoryEditOp::Forget => {
 					store
 						.delete_visible(&id, cwd.as_deref())
 						.map_err(port_error)?;
-					Ok(format!("Memory {id} forgotten."))
+					Ok((format!("Memory {id} forgotten."), None))
 				},
 				MemoryEditOp::Invalidate => {
 					let Some(replacement) = replacement_id
@@ -2326,10 +2349,41 @@ impl MemoryPort for SqliteMemoryPort {
 					store
 						.set_consolidated_into_visible(&id, cwd.as_deref(), Some(replacement))
 						.map_err(port_error)?;
-					Ok(format!("Memory {id} invalidated (consolidated into {replacement})."))
+					Ok((format!("Memory {id} invalidated (consolidated into {replacement})."), None))
 				},
 			})
+			.await?;
+		// Best-effort re-embed of the single edited record, computed
+		// outside the SQLite transaction and stored after the commit
+		// (mirroring `retain`): without it the invalidated embedding would
+		// suppress lazy backfill whenever any other embedding exists, and
+		// the edited record would drop out of semantic recall. Failures,
+		// timeouts and cancellation never roll the edit back; the record
+		// simply keeps the invalidated (no-embedding) state.
+		if let Some((record_id, text)) = pending_embed
+			&& !is_cancelled(&cancel)
+			&& let Some(info) = self.embeddings.info()
+		{
+			let vectors = match tokio::time::timeout(
+				EMBED_EDIT_REEMBED_BUDGET,
+				embed_with_timeout(&self.embeddings, EmbedKind::Document, vec![text], &cancel),
+			)
 			.await
+			{
+				Ok(Ok(vectors)) => vectors,
+				Ok(Err(_)) | Err(_) => Vec::new(),
+			};
+			if vectors.len() == 1 {
+				let model = info.model;
+				let _ = self
+					.run_blocking(move |store| {
+						let _ = store.put_embedding(&record_id, &model, &vectors[0]);
+						Ok(())
+					})
+					.await;
+			}
+		}
+		Ok(message)
 	}
 }
 
@@ -3683,6 +3737,198 @@ mod tests {
 				.is_empty(),
 			"rejected body never landed"
 		);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn memory_edit_update_reembeds_edited_record_for_semantic_recall() {
+		let dir = temp_dir();
+		let embedding = Arc::new(FixedEmbeddingPort::new(&[1.0, 0.0, 0.0]));
+		let port = SqliteMemoryPort::with_embeddings(dir.clone(), embedding.clone());
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let items = vec![
+			MemoryItem { content: "alpha rocket checklist".to_string(), context: None },
+			MemoryItem { content: "beta ocean checklist".to_string(), context: None },
+		];
+		assert_eq!(
+			port
+				.retain(None, &items, cancel.clone())
+				.await
+				.expect("retain"),
+			2
+		);
+		let (first_id, second_id) = {
+			let store = port.open_store().expect("store");
+			let first = store.recall("alpha", None, None).expect("first");
+			let second = store.recall("beta", None, None).expect("second");
+			assert_eq!(first.len(), 1);
+			assert_eq!(second.len(), 1);
+			let stored = store
+				.load_visible_embeddings(None, "test-model")
+				.expect("load embeddings")
+				.expect("under caps");
+			assert_eq!(stored.len(), 2, "both records embedded before the edit");
+			(first[0].id.clone(), second[0].id.clone())
+		};
+		let inputs_before = embedding
+			.inputs
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.len();
+
+		let message = port
+			.memory_edit(
+				None,
+				MemoryEditOp::Update,
+				&first_id,
+				Some("gamma satellite telemetry"),
+				None,
+				None,
+				cancel.clone(),
+			)
+			.await
+			.expect("edit");
+		assert_eq!(message, format!("Memory {first_id} updated."));
+		{
+			let inputs = embedding
+				.inputs
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clone();
+			assert_eq!(inputs.len(), inputs_before + 1, "exactly one re-embed: {inputs:?}");
+			assert_eq!(inputs.last().map(String::as_str), Some("gamma satellite telemetry"));
+			let kinds = embedding
+				.kinds
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clone();
+			assert_eq!(kinds.last(), Some(&EmbedKind::Document));
+		}
+		let record = port
+			.get(None, &first_id, cancel.clone())
+			.await
+			.expect("get")
+			.expect("edited record present");
+		assert_eq!(record.body, "gamma satellite telemetry");
+
+		// "zebra" is lexically absent from every body: only semantic recall
+		// can find the edited record, and only if the edit re-embedded it
+		// (the other record's embedding alone would suppress backfill).
+		let hits = port
+			.recall(None, "zebra", cancel.clone())
+			.await
+			.expect("recall");
+		assert_eq!(hits.len(), 2, "edited record kept semantic coverage: {hits:?}");
+		assert!(
+			hits
+				.iter()
+				.any(|hit| hit.id == first_id && hit.body == "gamma satellite telemetry"),
+			"{hits:?}"
+		);
+		assert!(hits.iter().any(|hit| hit.id == second_id), "{hits:?}");
+
+		// Unchanged-content and importance-only edits skip the re-embed and
+		// keep the still-valid embedding.
+		let inputs_before = embedding
+			.inputs
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.len();
+		port
+			.memory_edit(
+				None,
+				MemoryEditOp::Update,
+				&first_id,
+				Some("gamma satellite telemetry"),
+				None,
+				None,
+				cancel.clone(),
+			)
+			.await
+			.expect("unchanged edit");
+		port
+			.memory_edit(None, MemoryEditOp::Update, &first_id, None, Some(0.5), None, cancel.clone())
+			.await
+			.expect("importance-only edit");
+		{
+			let inputs = embedding
+				.inputs
+				.lock()
+				.unwrap_or_else(std::sync::PoisonError::into_inner)
+				.clone();
+			assert_eq!(inputs.len(), inputs_before, "unchanged edits never re-embed: {inputs:?}");
+			let store = port.open_store().expect("store");
+			let stored = store
+				.load_visible_embeddings(None, "test-model")
+				.expect("load embeddings")
+				.expect("under caps");
+			assert_eq!(stored.len(), 2, "valid embeddings preserved: {stored:?}");
+			assert!(stored.iter().any(|entry| entry.memory_id == first_id), "{stored:?}");
+		}
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn memory_edit_update_keeps_edit_when_reembed_fails() {
+		let dir = temp_dir();
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		let good = SqliteMemoryPort::with_embeddings(
+			dir.clone(),
+			Arc::new(FixedEmbeddingPort::new(&[1.0, 0.0, 0.0])),
+		);
+		let items = vec![
+			MemoryItem { content: "alpha rocket checklist".to_string(), context: None },
+			MemoryItem { content: "beta ocean checklist".to_string(), context: None },
+		];
+		assert_eq!(
+			good
+				.retain(None, &items, cancel.clone())
+				.await
+				.expect("retain"),
+			2
+		);
+		let first_id = {
+			let store = good.open_store().expect("store");
+			let first = store.recall("alpha", None, None).expect("first");
+			assert_eq!(first.len(), 1);
+			first[0].id.clone()
+		};
+
+		// Document embedding fails after the edit commits: the edit is kept
+		// (best-effort) and the edited record keeps the invalidated
+		// no-embedding state while the untouched record keeps its vector.
+		let failing = SqliteMemoryPort::with_embeddings(
+			dir.clone(),
+			Arc::new(FixedEmbeddingPort::failing_documents(&[1.0, 0.0, 0.0])),
+		);
+		let message = failing
+			.memory_edit(
+				None,
+				MemoryEditOp::Update,
+				&first_id,
+				Some("gamma satellite telemetry"),
+				None,
+				None,
+				cancel.clone(),
+			)
+			.await
+			.expect("edit kept despite re-embed failure");
+		assert_eq!(message, format!("Memory {first_id} updated."));
+		let record = failing
+			.get(None, &first_id, cancel.clone())
+			.await
+			.expect("get")
+			.expect("edited record present");
+		assert_eq!(record.body, "gamma satellite telemetry");
+		{
+			let store = failing.open_store().expect("store");
+			let stored = store
+				.load_visible_embeddings(None, "test-model")
+				.expect("load embeddings")
+				.expect("under caps");
+			assert_eq!(stored.len(), 1, "only the untouched record stays embedded: {stored:?}");
+			assert!(!stored.iter().any(|entry| entry.memory_id == first_id), "{stored:?}");
+		}
 		let _ = fs::remove_dir_all(&dir);
 	}
 
