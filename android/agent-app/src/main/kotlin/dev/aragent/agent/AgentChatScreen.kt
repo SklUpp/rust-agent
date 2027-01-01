@@ -912,7 +912,15 @@ fun AgentChatScreen(
                             )
                         }
                     }
-                    else -> ChatContent(
+                    else -> CompositionLocalProvider(
+                        LocalToolQuote provides { text ->
+                            viewModel.quoteMessageText(text)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(quotedMessage)
+                            }
+                        },
+                    ) {
+                        ChatContent(
                         state = state,
                         viewModel = viewModel,
                         menuActions = menuActions,
@@ -960,7 +968,8 @@ fun AgentChatScreen(
                                 )
                             }
                         },
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -1967,12 +1976,6 @@ private fun ChatContent(
                         followState = FollowState.USER_INSPECTING
                     }
                     followDetachedFromBottom = true
-                },
-                LocalToolQuote provides { text ->
-                    viewModel.quoteMessageText(text)
-                    scope.launch {
-                        snackbarHostState.showSnackbar(quotedMessage)
-                    }
                 },
             ) {
             val feedCacheWindow = remember {
