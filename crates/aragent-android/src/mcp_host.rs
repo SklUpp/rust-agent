@@ -43,9 +43,10 @@ use std::{
 
 use aragent_mcp::{
 	ConfigError, ConfigTrust, ConnectOptions, ContentChunk, EnvTokenProvider, McpClient, McpError,
-	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, Taint, TokenProvider, ToolBudget,
-	ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy, clean_external_text,
-	exposed_tool_name, parse_mcp_json, parse_mcp_toml_full, server_snapshot_hash_with_global,
+	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, TaggedText, Taint, TokenProvider,
+	ToolBudget, ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy,
+	clean_external_text, exposed_tool_name, parse_mcp_json, parse_mcp_toml_full,
+	server_snapshot_hash_with_global,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};

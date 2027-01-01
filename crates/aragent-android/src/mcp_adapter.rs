@@ -70,17 +70,13 @@ impl AndroidMcpPort {
 			let host = self.host.lock().await;
 			match server {
 				Some(id) => {
-					if host.servers.contains_key(id) {
+					if host.has_server(id) {
 						vec![id.to_owned()]
 					} else {
 						Vec::new()
 					}
 				},
-				None => {
-					let mut ids: Vec<String> = host.servers.keys().cloned().collect();
-					ids.sort();
-					ids
-				},
+				None => host.server_ids(),
 			}
 		};
 		let mut guards = Vec::with_capacity(ids.len());
