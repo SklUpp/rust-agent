@@ -2177,8 +2177,13 @@ class AgentChatViewModel(
             try {
                 openSessionInternal(sessionId)
                 // The reopened actor now composes the trusted snapshot;
-                // only now is the stale untrusted banner cleared.
-                if (_state.value.sessionId == sessionId) dismissHookWarnings()
+                // only now is the stale untrusted banner cleared. A
+                // failed reopen (ok:false / empty snapshot) returns
+                // normally with state.error set — keep the banner.
+                val current = _state.value
+                if (current.sessionId == sessionId && current.error == null) {
+                    dismissHookWarnings()
+                }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
