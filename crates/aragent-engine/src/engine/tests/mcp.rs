@@ -910,3 +910,269 @@ async fn mcp_rpc_rejects_malformed_params() {
 		"malformed params never reach the port"
 	);
 }
+
+fn two_call_response() -> ModelResponse {
+	ModelResponse {
+		text:          String::new(),
+		tool_calls:    vec![
+			ToolCall {
+				id:                "c1".to_string(),
+				name:              "mcp__fs__read".to_string(),
+				arguments:         json!({"path": "a.txt"}),
+				thought_signature: None,
+			},
+			ToolCall {
+				id:                "c2".to_string(),
+				name:              "mcp__fs__read".to_string(),
+				arguments:         json!({"path": "b.txt"}),
+				thought_signature: None,
+			},
+		],
+		reasoning:     String::new(),
+		usage:         None,
+		finish_reason: Some("tool_calls".to_string()),
+	}
+}
+
+async fn two_call_prompt_host(
+	state: Arc<Mutex<FakeMcpState>>,
+	approval: Arc<dyn ApprovalPort>,
+) -> (Arc<AppHost>, Arc<Mutex<Vec<AgentEvent>>>, String) {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let mut responses = std::collections::VecDeque::new();
+	responses.push_back(two_call_response());
+	responses.push_back(scripted_response("done", None));
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		prompt_policy(),
+		approval,
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	host.set_mcp(Some(Arc::new(FakeMcpPort::new(state))));
+	let session_id = create_session(&host).await;
+	(host, sink_events, session_id)
+}
+
+#[tokio::test]
+async fn mcp_two_call_batch_allowed_in_prompt_mode() {
+	// P1 regression: two consecutive MCP calls must take the gated
+	// sequential path (Exclusive) and prompt per call.
+	let state = callable_state();
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+	});
+	let prompts = Arc::clone(&approval.prompts);
+	let (host, sink_events, session_id) = two_call_prompt_host(state.clone(), approval).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read both", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert_eq!(prompts.lock().expect("prompts").len(), 2, "one approval per MCP call");
+	let calls = state.lock().expect("state").calls.clone();
+	assert_eq!(calls.len(), 2, "both calls reached port: {calls:?}");
+	assert!(calls.iter().all(|(_, name, _)| name == "read"));
+}
+
+#[tokio::test]
+async fn mcp_two_call_batch_fails_closed_on_rug_pull() {
+	// P1 regression: a rug-pull landing before a two-call step must
+	// deny both slots without reaching the port, even though the
+	// stale proxies remain in the actor registry.
+	let state = callable_state();
+	state.lock().expect("state").rug_pull = true;
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+	});
+	let prompts = Arc::clone(&approval.prompts);
+	let (host, sink_events, session_id) = two_call_prompt_host(state.clone(), approval).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read both", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert!(state.lock().expect("state").calls.is_empty(), "blocked batch never reaches port");
+	assert!(prompts.lock().expect("prompts").is_empty(), "gate runs before approval");
+	let results = tool_result_texts(&sink_events.lock().expect("events"));
+	assert!(
+		results.iter().filter(|t| t.contains("rug pull")).count() >= 2,
+		"both slots denied with rug-pull reason: {results:?}"
+	);
+}
+
+fn mcp_actor(
+	state: Arc<Mutex<FakeMcpState>>,
+	policy: Arc<dyn Policy>,
+	approval: Arc<dyn ApprovalPort>,
+) -> SessionActor {
+	let mut actor = xd_actor(policy, approval);
+	actor.mcp = Arc::new(FakeMcpPort::new(Arc::clone(&state)));
+	// Stale proxy deliberately registered: the gate, not the
+	// registry, must decide callability.
+	let registry =
+		crate::tools::registry_with_mcp_tools((*actor.registry).clone(), vec![exposed("fs", "read")]);
+	actor.registry = Arc::new(registry);
+	actor
+}
+
+#[tokio::test]
+async fn mcp_nested_xd_allowed_when_trusted() {
+	let state = callable_state();
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+	});
+	let prompts = Arc::clone(&approval.prompts);
+	let mut actor = mcp_actor(state.clone(), prompt_policy(), approval);
+	let (_tx, cancel) = watch::channel(false);
+	let outcome = actor
+		.execute_tool_inner(
+			"write",
+			&json!({"path": "xd://mcp__fs__read", "content": "{\"path\":\"a.txt\"}"}),
+			&cancel,
+			"outer-1",
+		)
+		.await
+		.expect("trusted nested call runs");
+	assert!(outcome.ok, "nested result ok: {outcome:?}");
+	assert_eq!(prompts.lock().expect("prompts").len(), 1, "nested prompt shown");
+	assert_eq!(state.lock().expect("state").calls, vec![(
+		"fs".to_string(),
+		"read".to_string(),
+		json!({"path": "a.txt"})
+	)]);
+}
+
+#[tokio::test]
+async fn mcp_nested_xd_fails_closed_on_rug_pull_and_untrusted() {
+	for (label, mutate) in [
+		("rug_pull", |s: &mut FakeMcpState| s.rug_pull = true),
+		("untrusted", |s: &mut FakeMcpState| s.trusted = false),
+	] {
+		let state = callable_state();
+		mutate(&mut state.lock().expect("state"));
+		let mut actor = mcp_actor(
+			state.clone(),
+			prompt_policy(),
+			Arc::new(RecordingApproval {
+				prompts:  Arc::new(Mutex::new(Vec::new())),
+				decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+			}),
+		);
+		let (_tx, cancel) = watch::channel(false);
+		let error = actor
+			.execute_tool_inner(
+				"write",
+				&json!({"path": "xd://mcp__fs__read", "content": "{\"path\":\"a.txt\"}"}),
+				&cancel,
+				"outer-1",
+			)
+			.await
+			.expect_err("nested call must fail closed");
+		assert_eq!(error.code, ErrorCode::Denied, "{label}: {error:?}");
+		assert!(
+			state.lock().expect("state").calls.is_empty(),
+			"{label}: port never called via xd://"
+		);
+	}
+}
+
+#[tokio::test]
+async fn mcp_nested_xd_denied_without_prompt_mode() {
+	// Even with a callable roster and Allow policy, `xd://` MCP
+	// dispatch must require Prompt mode (interactive approval),
+	// mirroring depth-0.
+	let state = callable_state();
+	let mut actor = mcp_actor(state.clone(), Arc::new(AllowPolicy), Arc::new(AllowApproval));
+	let (_tx, cancel) = watch::channel(false);
+	let error = actor
+		.execute_tool_inner(
+			"write",
+			&json!({"path": "xd://mcp__fs__read", "content": "{\"path\":\"a.txt\"}"}),
+			&cancel,
+			"outer-1",
+		)
+		.await
+		.expect_err("non-Prompt nested MCP must be denied");
+	assert_eq!(error.code, ErrorCode::Denied);
+	assert!(state.lock().expect("state").calls.is_empty());
+}
+
+#[tokio::test]
+async fn mcp_set_tool_registry_clears_stale_cache() {
+	// P3: override → refresh (caches override) →
+	// set_tool_registry(None) → next open must rebuild
+	// default+MCP, never reuse the stale override cache.
+	let state = callable_state();
+	let host =
+		host_with_mcp(Arc::clone(&state), Arc::new(AllowPolicy), Arc::new(AllowApproval), Vec::new());
+	let tiny = Arc::new(crate::ports::ToolRegistry::new(Vec::new()));
+	host.set_tool_registry(Some(Arc::clone(&tiny)));
+	let cached = host
+		.refresh_mcp_registry()
+		.await
+		.expect("refresh under override");
+	assert_eq!(cached.definitions().len(), 0, "override returned as-is");
+	host.set_tool_registry(None);
+	let rebuilt = host
+		.refresh_mcp_registry()
+		.await
+		.expect("rebuild after clear");
+	let names = definition_names(&rebuilt);
+	assert!(names.contains(&"mcp__fs__read".to_string()), "MCP rebuilt: {names:?}");
+	assert!(names.contains(&"read".to_string()), "builtins back: {names:?}");
+	assert!(names.len() > 1, "not the stale empty override: {names:?}");
+}
+
+#[test]
+fn mcp_subagents_are_excluded_from_mcp_tools() {
+	// P2 decision: subagents are MCP-excluded — no role ever names
+	// `mcp__*`, so children never receive proxies or a live port.
+	for role in [
+		crate::tools::AgentRole::Main,
+		crate::tools::AgentRole::Explorer,
+		crate::tools::AgentRole::Reviewer,
+	] {
+		for depth in [0u32, 1, 9] {
+			let names = role.allowed_tool_names(depth, 3);
+			assert!(
+				!names.iter().any(|n| n.starts_with("mcp__")),
+				"{role:?} depth {depth} must not name MCP tools: {names:?}"
+			);
+		}
+	}
+}
+
+#[test]
+fn mcp_summary_cap_bounds_live_but_not_approval() {
+	// P3: the 160-byte live summary stays bounded for MCP calls;
+	// the 2000-byte approval path still carries full arguments.
+	let registry =
+		crate::tools::registry_with_mcp_tools(crate::tools::default_registry(), vec![exposed(
+			"fs", "read",
+		)]);
+	let big = json!({"path": "x".repeat(5000)});
+	let live = crate::args::summarize_tool_with(&registry, "mcp__fs__read", &big);
+	assert!(live.len() <= 160 + "\n… [truncated]".len(), "live bounded: {}", live.len());
+	assert!(!live.contains(&"x".repeat(200)), "live truncated: {live}");
+	let approval = crate::args::approval_prompt_text_with(&registry, "mcp__fs__read", &big);
+	assert!(approval.contains(&"x".repeat(5000)), "approval keeps full args");
+}
