@@ -66,7 +66,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -121,8 +120,20 @@ internal fun composerCanSend(
 internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
     wasVisible && !isVisible
 
-/** Painted send/stop chip inside the 48dp touch target. */
-private val COMPOSER_SEND_VISUAL_SIZE = 32.dp
+/** Painted send/stop chip inside the 48dp touch target. The attach
+ *  (`+`) button paints the same 32dp tonal circle so both row-end
+ *  controls share one visual size, one centering rule, and one edge
+ *  inset: (48-32)/2 = 8dp inside the touch target. Modern M3 keeps a
+ *  48dp minimum interactive target while the filled container stays
+ *  smaller (`minimumInteractiveComponentSize` + an explicit container
+ *  size); here the [IconButton] owns the target and the inner circle
+ *  owns the fill, with no padding hacks distorting either box. */
+internal val COMPOSER_SEND_VISUAL_SIZE = 32.dp
+
+/** Symmetric inset of the painted control circle inside the touch
+ *  target: (touch − visual) / 2 on each side. */
+internal fun composerControlVisualInset(touchTarget: Dp, visualSize: Dp): Dp =
+    (touchTarget - visualSize) / 2
 
 /** One face-swapping primary button: aborting spinner while cancelling, a
  *  stop affordance while streaming an empty draft, otherwise send/steer
@@ -404,12 +415,21 @@ fun ChatComposerCore(
                         },
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                         decorationBox = { innerTextField ->
+                            // Center-aligned in the 48dp minimum slot:
+                            // the single-line text (and the placeholder
+                            // sharing its Box) then centers exactly on
+                            // the attach/send icon centers, which sit in
+                            // 48dp Bottom-aligned slots of one-line
+                            // height. Symmetric vertical padding keeps
+                            // that centering; Bottom alignment here was
+                            // the old half-line offset the buttons
+                            // compensated with an ad-hoc bottom pad.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
                                     .padding(vertical = LocalAragentSpacingTokens.current.sm),
-                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
+                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
@@ -426,7 +446,14 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    // 32dp painted chip inside the 48dp touch target.
+                    // 32dp painted chip centered in the 48dp touch
+                    // target. No padding on the IconButton: padding
+                    // after `size(48)` shrinks the content box
+                    // asymmetrically and shoves the chip off-center
+                    // (the old bottom-pad hack); centering comes from
+                    // the button itself, and the glyphs carry an
+                    // explicit iconMd size so they sit well inside the
+                    // circle instead of touching its edge.
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -456,7 +483,6 @@ fun ChatComposerCore(
                         },
                         modifier = Modifier
                             .size(LocalAragentDimensTokens.current.touchTarget)
-                            .padding(bottom = LocalAragentSpacingTokens.current.xs)
                             .then(
                                 if (action == ComposerAction.Cancelling) {
                                     Modifier.semantics {
@@ -470,7 +496,6 @@ fun ChatComposerCore(
                         Box(
                             modifier = Modifier
                                 .size(COMPOSER_SEND_VISUAL_SIZE)
-                                .clip(CircleShape)
                                 .background(actionContainer, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -494,6 +519,7 @@ fun ChatComposerCore(
                                         AragentIcons.Outlined.Stop,
                                         contentDescription = stringResource(R.string.stop_turn),
                                         tint = actionTint,
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                                     )
                                     ComposerAction.Send -> Icon(
                                         Icons.AutoMirrored.Rounded.Send,
@@ -501,6 +527,7 @@ fun ChatComposerCore(
                                             if (streaming) R.string.steer_message else R.string.send,
                                         ),
                                         tint = actionTint,
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                                     )
                                 }
                             }
@@ -624,17 +651,38 @@ private fun ComposerImportMenu(
     onAttachFile: (() -> Unit)?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val attachContainer = if (enabled) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val attachTint = if (enabled) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        LocalAragentColors.current.disabled
+    }
     Box {
+        // Same painted-circle treatment as the send chip: a 32dp
+        // tonal circle centered in the 48dp touch target, so `+` and
+        // send align to the text line and share the edge inset.
         IconButton(
             onClick = { menuOpen = true },
             enabled = enabled,
             modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
         ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.Plus,
-                contentDescription = stringResource(R.string.attach),
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            Box(
+                modifier = Modifier
+                    .size(COMPOSER_SEND_VISUAL_SIZE)
+                    .background(attachContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.Plus,
+                    contentDescription = stringResource(R.string.attach),
+                    tint = attachTint,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         DropdownMenu(
             expanded = menuOpen,

@@ -1,3 +1,5 @@
+@file:Suppress("TooManyFunctions")
+
 package dev.aragent.core.chatui
 
 import androidx.compose.animation.core.RepeatMode
@@ -150,6 +152,44 @@ internal val ChatStatusBarTouchMinHeight = 48.dp
  *  space and never overlays the model chip text. */
 internal val ChatStatusBarIndicatorSlotWidth = 24.dp
 
+/** Tonal family for the permission pill background, mapped from the
+ *  wire mode by [permissionModeTone] so the color choice stays
+ *  unit-testable without a composition. */
+internal enum class PermissionModeTone { Danger, Warning, Primary, Neutral }
+
+/** Mode-dependent tone for the permission pill: permissive `yolo`
+ *  reads danger, `accept` cautions, `prompt` is the primary action,
+ *  and `readonly`/unknown values stay neutral. */
+internal fun permissionModeTone(mode: String): PermissionModeTone =
+    when (permissionModeLabelKey(mode)) {
+        "yolo" -> PermissionModeTone.Danger
+        "accept" -> PermissionModeTone.Warning
+        "prompt" -> PermissionModeTone.Primary
+        else -> PermissionModeTone.Neutral
+    }
+
+/** Raw thinking-level text for the status-bar indicator: the wire
+ *  value verbatim (trimmed), never the localized label. The dropdown
+ *  rows keep [thinkingLevelLabel]; only this trigger is unlocalized. */
+internal fun thinkingLevelDisplayText(level: String): String = level.trim()
+
+/** Idle halo breathing bounds (slow alpha/scale pulse, §1c). */
+private const val IDLE_HALO_BREATH_MS = 1800
+private const val IDLE_HALO_MIN_ALPHA = 0.12f
+private const val IDLE_HALO_MAX_ALPHA = 0.28f
+private const val IDLE_HALO_MIN_SCALE = 0.92f
+private const val IDLE_HALO_MAX_SCALE = 1.15f
+
+/** Halo alpha for a normalized breath value in [0,1] (clamped). */
+internal fun idleHaloAlpha(breath: Float): Float =
+    IDLE_HALO_MIN_ALPHA +
+        (IDLE_HALO_MAX_ALPHA - IDLE_HALO_MIN_ALPHA) * breath.coerceIn(0f, 1f)
+
+/** Halo scale for a normalized breath value in [0,1] (clamped). */
+internal fun idleHaloScale(breath: Float): Float =
+    IDLE_HALO_MIN_SCALE +
+        (IDLE_HALO_MAX_SCALE - IDLE_HALO_MIN_SCALE) * breath.coerceIn(0f, 1f)
+
 /** Working-state dot pulse half-period (alpha/scale breathe). */
 private const val WORKING_PULSE_MS = 700
 private const val WORKING_PULSE_MIN_ALPHA = 0.35f
@@ -213,25 +253,7 @@ fun ChatStatusBar(
             contentAlignment = Alignment.Center,
         ) {
             when (indicatorState) {
-                ComposerIndicatorState.Idle -> Box(
-                    modifier = Modifier
-                        .size(13.dp)
-                        .background(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f),
-                            shape = CircleShape,
-                        )
-                        .semantics { contentDescription = statusDescription },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                shape = CircleShape,
-                            ),
-                    )
-                }
+                ComposerIndicatorState.Idle -> IdleStatusIndicator(statusDescription)
                 ComposerIndicatorState.Working -> {
                     val reduceMotion = rememberReduceMotion()
                     val transition = rememberInfiniteTransition(label = "workingPulse")
@@ -302,16 +324,63 @@ fun ChatStatusBar(
     }
 }
 
+/** Idle marker: a slow breathing halo around a steady core dot —
+ *  expressive but calm, and fully static (mid-breath) when the
+ *  system Reduce Motion flag is on. The working pulse above keeps
+ *  its own faster, stronger treatment. */
+@Composable
+@Suppress("FunctionNaming")
+private fun IdleStatusIndicator(description: String) {
+    val reduceMotion = rememberReduceMotion()
+    val transition = rememberInfiniteTransition(label = "idleBreath")
+    val breath by transition.animateFloat(
+        initialValue = if (reduceMotion) 0.5f else 0f,
+        targetValue = if (reduceMotion) 0.5f else 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = IDLE_HALO_BREATH_MS),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "idleHaloBreath",
+    )
+    Box(
+        modifier = Modifier
+            .size(13.dp)
+            .graphicsLayer {
+                val haloScale = idleHaloScale(breath)
+                scaleX = haloScale
+                scaleY = haloScale
+            }
+            .background(
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                    alpha = idleHaloAlpha(breath),
+                ),
+                shape = CircleShape,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    shape = CircleShape,
+                ),
+        )
+    }
+}
+
 /** Permission modes offered by the status-bar dropdown (wire names
  *  shared with the engine `PermissionMode` presets). */
 val CHAT_PERMISSION_MODES: List<String> = listOf("yolo", "accept", "prompt", "readonly")
 
 /**
- * Thinking level shown next to the model as an icon-only trigger: the
- * Psychology glyph carries the localized level label as its content
- * description; tapping opens a dropdown listing the model's extracted
- * levels plus a custom entry forwarded verbatim to the router as
- * `reasoning_effort`. Without a callback the icon is inert.
+ * Thinking level shown next to the model as a text trigger: the raw
+ * wire value (`high`, a custom token, …) inside the rounded pill —
+ * deliberately unlocalized (owner), unlike the dropdown rows, which
+ * keep their localized labels. Tapping opens a dropdown listing the
+ * model's extracted levels plus a custom entry forwarded verbatim to
+ * the router as `reasoning_effort`. Without a callback it is inert.
  */
 @Composable
 @Suppress("FunctionNaming", "LongMethod")
@@ -320,7 +389,7 @@ private fun ThinkingLevelSegment(
     thinkingLevels: List<String>,
     onThinkingLevelChange: ((String) -> Unit)?,
 ) {
-    val description = thinkingLevelLabel(level)
+    val description = thinkingLevelDisplayText(level)
     if (onThinkingLevelChange == null) {
         Box(
             modifier = Modifier
@@ -334,11 +403,13 @@ private fun ThinkingLevelSegment(
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Psychology,
-                    contentDescription = description,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.labelMedium.tnum,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { contentDescription = description },
                 )
             }
         }
@@ -362,11 +433,12 @@ private fun ThinkingLevelSegment(
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.Psychology,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.labelMedium.tnum,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -476,9 +548,10 @@ private fun ModelZone(
 
 /**
  * Right-side permission-mode trigger: the action-permission
- * mechanism as a Security icon whose content description is the
- * localized mode label, visually separate from the thinking icon
- * next to the model. With [onPermissionModeChange] it opens the
+ * mechanism as a Security icon on a mode-toned pill (see
+ * [permissionModeTone]) whose content description is the localized
+ * mode label, visually separate from the thinking text next to the
+ * model. With [onPermissionModeChange] it opens the
  * [CHAT_PERMISSION_MODES] dropdown; without a callback the icon is
  * inert.
  */
@@ -490,6 +563,18 @@ private fun PermissionModePill(
 ) {
     var showPermissionMenu by remember { mutableStateOf(false) }
     val description = permissionModeLabel(permissionMode)
+    val statusColors = LocalStatusColors.current
+    val (pillColor, pillTint) = when (permissionModeTone(permissionMode)) {
+        PermissionModeTone.Danger ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        PermissionModeTone.Warning ->
+            statusColors.warningContainer to statusColors.onWarningContainer
+        PermissionModeTone.Primary ->
+            MaterialTheme.colorScheme.primaryContainer to
+                MaterialTheme.colorScheme.onPrimaryContainer
+        PermissionModeTone.Neutral ->
+            MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurface
+    }
     Box {
         Box(
             modifier = Modifier
@@ -508,14 +593,14 @@ private fun PermissionModePill(
             Box(
                 modifier = Modifier
                     .height(34.dp)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+                    .background(pillColor, CircleShape)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.Security,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = pillTint,
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }

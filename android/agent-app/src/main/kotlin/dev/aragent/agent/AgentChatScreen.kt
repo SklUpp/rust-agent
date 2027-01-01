@@ -63,11 +63,14 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -83,6 +86,7 @@ import dev.aragent.core.chatui.StandaloneToolCard
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -175,6 +179,7 @@ import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.ErrorBannerCard
 import dev.aragent.core.ui.ErrorStateCard
 import dev.aragent.core.ui.rememberClipboardCopy
+import dev.aragent.core.ui.rememberReduceMotion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import dev.aragent.core.ui.AragentDimens
@@ -347,6 +352,44 @@ private val FEED_BOTTOM_SCRIM_HEIGHT = 10.dp
 /** Live session title wins over the app label. */
 internal fun topBarTitleText(sessionTitle: String?, appLabel: String): String =
     sessionTitle?.trim()?.takeIf { it.isNotEmpty() } ?: appLabel
+
+/** Top-bar subtitle: the current workspace folder's display name, or
+ *  null when no workspace is known (the bar then keeps its one-line
+ *  height instead of reserving an empty second line). */
+internal fun topBarSubtitleText(workspace: String): String? =
+    workspace.trim().takeIf { it.isNotEmpty() }?.let { workspaceDisplayName(it) }
+
+/** Todo items counted as done by the floating bar (completed plus the
+ *  terminal skipped/abandoned states it already dimmed as done). */
+internal fun todoDoneCount(items: List<TodoUiItem>): Int =
+    items.count { it.status == "completed" || it.status == "abandoned" || it.status == "skipped" }
+
+/** Completed/total fraction for the todo progress bar, clamped to
+ *  [0,1]; an empty list reads as zero (no bar fill). */
+internal fun todoProgressFraction(done: Int, total: Int): Float =
+    if (total <= 0) 0f else (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+
+/** Stable identity of a todo snapshot: index + status + text, so equal
+ *  snapshots key equally across recompositions and any status/content
+ *  change produces a new key (the auto-preview trigger). */
+internal fun todoItemsChangeKey(items: List<TodoUiItem>): String =
+    items.mapIndexed { index, item -> "$index:${item.status}:${item.content}:${item.blocker}" }
+        .joinToString("|")
+
+/** Auto-preview decision: only a real change after the first snapshot,
+ *  and never over a manual expansion. */
+internal fun shouldPreviewTodoChange(
+    previousKey: String?,
+    newKey: String,
+    manuallyExpanded: Boolean,
+): Boolean = previousKey != null && previousKey != newKey && !manuallyExpanded
+
+/** How long the todo bar stays in its auto-expanded preview after an
+ *  items change before collapsing back to the one-line state. */
+private const val TODO_PREVIEW_MS = 2000L
+
+/** Todo expand/collapse animation budget (explicit, §4-style). */
+private const val TODO_EXPAND_ANIM_MS = 220
 
 /** Compact confirmation popover anchored under the TopBar action. */
 private val COMPACT_CONFIRM_MAX_WIDTH = 280.dp
@@ -1677,13 +1720,24 @@ private fun ChatContent(
                     modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
                 )
             }
-            Text(
-                text = topBarTitle,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = topBarTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val topBarSubtitle = topBarSubtitleText(state.sessionInfo.workspace)
+                if (topBarSubtitle != null) {
+                    Text(
+                        text = topBarSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             // Shell+Tokens (owner): ctx pill lives here, not in the
             // status bar. Amber at the warning threshold, error red
             // at the error threshold.
@@ -1740,14 +1794,18 @@ private fun ChatContent(
                         ctxWindow,
                     ),
                 )
-                // Unframed (no clip/background): the clickable row
-                // owns a guaranteed fixed slot so percent changes
-                // never resize or shift the top bar. Height is the
-                // touch target; width is [TOPBAR_CONTEXT_PILL_WIDTH].
+                // Rounded tonal pill over the guaranteed fixed slot:
+                // the background is clipped to the pill shape and
+                // tinted with the (subtle) status color, but the slot
+                // size never changes, so percent updates cannot
+                // resize or shift the top bar. Height is the touch
+                // target; width is [TOPBAR_CONTEXT_PILL_WIDTH].
                 Row(
                     modifier = Modifier
                         .width(TOPBAR_CONTEXT_PILL_WIDTH)
                         .height(LocalAragentDimensTokens.current.touchTarget)
+                        .clip(CircleShape)
+                        .background(ctxColor.copy(alpha = 0.14f), CircleShape)
                         .clickable(
                             role = Role.Button,
                             onClickLabel = ctxDescription,
@@ -1779,23 +1837,35 @@ private fun ChatContent(
             if (state.connected && state.sessionId != null) {
                 val compactDescription = stringResource(R.string.context_compact_action)
                 Box {
+                    // Tonal circle inside the fixed 48dp IconButton
+                    // slot: same painted size as the composer chips,
+                    // so the button keeps its touch target and the
+                    // top-bar layout never shifts.
                     IconButton(
                         onClick = { compactConfirmVisible = true },
                         enabled = canRequestManualCompaction(state),
+                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
                     ) {
-                        if (state.compactionInFlight) {
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .size(LocalAragentDimensTokens.current.iconSmMd)
-                                    .semantics { contentDescription = compactDescription },
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = AragentIcons.Outlined.ServerStack,
-                                contentDescription = compactDescription,
-                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (state.compactionInFlight) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .size(LocalAragentDimensTokens.current.iconSmMd)
+                                        .semantics { contentDescription = compactDescription },
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = AragentIcons.Outlined.ServerStack,
+                                    contentDescription = compactDescription,
+                                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                )
+                            }
                         }
                     }
                     if (compactConfirmVisible) {
@@ -3277,13 +3347,41 @@ private fun HookWarningActionsRow(
 private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", modifier: Modifier = Modifier) {
         // Shell+Tokens (owner): flat 48dp summary row and a 1dp divider
         // above the expanded list; no chevron button, the whole row
-        // toggles expansion.
+        // toggles expansion. A thin progress bar under the summary row
+        // tracks completed/total in both states. On an items change
+        // the bar auto-reveals into its expanded list for a preview
+        // window, then collapses back — unless the user expanded it
+        // manually, which always wins.
     var listExpanded by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    var previewExpanded by remember(sessionKey) { mutableStateOf(false) }
     val canExpand = items.size > 1
+    val effectiveExpanded = (listExpanded || previewExpanded) && canExpand
     val current = items.firstOrNull { it.status == "in_progress" }
         ?: items.firstOrNull { it.status == "blocked" }
         ?: items.firstOrNull { it.status == "pending" }
-    val doneCount = items.count { it.status == "completed" || it.status == "abandoned" || it.status == "skipped" }
+    val doneCount = todoDoneCount(items)
+    val reduceMotion = rememberReduceMotion()
+    val animMs = if (reduceMotion) 0 else TODO_EXPAND_ANIM_MS
+    val itemsKey = todoItemsChangeKey(items)
+    var previousItemsKey by remember(sessionKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(itemsKey) {
+        val shouldPreview = shouldPreviewTodoChange(
+            previousKey = previousItemsKey,
+            newKey = itemsKey,
+            manuallyExpanded = listExpanded,
+        )
+        previousItemsKey = itemsKey
+        if (shouldPreview && canExpand && !reduceMotion) {
+            previewExpanded = true
+            delay(TODO_PREVIEW_MS)
+            previewExpanded = false
+        }
+    }
+    val animatedFraction by animateFloatAsState(
+        targetValue = todoProgressFraction(doneCount, items.size),
+        animationSpec = tween(durationMillis = animMs),
+        label = "todoProgress",
+    )
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RectangleShape,
@@ -3294,7 +3392,16 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(LocalAragentDimensTokens.current.touchTarget)
-                    .clickable { if (canExpand) listExpanded = !listExpanded }
+                    .clickable {
+                        if (canExpand) {
+                            // A tap flips the *visible* state and ends
+                            // any auto-preview, so manual toggling
+                            // never appears to do nothing mid-preview.
+                            val wasExpanded = effectiveExpanded
+                            previewExpanded = false
+                            listExpanded = !wasExpanded
+                        }
+                    }
                     .padding(horizontal = LocalAragentSpacingTokens.current.md),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.dense),
@@ -3314,44 +3421,86 @@ private fun TodoFloatingBar(items: List<TodoUiItem>, sessionKey: String = "", mo
                     maxLines = 1,
                 )
             }
-            if (listExpanded && canExpand) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // Dock-capped (ATT-44 4.2): the expanded list
-                        // stays inside the bottom-dock height budget.
-                        .heightIn(max = 120.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = LocalAragentSpacingTokens.current.sm),
-                ) {
-                    items.forEach { item ->
-                        // Summary-surface states: done dimmed, pending
-                        // dimmer, in_progress bright, blocked bright
-                        // with an error glyph (no strikethrough here —
-                        // the timeline todo card owns that treatment).
-                        val itemColor = when (item.status) {
-                            "in_progress", "blocked" -> MaterialTheme.colorScheme.onSurface
-                            "completed", "abandoned", "skipped" -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
-                        ) {
-                            TodoStatusIcon(status = item.status)
-                            Text(
-                                text = if (item.blocker.isNotBlank()) "${item.content} — ${item.blocker}" else item.content,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = itemColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
+            // Thin completed/total progress bar: visible in the
+            // compact one-line state and while expanded alike.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha55)),
+            ) {
+                if (animatedFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedFraction)
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = effectiveExpanded,
+                enter = fadeIn(tween(animMs)) +
+                    expandVertically(tween(animMs), expandFrom = Alignment.Top),
+                exit = fadeOut(tween(animMs)) +
+                    shrinkVertically(tween(animMs), shrinkTowards = Alignment.Top),
+            ) {
+                TodoExpandedList(items = items)
+            }
+        }
+    }
+}
+
+/** Expanded todo list under the divider: dock-capped scrollable rows
+ *  (ATT-44 4.2), each keyed by its stable snapshot identity. */
+@Composable
+@Suppress("FunctionNaming")
+private fun TodoExpandedList(items: List<TodoUiItem>) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Dock-capped (ATT-44 4.2): the expanded list
+                // stays inside the bottom-dock height budget.
+                .heightIn(max = 120.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = LocalAragentSpacingTokens.current.sm),
+        ) {
+            items.forEachIndexed { index, item ->
+                key(todoItemsChangeKey(listOf(item)) + "@$index") {
+                    // Summary-surface states: done dimmed, pending
+                    // dimmer, in_progress bright, blocked bright
+                    // with an error glyph (no strikethrough here —
+                    // the timeline todo card owns that treatment).
+                    val itemColor = when (item.status) {
+                        "in_progress", "blocked" -> MaterialTheme.colorScheme.onSurface
+                        "completed", "abandoned", "skipped" -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = LocalAragentSpacingTokens.current.md,
+                                vertical = LocalAragentSpacingTokens.current.xs,
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
+                    ) {
+                        TodoStatusIcon(status = item.status)
+                        Text(
+                            text = if (item.blocker.isNotBlank()) {
+                                "${item.content} — ${item.blocker}"
+                            } else {
+                                item.content
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = itemColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -74,6 +75,51 @@ class ChatStatusBarSlotTest {
         CHAT_PERMISSION_MODES.forEach { mode ->
             assertEquals(mode, permissionModeLabelKey(mode))
         }
+    }
+
+    @Test
+    fun permissionToneMapsEveryKnownModeAndFallsBackNeutral() {
+        assertEquals(PermissionModeTone.Danger, permissionModeTone("yolo"))
+        assertEquals(PermissionModeTone.Warning, permissionModeTone("accept"))
+        assertEquals(PermissionModeTone.Primary, permissionModeTone("prompt"))
+        assertEquals(PermissionModeTone.Neutral, permissionModeTone("readonly"))
+        assertEquals(PermissionModeTone.Neutral, permissionModeTone("custom-mode"))
+        assertEquals(PermissionModeTone.Danger, permissionModeTone(" YOLO "))
+    }
+
+    @Test
+    fun thinkingIndicatorShowsRawLevelNeverLocalizedLabel() {
+        // The trigger text is the wire value verbatim (trimmed), so
+        // a known level reads `high`, never a localized string.
+        assertEquals("high", thinkingLevelDisplayText("high"))
+        assertEquals("xhigh", thinkingLevelDisplayText("  xhigh  "))
+        assertEquals("turbo", thinkingLevelDisplayText("turbo"))
+        assertEquals("", thinkingLevelDisplayText("   "))
+    }
+
+    @Test
+    fun idleHaloBreathClampsAndMonotonicBetweenBounds() {
+        assertEquals(0.12f, idleHaloAlpha(0f), 0.0001f)
+        assertEquals(0.28f, idleHaloAlpha(1f), 0.0001f)
+        assertEquals(0.20f, idleHaloAlpha(0.5f), 0.0001f)
+        assertEquals(0.12f, idleHaloAlpha(-1f), 0.0001f)
+        assertEquals(0.28f, idleHaloAlpha(2f), 0.0001f)
+        assertEquals(0.92f, idleHaloScale(0f), 0.0001f)
+        assertEquals(1.15f, idleHaloScale(1f), 0.0001f)
+        assertTrue(idleHaloScale(0.25f) < idleHaloScale(0.75f))
+    }
+
+    @Test
+    fun composerControlsShareOneVisualCircleInsideTouchTarget() {
+        assertEquals(32f, COMPOSER_SEND_VISUAL_SIZE.value, 0.001f)
+        // 48dp touch target minus the 32dp painted circle leaves an
+        // 8dp inset on every side for both `+` and send.
+        assertEquals(
+            8f,
+            composerControlVisualInset(48.dp, COMPOSER_SEND_VISUAL_SIZE).value,
+            0.001f,
+        )
+        assertEquals(0f, composerControlVisualInset(32.dp, 32.dp).value, 0.001f)
     }
 
     @Test

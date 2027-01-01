@@ -1,6 +1,7 @@
 package dev.aragent.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class TopBarSidebarTitleTest {
@@ -18,6 +19,15 @@ class TopBarSidebarTitleTest {
         assertEquals("Aragent", topBarTitleText(null, "Aragent"))
         assertEquals("Aragent", topBarTitleText("", "Aragent"))
         assertEquals("Aragent", topBarTitleText("   ", "Aragent"))
+    }
+
+    @Test
+    fun subtitleIsWorkspaceFolderNameOrNullWhenBlank() {
+        assertEquals("rust-agent", topBarSubtitleText("/home/user/rust-agent"))
+        assertEquals("rust-agent", topBarSubtitleText("/home/user/rust-agent/"))
+        assertEquals("rust-agent", topBarSubtitleText("  /home/user/rust-agent  "))
+        assertNull(topBarSubtitleText(""))
+        assertNull(topBarSubtitleText("   "))
     }
 
     @Test
