@@ -4,6 +4,12 @@
 //! The engine owns tool registration, exposed-name validation, approval
 //! gates and taint; this adapter only forwards roster/trust/call
 //! operations and maps host views/errors onto the engine protocol.
+//!
+//! Project `.mcp.json` loading is workspace-scoped in `McpHost`; the
+//! Android bridge binds one host-global port (global `[mcp]` config
+//! only) because `SessionPorts` snapshots a single `McpPort` per
+//! session. Project servers therefore require a per-workspace port
+//! reload, which this adapter does not expose yet.
 
 use std::{
 	path::Path,
@@ -24,6 +30,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::mcp_host::{McpCallView, McpHost, McpHostError};
+#[cfg(test)]
+use crate::mcp_host::{McpContentView, McpTaintView};
 
 /// [`McpPort`] implementation backed by the Android `McpHost`.
 pub struct AndroidMcpPort {
@@ -115,6 +123,12 @@ fn map_server(view: crate::mcp_host::McpServerView) -> McpServerView {
 	}
 }
 
+/// Flatten host content chunks into the engine text outcome.
+///
+/// Host per-chunk taint is intentionally dropped: the engine proxy
+/// re-taints every successful MCP result as external content, so
+/// provenance is uniform by construction. Non-text chunks become kind
+/// placeholders (base64 payloads never enter the model response).
 fn flatten_call(view: McpCallView) -> McpCallOutcome {
 	let mut parts = Vec::new();
 	for chunk in &view.content {
