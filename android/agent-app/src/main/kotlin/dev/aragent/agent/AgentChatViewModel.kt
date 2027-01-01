@@ -1001,11 +1001,12 @@ internal fun configPendingAfterBoundary(
     ConfigReloadBoundary.Rewind,
     -> if (current.atCompaction.isEmpty()) current else current.copy(atCompaction = emptyList())
     // Session reopen does not restart the process: restart-scoped
-    // keys stay pending.
-    ConfigReloadBoundary.SessionReopen -> current.copy(
-        atCompaction = emptyList(),
-        nextSession = emptyList(),
-    )
+    // keys stay pending (with their anchor; nothing else survives).
+    ConfigReloadBoundary.SessionReopen -> if (current.restart.isEmpty()) {
+        ConfigPendingBadges()
+    } else {
+        ConfigPendingBadges(restart = current.restart, anchorTurnId = current.anchorTurnId)
+    }
 }
 
 /** Event-driven pending transitions: a durable `session.compacted` or
