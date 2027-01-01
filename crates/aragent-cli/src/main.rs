@@ -1074,15 +1074,77 @@ async fn latest_session_for_workspace(
 		.ok_or_else(|| format!("no session to continue for workspace {}", workspace.display()).into())
 }
 
+/// Per-line byte cap for session JSONL reads in `first_user_text`,
+/// matching the journal reader's `MAX_EVENT_LINE_BYTES`: a line over
+/// the cap is discarded to its newline instead of being buffered whole.
+const FIRST_USER_LINE_CAP_BYTES: usize = 32 * 1024 * 1024;
+
+/// Reads one line without ever storing more than `cap` bytes:
+/// `None` = EOF with nothing read, `Some(None)` = line exceeded the
+/// cap (tail discarded up to the newline), `Some(Some(line))` = the line.
+fn next_capped_line<R: BufRead>(reader: &mut R, cap: usize) -> Option<Option<String>> {
+	let mut out: Vec<u8> = Vec::new();
+	let mut too_long = false;
+	loop {
+		let (take, found_newline) = {
+			let buf = reader.fill_buf().ok()?;
+			if buf.is_empty() {
+				return if out.is_empty() && !too_long {
+					None
+				} else if too_long {
+					Some(None)
+				} else {
+					if out.last() == Some(&b'\r') {
+						out.pop();
+					}
+					Some(Some(String::from_utf8_lossy(&out).into_owned()))
+				};
+			}
+			match buf.iter().position(|byte| *byte == b'\n') {
+				Some(pos) => {
+					if !too_long && out.len() + pos + 1 <= cap {
+						out.extend_from_slice(&buf[..pos]);
+					} else {
+						too_long = true;
+					}
+					(pos + 1, true)
+				},
+				None => {
+					if !too_long && out.len() + buf.len() <= cap {
+						out.extend_from_slice(buf);
+					} else {
+						too_long = true;
+					}
+					(buf.len(), false)
+				},
+			}
+		};
+		reader.consume(take);
+		if found_newline {
+			return if too_long {
+				Some(None)
+			} else {
+				if out.last() == Some(&b'\r') {
+					out.pop();
+				}
+				Some(Some(String::from_utf8_lossy(&out).into_owned()))
+			};
+		}
+	}
+}
+
 fn first_user_text(sessions_dir: &Path, session_id: &str) -> String {
 	let path = sessions_dir.join(format!("{session_id}.jsonl"));
 	let Ok(file) = std::fs::File::open(&path) else {
 		return String::from("-");
 	};
-	let reader = std::io::BufReader::new(file);
-	for line in reader.lines().take(256) {
-		let Ok(line) = line else {
+	let mut reader = std::io::BufReader::new(file);
+	for _ in 0..256 {
+		let Some(line) = next_capped_line(&mut reader, FIRST_USER_LINE_CAP_BYTES) else {
 			break;
+		};
+		let Some(line) = line else {
+			continue;
 		};
 		let Ok(value) = serde_json::from_str::<Value>(&line) else {
 			continue;
@@ -1145,6 +1207,33 @@ mod tests {
 	async fn compact_never_reads_the_prompt() {
 		let prompt = initial_prompt(true, Some("-")).await.ok();
 		assert_eq!(prompt.as_deref(), Some(""));
+	}
+
+	#[test]
+	fn capped_line_discards_over_cap_tail_and_resumes() {
+		let mut reader = std::io::Cursor::new(b"0123456789abcdef\nshort\r\nlast".to_vec());
+		// 16-byte line over the 8-byte cap: discarded, not buffered whole.
+		assert_eq!(next_capped_line(&mut reader, 8), Some(None));
+		assert_eq!(next_capped_line(&mut reader, 8), Some(Some("short".to_string())));
+		assert_eq!(next_capped_line(&mut reader, 8), Some(Some("last".to_string())));
+		assert_eq!(next_capped_line(&mut reader, 8), None);
+	}
+
+	#[test]
+	fn first_user_text_caps_preview_at_60_chars() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-cli-first-user-{}", aragent_engine::unique_id("t")));
+		std::fs::create_dir_all(&dir).expect("dir");
+		let line = serde_json::json!({
+			"type": "user.message",
+			"data": {"text": "word ".repeat(30)},
+		})
+		.to_string();
+		std::fs::write(dir.join("s1.jsonl"), format!("{line}\n")).expect("write");
+		let preview = first_user_text(&dir, "s1");
+		assert!(preview.ends_with('…'), "{preview}");
+		assert_eq!(preview.chars().count(), 61);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 
 	#[test]

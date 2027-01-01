@@ -1065,8 +1065,12 @@ func loopbackHostOriginMiddleware(port int) gin.HandlerFunc {
 		}
 		if origin := c.Request.Header.Get("Origin"); origin != "" {
 			lower := strings.ToLower(strings.TrimSpace(origin))
-			authority := strings.TrimPrefix(strings.TrimPrefix(lower, "http://"), "https://")
-			if authority == lower || !isAllowedAuthority(authority) {
+			authority := strings.TrimPrefix(lower, "http://")
+			if authority == lower {
+				authority = strings.TrimPrefix(lower, "https://")
+			}
+			if authority == lower || strings.HasPrefix(authority, "http://") ||
+				strings.HasPrefix(authority, "https://") || !isAllowedAuthority(authority) {
 				routerWarn("loopbackHostOriginMiddleware 403 origin=%q", origin)
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden origin"})
 				return

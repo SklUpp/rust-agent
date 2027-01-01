@@ -546,7 +546,7 @@ impl Tool for FindTool {
 				formatted.join("\n")
 			};
 			let body = match capped_warning {
-				Some(warning) => format!("{body}\n\n{}. {warning}", "note:"),
+				Some(warning) => format!("{body}\n\nnote: {warning}"),
 				None => body,
 			};
 			let (content, truncated) = crate::output_sink::bound_output(
@@ -820,6 +820,28 @@ mod tests {
 		let details = result.details.expect("details");
 		assert_eq!(details["scope"], json!("all"));
 		assert_eq!(details["count"], json!(1));
+	}
+
+	#[tokio::test]
+	async fn capped_scan_note_has_no_stray_dot() {
+		let paths: Vec<String> = (0..=MAX_FIND_SCAN_FILES)
+			.map(|i| format!("find{i}.rs"))
+			.collect();
+		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		let ctx = test_ctx(paths, Vec::new(), workspace);
+		let result = FindTool
+			.execute(&ctx, json!({"query": "find"}))
+			.await
+			.expect("find executes");
+		let content = result.content.expect("content");
+		assert!(
+			content.contains(&format!(
+				"\n\nnote: content scan capped at {MAX_FIND_SCAN_FILES}/{} files",
+				MAX_FIND_SCAN_FILES + 1
+			)),
+			"{content}"
+		);
+		assert!(!content.contains("note:."), "stray dot in capped note: {content}");
 	}
 
 	#[test]

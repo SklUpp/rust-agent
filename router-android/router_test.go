@@ -357,6 +357,8 @@ func TestLoopbackHostOriginMiddleware(t *testing.T) {
 		{"cross-origin post", http.MethodPost, "127.0.0.1:8090", "http://evil.example", http.StatusForbidden},
 		{"null origin", http.MethodPost, "127.0.0.1:8090", "null", http.StatusForbidden},
 		{"scheme-less origin", http.MethodPost, "127.0.0.1:8090", "127.0.0.1:8090", http.StatusForbidden},
+		{"double scheme origin", http.MethodPost, "127.0.0.1:8090", "http://https://127.0.0.1:8090", http.StatusForbidden},
+		{"double scheme origin reversed", http.MethodPost, "127.0.0.1:8090", "https://http://127.0.0.1:8090", http.StatusForbidden},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

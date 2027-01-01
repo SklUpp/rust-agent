@@ -31,12 +31,12 @@
 -keepclassmembers,allowobfuscation class * {
     @kotlinx.serialization.Transient <fields>;
 }
--if class * extends kotlinx.serialization.Serializer {
+-if class * extends kotlinx.serialization.KSerializer {
     static kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class <1> {
     static kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class ** {
-    kotlinx.serialization.Serializer serializer(...);
+    kotlinx.serialization.KSerializer serializer(...);
 }
