@@ -1243,13 +1243,6 @@ impl SessionActor {
 		}
 	}
 
-	fn stash_pending_registry(&self, registry: Arc<crate::ports::ToolRegistry>) {
-		*self
-			.pending_registry
-			.lock()
-			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(registry);
-	}
-
 	fn take_pending_rename(&self) -> Option<String> {
 		self
 			.pending_rename
