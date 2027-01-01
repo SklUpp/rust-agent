@@ -91,9 +91,13 @@ domain: cross-platform
   `http://`/`https://` + тест `http://https://127.0.0.1:8090`
   (`router_test.go`). Коммиты в составе среза Att441Misc.
 - [x] 2.5 Сверка трекера: `first_user_text` в `aragent-cli/src/main.rs`
-  ограничен по длине (`c0f688be`, тест); `chat_status_context` в
-  `core/chat-ui` (`%1$s`, совпадает с agent-app; `%1$d%%` дубль
-  удалён) — сверено.
+  ограничен по длине (`c0f688be`, тест). `chat_status_context`:
+  строки `ctx %1$s` живут в `agent-app` (`values/strings.xml:237`,
+  `values-ru/strings.xml:228`, вызовы `AgentChatScreen.kt:1645`,
+  `AgentSheets.kt:2008`); в `core/chat-ui` остаётся только
+  `chat_status_context_unknown` (`core/chat-ui/.../strings.xml:30`);
+  `%1$d`-дубля на базе `5fa2399a` уже не было — расхождение
+  закрыто сверкой/удалением мёртвой строки ранее.
 
 ## Блок 3 — тест-долг
 
@@ -125,6 +129,11 @@ domain: cross-platform
   host tests, JVM unit tests all modules, Android lint, Build
   libaragent_android.so, aragent-cli, Build Aragent APK; `watch_rc=0`).
 - Независимое ревью: `ReviewAtt441Deepseek`, `ReviewAtt441Vm`,
-  `ReviewAtt441Memory` — SHIP; P2/P3 закрыты коммитом `3b781879`.
+  `ReviewAtt441Memory`; после P2 (`bash -c -o pipefail`/`--rcfile`
+  байпас в `policy.rs`) и P3 (формулировка 2.5, тест `beforeState`)
+  — повторный вердикт фиксируется в финальном коммите.
 - Остаточные (б) вне скоупа: stale-put возможен в `backfill`/`retain`
-  (существовало до `bef27135`), Pi P3 race `pre_exec` — не блокеры.
+  (существовало до `bef27135`), Pi P3 race `pre_exec` — не блокеры;
+  P3 ревью: тесты 1.2 (`spawn_process` прямо в async) и 1.5
+  (синтетический shape `render_ranges`) не ловят заявленную
+  регрессию целиком; `1.5`-флаг корректен как контракт API.

@@ -832,17 +832,25 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 							saw_c = true;
 						}
 						// Flags taking a separate argument: shell
-						// `-o name`, python `-w`/`-x` (tokens are
+						// `-o name`, `--rcfile file`, `--init-file
+						// file`, python `-w`/`-x` (tokens are
 						// lowercased). Flag runs are unfolded and
 						// sorted, so the argument may follow other
-						// flags (`-euo pipefail -c "…"`).
-						arg_flag |= (is_shell && flag == "-o")
+						// flags (`-euo pipefail -c "…"`) or follow
+						// `-c` (`-c -o pipefail "…"`).
+						arg_flag |= (is_shell
+							&& matches!(flag.as_str(), "-o" | "--rcfile" | "--init-file"))
 							|| (!is_shell && matches!(flag.as_str(), "-w" | "-x"));
+					}
+					// Skip the separate argument before deciding to
+					// stop: `-o pipefail` can appear before or after
+					// `-c`; the command string follows the argument.
+					if arg_flag && index < tokens.len() {
+						index += 1;
 					}
 					if !arg_flag || saw_c || index >= tokens.len() {
 						break;
 					}
-					index += 1;
 				}
 				if !saw_c {
 					break;
@@ -2245,6 +2253,11 @@ mod tests {
 		// Argument-taking flags before -c must not stop the scan.
 		assert!(deny_command_matches("bash -euo pipefail -c \"dd if=img of=disk.img\"", &defaults));
 		assert!(deny_command_matches("python3 -W ignore -c \"dd if=img of=disk.img\"", &defaults));
+		// Argument-taking flags after -c (and long flags) must not
+		// stop the scan either.
+		assert!(deny_command_matches("bash -c -o pipefail \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("bash -ceo pipefail \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("bash --rcfile f -c \"dd if=img of=disk.img\"", &defaults));
 		// Python eval/subprocess snippets carrying the command as
 		// a string argument.
 		assert!(deny_command_matches("eval(\"dd if=img of=disk.img\")", &defaults));

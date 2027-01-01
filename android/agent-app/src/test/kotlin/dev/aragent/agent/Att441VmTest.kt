@@ -175,6 +175,16 @@ class Att441VmTest {
                 knownPromptIds = known,
             )
             assertTrue(switched.isEmpty())
+
+            // Stale beforeState from another session also deletes nothing.
+            val staleBefore = stagedAttachmentsAfterCancelReconcile(
+                beforeState = before.copy(sessionId = "s2"),
+                updatedSessionId = "s1",
+                sessionId = "s1",
+                serverQueue = serverQueue,
+                knownPromptIds = known,
+            )
+            assertTrue(staleBefore.isEmpty())
         } finally {
             AttachmentLimitState.maxAttachments = previousLimit
         }
