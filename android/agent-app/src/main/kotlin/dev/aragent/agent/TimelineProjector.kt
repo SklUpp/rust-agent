@@ -1356,11 +1356,14 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
                         }
                         message.tokensIn?.let { tokensIn = (tokensIn ?: 0L) + it }
                         message.tokensOut?.let { tokensOut = (tokensOut ?: 0L) + it }
-                        message.tokensIn?.let { lastRequestTokensIn = it }
-                        message.tokensOut?.let { lastRequestTokensOut = it }
-                        message.cacheRead?.let { lastRequestCacheRead = it }
-                        message.durationMs?.let { lastRequestDurationMs = it }
-                        message.generationMs?.let { lastRequestGenerationMs = it }
+                        // Last request wins even when it reported no
+                        // usage: a previous request's numbers or the
+                        // engine aggregate must not stand in for it.
+                        lastRequestTokensIn = message.tokensIn
+                        lastRequestTokensOut = message.tokensOut
+                        lastRequestCacheRead = message.cacheRead
+                        lastRequestDurationMs = message.durationMs
+                        lastRequestGenerationMs = message.generationMs
                         message.durationMs?.let { requestDurationMs = (requestDurationMs ?: 0L) + it }
                         message.generationMs?.let { span ->
                             generationMs = (generationMs ?: 0L) + span
@@ -1410,9 +1413,9 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             startedAt = engine.startedAt,
             finishedAt = engine.finishedAt,
             hasAssistant = hasAssistant,
-            tokensIn = if (multiStep) lastRequestTokensIn ?: engine.tokensIn else engine.tokensIn,
-            tokensOut = if (multiStep) lastRequestTokensOut ?: engine.tokensOut else engine.tokensOut,
-            cacheRead = if (multiStep) lastRequestCacheRead ?: engine.cacheReadTokens else engine.cacheReadTokens,
+            tokensIn = if (multiStep) lastRequestTokensIn else engine.tokensIn,
+            tokensOut = if (multiStep) lastRequestTokensOut else engine.tokensOut,
+            cacheRead = if (multiStep) lastRequestCacheRead else engine.cacheReadTokens,
             // Summed durations/speeds never describe one request; when
             // the final request omitted timing, leave speed hidden.
             requestDurationMs = if (multiStep) lastRequestDurationMs else engine.durationMs,
@@ -1432,8 +1435,8 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             startedAt = startedAt,
             finishedAt = finishedAt,
             hasAssistant = hasAssistant,
-            tokensIn = if (multiStep) lastRequestTokensIn ?: tokensIn else tokensIn,
-            tokensOut = if (multiStep) lastRequestTokensOut ?: tokensOut else tokensOut,
+            tokensIn = if (multiStep) lastRequestTokensIn else tokensIn,
+            tokensOut = if (multiStep) lastRequestTokensOut else tokensOut,
             cacheRead = lastRequestCacheRead,
             requestDurationMs = if (multiStep) lastRequestDurationMs else requestDurationMs,
             generationMs = if (multiStep) lastRequestGenerationMs else generationMs,

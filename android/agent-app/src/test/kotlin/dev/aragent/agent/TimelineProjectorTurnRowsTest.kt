@@ -38,6 +38,35 @@ class TimelineProjectorTurnRowsTest {
     }
 
     @Test
+    fun footerDoesNotBackfillMissingLastRequestUsageFromAggregate() {
+        val timeline = listOf(
+            stepUser(id = "u1", turnId = "turn-1"),
+            stepAssistant("a1", "step", stepIndex = 1, turnId = "turn-1").copy(
+                message = stepAssistant("a1", "step", stepIndex = 1, turnId = "turn-1")
+                    .message.copy(tokensIn = 5054L, cacheRead = 0L, tokensOut = 117L),
+            ),
+            stepTool("t1", stepIndex = 1, turnId = "turn-1"),
+            stepAssistant("a2", "failed step", stepIndex = 2, turnId = "turn-1"),
+        )
+        val summaries = listOf(
+            UiTurnSummary(
+                turnId = "turn-1",
+                status = "completed",
+                tokensIn = 5906L,
+                tokensOut = 397L,
+                cacheReadTokens = 10752L,
+            ),
+        )
+        val summary = buildTimelineRows(timeline, running = false, summaries = summaries)
+            .filterIsInstance<TimelineRow.TurnFooter>()
+            .single()
+            .summary
+        assertEquals(null, summary.tokensIn)
+        assertEquals(null, summary.tokensOut)
+        assertEquals(null, summary.cacheRead)
+    }
+
+    @Test
     fun footerUsesLastAssistantRequestMetricsForMultiStepTurn() {
         // Owner session: uncached input rises to ~5k in step 1 then
         // each later request is mostly cache-read. The footer must
