@@ -762,13 +762,42 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 	}
 	/// Indices that can be the command name of a simple command: the
 	/// first non-assignment token, plus the token after each wrapper
-	/// (`sudo`, `env`, …) that takes the real command as an argument.
-	/// Arguments of other commands (`echo dd …`) are not positions.
+	/// (`sudo`, `env`, …) that takes the real command as an argument,
+	/// plus the first token of an inline command string handed to a
+	/// shell/python `-c` flag (`sh -c "dd …"`, `bash -lc "dd …"`) or
+	/// to an eval-style call (`eval("dd …")`,
+	/// `subprocess.run("dd …")`, `os.system("dd …")`). Arguments of
+	/// other commands (`echo dd …`, `sh -c "echo dd …"`) are not
+	/// positions, so quoted echo text stays a non-command.
 	fn command_candidate_indices(tokens: &[String]) -> Vec<usize> {
 		const WRAPPERS: &[&str] = &[
 			"sudo", "env", "command", "exec", "nohup", "nice", "stdbuf", "timeout", "time", "xargs",
 			"doas",
 		];
+		const SHELLS: &[&str] =
+			&["sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "fish", "csh", "tcsh"];
+		const PYTHONS: &[&str] = &["python", "python2", "python3", "py", "pypy", "pypy3"];
+		// `eval(…)` / `exec(…)` (optionally qualified, e.g.
+		// `mod.eval(`) and process-spawning calls whose first
+		// argument is a command string. Tokens are lowercased and
+		// `(` is a token character, so `eval(` arrives glued.
+		let eval_introducer = |token: &str| -> bool {
+			let trimmed = token.trim_end_matches('(');
+			let base = basename(trimmed);
+			let last = base.rsplit('.').next().unwrap_or(base);
+			last == "eval"
+				|| (last == "exec" && token.ends_with('('))
+				|| matches!(
+					base,
+					"subprocess.run"
+						| "subprocess.call"
+						| "subprocess.popen"
+						| "subprocess.check_call"
+						| "subprocess.check_output"
+						| "os.system"
+						| "os.popen"
+				)
+		};
 		let mut candidates = Vec::new();
 		let mut index = 0;
 		loop {
@@ -779,6 +808,45 @@ pub fn deny_command_matches(command: &str, patterns: &[String]) -> bool {
 				break;
 			}
 			candidates.push(index);
+			// Inline command string: `sh -c "…"`, `bash -lc "…"`,
+			// `python3 -c "…"`. Combined short flags are unfolded
+			// (`-lc` → `-c`, `-l`) and flag runs sorted by
+			// `tokens`, so scan the whole flag run for `-c` and
+			// take the first non-flag token after it as the inner
+			// command candidate (further wrappers/introducers at
+			// that position are expanded by the next iteration).
+			let interpreter = basename(tokens[index].trim_end_matches('('));
+			if SHELLS.contains(&interpreter) || PYTHONS.contains(&interpreter) {
+				let is_shell = SHELLS.contains(&interpreter);
+				index += 1;
+				let mut saw_c = false;
+				while index < tokens.len() && tokens[index].starts_with('-') && tokens[index].len() > 1
+				{
+					let flag = tokens[index].clone();
+					index += 1;
+					if flag == "-c" {
+						saw_c = true;
+					}
+					// Shell `-o name` takes a separate argument.
+					if is_shell && flag == "-o" && index < tokens.len() {
+						index += 1;
+					}
+				}
+				if !saw_c {
+					break;
+				}
+				continue;
+			}
+			// Command-string call: the token after the callee (and
+			// a lone `(` token when space precedes it) starts the
+			// inner command.
+			if eval_introducer(&tokens[index]) {
+				index += 1;
+				while index < tokens.len() && tokens[index] == "(" {
+					index += 1;
+				}
+				continue;
+			}
 			let wrapper = basename(&tokens[index]);
 			if !WRAPPERS.contains(&wrapper) {
 				break;
@@ -2149,5 +2217,33 @@ mod tests {
 		// must not combine into a match.
 		assert!(!deny_command_matches("dd if=img; echo of=disk.img", &defaults));
 		assert!(!deny_command_matches("dd if=img && echo of=disk.img", &defaults));
+	}
+
+	#[test]
+	fn deny_matches_dd_of_inside_shell_c_and_eval_snippets() {
+		let defaults = crate::config::default_deny_commands();
+		// Inline command strings execute their first token as a
+		// command, so `dd of=` inside them must match even though
+		// `dd` is not the outer simple command's head.
+		assert!(deny_command_matches("sh -c \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("bash -lc \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("bash -c \"dd if=img of=disk.img\"", &defaults));
+		assert!(deny_command_matches("sh -c 'dd if=img of=disk.img'", &defaults));
+		assert!(deny_command_matches("sudo sh -c \"dd if=img of=disk.img\"", &defaults));
+		// Python eval/subprocess snippets carrying the command as
+		// a string argument.
+		assert!(deny_command_matches("eval(\"dd if=img of=disk.img\")", &defaults));
+		assert!(deny_command_matches("subprocess.run(\"dd if=img of=disk.img\")", &defaults));
+		assert!(deny_command_matches(
+			"python3 -c \"import subprocess; subprocess.run('dd if=img of=disk.img')\"",
+			&defaults
+		));
+		// Quoted echo text stays a non-command, inside wrappers too.
+		assert!(!deny_command_matches("echo \"size of /dev/null\"", &defaults));
+		assert!(!deny_command_matches("echo of=disk.img", &defaults));
+		assert!(!deny_command_matches("dd if=img; echo of=disk.img", &defaults));
+		assert!(!deny_command_matches("echo \"dd of=disk.img\"", &defaults));
+		assert!(!deny_command_matches("sh -c \"echo dd of=disk.img\"", &defaults));
+		assert!(!deny_command_matches("eval(\"echo dd of=disk.img\")", &defaults));
 	}
 }
