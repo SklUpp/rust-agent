@@ -1851,7 +1851,9 @@ async fn glob_bounded_output_reports_visible_count_below_total() {
 	assert_eq!(details["truncated"], json!(true), "details: {details}");
 	assert_eq!(details["count"], json!(visible), "details: {details}");
 	assert!(visible > 0 && visible < 200, "visible {visible} must be a strict subset");
-	assert_eq!(details["limitReached"], json!(true), "details: {details}");
+	// Exact fill (200/200): byte bounding sets `truncated`, but the
+	// count limit was not reached beyond the fill.
+	assert_eq!(details["limitReached"], json!(false), "details: {details}");
 }
 
 #[tokio::test]
