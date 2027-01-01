@@ -13,9 +13,8 @@ domain: cross-platform
 - База: HEAD `5fa2399a` (полный патч ATT-44 `b95c0e0b..5fa2399a`, 47
   коммитов, CI `53094954614` 21/21 success).
 - Источник: промпт владельца ATT-44.1 (2027-01-01).
-- Исполнено: HEAD `3b781879`, полный CI `53103166345` (workflow_dispatch;
-  на момент записи in_progress, Rust/Kotlin/JVM jobs green; итог
-  обновляется по завершении).
+- Исполнено: HEAD `3b781879`, полный CI `53103166345` (workflow_dispatch,
+  completed success, 21/21 job зелёные).
 
 ## Границы
 
@@ -25,7 +24,7 @@ domain: cross-platform
 - Гейты на Termux: `rustfmt`, `ktlint`, `detekt`, `gofmt`,
   `gen-protocol-dto --check`, `enumerate-contracts --check`,
   `check-docs.py`, `git diff --check` — зелёные; тяжёлое — CI
-  `workflow_dispatch` (итог по завершении).
+  `workflow_dispatch` 21/21 success (`53103166345`).
 - Каждый P1/P2 — с регрессионным тестом (P2.4/P2.5 точечные — с
   тестами там, где менялось поведение).
 
@@ -119,13 +118,12 @@ domain: cross-platform
   `detekt-cli-1.23.8` с baseline (exit 0), `gofmt` (clean),
   `gen-protocol-dto --check` OK, `enumerate-contracts --check` OK,
   `check-docs.py` OK (97 docs), `git diff --check` OK.
-- CI: `workflow_dispatch` `53103166345` на `3b781879` — на момент
-  записи in_progress: green — Detect changed areas, Go router, License,
+- CI: `workflow_dispatch` `53103166345` на `3b781879` — completed
+  success, 21/21 job зелёные (Detect changed areas, Go router, License,
   Python/QuickJS eval runtime, native git, Kotlin format/lint, Kotlin
-  compile, Rust format/clippy, Rust host tests (a)/(b), JVM unit tests
-  (ui/json/router-ui/agent-app/chat-ui), Build libaragent_android.so;
-  в работе — Android lint, Agent engine host tests, aragent-cli, Build
-  Aragent APK.
+  compile, Rust format/clippy, Rust host tests (a)/(b), Agent engine
+  host tests, JVM unit tests all modules, Android lint, Build
+  libaragent_android.so, aragent-cli, Build Aragent APK; `watch_rc=0`).
 - Независимое ревью: `ReviewAtt441Deepseek`, `ReviewAtt441Vm`,
   `ReviewAtt441Memory` — SHIP; P2/P3 закрыты коммитом `3b781879`.
 - Остаточные (б) вне скоупа: stale-put возможен в `backfill`/`retain`
