@@ -3327,7 +3327,7 @@ mod tests {
 	}
 
 	#[test]
-	fn synthetic_assistant_skips_replay_but_folds_usage() {
+	fn synthetic_assistant_skips_replay_and_turn_usage_but_folds_session_stats() {
 		use crate::domain::{AssistantMessageData, ModelUsage};
 
 		let events = vec![
@@ -3376,9 +3376,14 @@ mod tests {
 		assert_eq!(snapshot.entries.len(), 2, "synthetic row not replayed: {:?}", snapshot.entries);
 		assert_eq!(snapshot.entries[1].message.text, "answer");
 		let turns = turn_summaries(&events);
-		let synthetic_usage = turns[0].usage.as_ref().expect("synthetic turn usage");
-		assert_eq!(synthetic_usage.input_tokens, Some(10));
-		assert_eq!(synthetic_usage.output_tokens, Some(5));
+		assert!(
+			turns[0].usage.is_none(),
+			"turn summary excludes synthetic child usage: {:?}",
+			turns[0].usage
+		);
+		let real_usage = turns[1].usage.as_ref().expect("real turn usage");
+		assert_eq!(real_usage.input_tokens, Some(3));
+		assert_eq!(real_usage.output_tokens, Some(2));
 		let stats = session_stats(&events);
 		assert_eq!(stats.tokens_in, Some(13), "stats still fold synthetic usage");
 		assert_eq!(stats.tokens_out, Some(7));

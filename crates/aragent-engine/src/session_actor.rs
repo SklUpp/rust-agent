@@ -77,7 +77,9 @@ impl TurnAccumulator {
 			EventKind::AssistantMessage { turn_id, data }
 				if turn_id.as_str() == self.turn_id.as_str() =>
 			{
-				if let Some(usage) = &data.usage {
+				if !data.synthetic
+					&& let Some(usage) = &data.usage
+				{
 					add_usage(&mut self.usage, usage);
 				}
 				if data.model.is_some() {

@@ -272,9 +272,10 @@ fn fold_session(
 					}
 				}
 				insert_seen(&mut seen_turns, turn_id);
-				// Synthetic rows still fold usage below, but they are
-				// not assistant messages (and never `last_model`):
-				// the timeline hides them entirely.
+				// Synthetic rows fold session usage and loaded timestamps,
+				// but are not assistant messages (never `last_model`), do
+				// not contribute to a turn's summary usage, and the
+				// timeline hides them entirely.
 				if !data.synthetic {
 					stats.assistant_messages += 1;
 				}
@@ -286,7 +287,9 @@ fn fold_session(
 				{
 					let summary = &mut turns[index];
 					summary.seq_end = Some(event.seq);
-					if let Some(usage) = &data.usage {
+					if !data.synthetic
+						&& let Some(usage) = &data.usage
+					{
 						add_usage(&mut summary.usage, usage);
 					}
 					if data.model.is_some() {

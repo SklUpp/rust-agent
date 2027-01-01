@@ -375,7 +375,7 @@ async fn app_host_task_child_uses_parent_workspace_bundle_ports() {
 }
 
 #[tokio::test]
-async fn app_host_task_child_usage_sums_into_parent_turn_summary() {
+async fn app_host_task_child_usage_excluded_from_parent_turn_summary() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());
 	let child_usage = ModelUsage {
@@ -412,10 +412,22 @@ async fn app_host_task_child_usage_sums_into_parent_turn_summary() {
 			_ => None,
 		})
 		.expect("finished turn summary");
-	let usage = summary.usage.expect("turn summary usage");
-	assert_eq!(usage.input_tokens, Some(18), "parent + child input tokens: {usage:?}");
-	assert_eq!(usage.cache_read_tokens, Some(25), "parent + child cache_read: {usage:?}");
-	assert_eq!(usage.output_tokens, Some(38), "parent + child output: {usage:?}");
+	let usage = summary.usage.expect("parent turn summary usage");
+	assert_eq!(
+		usage.input_tokens,
+		Some(7),
+		"parent turn summary excludes child input tokens: {usage:?}"
+	);
+	assert_eq!(
+		usage.cache_read_tokens,
+		Some(3),
+		"parent turn summary excludes child cache_read: {usage:?}"
+	);
+	assert_eq!(
+		usage.output_tokens,
+		Some(5),
+		"parent turn summary excludes child output tokens: {usage:?}"
+	);
 	assert_eq!(
 		summary.model.as_deref(),
 		Some("m"),
@@ -503,8 +515,10 @@ async fn app_host_task_child_usage_excluded_from_context_usage_fold() {
 			_ => None,
 		})
 		.expect("finished turn summary");
-	let usage = summary.usage.expect("turn summary usage");
-	assert_eq!(usage.input_tokens, Some(18), "turn totals still include child usage");
+	let usage = summary.usage.expect("parent turn summary usage");
+	assert_eq!(usage.input_tokens, Some(7), "parent turn summary excludes child synthetic usage");
+	assert_eq!(usage.output_tokens, Some(5));
+	assert_eq!(usage.cache_read_tokens, Some(3));
 	host.shutdown().await;
 }
 
@@ -588,18 +602,19 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 		})
 		.expect("synthetic row model");
 	assert_eq!(synthetic_model, "m", "synthetic row carries the parent turn model");
-	let summary = events
-		.iter()
-		.rev()
-		.find_map(|event| match &event.kind {
-			EventKind::TurnFinished { data, .. } => data.summary.clone(),
-			_ => None,
-		})
-		.expect("cancelled turn summary");
-	let usage = summary.usage.expect("child usage survives cancel");
-	assert_eq!(usage.input_tokens, Some(11), "child usage counted once: {usage:?}");
-	assert_eq!(usage.output_tokens, Some(33));
+	let fold = crate::ports::fold_open_session(&events, None);
+	let summary = fold.turns.last().expect("cancelled turn summary");
+	assert!(
+		summary.usage.is_none(),
+		"cancelled parent turn summary excludes synthetic child usage: {:?}",
+		summary.usage
+	);
 	assert_eq!(summary.model.as_deref(), Some("m"));
+	assert_eq!(
+		fold.stats.tokens_in,
+		Some(11),
+		"child usage still counted in session stats after cancel"
+	);
 	host.shutdown().await;
 }
 
