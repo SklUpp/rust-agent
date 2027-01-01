@@ -36,8 +36,8 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_CHARS: usize = 500;
 const SNIPPET_MAX_CHARS: usize = 240;
 const DUCKDUCKGO_HTML_URL: &str = "https://html.duckduckgo.com/html/";
-const DUCKDUCKGO_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, \
-                                     like Gecko) Chrome/126.0 Mobile Safari/537.36";
+const DUCKDUCKGO_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, \
+                                     like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
 
 pub struct GatewayWebSearch {
 	base_url:     String,
@@ -300,10 +300,26 @@ impl GatewayWebSearch {
 				}
 			},
 		};
+		if status.as_u16() == 202 {
+			return Err(self.duckduckgo_antibot_error("HTTP 202"));
+		}
 		if !status.is_success() {
 			return Err(self.duckduckgo_status_error(status, &body));
 		}
+		if is_duckduckgo_antibot_body(&body) {
+			return Err(self.duckduckgo_antibot_error("anomaly challenge page"));
+		}
 		parse_duckduckgo_html(&body, request.limit)
+	}
+
+	fn duckduckgo_antibot_error(&self, detail: &str) -> ApiError {
+		ApiError::new(
+			ErrorCode::Unavailable,
+			self.redact(&format!(
+				"DuckDuckGo search blocked by anti-bot challenge ({detail}); retry later or configure \
+				 a search gateway"
+			)),
+		)
 	}
 
 	fn duckduckgo_status_error(&self, status: reqwest::StatusCode, body: &str) -> ApiError {
@@ -389,6 +405,15 @@ fn format_sources(sources: &[FormattedSource]) -> String {
 		})
 		.collect::<Vec<String>>()
 		.join("\n")
+}
+
+/// DuckDuckGo anti-bot marker page: the HTML response still has HTTP 200
+/// but contains the anomaly modal / challenge form instead of results.
+fn is_duckduckgo_antibot_body(html: &str) -> bool {
+	html.contains("anomaly-modal__box")
+		|| html.contains("id=\"challenge-form\"")
+		|| html.contains("id='challenge-form'")
+		|| html.contains("#challenge-form")
 }
 
 /// Parse the DuckDuckGo HTML results page (`result__a` anchors with
@@ -889,6 +914,19 @@ mod tests {
   <a class="result__a" href="javascript:alert(1)">Bad scheme dropped</a>
 </div>
 "##;
+
+	#[test]
+	fn duckduckgo_antibot_markers_and_http_202_are_explicit_errors() {
+		use crate::web_search::is_duckduckgo_antibot_body as antibot;
+		assert!(antibot("<div class=\"anomaly-modal__box\">verify</div>"));
+		assert!(antibot("<form id=\"challenge-form\" action=\"/anomaly.js\">"));
+		assert!(!antibot(DDG_FIXTURE));
+
+		let search = GatewayWebSearch::new("http://127.0.0.1:8299", "").expect("search");
+		let error = search.duckduckgo_antibot_error("HTTP 202");
+		assert_eq!(error.code, ErrorCode::Unavailable);
+		assert!(error.message.contains("anti-bot"), "{}", error.message);
+	}
 
 	#[test]
 	fn fallback_decision_covers_404_5xx_and_connection_only() {

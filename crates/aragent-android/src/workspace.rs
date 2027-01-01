@@ -1,7 +1,7 @@
 use std::{
 	collections::HashSet,
 	fs,
-	io::{BufReader, Read, Write},
+	io::{BufRead, BufReader, Read, Write},
 	path::{Path, PathBuf},
 	sync::{Arc, atomic::AtomicBool},
 };
@@ -320,6 +320,7 @@ impl AppPrivateWorkspace {
 		}
 		let dir = self.hook_payload_dir()?;
 		fs::create_dir_all(&dir).map_err(io_error)?;
+		set_dir_mode(&dir);
 		let target = dir.join(name);
 		let mut options = fs::OpenOptions::new();
 		options.write(true).create_new(true);
@@ -486,6 +487,62 @@ impl AppPrivateWorkspace {
 		}
 		let text = read_bounded(&target, "file is too large to read", cancel)?;
 		slice_read_text(&text, offset, limit)
+	}
+
+	/// Streaming head read bounded by both line count and raw bytes:
+	/// never materializes more than `max_bytes` of a file, even when
+	/// the first line alone is far past the caller's search budget.
+	fn read_text_prefix_sync(
+		&self,
+		path: &str,
+		max_lines: usize,
+		max_bytes: usize,
+		cancel: Option<&CancelSignal>,
+	) -> Result<String> {
+		if cancel.is_some_and(is_cancelled) {
+			return Err(ApiError::cancelled());
+		}
+		if max_bytes == 0 || max_lines == 0 {
+			return Ok(String::new());
+		}
+		let target = self.resolve_existing(path)?;
+		let file = fs::File::open(&target).map_err(io_error)?;
+		let mut reader = BufReader::new(file);
+		let mut bytes: Vec<u8> = Vec::new();
+		let mut lines = 0usize;
+		// Stop at the budget without draining the rest of an oversized
+		// line: only the requested prefix is ever read from disk.
+		while lines < max_lines && bytes.len() < max_bytes {
+			if cancel.is_some_and(is_cancelled) {
+				return Err(ApiError::cancelled());
+			}
+			let remaining = max_bytes - bytes.len();
+			let (consumed, newline) = {
+				let available = reader.fill_buf().map_err(io_error)?;
+				if available.is_empty() {
+					break;
+				}
+				let window = &available[..available.len().min(remaining)];
+				let newline = window.iter().position(|byte| *byte == b'\n');
+				let take = newline.map_or(window.len(), |pos| pos + 1);
+				bytes.extend_from_slice(&window[..take]);
+				(take, newline.is_some())
+			};
+			reader.consume(consumed);
+			if newline {
+				lines += 1;
+			}
+		}
+		match std::str::from_utf8(&bytes) {
+			Ok(text) => Ok(text.to_owned()),
+			Err(error) if error.error_len().is_none() => {
+				let valid = error.valid_up_to();
+				Ok(std::str::from_utf8(&bytes[..valid])
+					.expect("valid prefix")
+					.to_owned())
+			},
+			Err(_) => Err(ApiError::invalid_request("file is not valid UTF-8")),
+		}
 	}
 
 	/// Literal-path existence probe used by `read` before selector
@@ -735,6 +792,34 @@ impl Workspace for AppPrivateWorkspace {
 		let mut wait_cancel = cancel.clone();
 		let mut handle = tokio::task::spawn_blocking(move || {
 			workspace.read_text_sync(&path, offset, limit, Some(&cancel))
+		});
+		tokio::select! {
+			biased;
+			_ = wait_cancelled(&mut wait_cancel) => Err(ApiError::cancelled()),
+			joined = &mut handle => joined.map_err(blocking_error)?,
+		}
+	}
+
+	async fn read_text_prefix_cancelled(
+		&self,
+		path: &str,
+		max_lines: usize,
+		max_bytes: usize,
+		cancel: CancelSignal,
+	) -> Result<String> {
+		if is_cancelled(&cancel) {
+			return Err(ApiError::cancelled());
+		}
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
+		};
+		let path = path.to_owned();
+		let mut wait_cancel = cancel.clone();
+		let mut handle = tokio::task::spawn_blocking(move || {
+			workspace.read_text_prefix_sync(&path, max_lines, max_bytes, Some(&cancel))
 		});
 		tokio::select! {
 			biased;
@@ -1314,6 +1399,17 @@ mod tests {
 		let temp_dir = workspace.temp_dir().expect("temp dir");
 		assert!(temp_dir.ends_with(".aragent-tmp"), "temp dir: {temp_dir:?}");
 		assert!(temp_dir.is_dir(), "temp dir created at construction");
+		#[cfg(unix)]
+		{
+			use std::os::unix::fs::PermissionsExt;
+			let mode = fs::metadata(&temp_dir)
+				.expect("tmp meta")
+				.permissions()
+				.mode() & 0o777;
+			assert_eq!(mode, 0o700, "workspace tmp dir must be owner-private");
+			let root_mode = fs::metadata(&root).expect("root meta").permissions().mode() & 0o777;
+			assert_eq!(root_mode, 0o700, "workspace root must be owner-private");
+		}
 		workspace
 			.write_text(".aragent-tmp/eval-x.py", "print(1)")
 			.await
@@ -1381,6 +1477,11 @@ mod tests {
 				.permissions()
 				.mode() & 0o777;
 			assert_eq!(mode, 0o600);
+			let dir_mode = fs::metadata(cache_dir.join(HOOK_PAYLOAD_DIR_NAME))
+				.expect("dir meta")
+				.permissions()
+				.mode() & 0o777;
+			assert_eq!(dir_mode, 0o700, "staging dir must be owner-private");
 		}
 		// Exclusive create: the same name cannot be staged twice, and a
 		// traversing name is rejected before touching disk.

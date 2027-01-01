@@ -2,7 +2,10 @@ use std::{
 	collections::HashSet,
 	fs,
 	path::{Path, PathBuf},
-	sync::atomic::AtomicBool,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, AtomicU64, Ordering},
+	},
 	time::{Duration, SystemTime},
 };
 
@@ -47,14 +50,35 @@ pub(crate) const MAX_BLOB_STORE_BYTES: u64 = 256 * 1024 * 1024;
 /// CAS root handle; cheap to clone for `spawn_blocking` hand-off.
 #[derive(Clone)]
 pub(crate) struct BlobStore {
-	root: PathBuf,
+	root:       PathBuf,
+	/// Approximate CAS total maintained incrementally instead of
+	/// re-listing the directory on every dedupe probe/`put`; initialized
+	/// by one scan in [`BlobStore::new`] and adjusted on store/delete.
+	total_size: Arc<AtomicU64>,
 }
 
 impl BlobStore {
 	pub(crate) fn new(root: PathBuf) -> Result<Self> {
 		fs::create_dir_all(&root).map_err(io_error)?;
 		set_dir_mode(&root);
-		Ok(Self { root })
+		let total_size = Arc::new(AtomicU64::new(scan_total_bytes(&root)));
+		Ok(Self { root, total_size })
+	}
+
+	fn add_size(&self, bytes: u64) {
+		let _ = self
+			.total_size
+			.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+				Some(current.saturating_add(bytes))
+			});
+	}
+
+	fn subtract_size(&self, bytes: u64) {
+		let _ = self
+			.total_size
+			.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+				Some(current.saturating_sub(bytes))
+			});
 	}
 
 	fn blob_path(&self, sha256: &str) -> PathBuf {
@@ -120,12 +144,19 @@ impl BlobStore {
 			cancelled:   &cancelled,
 			commit_gate: None,
 		});
-		if let Err(error) = result {
-			// A racing put may have landed the same blob first; only a
-			// still-absent blob is an error.
-			if !path.exists() {
-				return Err(io_error(error));
-			}
+		match result {
+			Ok(()) => self.add_size(bytes.len() as u64),
+			Err(error) => {
+				// A racing put may have landed the same blob first; only a
+				// still-absent blob is an error. When the file exists after
+				// a post-rename sync failure we count it here so an
+				// under-counted tracker cannot bypass the eviction gate
+				// (any racing over-count is healed by evict_to_budget's scan).
+				if !path.exists() {
+					return Err(io_error(error));
+				}
+				self.add_size(bytes.len() as u64);
+			},
 		}
 		Ok(sha256)
 	}
@@ -170,14 +201,13 @@ impl BlobStore {
 			if !is_sha256_hex(name) || referenced.contains(name) {
 				continue;
 			}
-			let observed = entry.metadata().ok().and_then(|meta| {
-				if meta.is_file() {
-					meta.modified().ok()
-				} else {
-					None
-				}
-			});
-			let Some(observed) = observed else { continue };
+			let Some(meta) = entry.metadata().ok().filter(|meta| meta.is_file()) else {
+				continue;
+			};
+			let len = meta.len();
+			let Some(observed) = meta.modified().ok() else {
+				continue;
+			};
 			let Some(age) = now.duration_since(observed).ok() else {
 				continue;
 			};
@@ -205,6 +235,7 @@ impl BlobStore {
 				// restore over it.
 				if fs::remove_file(&trash).is_ok() {
 					deleted += 1;
+					self.subtract_size(len);
 				}
 			} else {
 				// Touched after our first stat: a concurrent put is
@@ -235,7 +266,10 @@ impl BlobStore {
 		let now = SystemTime::now();
 		self.sweep_orphan_trash(now);
 		let mut aged: Vec<(SystemTime, PathBuf, String, u64)> = Vec::new();
-		let mut total: u64 = 0;
+		// One scan of the CAS yields both the true on-disk total and the
+		// eviction candidates, so tracker drift from concurrent puts or
+		// failed post-rename syncs heals here at zero extra I/O.
+		let mut disk_total: u64 = 0;
 		for entry in entries.flatten() {
 			let name = entry.file_name();
 			let Some(name) = name.to_str() else { continue };
@@ -248,7 +282,7 @@ impl BlobStore {
 			if !meta.is_file() {
 				continue;
 			}
-			total = total.saturating_add(meta.len());
+			disk_total = disk_total.saturating_add(meta.len());
 			if referenced.contains(name) {
 				continue;
 			}
@@ -263,11 +297,14 @@ impl BlobStore {
 			}
 			aged.push((modified, entry.path(), name.to_string(), meta.len()));
 		}
-		if total <= budget_bytes {
+		if disk_total <= budget_bytes {
+			self.total_size.store(disk_total, Ordering::Relaxed);
 			return Ok(0);
 		}
 		aged.sort_by_key(|(modified, ..)| *modified);
 		let mut deleted = 0usize;
+		let mut deleted_bytes: u64 = 0;
+		let mut total = disk_total;
 		for (observed, path, name, len) in aged {
 			if total <= budget_bytes {
 				break;
@@ -284,12 +321,17 @@ impl BlobStore {
 			if current == Some(observed) {
 				if fs::remove_file(&trash).is_ok() {
 					deleted += 1;
+					deleted_bytes = deleted_bytes.saturating_add(len);
 					total = total.saturating_sub(len);
+					self.subtract_size(len);
 				}
 			} else {
 				let _ = fs::rename(&trash, &path);
 			}
 		}
+		self
+			.total_size
+			.store(disk_total.saturating_sub(deleted_bytes), Ordering::Relaxed);
 		if deleted > 0 {
 			let _ = sync_dir(&self.root);
 		}
@@ -349,35 +391,17 @@ impl BlobStore {
 		Ok(())
 	}
 
-	/// Sum of regular CAS files (`<64 lowercase hex>`) in bytes. `None` when
-	/// the root cannot be read.
-	fn total_bytes(&self) -> Option<u64> {
-		let entries = fs::read_dir(&self.root).ok()?;
-		let mut total: u64 = 0;
-		for entry in entries.flatten() {
-			let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-				continue;
-			};
-			if !is_sha256_hex(&name) {
-				continue;
-			}
-			if let Ok(meta) = entry.metadata()
-				&& meta.is_file()
-			{
-				total = total.saturating_add(meta.len());
-			}
-		}
-		Some(total)
+	/// Current tracked CAS total in bytes (maintained incrementally by
+	/// `new`/`put`/`gc`/`evict`; no directory scan per call).
+	fn total_bytes(&self) -> u64 {
+		self.total_size.load(Ordering::Relaxed)
 	}
 
 	/// Evict only when the CAS is actually over `budget_bytes`; the
 	/// referenced-set scan (and its fail-safe refusal on an unreadable journal)
 	/// runs only in the overflow case. Used on the dedupe-hit put path.
 	fn evict_if_over_budget(&self, budget_bytes: u64) {
-		let Some(total) = self.total_bytes() else {
-			return;
-		};
-		if total <= budget_bytes {
+		if self.total_bytes() <= budget_bytes {
 			return;
 		}
 		let Some(sessions_dir) = self.root.parent() else {
@@ -449,6 +473,28 @@ impl BlobStore {
 	}
 }
 
+/// One-time initial CAS size scan (unreadable root = 0 tracked bytes).
+fn scan_total_bytes(root: &Path) -> u64 {
+	let Ok(entries) = fs::read_dir(root) else {
+		return 0;
+	};
+	let mut total: u64 = 0;
+	for entry in entries.flatten() {
+		let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+			continue;
+		};
+		if !is_sha256_hex(&name) {
+			continue;
+		}
+		if let Ok(meta) = entry.metadata()
+			&& meta.is_file()
+		{
+			total = total.saturating_add(meta.len());
+		}
+	}
+	total
+}
+
 /// Missing-blob diagnostic through the shared [`crate::log`] sink
 /// (logcat on Android, stderr on host builds).
 fn log_missing_blob(sha256: &str) {
@@ -499,10 +545,20 @@ mod tests {
 		let payload = vec![7u8; 2048];
 		let sha = store.put(&payload).expect("put");
 		assert_eq!(sha.len(), 64);
+		assert_eq!(store.total_bytes(), payload.len() as u64, "size tracker counts stored blob");
 		assert!(store.exists(&sha));
 		assert_eq!(store.get(&sha).expect("get"), payload);
 		// Re-put of identical bytes returns the same ref without error.
 		assert_eq!(store.put(&payload).expect("re-put"), sha);
+		assert_eq!(store.total_bytes(), payload.len() as u64, "dedupe does not double count");
+		let cloned = store.clone();
+		let second = cloned.put(&vec![9u8; 512]).expect("second put");
+		assert!(store.exists(&second));
+		assert_eq!(
+			store.total_bytes(),
+			(payload.len() + 512) as u64,
+			"clone shares the AtomicU64 size tracker"
+		);
 		// Unknown-but-wellformed and traversal refs both miss cleanly.
 		assert!(!store.exists(&"0".repeat(64)));
 		assert!(store.get(&"0".repeat(64)).is_none());
@@ -544,6 +600,28 @@ mod tests {
 		assert!(!store.exists(&aged2), "second aged blob must be evicted");
 		assert!(store.exists(&aged_referenced), "referenced blob must survive");
 		assert!(store.exists(&young), "young blob inside grace must survive");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn evict_to_budget_resyncs_drifted_size_tracker_from_disk() {
+		let dir = temp_root("aragent-blob-drift");
+		let store = BlobStore::new(dir.join("blobs")).expect("blob store");
+		let aged = store.put(&vec![8u8; 100]).expect("put aged");
+		let young = store.put(&vec![9u8; 100]).expect("put young");
+		age_file(&store.blob_path(&aged));
+		// Over-counted tracker with an actual on-disk total under budget:
+		// the scan heals the tracker and leaves every blob alone.
+		store.total_size.store(9_999, Ordering::Relaxed);
+		assert_eq!(store.evict_to_budget(&HashSet::new(), 250).expect("evict"), 0);
+		assert_eq!(store.total_bytes(), 200, "over-count healed to disk total");
+		// Under-counted tracker with an actual on-disk total over budget:
+		// eviction still sees and removes the aged blob from the scan total.
+		store.total_size.store(0, Ordering::Relaxed);
+		assert_eq!(store.evict_to_budget(&HashSet::new(), 150).expect("evict"), 1);
+		assert!(!store.exists(&aged), "aged blob evicted despite stale tracker");
+		assert!(store.exists(&young), "young blob survives");
+		assert_eq!(store.total_bytes(), 100, "under-count healed after deletion");
 		let _ = fs::remove_dir_all(&dir);
 	}
 
@@ -696,6 +774,7 @@ mod tests {
 		age_file(&tmp);
 		let referenced: HashSet<String> = [referenced_sha.clone()].into_iter().collect();
 		assert_eq!(store.gc_unreferenced(&referenced).expect("gc"), 1);
+		assert_eq!(store.total_bytes(), 2048, "gc subtracts deleted blob size");
 		assert!(store.exists(&referenced_sha), "referenced blob kept");
 		assert!(!store.exists(&orphan_sha), "aged orphan collected");
 		assert!(tmp.exists(), "in-flight temp file untouched by GC");

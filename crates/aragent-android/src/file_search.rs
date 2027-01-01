@@ -537,6 +537,13 @@ impl WalkerFileSearch {
 					}
 					if regex.is_match(line) {
 						matched_indexes.push(number);
+						// Skip pass only needs to know the file matches; the
+						// emit pass only needs budget + 1 hits to fill the
+						// window and detect a capped file without scanning
+						// every match in a hot file.
+						if is_skipping_file || matched_indexes.len() > budget {
+							break;
+						}
 					}
 				}
 				if !matched_indexes.is_empty() {
@@ -977,7 +984,11 @@ impl WalkerFileSearch {
 				return Ok((false, vec![self.display_rel(&base)]));
 			}
 			let entries = self.walk_entries(&base, None, true, true, cancel, deadline)?;
-			let files = self.entries_to_display_paths(&base, entries, usize::MAX);
+			let files = entries
+				.into_iter()
+				.filter(CollectedEntry::is_file)
+				.collect();
+			let files = self.entries_to_display_paths(&base, files, usize::MAX);
 			return Ok((false, files));
 		};
 		let (base_rel, pattern) = Self::split_glob_target(raw);
@@ -1005,7 +1016,11 @@ impl WalkerFileSearch {
 			return Ok((false, vec![display]));
 		}
 		let entries = self.walk_entries(&base, pattern.as_deref(), true, true, cancel, deadline)?;
-		let files = self.entries_to_display_paths(&base, entries, usize::MAX);
+		let files = entries
+			.into_iter()
+			.filter(CollectedEntry::is_file)
+			.collect();
+		let files = self.entries_to_display_paths(&base, files, usize::MAX);
 		Ok((false, files))
 	}
 }
@@ -1613,6 +1628,75 @@ mod tests {
 			.expect("single file kept");
 		assert!(kept.text.contains("a.txt:1: needle"), "kept: {kept:?}");
 		assert_eq!(kept.matches, 1, "one match: {kept:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn grep_non_multiline_skip_and_per_file_cap_preserve_typed_counts() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(&dir).expect("dir");
+		let body = "needle\n".repeat(60);
+		fs::write(dir.join("a.txt"), &body).expect("a file");
+		fs::write(dir.join("b.txt"), "needle\n").expect("b file");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = |skip: usize| GrepRequest {
+			pattern: "needle".to_string(),
+			sub_path: None,
+			case_sensitive: true,
+			multiline: false,
+			context: 0,
+			limit: 100,
+			skip,
+			gitignore: true,
+		};
+		let capped = search
+			.grep_text(&request(0), cancel)
+			.await
+			.expect("capped grep");
+		assert_eq!(
+			capped.matches,
+			MAX_GREP_MATCHES_PER_FILE + 1,
+			"capped first file plus second file match: {capped:?}"
+		);
+		assert_eq!(capped.capped_files, 1, "hot file reported capped: {capped:?}");
+		assert_eq!(capped.matching_files, 2, "both files matched: {capped:?}");
+		// Skip past the first matching file: it only needs a match probe,
+		// not every matched line, and the second file is emitted.
+		let (_tx2, cancel2) = tokio::sync::watch::channel(false);
+		let skipped = search
+			.grep_text(&request(1), cancel2)
+			.await
+			.expect("skip grep");
+		assert_eq!(skipped.matches, 1, "second file after skip: {skipped:?}");
+		assert!(skipped.text.contains("b.txt:1: needle"), "b emitted: {skipped:?}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn ast_candidates_exclude_directories() {
+		let dir = std::env::temp_dir()
+			.join(format!("aragent-file-search-test-{}", aragent_engine::unique_id("test")));
+		fs::create_dir_all(dir.join("dir.rs")).expect("dir named like source");
+		fs::write(dir.join("ok.rs"), "fn main() {}\n").expect("source");
+		let search = WalkerFileSearch::new(dir.clone()).expect("walker");
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		// A glob target uses the all-entry walk filter, which includes the
+		// directory named `dir.rs`; ast candidates must still be files only.
+		let out = search
+			.ast_grep_text("fn main", Some("*.rs"), 0, 10, cancel)
+			.await
+			.expect("ast grep");
+		assert_eq!(out.matches_returned, 1, "only the file matches: {out:?}");
+		assert!(
+			!out
+				.parse_errors
+				.iter()
+				.any(|error| error.contains("dir.rs")),
+			"directory is not a candidate: {:?}",
+			out.parse_errors
+		);
 		let _ = fs::remove_dir_all(&dir);
 	}
 

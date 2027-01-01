@@ -74,17 +74,22 @@ impl LocalProjectHooksLoader {
 		self.write_trust_unlocked(&state)
 	}
 
+	/// Caller MUST hold [`Self::trust_lock`].
+	fn clear_trust_unlocked(&self, workspace_key: &str) -> Result<(), String> {
+		let mut state = self.read_trust_unlocked();
+		if state.workspaces.remove(workspace_key).is_some() {
+			self.write_trust_unlocked(&state)?;
+		}
+		Ok(())
+	}
+
 	/// Drop a trust record (SHA-256 mismatch resets trust).
 	pub fn clear_trust(&self, workspace_key: &str) -> Result<(), String> {
 		let _guard = self
 			.trust_lock
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner);
-		let mut state = self.read_trust_unlocked();
-		if state.workspaces.remove(workspace_key).is_some() {
-			self.write_trust_unlocked(&state)?;
-		}
-		Ok(())
+		self.clear_trust_unlocked(workspace_key)
 	}
 }
 
@@ -196,7 +201,9 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 		};
 		// Trusted whole-file bytes? `trust = "all"` trusts and records the
 		// current hash; `ask` requires an exact full-file SHA-256 match.
-		// Trust state is read (and written) strictly under trust_lock.
+		// Trust state is read, written and cleared strictly under one
+		// trust_lock critical section: a mismatch clear cannot race a
+		// concurrent record_trust/trust_project_hooks for the same key.
 		let trusted = {
 			let _guard = self
 				.trust_lock
@@ -209,14 +216,16 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 					let _ = self.write_trust_unlocked(&state);
 				}
 				true
+			} else if state.workspaces.get(&key) == Some(&hash) {
+				true
 			} else {
-				state.workspaces.get(&key) == Some(&hash)
+				// Mismatch resets any stale trust so a modified file cannot
+				// inherit an old approval; atomic with the read above.
+				let _ = self.clear_trust_unlocked(&key);
+				false
 			}
 		};
 		if !trusted {
-			// Mismatch resets any stale trust so a modified file cannot
-			// inherit an old approval.
-			let _ = self.clear_trust(&key);
 			return ProjectHooksLoad {
 				project:       None,
 				warnings:      vec![HookWarning::new(
@@ -300,6 +309,21 @@ mod tests {
 		let hooks_dir = root.join(".aragent/hooks");
 		std::fs::create_dir_all(&hooks_dir).expect("hooks dir");
 		std::fs::write(hooks_dir.join("hooks.json"), hooks_json).expect("hooks.json");
+	}
+
+	#[test]
+	fn clear_trust_takes_trust_lock_and_drops_only_the_requested_key() {
+		let base = temp_root();
+		let loader = LocalProjectHooksLoader::new(&base);
+		loader.record_trust("ws/a", "hash-a").expect("record a");
+		loader.record_trust("ws/b", "hash-b").expect("record b");
+		loader.clear_trust("ws/a").expect("clear a");
+		let guard = loader.trust_lock.lock().expect("trust lock");
+		let state = loader.read_trust_unlocked();
+		drop(guard);
+		assert!(!state.workspaces.contains_key("ws/a"), "cleared key removed");
+		assert_eq!(state.workspaces.get("ws/b").map(String::as_str), Some("hash-b"));
+		let _ = std::fs::remove_dir_all(&base);
 	}
 
 	#[tokio::test]

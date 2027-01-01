@@ -1867,10 +1867,11 @@ impl SqliteMemoryPort {
 		&self,
 		cwd: Option<String>,
 		model: String,
+		limit: usize,
 		cancel: &CancelSignal,
 	) -> bool {
 		self
-			.backfill_embeddings_with_budget(cwd, model, cancel, EMBED_BACKFILL_BUDGET)
+			.backfill_embeddings_with_budget(cwd, model, limit, cancel, EMBED_BACKFILL_BUDGET)
 			.await
 	}
 
@@ -1883,9 +1884,11 @@ impl SqliteMemoryPort {
 		&self,
 		cwd: Option<String>,
 		model: String,
+		limit: usize,
 		cancel: &CancelSignal,
 		budget: Duration,
 	) -> bool {
+		let limit = limit.clamp(1, EMBED_BACKFILL_LIMIT);
 		if is_cancelled(cancel) {
 			return false;
 		}
@@ -1896,7 +1899,7 @@ impl SqliteMemoryPort {
 			self
 				.run_blocking(move |store| {
 					store
-						.visible_missing_embeddings(cwd.as_deref(), &model, EMBED_BACKFILL_LIMIT)
+						.visible_missing_embeddings(cwd.as_deref(), &model, limit)
 						.map_err(port_error)
 				})
 				.await
@@ -1995,9 +1998,14 @@ impl SqliteMemoryPort {
 			return Ok(records.into_iter().map(record_to_hit).collect());
 		}
 		// Embedding happens outside any SQLite transaction; failure or
-		// timeout keeps the lexical hits computed above.
+		// timeout keeps the lexical hits computed above. The batch size
+		// respects the caller's recall limit (bounded by the hard batch
+		// cap) instead of always spending the full batch budget.
+		let backfill_limit = limit
+			.unwrap_or(DEFAULT_RECALL_LIMIT)
+			.clamp(1, EMBED_BACKFILL_LIMIT);
 		let backfilled = self
-			.backfill_embeddings(cwd.clone(), model.clone(), cancel)
+			.backfill_embeddings(cwd.clone(), model.clone(), backfill_limit, cancel)
 			.await;
 		if !backfilled {
 			return Ok(records.into_iter().map(record_to_hit).collect());
@@ -2240,19 +2248,28 @@ impl MemoryPort for SqliteMemoryPort {
 		query: &str,
 		cancel: CancelSignal,
 	) -> Result<Vec<MemoryHit>> {
+		// Legacy unbounded trait call keeps the historical MAX cap.
+		self
+			.recall_with_limit(cwd, query, MAX_RECALL_LIMIT, cancel)
+			.await
+	}
+
+	async fn recall_with_limit(
+		&self,
+		cwd: Option<&Path>,
+		query: &str,
+		limit: usize,
+		cancel: CancelSignal,
+	) -> Result<Vec<MemoryHit>> {
 		if is_cancelled(&cancel) {
 			return Err(ApiError::cancelled());
 		}
 		// Disabled port: byte-identical lexical FTS5 path (inside the
-		// helper). The recall limit is forwarded unchanged.
+		// helper). The caller limit is forwarded unchanged into SQL,
+		// hybrid ranking, and the bounded backfill batch.
+		let limit = limit.clamp(1, MAX_RECALL_LIMIT);
 		self
-			.hybrid_recall(
-				cwd_text(cwd),
-				query.to_string(),
-				query.to_string(),
-				Some(MAX_RECALL_LIMIT),
-				&cancel,
-			)
+			.hybrid_recall(cwd_text(cwd), query.to_string(), query.to_string(), Some(limit), &cancel)
 			.await
 	}
 
@@ -3743,6 +3760,7 @@ mod tests {
 				.backfill_embeddings_with_budget(
 					None,
 					"test-model".to_string(),
+					EMBED_BACKFILL_LIMIT,
 					&cancel,
 					Duration::from_millis(50),
 				)
@@ -3753,7 +3771,7 @@ mod tests {
 		let (_cancel_tx2, cancelled) = tokio::sync::watch::channel(true);
 		assert!(
 			!slow
-				.backfill_embeddings(None, "test-model".to_string(), &cancelled)
+				.backfill_embeddings(None, "test-model".to_string(), EMBED_BACKFILL_LIMIT, &cancelled)
 				.await
 		);
 		{
@@ -4055,6 +4073,44 @@ mod tests {
 			.expect("reflect");
 		// 25 > DEFAULT_RECALL_LIMIT (20): the forwarded MAX bound applies.
 		assert_eq!(reflected.matches("\n- [").count(), 25, "reflect forwards its limit: {reflected}");
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn recall_limit_is_propagated_and_bounds_backfill_batch() {
+		let dir = temp_dir();
+		let embedding = Arc::new(FixedEmbeddingPort::new(&[1.0, 0.0, 0.0]));
+		let port = SqliteMemoryPort::with_embeddings(dir.clone(), embedding);
+		let (_cancel_tx, cancel) = tokio::sync::watch::channel(false);
+		{
+			let store = port.open_store().expect("store");
+			for index in 0..12 {
+				store
+					.add(&input(Scope::User, None, &format!("limit note {index}")))
+					.expect("add");
+			}
+		}
+		// Disabled embeddings: SQL limit is honored (3 of 12 records), not
+		// the old hardcoded MAX_RECALL_LIMIT (50).
+		let lexical = SqliteMemoryPort::new(dir.clone());
+		let hits = lexical
+			.recall_with_limit(None, "limit note", 3, cancel.clone())
+			.await
+			.expect("limited recall");
+		assert_eq!(hits.len(), 3, "limit reaches the SQL query: {hits:?}");
+		// Query miss with embeddings: the backfill batch is bounded by the
+		// caller limit (3), not always EMBED_BACKFILL_LIMIT (8).
+		let hits = port
+			.recall_with_limit(None, "zebra", 3, cancel.clone())
+			.await
+			.expect("limited backfill recall");
+		assert!(hits.len() <= 3, "returned hits respect limit: {hits:?}");
+		let store = port.open_store().expect("store");
+		let embedded: i64 = store
+			.lock()
+			.query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row.get(0))
+			.expect("embedding count");
+		assert_eq!(embedded, 3, "backfill batch respects caller limit");
 		let _ = fs::remove_dir_all(&dir);
 	}
 

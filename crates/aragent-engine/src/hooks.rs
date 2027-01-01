@@ -1034,12 +1034,16 @@ pub fn parse_hook_file(bytes: &[u8]) -> Result<HookFileConfig, String> {
 /// documented residual: only direct references hash.
 #[must_use]
 pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
+	const HOOKS_DIR: &str = ".aragent/hooks";
 	const PREFIX: &str = ".aragent/hooks/";
 	const SCRIPT_EXTS: [&str; 8] = ["sh", "bash", "zsh", "py", "js", "rb", "pl", "php"];
 	let is_script = |token: &str| -> bool {
-		token
-			.rsplit_once('.')
-			.is_some_and(|(stem, ext)| !stem.is_empty() && SCRIPT_EXTS.contains(&ext))
+		token.rsplit_once('.').is_some_and(|(stem, ext)| {
+			!stem.is_empty()
+				&& SCRIPT_EXTS
+					.iter()
+					.any(|allowed| ext.eq_ignore_ascii_case(allowed))
+		})
 	};
 	let mut paths: Vec<String> = Vec::new();
 	let mut push = |candidate: &str| {
@@ -1071,19 +1075,26 @@ pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 		let Some(HookAction::Shell { command, .. }) = &entry.action else {
 			continue;
 		};
-		let mentions_hooks_dir = command.contains(PREFIX);
-		for raw in command.split(|ch: char| {
-			ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>')
-		}) {
-			let token = raw
-				.trim_matches(|ch| matches!(ch, '\'' | '"' | '`'))
-				.trim_start_matches("./")
-				.trim_start_matches("$PWD/")
-				.trim_start_matches("${PWD}/")
-				.trim_matches(|ch| matches!(ch, '$' | '{' | '}'));
-			if token.is_empty() {
-				continue;
-			}
+		// Token separators include shell control operators, subshell
+		// parentheses and backtick command substitution. Quotes are
+		// trimmed per token so `sh ".aragent/hooks/a.sh"` enumerates
+		// the same path as the unquoted form.
+		let is_separator = |ch: char| {
+			ch.is_whitespace() || matches!(ch, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '`')
+		};
+		let tokens: Vec<&str> = command
+			.split(is_separator)
+			.map(normalize_script_token)
+			.filter(|token| !token.is_empty())
+			.collect();
+		// A bare script after `cd .aragent/hooks && sh check.sh` is
+		// only attributable to the hooks dir when a token names that
+		// directory itself (`.aragent/hooks`, with or without a
+		// trailing slash), not merely a path with that substring.
+		let mentions_hooks_dir = tokens
+			.iter()
+			.any(|token| *token == HOOKS_DIR || token.starts_with(PREFIX));
+		for token in tokens {
 			if let Some(pos) = token.find(PREFIX) {
 				push(&token[pos..]);
 				continue;
@@ -1100,6 +1111,25 @@ pub fn local_script_paths(config: &HookFileConfig) -> Vec<String> {
 	}
 	paths.sort();
 	paths
+}
+
+/// Strip shell quoting/prefix wrappers from one whitespace-split token
+/// without allocating: surrounding quotes/backticks, leading `./`,
+/// `$PWD/` / `${PWD}/`, and `$`/`{`/`}` parameter punctuation.
+fn normalize_script_token(raw: &str) -> &str {
+	let mut token = raw.trim_matches(|ch| matches!(ch, '\'' | '"' | '`'));
+	loop {
+		if let Some(rest) = token.strip_prefix("./") {
+			token = rest;
+		} else if let Some(rest) = token.strip_prefix("$PWD/") {
+			token = rest;
+		} else if let Some(rest) = token.strip_prefix("${PWD}/") {
+			token = rest;
+		} else {
+			break;
+		}
+	}
+	token.trim_matches(|ch| matches!(ch, '$' | '{' | '}'))
 }
 
 /// Full-file SHA-256 trust hash over the hooks.json bytes plus every
@@ -2468,6 +2498,40 @@ mod tests {
 	}
 
 	#[test]
+	fn check_buffer_matches_digest_or_entries_exactly_and_respects_enabled() {
+		let mut pipeline = HookPipeline::new();
+		pipeline.add_stream_rule(stream_rule("digest-rule", Some("whole-buffer"), &[]));
+		pipeline.add_stream_rule(stream_rule("entries-rule", None, &["needle"]));
+		// Slice hot path matches both configured entries and digests by
+		// exact equality, with the same once-per-session gating.
+		assert_eq!(pipeline.check_buffer("s1", "t1", "whole-buffer"), vec![stream_match(
+			"digest-rule"
+		)]);
+		assert_eq!(pipeline.check_buffer("s1", "t1", "needle"), vec![stream_match("entries-rule")]);
+		// Partial/prefix/suffix buffers must not false-positive.
+		assert!(
+			pipeline
+				.check_buffer("s1", "t2", "needle plus trailing")
+				.is_empty()
+		);
+		assert!(
+			pipeline
+				.check_buffer("s1", "t2", "prefix needle")
+				.is_empty()
+		);
+		// Fired rules stay consumed per session.
+		assert!(pipeline.check_buffer("s1", "t2", "needle").is_empty());
+		assert_eq!(pipeline.check_buffer("s2", "t1", "needle"), vec![stream_match("entries-rule")]);
+
+		let mut disabled = HookPipeline::new();
+		disabled.add_stream_rule(stream_rule("disabled-rule", Some("buffer"), &["buffer"]));
+		disabled.set_enabled(false);
+		assert!(disabled.check_buffer("s1", "t1", "buffer").is_empty());
+		disabled.set_enabled(true);
+		assert_eq!(disabled.check_buffer("s1", "t1", "buffer"), vec![stream_match("disabled-rule")]);
+	}
+
+	#[test]
 	fn stream_rule_same_name_replaces_and_keeps_last_fired() {
 		let mut pipeline = HookPipeline::new();
 		pipeline.add_stream_rule(StreamRule {
@@ -3756,6 +3820,46 @@ mod tests {
 			"scripts/check.sh".to_string(),
 			"scripts/lint.sh".to_string(),
 		]);
+	}
+
+	#[test]
+	fn local_script_paths_covers_hooks_dir_cd_quotes_and_subshells() {
+		let bytes = br#"{
+			"version": 1,
+			"hooks": [
+				{
+					"event": "PreToolUse",
+					"action": {
+						"type": "shell",
+						"command": "cd .aragent/hooks && sh check.sh"
+					}
+				},
+				{
+					"event": "PreToolUse",
+					"action": {
+						"type": "shell",
+						"command": "sh `.aragent/hooks/backtick.sh` ; sh $(echo ${PWD}/scripts/subbed.sh)"
+					}
+				}
+			]
+		}"#;
+		let config = parse_hook_file(bytes).expect("valid hooks");
+		let paths = local_script_paths(&config);
+		assert_eq!(paths, vec![
+			".aragent/hooks/backtick.sh".to_string(),
+			".aragent/hooks/check.sh".to_string(),
+			"scripts/subbed.sh".to_string(),
+		]);
+		// Absolute and parent-escaping paths stay rejected.
+		let rejected = br#"{
+			"version": 1,
+			"hooks": [{
+				"event": "PreToolUse",
+				"action": {"type": "shell", "command": "sh /etc/evil.sh ; sh ../escape.sh ; sh .aragent/hooks/../up.sh"}
+			}]
+		}"#;
+		let config = parse_hook_file(rejected).expect("valid hooks");
+		assert!(local_script_paths(&config).is_empty());
 	}
 
 	#[test]

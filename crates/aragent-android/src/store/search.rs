@@ -8,7 +8,7 @@ use std::{
 	fs::{self, File},
 	io::BufReader,
 	path::{Path, PathBuf},
-	sync::Arc,
+	sync::{Arc, Mutex},
 	time::Duration,
 };
 
@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use super::{
 	JsonlSessionStore, MAX_HEADER_BYTES,
-	journal::{MAX_EVENT_LINE_BYTES, read_line_capped},
+	journal::{MAX_EVENT_LINE_BYTES, read_line_capped, read_line_into},
 	validate_session_id,
 };
 use crate::memory_store::{
@@ -183,6 +183,13 @@ pub(crate) fn cleanup_session_index(sessions_dir: &Path, session_id: &str) {
 	}
 }
 
+/// Internal subagent journals (`s-sub-<uuid>`) never appear in the session
+/// list/search; indexing them would leak child scratch work into parent
+/// search hits and waste the scan budget.
+fn is_subagent_session(session_id: &str) -> bool {
+	session_id.starts_with("s-sub-")
+}
+
 fn all_session_ids(dir: &Path) -> HashSet<String> {
 	let mut ids = HashSet::new();
 	if let Ok(entries) = fs::read_dir(dir) {
@@ -190,6 +197,7 @@ fn all_session_ids(dir: &Path) -> HashSet<String> {
 			if let Some(name) = entry.file_name().to_str()
 				&& let Some(session_id) = name.strip_suffix(".jsonl")
 				&& validate_session_id(session_id).is_ok()
+				&& !is_subagent_session(session_id)
 			{
 				ids.insert(session_id.to_string());
 			}
@@ -218,12 +226,13 @@ fn cleanup_orphan_sessions(connection: &Connection, dir: &Path) -> rusqlite::Res
 fn load_index_meta(
 	connection: &Connection,
 	session_id: &str,
-) -> rusqlite::Result<Option<(i64, i64)>> {
+) -> rusqlite::Result<Option<(i64, i64, i64)>> {
 	connection
 		.query_row(
-			"SELECT indexed_lines, indexed_bytes FROM session_index_files WHERE session_id = ?1",
+			"SELECT indexed_lines, indexed_bytes, mtime_ms FROM session_index_files WHERE session_id \
+			 = ?1",
 			params![session_id],
-			|row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+			|row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
 		)
 		.optional()
 }
@@ -254,8 +263,17 @@ fn index_session_file(
 ) -> rusqlite::Result<()> {
 	let file_size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
 	let meta = load_index_meta(connection, session_id)?;
-	let mut resume_lines = meta.map_or(0, |(lines, _)| lines.max(0) as u64);
-	let mut resume_bytes = meta.map_or(0, |(_, bytes)| bytes.max(0) as u64);
+	let mut resume_lines = meta.map_or(0, |(lines, ..)| lines.max(0) as u64);
+	let mut resume_bytes = meta.map_or(0, |(_, bytes, _)| bytes.max(0) as u64);
+	// Fast skip for an unchanged journal: same complete size and mtime as
+	// the indexed state means there is nothing new to scan (avoids both
+	// the line-skip pass and spending the global lines budget).
+	if resume_lines > 0
+		&& file_size == resume_bytes
+		&& meta.is_some_and(|(_, _, stored_mtime)| stored_mtime.max(0) as u64 == mtime_ms)
+	{
+		return Ok(());
+	}
 	if resume_lines > 0 && file_size < resume_bytes {
 		delete_session_index_rows(connection, session_id)?;
 		resume_lines = 0;
@@ -272,14 +290,16 @@ fn index_session_file(
 	// `seen` counts every line read this scan (skip progress, cancel
 	// checks); `lines_read`/`bytes_read` count only lines past the
 	// resumed prefix. Stored meta is the absolute resume offset plus
-	// the processed counters. (Seeding counters at the resume values
-	// and counting the skipped prefix again would double-count on
-	// every resume and trip the shrink guard next time.)
+	// the processed counters. Byte accounting uses the actual bytes
+	// consumed per line (including the discarded tail of an over-cap
+	// line), so offsets past the 8 MiB line cap stay exact and the
+	// shrink guard/fast-skip compare against the real file size.
 	let mut seen = 0u64;
 	let mut lines_read = 0u64;
 	let mut bytes_read = 0u64;
 	let mut to_skip = resume_lines;
 	let mut restarted = false;
+	let mut line_buf: Vec<u8> = Vec::new();
 	'attempts: loop {
 		let Ok(file) = File::open(path) else {
 			return Ok(());
@@ -292,7 +312,7 @@ fn index_session_file(
 			if seen % 1024 == 0 && seen > 0 && cancelled(cancel) {
 				break 'attempts;
 			}
-			let Some(line) = read_line_capped(&mut reader, SEARCH_LINE_CAP_BYTES) else {
+			let Some(line) = read_line_into(&mut reader, SEARCH_LINE_CAP_BYTES, &mut line_buf) else {
 				break 'attempts;
 			};
 			*lines_budget = lines_budget.saturating_sub(1);
@@ -302,18 +322,15 @@ fn index_session_file(
 				continue;
 			}
 			lines_read += 1;
-			bytes_read += match &line {
-				Some(Some(bytes)) => bytes.len() as u64,
-				_ => SEARCH_LINE_CAP_BYTES as u64,
-			};
+			bytes_read += line.consumed();
+			if line.too_long() {
+				continue;
+			}
 			// First line of a fresh scan is the session header, never an event.
 			if seen == 1 && resume_lines == 0 {
 				continue;
 			}
-			let Some(bytes) = line else {
-				continue;
-			};
-			let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+			let Ok(value) = serde_json::from_slice::<Value>(&line_buf) else {
 				continue;
 			};
 			let Some((kind, text)) = extract_text(&value) else {
@@ -438,7 +455,7 @@ fn session_files(dir: &std::path::Path) -> Vec<(PathBuf, String, u64)> {
 		let Some(session_id) = name.strip_suffix(".jsonl") else {
 			continue;
 		};
-		if validate_session_id(session_id).is_err() {
+		if validate_session_id(session_id).is_err() || is_subagent_session(session_id) {
 			continue;
 		}
 		let mtime = entry
@@ -730,14 +747,22 @@ fn leading_excerpt(text: &str) -> String {
 /// Blocking stage A of a hybrid search: open the index, run the bounded
 /// incremental backfill, and fetch BM25-ordered lexical candidates.
 fn search_phase_a(
+	connection: &Connection,
 	dir: &Path,
 	query: &str,
 	lexical_limit: usize,
 	cancel: &CancelSignal,
 ) -> rusqlite::Result<Vec<IndexedEvent>> {
-	let connection = open_index_db(dir)?;
-	backfill_index(&connection, dir, cancel)?;
-	lexical_candidates(&connection, &query_tokens(query), lexical_limit)
+	backfill_index(connection, dir, cancel)?;
+	lexical_candidates(connection, &query_tokens(query), lexical_limit)
+}
+
+/// Lock the single per-search index connection (poison-safe: a panicked
+/// reader must not turn every later search into a lexical fallback).
+fn lock_connection(connection: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
+	connection
+		.lock()
+		.unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Blocking semantic stage: loads stored embeddings for `model`, ranks
@@ -746,14 +771,13 @@ fn search_phase_a(
 /// embedding backfill should run (coverage absent, mirroring memory
 /// recall's gate).
 fn load_semantic_merge(
-	dir: &Path,
+	connection: &Connection,
 	model: &str,
 	query_vector: &[f32],
 	lexical_keys: &[String],
 	limit: usize,
 ) -> rusqlite::Result<(Vec<String>, Vec<IndexedEvent>, bool)> {
-	let connection = open_index_db(dir)?;
-	let load = load_semantic_rows(&connection, model)?;
+	let load = load_semantic_rows(connection, model)?;
 	let semantic_keys = semantic_order(query_vector, &load.rows, &load.vectors);
 	// Any missing embedding deserves the bounded backfill, not only an
 	// empty result: after the first batch exists a lexical hit must not
@@ -767,8 +791,10 @@ fn load_semantic_merge(
 /// from the semantic stage, whose load defers text. Bounded by the
 /// merged key count (at most the caller's `limit`); lexical rows
 /// already carry text and are never re-fetched by the caller.
-fn fetch_events_by_key(dir: &Path, keys: &[String]) -> rusqlite::Result<Vec<IndexedEvent>> {
-	let connection = open_index_db(dir)?;
+fn fetch_events_by_key(
+	connection: &Connection,
+	keys: &[String],
+) -> rusqlite::Result<Vec<IndexedEvent>> {
 	let mut out = Vec::new();
 	for key in keys {
 		// Keys are `session_id:seq`; session ids exclude `:`.
@@ -808,7 +834,7 @@ fn fetch_events_by_key(dir: &Path, keys: &[String]) -> rusqlite::Result<Vec<Inde
 /// failure (port error, timeout, cancellation, unusable vectors)
 /// returns `false` and the caller keeps its current results.
 async fn backfill_missing_embeddings(
-	dir: &Path,
+	connection: &Arc<Mutex<Connection>>,
 	port: &Arc<dyn EmbeddingPort>,
 	model: &str,
 	cancel: &CancelSignal,
@@ -816,11 +842,11 @@ async fn backfill_missing_embeddings(
 	if cancelled(cancel) {
 		return false;
 	}
-	let load_dir = dir.to_path_buf();
+	let load_connection = Arc::clone(connection);
 	let load_model = model.to_string();
 	let missing =
 		tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<(String, i64, String)>> {
-			let connection = open_index_db(&load_dir)?;
+			let connection = lock_connection(&load_connection);
 			let mut statement = connection.prepare(
 				"SELECT e.session_id, e.seq, e.text FROM session_events e WHERE NOT EXISTS (SELECT 1 \
 				 FROM session_event_embeddings x WHERE x.session_id = e.session_id AND x.seq = e.seq \
@@ -867,10 +893,10 @@ async fn backfill_missing_embeddings(
 		.zip(vectors)
 		.map(|((session_id, seq), vector)| (session_id, seq, vector))
 		.collect();
-	let store_dir = dir.to_path_buf();
+	let store_connection = Arc::clone(connection);
 	let store_model = model.to_string();
 	let stored = tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-		let connection = open_index_db(&store_dir)?;
+		let connection = lock_connection(&store_connection);
 		let mut stored = 0usize;
 		for (session_id, seq, vector) in &pairs {
 			let Ok(normalized) = normalize_embedding(vector) else {
@@ -1019,12 +1045,38 @@ impl SessionSearchPort for JsonlSessionStore {
 			.saturating_mul(LEXICAL_FETCH_MULTIPLIER)
 			.max(limit)
 			.min(MAX_INDEX_CANDIDATES);
+		// One SQLite connection per search: schema open, incremental
+		// backfill, lexical/semantic reads, survivor fetch, and vector
+		// backfill store all reuse it instead of reopening the same file
+		// five times.
+		let opened = {
+			let open_dir = dir.clone();
+			tokio::task::spawn_blocking(move || open_index_db(&open_dir)).await
+		};
+		let connection = match opened {
+			Ok(Ok(connection)) => Arc::new(Mutex::new(connection)),
+			_ => {
+				let hits =
+					tokio::task::spawn_blocking(move || search_sync(dir, query_owned, limit, cancel))
+						.await
+						.map_err(|err| {
+							aragent_engine::ApiError::internal(format!(
+								"session search task failed: {err}"
+							))
+						})?;
+				return Ok(hits);
+			},
+		};
 		let phase_a = {
 			let dir = dir.clone();
 			let query = query_owned.clone();
 			let cancel = cancel.clone();
-			tokio::task::spawn_blocking(move || search_phase_a(&dir, &query, lexical_limit, &cancel))
-				.await
+			let connection = Arc::clone(&connection);
+			tokio::task::spawn_blocking(move || {
+				let connection = lock_connection(&connection);
+				search_phase_a(&connection, &dir, &query, lexical_limit, &cancel)
+			})
+			.await
 		};
 		let lexical = match phase_a {
 			Ok(Ok(rows)) => rows,
@@ -1054,13 +1106,14 @@ impl SessionSearchPort for JsonlSessionStore {
 		if let Some(info) = embeddings.info() {
 			if !cancelled(&cancel) {
 				if let Some(query_vector) = embed_query(&embeddings, &query_owned, &cancel).await {
-					let merge_dir = dir.clone();
 					let model = info.model.clone();
 					let query_vec = query_vector.clone();
 					let keys = lexical_keys.clone();
+					let merge_connection = Arc::clone(&connection);
 					if let Ok(Ok((merged, semantic_rows, needs_backfill))) =
 						tokio::task::spawn_blocking(move || {
-							load_semantic_merge(&merge_dir, &model, &query_vec, &keys, limit)
+							let connection = lock_connection(&merge_connection);
+							load_semantic_merge(&connection, &model, &query_vec, &keys, limit)
 						})
 						.await
 					{
@@ -1070,14 +1123,16 @@ impl SessionSearchPort for JsonlSessionStore {
 						merged_keys = merged;
 						if needs_backfill
 							&& !cancelled(&cancel)
-							&& backfill_missing_embeddings(&dir, &embeddings, &info.model, &cancel).await
+							&& backfill_missing_embeddings(&connection, &embeddings, &info.model, &cancel)
+								.await
 						{
-							let merge_dir = dir.clone();
 							let model = info.model.clone();
 							let keys = lexical_keys.clone();
+							let merge_connection = Arc::clone(&connection);
 							if let Ok(Ok((merged, semantic_rows))) =
 								tokio::task::spawn_blocking(move || {
-									load_semantic_merge(&merge_dir, &model, &query_vector, &keys, limit)
+									let connection = lock_connection(&merge_connection);
+									load_semantic_merge(&connection, &model, &query_vector, &keys, limit)
 										.map(|(merged, rows, _)| (merged, rows))
 								})
 								.await
@@ -1105,9 +1160,12 @@ impl SessionSearchPort for JsonlSessionStore {
 			.cloned()
 			.collect();
 		if !missing.is_empty() && !cancelled(&cancel) {
-			let fetch_dir = dir.clone();
-			if let Ok(Ok(fetched)) =
-				tokio::task::spawn_blocking(move || fetch_events_by_key(&fetch_dir, &missing)).await
+			let fetch_connection = Arc::clone(&connection);
+			if let Ok(Ok(fetched)) = tokio::task::spawn_blocking(move || {
+				let connection = lock_connection(&fetch_connection);
+				fetch_events_by_key(&connection, &missing)
+			})
+			.await
 			{
 				for row in fetched {
 					rows_by_key.insert(row.key(), row);
@@ -1530,6 +1588,108 @@ mod tests {
 		let mut seqs: Vec<u64> = hits.iter().map(|hit| hit.seq).collect();
 		seqs.sort_unstable();
 		assert_eq!(seqs, vec![1, 2]);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn oversized_line_offsets_stay_exact_for_incremental_resume() {
+		let dir = temp_dir("session-oversize-offset");
+		let big = "x".repeat(SEARCH_LINE_CAP_BYTES + 4096);
+		let big_line = format!(
+			r#"{{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{{"text":"{big} needle"}}}}"#
+		);
+		write_journal(&dir, "s-main", &[
+			big_line.as_str(),
+			r#"{"seq":2,"event_id":"e2","ts":11,"type":"user.message","turn_id":"t1","data":{"text":"after needle"}}"#,
+		]);
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		let hits = store
+			.search("needle", 10, watch_cancel())
+			.await
+			.expect("search");
+		assert_eq!(hits.iter().map(|hit| hit.seq).collect::<Vec<_>>(), vec![2]);
+		let journal = dir.join("s-main.jsonl");
+		let file_len = fs::metadata(&journal).expect("meta").len() as i64;
+		assert_eq!(
+			index_meta(&dir, "s-main"),
+			(3, file_len),
+			"meta bytes must cover the discarded >8MiB tail, not stop at the cap"
+		);
+		// Appending after an over-cap line must resume from the exact
+		// byte offset and pick up the new event without a rebuild.
+		append_journal_event(
+			&dir,
+			"s-main",
+			r#"{"seq":3,"event_id":"e3","ts":12,"type":"user.message","turn_id":"t1","data":{"text":"third needle"}}"#,
+		);
+		let hits = store
+			.search("needle", 10, watch_cancel())
+			.await
+			.expect("resumed search");
+		let mut seqs: Vec<u64> = hits.iter().map(|hit| hit.seq).collect();
+		seqs.sort_unstable();
+		assert_eq!(seqs, vec![2, 3]);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn unchanged_journal_fast_skip_keeps_meta_and_rows() {
+		let dir = temp_dir("session-fast-skip");
+		write_journal(&dir, "s-main", &[
+			r#"{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{"text":"rust parser"}}"#,
+		]);
+		let connection = open_index_db(&dir).expect("db");
+		let mut budget = usize::MAX;
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let path = dir.join("s-main.jsonl");
+		let mtime_ms = fs::metadata(&path)
+			.expect("meta")
+			.modified()
+			.expect("mtime")
+			.duration_since(std::time::UNIX_EPOCH)
+			.expect("epoch")
+			.as_millis() as u64;
+		index_session_file(&connection, &path, "s-main", mtime_ms, &cancel, &mut budget)
+			.expect("first");
+		let first = index_meta(&dir, "s-main");
+		// Second pass with the same size+mtime must skip via fast path and
+		// leave the stored meta/rows untouched.
+		let mut second_budget = usize::MAX;
+		index_session_file(&connection, &path, "s-main", mtime_ms, &cancel, &mut second_budget)
+			.expect("second");
+		assert_eq!(index_meta(&dir, "s-main"), first);
+		assert_eq!(second_budget, usize::MAX, "fast-skip must not consume lines budget");
+		assert_eq!(index_counts(&dir, "s-main").0, 1);
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn subagent_journals_are_excluded_from_search_and_index() {
+		let dir = temp_dir("session-subagent-skip");
+		write_journal(&dir, "s-main", &[
+			r#"{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{"text":"parent rust"}}"#,
+		]);
+		write_journal(&dir, "s-sub-1234", &[
+			r#"{"seq":1,"event_id":"e9","ts":11,"type":"user.message","turn_id":"t1","data":{"text":"subagent rust secret"}}"#,
+		]);
+		let store = JsonlSessionStore::new(dir.clone()).expect("store");
+		let hits = store
+			.search("rust", 10, watch_cancel())
+			.await
+			.expect("search");
+		assert!(hits.iter().all(|hit| hit.session_id == "s-main"), "subagent leaked: {hits:?}");
+		assert_eq!(hits.len(), 1);
+		let connection = Connection::open(index_db_path(&dir)).expect("db");
+		let sub_rows: i64 = connection
+			.query_row(
+				"SELECT COUNT(*) FROM session_events WHERE session_id = 's-sub-1234'",
+				[],
+				|row| row.get(0),
+			)
+			.expect("count");
+		assert_eq!(sub_rows, 0, "subagent journal must not be indexed");
+		let (_tx, rx) = tokio::sync::watch::channel(false);
+		assert!(search_sync(dir.clone(), "secret".to_string(), 10, rx).is_empty());
 		let _ = fs::remove_dir_all(&dir);
 	}
 

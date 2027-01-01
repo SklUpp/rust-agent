@@ -20,8 +20,14 @@
 //!   requires `embeddings.allow_remote = true`. A refused or invalid
 //!   configuration logs a warning and falls back to `Disabled`.
 //!
-//! The `[embeddings]` section has no API-key key, so requests carry no
-//! `Authorization` header (loopback servers need none).
+//! The `[embeddings]` section deliberately has no plaintext API-key key;
+//! an optional bearer token is taken from `ARAGENT_EMBEDDINGS_API_KEY` (or
+//! [`HttpEmbeddingClient::with_api_key`]) and sent only as an
+//! `Authorization: Bearer` header. Task prefixes default to
+//! `search_query: ` / `search_document: ` for `nomic-embed-*` models and
+//! are overridable via `ARAGENT_EMBEDDINGS_QUERY_PREFIX` /
+//! `ARAGENT_EMBEDDINGS_DOCUMENT_PREFIX` or
+//! [`HttpEmbeddingClient::with_task_prefixes`].
 //!
 //! The endpoint and model come from host configuration only, never from
 //! tool arguments. Every call is bounded by [`DEFAULT_EMBED_TIMEOUT_MS`]
@@ -62,6 +68,11 @@ use crate::{
 /// transport cap agree.
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(DEFAULT_EMBED_TIMEOUT_MS);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const API_KEY_ENV: &str = "ARAGENT_EMBEDDINGS_API_KEY";
+const QUERY_PREFIX_ENV: &str = "ARAGENT_EMBEDDINGS_QUERY_PREFIX";
+const DOCUMENT_PREFIX_ENV: &str = "ARAGENT_EMBEDDINGS_DOCUMENT_PREFIX";
+const NOMIC_QUERY_PREFIX: &str = "search_query: ";
+const NOMIC_DOCUMENT_PREFIX: &str = "search_document: ";
 
 /// Configured embedding transport backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,13 +98,17 @@ impl EmbeddingBackend {
 /// HTTP client implementing [`EmbeddingPort`] for a configured remote or
 /// loopback OpenAI-compatible embeddings server.
 pub struct HttpEmbeddingClient {
-	backend:  EmbeddingBackend,
-	model:    String,
-	endpoint: String,
-	client:   reqwest::Client,
+	backend:         EmbeddingBackend,
+	model:           String,
+	endpoint:        String,
+	client:          reqwest::Client,
+	/// Optional bearer token for `openai_compat` endpoints; never logged.
+	api_key:         Option<String>,
+	query_prefix:    String,
+	document_prefix: String,
 	/// Vector dimension established by the first successful response;
 	/// `0` means not seen yet.
-	dim:      AtomicUsize,
+	dim:             AtomicUsize,
 }
 
 impl HttpEmbeddingClient {
@@ -128,9 +143,18 @@ impl HttpEmbeddingClient {
 		// Loopback is always local regardless of `allow_remote`; only the
 		// openai_compat backend can opt into a remote host.
 		let allow_remote = backend == EmbeddingBackend::OpenAiCompat && allow_remote;
-		let base_url = base_url.trim().trim_end_matches('/').to_string();
+		let mut base_url = base_url.trim().trim_end_matches('/').to_string();
 		if base_url.is_empty() {
 			return Err(ApiError::invalid_request("embeddings base URL is required"));
+		}
+		// Accept a loopback base URL that already names the OpenAI `/v1`
+		// surface (`http://127.0.0.1:11434/v1`) instead of rejecting it as
+		// a non-root path; join_endpoint appends the endpoint path once.
+		if reqwest::Url::parse(&base_url).is_ok_and(|url| url.path() == "/v1") {
+			base_url = base_url
+				.trim_end_matches("/v1")
+				.trim_end_matches('/')
+				.to_string();
 		}
 		validate_base_url(&base_url, allow_remote).map_err(|error| {
 			if backend == EmbeddingBackend::OpenAiCompat && !allow_remote {
@@ -169,6 +193,34 @@ impl HttpEmbeddingClient {
 			return Err(ApiError::invalid_request("embeddings model is required"));
 		}
 		let endpoint = join_endpoint(&base_url, "/v1/embeddings");
+		let api_key = if backend == EmbeddingBackend::OpenAiCompat {
+			std::env::var(API_KEY_ENV)
+				.ok()
+				.map(|value| value.trim().to_string())
+				.filter(|value| !value.is_empty())
+		} else {
+			None
+		};
+		if let Some(key) = api_key.as_deref() {
+			header::HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+				ApiError::invalid_request("embeddings API key contains invalid header characters")
+			})?;
+		}
+		let nomic = model.to_ascii_lowercase().starts_with("nomic-embed");
+		let query_prefix = std::env::var(QUERY_PREFIX_ENV).ok().unwrap_or_else(|| {
+			if nomic {
+				NOMIC_QUERY_PREFIX.to_string()
+			} else {
+				String::new()
+			}
+		});
+		let document_prefix = std::env::var(DOCUMENT_PREFIX_ENV).ok().unwrap_or_else(|| {
+			if nomic {
+				NOMIC_DOCUMENT_PREFIX.to_string()
+			} else {
+				String::new()
+			}
+		});
 		let builder = if allow_remote {
 			tls::remote_client_builder()
 		} else {
@@ -178,7 +230,33 @@ impl HttpEmbeddingClient {
 			.connect_timeout(CONNECT_TIMEOUT)
 			.build()
 			.map_err(|error| ApiError::internal(format!("HTTP client build failed: {error}")))?;
-		Ok(Self { backend, model, endpoint, client, dim: AtomicUsize::new(0) })
+		Ok(Self {
+			backend,
+			model,
+			endpoint,
+			client,
+			api_key,
+			query_prefix,
+			document_prefix,
+			dim: AtomicUsize::new(0),
+		})
+	}
+
+	/// Override the optional `Authorization: Bearer` token (empty clears).
+	#[must_use]
+	pub fn with_api_key(mut self, api_key: &str) -> Self {
+		let key = api_key.trim();
+		self.api_key = (!key.is_empty()).then(|| key.to_string());
+		self
+	}
+
+	/// Override task instruction prefixes (`search_query:` /
+	/// `search_document:` by default for `nomic-embed-*` models).
+	#[must_use]
+	pub fn with_task_prefixes(mut self, query_prefix: &str, document_prefix: &str) -> Self {
+		self.query_prefix = query_prefix.to_string();
+		self.document_prefix = document_prefix.to_string();
+		self
 	}
 
 	#[must_use]
@@ -224,13 +302,26 @@ impl EmbeddingPort for HttpEmbeddingClient {
 		if is_cancelled(&cancel) {
 			return Err(ApiError::cancelled());
 		}
-		let payload = build_embeddings_request(&self.model, inputs, kind);
-		let builder = self
+		let payload = build_embeddings_request(
+			&self.model,
+			inputs,
+			kind,
+			&self.query_prefix,
+			&self.document_prefix,
+		);
+		let mut builder = self
 			.client
 			.post(&self.endpoint)
 			.header(header::ACCEPT, "application/json")
 			.timeout(REQUEST_TIMEOUT)
 			.json(&payload);
+		if self.backend == EmbeddingBackend::OpenAiCompat
+			&& let Some(key) = self.api_key.as_deref()
+		{
+			let value = header::HeaderValue::from_str(&format!("Bearer {key}"))
+				.map_err(|_| ApiError::invalid_request("embeddings API key is invalid"))?;
+			builder = builder.header(header::AUTHORIZATION, value);
+		}
 		let send = async {
 			let response = builder.send().await.map_err(transport_error)?;
 			let status = response.status();
@@ -282,9 +373,29 @@ impl EmbeddingPort for HttpEmbeddingClient {
 }
 
 /// Build the OpenAI-compatible request payload. Both [`EmbedKind`] values
-/// use the same shape: the API has no input-kind field.
-fn build_embeddings_request(model: &str, inputs: &[String], _kind: EmbedKind) -> Value {
-	json!({ "model": model, "input": inputs })
+/// use the same shape: the API has no input-kind field; task prefixes are
+/// prepended to each input text (`search_query: ` for queries,
+/// `search_document: ` for documents) when configured for the model.
+fn build_embeddings_request(
+	model: &str,
+	inputs: &[String],
+	kind: EmbedKind,
+	query_prefix: &str,
+	document_prefix: &str,
+) -> Value {
+	let prefix = match kind {
+		EmbedKind::Query => query_prefix,
+		EmbedKind::Document => document_prefix,
+	};
+	if prefix.is_empty() {
+		json!({ "model": model, "input": inputs })
+	} else {
+		let prefixed: Vec<String> = inputs
+			.iter()
+			.map(|input| format!("{prefix}{input}"))
+			.collect();
+		json!({ "model": model, "input": prefixed })
+	}
 }
 
 /// Parse and validate `{data:[{index?, embedding:[...]}]}`.
@@ -519,7 +630,19 @@ mod tests {
 		let remote = app_config("loopback", "https://api.example.com", "m", true);
 		assert!(HttpEmbeddingClient::new(&remote).is_err(), "loopback stays local");
 		let path = app_config("loopback", "http://127.0.0.1:11434/v1", "m", false);
-		assert!(HttpEmbeddingClient::new(&path).is_err(), "loopback base must be a root URL");
+		assert_eq!(
+			HttpEmbeddingClient::new(&path)
+				.expect("/v1 accepted")
+				.endpoint(),
+			"http://127.0.0.1:11434/v1/embeddings"
+		);
+		let path_slash = app_config("loopback", "http://127.0.0.1:11434/v1/", "m", false);
+		assert_eq!(
+			HttpEmbeddingClient::new(&path_slash)
+				.expect("/v1/ accepted")
+				.endpoint(),
+			"http://127.0.0.1:11434/v1/embeddings"
+		);
 		let query = app_config("loopback", "http://127.0.0.1:11434?x=1", "m", false);
 		assert!(HttpEmbeddingClient::new(&query).is_err());
 	}
@@ -581,14 +704,83 @@ mod tests {
 	fn request_shaping_uses_openai_embeddings_shape_for_both_kinds() {
 		let inputs = vec!["alpha".to_string(), "beta".to_string()];
 		let document =
-			build_embeddings_request("text-embedding-3-small", &inputs, EmbedKind::Document);
-		let query = build_embeddings_request("text-embedding-3-small", &inputs, EmbedKind::Query);
+			build_embeddings_request("text-embedding-3-small", &inputs, EmbedKind::Document, "", "");
+		let query =
+			build_embeddings_request("text-embedding-3-small", &inputs, EmbedKind::Query, "", "");
 		assert_eq!(document, query, "OpenAI embeddings has no input-kind field");
 		assert_eq!(document, json!({"model": "text-embedding-3-small", "input": ["alpha", "beta"]}));
 		assert_eq!(
-			build_embeddings_request("m", &[], EmbedKind::Query),
+			build_embeddings_request("m", &[], EmbedKind::Query, "", ""),
 			json!({"model": "m", "input": []})
 		);
+	}
+
+	#[test]
+	fn nomic_task_prefixes_are_default_and_configurable() {
+		let nomic = HttpEmbeddingClient::new(&app_config(
+			"loopback",
+			"http://127.0.0.1:11434",
+			"nomic-embed-text",
+			false,
+		))
+		.expect("nomic client");
+		assert_eq!(nomic.query_prefix, "search_query: ");
+		assert_eq!(nomic.document_prefix, "search_document: ");
+		let inputs = vec!["alpha".to_string()];
+		let query = build_embeddings_request(
+			"nomic-embed-text",
+			&inputs,
+			EmbedKind::Query,
+			&nomic.query_prefix,
+			&nomic.document_prefix,
+		);
+		assert_eq!(query, json!({"model": "nomic-embed-text", "input": ["search_query: alpha"]}));
+		let document = build_embeddings_request(
+			"nomic-embed-text",
+			&inputs,
+			EmbedKind::Document,
+			&nomic.query_prefix,
+			&nomic.document_prefix,
+		);
+		assert_eq!(
+			document,
+			json!({"model": "nomic-embed-text", "input": ["search_document: alpha"]})
+		);
+
+		let non_nomic = HttpEmbeddingClient::new(&app_config(
+			"loopback",
+			"http://127.0.0.1:11434",
+			"bge-m3",
+			false,
+		))
+		.expect("non-nomic client");
+		assert!(non_nomic.query_prefix.is_empty());
+		assert!(non_nomic.document_prefix.is_empty());
+
+		let custom = nomic.with_task_prefixes("query: ", "passage: ");
+		assert_eq!(
+			build_embeddings_request(
+				"nomic-embed-text",
+				&inputs,
+				EmbedKind::Document,
+				&custom.query_prefix,
+				&custom.document_prefix,
+			),
+			json!({"model": "nomic-embed-text", "input": ["passage: alpha"]})
+		);
+	}
+
+	#[test]
+	fn openai_compat_api_key_is_optional_bearer() {
+		let config = app_config("openai_compat", "http://127.0.0.1:11434", "m", false);
+		let without = HttpEmbeddingClient::new(&config).expect("client");
+		if std::env::var(API_KEY_ENV).is_err() {
+			assert!(without.api_key.is_none(), "no key configured -> no auth header");
+		}
+		let with = without.with_api_key("  sk-test-secret  ");
+		assert_eq!(with.api_key.as_deref(), Some("sk-test-secret"));
+		let cleared = with.with_api_key("   ");
+		assert!(cleared.api_key.is_none(), "empty key clears auth");
 	}
 
 	#[test]
