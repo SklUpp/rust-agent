@@ -71,7 +71,7 @@ pub const EMBED_BACKFILL_BUDGET: Duration = Duration::from_secs(3);
 /// is kept and the record simply has no stored embedding.
 pub const EMBED_EDIT_REEMBED_BUDGET: Duration = Duration::from_secs(3);
 /// Character cap for one embedding input text.
-const EMBED_INPUT_CHARS: usize = 4000;
+pub(crate) const EMBED_INPUT_CHARS: usize = 4000;
 /// Token cap for one FTS query tokenization.
 const QUERY_TOKEN_LIMIT: usize = 16;
 /// Producer upper bound for the passive memory index; the engine applies
@@ -1405,7 +1405,7 @@ fn filter_clause(cwd: Option<&str>) -> (String, Vec<Value>) {
 	}
 }
 
-fn query_tokens(query: &str) -> Vec<String> {
+pub(crate) fn query_tokens(query: &str) -> Vec<String> {
 	let mut tokens: Vec<String> = Vec::new();
 	for token in query.split(|ch: char| !ch.is_alphanumeric()) {
 		if token.is_empty() {
@@ -1443,7 +1443,7 @@ fn reflect_tokens(query: &str, context: Option<&str>) -> Vec<String> {
 
 /// All tokens are alphanumeric, so quoting plus a prefix wildcard is safe for
 /// FTS5 `unicode61` prefix matching.
-fn fts_query(tokens: &[String]) -> String {
+pub(crate) fn fts_query(tokens: &[String]) -> String {
 	tokens
 		.iter()
 		.map(|token| format!("\"{token}\"*"))
@@ -1576,7 +1576,7 @@ pub fn rrf_merge(fts_ids: &[String], semantic_ids: &[String], limit: usize) -> V
 	scores.into_iter().map(|(id, ..)| id).collect()
 }
 
-fn decode_embedding(dim: i64, blob: &[u8]) -> Option<Vec<f32>> {
+pub(crate) fn decode_embedding(dim: i64, blob: &[u8]) -> Option<Vec<f32>> {
 	let dim = usize::try_from(dim).ok()?;
 	if dim == 0 || blob.len() != dim.checked_mul(4)? {
 		return None;
@@ -2057,7 +2057,7 @@ impl SqliteMemoryPort {
 /// Bounded call into the host [`EmbeddingPort`]: races the port's declared
 /// timeout and the caller's cancel signal. Callers treat any error as a
 /// graceful lexical fallback.
-async fn embed_with_timeout(
+pub(crate) async fn embed_with_timeout(
 	port: &Arc<dyn EmbeddingPort>,
 	kind: EmbedKind,
 	inputs: Vec<String>,
@@ -2091,7 +2091,7 @@ async fn embed_with_timeout(
 
 /// Embed one query string as [`EmbedKind::Query`], returning `None` on any
 /// failure or an empty/non-finite vector so recall falls back to FTS5.
-async fn embed_query(
+pub(crate) async fn embed_query(
 	port: &Arc<dyn EmbeddingPort>,
 	query: &str,
 	cancel: &CancelSignal,

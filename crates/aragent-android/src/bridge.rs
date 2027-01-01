@@ -1507,11 +1507,16 @@ impl Bridge {
 		// Memory DB lives in the host-owned agent/config dir (never a guest
 		// mount or tool argument); the skills snapshot scans the two
 		// contracted roots (workspace ancestors + config dir).
+		// One embedding port instance for the whole host: memory recall,
+		// hybrid session search, and (via `set_embeddings`) web_fetch
+		// reranking all share it. Built once from the boot config.
+		let embeddings = embedding_port_from_config(&app_config);
+		search_store.set_embeddings(Arc::clone(&embeddings));
 		let memory: Arc<dyn MemoryPort> = Arc::new(SqliteMemoryPort::with_embeddings(
 			user_context_dir
 				.clone()
 				.unwrap_or_else(|| PathBuf::from(&sessions_dir)),
-			embedding_port_from_config(&app_config),
+			embeddings,
 		));
 		let skills = Arc::new(std::sync::RwLock::new(scan_skills(
 			Path::new(&workspace_dir),

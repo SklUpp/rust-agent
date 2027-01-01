@@ -6,11 +6,12 @@ use std::{
 	io::Write,
 	os::unix::io::AsRawFd,
 	path::{Path, PathBuf},
+	sync::{Arc, Mutex},
 };
 
 use aragent_engine::{
-	ApiError, ErrorCode, JournalEvent, OpenedSession, Result, SessionHeader, SessionLog,
-	SessionSummary, validate_session_id,
+	ApiError, EmbeddingPort, ErrorCode, JournalEvent, OpenedSession, Result, SessionHeader,
+	SessionLog, SessionSummary, UnavailableEmbeddingPort, validate_session_id,
 };
 pub(crate) use aragent_engine::{EventKind, SessionWriter, unique_id};
 use async_trait::async_trait;
@@ -42,13 +43,50 @@ const DIR_MODE: u32 = 0o700;
 
 pub struct JsonlSessionStore {
 	sessions_dir: PathBuf,
+	/// Host embedding port for hybrid `session_search` (interior
+	/// mutability: the bridge installs it after construction, once the
+	/// boot-config embedding client exists). `None` keeps lexical-only
+	/// FTS5 search.
+	embeddings:   Mutex<Option<Arc<dyn EmbeddingPort>>>,
 }
 
 impl JsonlSessionStore {
 	pub fn new(sessions_dir: PathBuf) -> Result<Self> {
 		fs::create_dir_all(&sessions_dir).map_err(io_error)?;
 		set_dir_mode(&sessions_dir);
-		Ok(Self { sessions_dir })
+		Ok(Self { sessions_dir, embeddings: Mutex::new(None) })
+	}
+
+	/// Installs the host embedding port used by hybrid `session_search`.
+	/// Hosts call this once at startup (the same port instance memory
+	/// recall uses); searches started afterwards snapshot it.
+	pub fn set_embeddings(&self, port: Arc<dyn EmbeddingPort>) {
+		*self
+			.embeddings
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(port);
+	}
+
+	pub(crate) fn embeddings_port(&self) -> Arc<dyn EmbeddingPort> {
+		self
+			.embeddings
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner)
+			.clone()
+			.unwrap_or_else(|| Arc::new(UnavailableEmbeddingPort))
+	}
+
+	fn spawn_clone(&self) -> Self {
+		Self {
+			sessions_dir: self.sessions_dir.clone(),
+			embeddings:   Mutex::new(
+				self
+					.embeddings
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.clone(),
+			),
+		}
 	}
 
 	fn session_path(&self, session_id: &str) -> Result<PathBuf> {
@@ -269,6 +307,11 @@ impl JsonlSessionStore {
 			Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
 			Err(error) => return Err(io_error(error)),
 		}
+		// Drop the session's hybrid-search index rows (events, FTS
+		// entries via trigger, embeddings, file meta). Best-effort: the
+		// journal is already deleted, and the next search's orphan
+		// sweep reconciles anything left behind.
+		search::cleanup_session_index(&self.sessions_dir, session_id);
 		let _ = sync_dir(&self.sessions_dir);
 		// Best-effort orphan GC: the session is already deleted, so a
 		// failed sweep (or an unreadable journal aborting it) must not
@@ -458,14 +501,14 @@ pub(crate) fn sync_dir(path: &Path) -> std::io::Result<()> {
 #[async_trait]
 impl SessionLog for JsonlSessionStore {
 	async fn list(&self) -> Result<Vec<SessionSummary>> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		tokio::task::spawn_blocking(move || store.list_sync())
 			.await
 			.map_err(blocking_error)?
 	}
 
 	async fn open_writer(&self, session_id: &str) -> Result<OpenedSession> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		let session_id = session_id.to_owned();
 		tokio::task::spawn_blocking(move || store.open_writer_sync(&session_id))
 			.await
@@ -473,7 +516,7 @@ impl SessionLog for JsonlSessionStore {
 	}
 
 	async fn create(&self, session_id: &str, workspace: &str) -> Result<SessionHeader> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		let session_id = session_id.to_owned();
 		let workspace = workspace.to_owned();
 		tokio::task::spawn_blocking(move || store.create_sync(&session_id, &workspace, None))
@@ -487,7 +530,7 @@ impl SessionLog for JsonlSessionStore {
 		workspace: &str,
 		parent_session_id: &str,
 	) -> Result<SessionHeader> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		let session_id = session_id.to_owned();
 		let workspace = workspace.to_owned();
 		let parent_session_id = parent_session_id.to_owned();
@@ -499,7 +542,7 @@ impl SessionLog for JsonlSessionStore {
 	}
 
 	async fn delete(&self, session_id: &str) -> Result<()> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		let session_id = session_id.to_owned();
 		tokio::task::spawn_blocking(move || store.delete_sync(&session_id))
 			.await
@@ -512,7 +555,7 @@ impl SessionLog for JsonlSessionStore {
 		new_session_id: &str,
 		at_seq: Option<u64>,
 	) -> Result<SessionHeader> {
-		let store = JsonlSessionStore { sessions_dir: self.sessions_dir.clone() };
+		let store = self.spawn_clone();
 		let source_session_id = source_session_id.to_owned();
 		let new_session_id = new_session_id.to_owned();
 		tokio::task::spawn_blocking(move || {
