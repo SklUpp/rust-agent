@@ -1251,6 +1251,14 @@ pub(super) fn is_ignored(path: &Path, layers: &[IgnoreLayer], is_dir: bool) -> b
 	false
 }
 
+fn has_tracked_under(rel: &str, tracked: &BTreeSet<String>) -> bool {
+	let prefix = format!("{rel}/");
+	tracked
+		.range(prefix.clone()..)
+		.next()
+		.is_some_and(|path| path.starts_with(&prefix))
+}
+
 fn is_env_excluded(name: &str) -> bool {
 	name == ".env"
 		|| (name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample"))
