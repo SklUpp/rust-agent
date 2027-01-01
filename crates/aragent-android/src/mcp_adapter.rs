@@ -286,4 +286,41 @@ mod tests {
 		assert_eq!(blank.code, ErrorCode::InvalidRequest);
 		let _ = std::fs::remove_dir_all(dir);
 	}
+
+	#[test]
+	fn flatten_keeps_text_uri_names_and_placeholders() {
+		let chunk =
+			|kind: &str, text: Option<&str>, uri: Option<&str>, name: Option<&str>| McpContentView {
+				kind:      kind.to_owned(),
+				text:      text.map(str::to_owned),
+				mime_type: None,
+				uri:       uri.map(str::to_owned),
+				name:      name.map(str::to_owned),
+				data:      None,
+				taint:     McpTaintView::External { server: "s".to_owned(), source: "tool".to_owned() },
+			};
+		let view = McpCallView {
+			server:             "s".to_owned(),
+			name:               "t".to_owned(),
+			exposed_name:       "mcp__s__t".to_owned(),
+			content:            vec![
+				chunk("text", Some("hello"), None, None),
+				chunk("resource-link", None, Some("file:///a"), None),
+				chunk("embedded-text", None, None, Some("notes")),
+				chunk("image", None, None, None),
+			],
+			structured_content: Some(serde_json::json!({"ok": true})),
+			structured_taint:   McpTaintView::External {
+				server: "s".to_owned(),
+				source: "tool".to_owned(),
+			},
+			is_error:           false,
+		};
+		let outcome = flatten_call(view);
+		assert_eq!(
+			outcome.content,
+			"hello\nfile:///a\nnotes\n[mcp image content omitted]\n{\"ok\":true}"
+		);
+		assert!(!outcome.is_error);
+	}
 }
