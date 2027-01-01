@@ -75,7 +75,7 @@ private fun contextBreakdownLabel(category: ContextBreakdownCategory): String = 
 }
 
 @Composable
-private fun contextBreakdownColor(category: ContextBreakdownCategory): Color = when (category) {
+internal fun contextBreakdownColor(category: ContextBreakdownCategory): Color = when (category) {
     ContextBreakdownCategory.System -> MaterialTheme.colorScheme.onSurfaceVariant
     ContextBreakdownCategory.Tools -> LocalStatusColors.current.info
     ContextBreakdownCategory.Conversation -> MaterialTheme.colorScheme.primary

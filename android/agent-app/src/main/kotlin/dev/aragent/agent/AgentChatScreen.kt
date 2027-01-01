@@ -331,15 +331,15 @@ private const val TOPBAR_CONTEXT_WARNING_PERCENT = 65
 private const val TOPBAR_CONTEXT_ERROR_PERCENT = 85
 private const val TOPBAR_CONTEXT_PERCENT_MAX = 100
 
-private val TOPBAR_CONTEXT_BREAKDOWN_WIDTH = 64.dp
-
-/** Fixed top-bar context-pill slot: meter 64dp + gap + horizontal
- *  padding + the full `ctx 100%` label at labelSmall, so the widest
- *  percent form fits without clipping and the pill never collapses,
- *  grows, or shifts the title when the percent changes. The row
- *  stays start-aligned inside the guaranteed slot. */
+/** Fixed top-bar context-pill slot wide enough for the widest
+ *  `ctx 100%` label; the pill never collapses, grows, or shifts the
+ *  title when the percent changes. */
 private val TOPBAR_CONTEXT_PILL_WIDTH = 136.dp
-private val TOPBAR_CONTEXT_BREAKDOWN_HEIGHT = 6.dp
+
+/** Visible pill background is half the 48dp touch target; the
+ *  colored context strip fills the background's width by usage
+ *  fraction, segmented by context category. */
+private val TOPBAR_CONTEXT_PILL_VISUAL_HEIGHT = 24.dp
 private val TOPBAR_CONTEXT_MIN_VISIBLE_FILL = 2.dp
 
 /** TopBar scrim below the bar while the feed can scroll back to older
@@ -1108,50 +1108,93 @@ internal fun agentStatusLabel(state: AgentChatUiState): String {
 private fun ChatModelOption?.supportsImagesOrNullModelPermit(): Boolean =
     this == null || supportsVision
 
-/** Real-scale TopBar context bar: fill tracks [percent] of the window
- *  track (minimum 2dp tick for any non-zero usage) and dims the cached
- *  prefix when latest-turn cache reads cover part of the used tokens. */
+/** Top-bar context pill: a 24dp visible capsule inside the 48dp touch
+ *  target, filled by a segmented strip in the category colors up to the
+ *  used fraction of the context window. Segment widths are derived from
+ *  the approximate breakdown slice fractions; the percent label stays
+ *  centered over the strip. */
 @Composable
-@Suppress("FunctionNaming")
-private fun TopBarContextMeter(
-    fraction: Float,
-    usedTokens: Long,
-    cacheReadTokens: Long?,
-    color: Color,
-    modifier: Modifier = Modifier,
+@Suppress("FunctionNaming", "LongParameterList")
+private fun TopBarContextPill(
+    ctxText: String,
+    ctxColor: Color,
+    ctxFraction: Float,
+    breakdown: ContextBreakdown?,
+    description: String,
+    onClickLabel: String,
+    onClick: () -> Unit,
 ) {
-    BoxWithConstraints(
-        modifier = modifier.height(TOPBAR_CONTEXT_BREAKDOWN_HEIGHT),
+    val fillFraction = ctxFraction.coerceIn(0f, 1f)
+    val slices = remember(breakdown) {
+        breakdown?.let(::contextBreakdownSlices).orEmpty()
+    }
+    Box(
+        modifier = Modifier
+            .width(TOPBAR_CONTEXT_PILL_WIDTH)
+            .height(LocalAragentDimensTokens.current.touchTarget)
+            .clip(CircleShape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = onClickLabel,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
     ) {
-        val fillFraction = fraction.coerceIn(0f, 1f)
-        val hasUsage = fillFraction > 0f || usedTokens > 0L
-        if (!hasUsage) return@BoxWithConstraints
-        val fillWidth = maxOf(maxWidth * fillFraction, TOPBAR_CONTEXT_MIN_VISIBLE_FILL)
-            .coerceAtMost(maxWidth)
-        val cacheFraction = cacheReadTokens
-            ?.takeIf { it > 0L && usedTokens > 0L }
-            ?.let { (it.toFloat() / usedTokens.toFloat()).coerceIn(0f, 1f) }
-            ?: 0f
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
-                .width(fillWidth)
-                .fillMaxHeight(),
+                .fillMaxWidth()
+                .height(TOPBAR_CONTEXT_PILL_VISUAL_HEIGHT)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
-            if (cacheFraction > 0f) {
+            TopBarContextFill(
+                fillFraction = fillFraction,
+                maxWidth = maxWidth,
+                ctxColor = ctxColor,
+                slices = slices,
+            )
+            Text(
+                text = ctxText,
+                style = MaterialTheme.typography.labelSmall.tnum,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming", "LongParameterList")
+private fun TopBarContextFill(
+    fillFraction: Float,
+    maxWidth: Dp,
+    ctxColor: Color,
+    slices: List<ContextBreakdownSlice>,
+) {
+    if (fillFraction <= 0f) return
+    val fillWidth = (maxWidth * fillFraction)
+        .coerceAtLeast(TOPBAR_CONTEXT_MIN_VISIBLE_FILL)
+        .coerceAtMost(maxWidth)
+    Row(
+        modifier = Modifier
+            .width(fillWidth)
+            .fillMaxHeight(),
+    ) {
+        if (slices.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ctxColor),
+            )
+        } else {
+            slices.forEach { slice ->
                 Box(
                     modifier = Modifier
-                        .weight(cacheFraction)
+                        .weight(slice.fraction)
                         .fillMaxHeight()
-                        .background(color.copy(alpha = AragentAlpha.alpha55)),
-                )
-            }
-            val freshFraction = 1f - cacheFraction
-            if (freshFraction > 0f) {
-                Box(
-                    modifier = Modifier
-                        .weight(freshFraction)
-                        .fillMaxHeight()
-                        .background(color),
+                        .background(contextBreakdownColor(slice.category)),
                 )
             }
         }
@@ -1706,7 +1749,6 @@ private fun ChatContent(
                 )
             }
         }
-        val latestCacheReadTokens = state.lastRequestCacheReadTokens
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1755,12 +1797,6 @@ private fun ChatContent(
             } else {
                 state.contextPercent
             }
-            Row(
-                modifier = Modifier
-                    .width(TOPBAR_CONTEXT_PILL_WIDTH)
-                    .height(LocalAragentDimensTokens.current.touchTarget),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
             if (ctxPercent != null) {
                 val ctxColor = when {
                     ctxPercent >= TOPBAR_CONTEXT_ERROR_PERCENT -> MaterialTheme.colorScheme.error
@@ -1795,45 +1831,15 @@ private fun ChatContent(
                         ctxWindow,
                     ),
                 )
-                // Rounded tonal pill over the guaranteed fixed slot:
-                // the background is clipped to the pill shape and
-                // tinted with the (subtle) status color, but the slot
-                // size never changes, so percent updates cannot
-                // resize or shift the top bar. Height is the touch
-                // target; width is [TOPBAR_CONTEXT_PILL_WIDTH].
-                Row(
-                    modifier = Modifier
-                        .width(TOPBAR_CONTEXT_PILL_WIDTH)
-                        .height(LocalAragentDimensTokens.current.touchTarget)
-                        .clip(CircleShape)
-                        .background(ctxColor.copy(alpha = 0.14f), CircleShape)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = ctxDescription,
-                            onClick = { contextUsedExpanded = true },
-                        )
-                        .semantics { contentDescription = ctxFullDescription }
-                        .padding(horizontal = LocalAragentSpacingTokens.current.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(
-                        LocalAragentSpacingTokens.current.xs,
-                    ),
-                ) {
-                    TopBarContextMeter(
-                        fraction = ctxFraction,
-                        usedTokens = state.contextUsedTokens,
-                        cacheReadTokens = latestCacheReadTokens,
-                        color = ctxColor,
-                        modifier = Modifier.width(TOPBAR_CONTEXT_BREAKDOWN_WIDTH),
-                    )
-                    Text(
-                        text = ctxText,
-                        style = MaterialTheme.typography.labelSmall.tnum,
-                        color = ctxColor,
-                        maxLines = 1,
-                    )
-                }
-            }
+                TopBarContextPill(
+                    ctxText = ctxText,
+                    ctxColor = ctxColor,
+                    ctxFraction = ctxFraction,
+                    breakdown = ctxBreakdown,
+                    description = ctxFullDescription,
+                    onClickLabel = ctxDescription,
+                    onClick = { contextUsedExpanded = true },
+                )
             }
             if (state.connected && state.sessionId != null) {
                 val compactDescription = stringResource(R.string.context_compact_action)

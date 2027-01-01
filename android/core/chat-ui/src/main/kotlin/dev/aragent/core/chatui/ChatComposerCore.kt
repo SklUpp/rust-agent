@@ -122,14 +122,12 @@ internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
     wasVisible && !isVisible
 
 /** Painted send/stop chip inside the 48dp touch target. The attach
- *  (`+`) button paints the same 32dp tonal circle so both row-end
+ *  (`+`) button paints the same 40dp tonal circle so both row-end
  *  controls share one visual size, one centering rule, and one edge
- *  inset: (48-32)/2 = 8dp inside the touch target. Modern M3 keeps a
- *  48dp minimum interactive target while the filled container stays
- *  smaller (`minimumInteractiveComponentSize` + an explicit container
- *  size); here the [IconButton] owns the target and the inner circle
- *  owns the fill, with no padding hacks distorting either box. */
-internal val COMPOSER_SEND_VISUAL_SIZE = 32.dp
+ *  inset: (48-40)/2 = 4dp inside the touch target. The row's own
+ *  horizontal inset keeps the 40dp circles clear of the panel edges,
+ *  while the 48dp [IconButton] target still owns the touch area. */
+internal val COMPOSER_SEND_VISUAL_SIZE = 40.dp
 
 /** Symmetric inset of the painted control circle inside the touch
  *  target: (touch − visual) / 2 on each side. */
@@ -447,13 +445,13 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    // 32dp painted chip centered in the 48dp touch
+                    // 40dp painted chip centered in the 48dp touch
                     // target. No padding on the IconButton: padding
                     // after `size(48)` shrinks the content box
                     // asymmetrically and shoves the chip off-center
                     // (the old bottom-pad hack); centering comes from
-                    // the button itself, and the glyphs carry an
-                    // explicit iconMd size so they sit well inside the
+                    // the button itself, and the glyphs use the
+                    // larger icon size so they sit well inside the
                     // circle instead of touching its edge.
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
@@ -513,7 +511,7 @@ fun ChatComposerCore(
                             ) { state ->
                                 when (state) {
                                     ComposerAction.Cancelling -> CircularProgressIndicator(
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
                                         strokeWidth = 2.dp,
                                         color = actionTint,
                                     )
@@ -521,7 +519,7 @@ fun ChatComposerCore(
                                         AragentIcons.Outlined.Stop,
                                         contentDescription = stringResource(R.string.stop_turn),
                                         tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
                                     )
                                     ComposerAction.Send -> Icon(
                                         Icons.AutoMirrored.Rounded.Send,
@@ -529,7 +527,7 @@ fun ChatComposerCore(
                                             if (streaming) R.string.steer_message else R.string.send,
                                         ),
                                         tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
                                     )
                                 }
                             }
@@ -662,7 +660,7 @@ private fun ComposerImportMenu(
     val attachTint =
         if (enabled) MaterialTheme.colorScheme.onSurface else LocalAragentColors.current.disabled
     Box {
-        // Same painted-circle treatment as the send chip: a 32dp
+        // Same painted-circle treatment as the send chip: a 40dp
         // tonal circle centered in the 48dp touch target, so `+` and
         // send align to the text line and share the edge inset.
         IconButton(
@@ -682,7 +680,7 @@ private fun ComposerImportMenu(
                     imageVector = AragentIcons.Outlined.Plus,
                     contentDescription = stringResource(R.string.attach),
                     tint = attachTint,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
                 )
             }
         }

@@ -1130,6 +1130,16 @@ class ToolPresentationTest {
 
         val glob = buildToolWarnings("glob", parseToolJsonObject("""{"count":200,"limit":200}"""))
         assertTrue(glob.isTruncated)
+        val globByteElided = buildToolWarnings(
+            "glob",
+            parseToolJsonObject("""{"count":41,"limit":200,"total":200,"truncated":true,"limitReached":false}"""),
+        )
+        assertTrue(globByteElided.isTruncated)
+        val globExactFill = buildToolWarnings(
+            "glob",
+            parseToolJsonObject("""{"count":200,"limit":200,"total":200,"truncated":false,"limitReached":false}"""),
+        )
+        assertFalse(globExactFill.isTruncated)
 
         val grep = buildToolWarnings(
             "grep",

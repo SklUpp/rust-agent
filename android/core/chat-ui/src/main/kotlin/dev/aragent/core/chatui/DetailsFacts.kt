@@ -163,7 +163,17 @@ internal fun buildToolWarnings(toolName: String, root: JsonValue.Obj?): ToolWarn
         "glob" -> {
             val count = longOf("count")
             val limit = longOf("limit")
-            val truncated = limit > 0 && count >= limit
+            // New engine details carry explicit flags: byte-elided
+            // output (< limit visible lines) is truncated, and an
+            // exact-fill at limit with limitReached=false is not.
+            // Legacy journals without either flag keep count>=limit.
+            val hasFlags = root.entries.containsKey("truncated") ||
+                root.entries.containsKey("limitReached")
+            val truncated = if (hasFlags) {
+                root.anyBoolFieldOf("limitReached", "truncated")
+            } else {
+                limit > 0 && count >= limit
+            }
             ToolWarnings(
                 isTruncated = truncated,
                 lines = if (truncated) listOf("limit reached ($count)") else emptyList(),

@@ -111,15 +111,27 @@ class ChatStatusBarSlotTest {
 
     @Test
     fun composerControlsShareOneVisualCircleInsideTouchTarget() {
-        assertEquals(32f, COMPOSER_SEND_VISUAL_SIZE.value, 0.001f)
-        // 48dp touch target minus the 32dp painted circle leaves an
-        // 8dp inset on every side for both `+` and send.
+        assertEquals(40f, COMPOSER_SEND_VISUAL_SIZE.value, 0.001f)
+        // 48dp touch target minus the 40dp painted circle leaves a
+        // 4dp inset on every side for both `+` and send; the panel's
+        // horizontal padding keeps the circle off the block edge.
         assertEquals(
-            8f,
+            4f,
             composerControlVisualInset(48.dp, COMPOSER_SEND_VISUAL_SIZE).value,
             0.001f,
         )
-        assertEquals(0f, composerControlVisualInset(32.dp, 32.dp).value, 0.001f)
+        assertEquals(0f, composerControlVisualInset(40.dp, 40.dp).value, 0.001f)
+    }
+
+    @Test
+    fun thinkingLabelsStayEnglishRegardlessOfLocale() {
+        assertEquals("Off", thinkingLevelLabel("none"))
+        assertEquals("Minimal", thinkingLevelLabel("minimal"))
+        assertEquals("Low", thinkingLevelLabel("low"))
+        assertEquals("Medium", thinkingLevelLabel("medium"))
+        assertEquals("High", thinkingLevelLabel("high"))
+        assertEquals("Extra high", thinkingLevelLabel("xhigh"))
+        assertEquals("custom-level", thinkingLevelLabel("custom-level"))
     }
 
     @Test

@@ -80,16 +80,15 @@ internal fun contextUsageUnderOnePercent(
     contextUsedTokens: Long?,
 ): Boolean = contextPercent == 0 && (contextUsedTokens ?: 0L) > 0L
 
-/** Localized display label for a known thinking level; custom values
- *  render verbatim. */
-@Composable
+/** English-only display label for a known thinking level; custom values
+ *  render verbatim. Thinking controls intentionally ignore UI locale. */
 internal fun thinkingLevelLabel(level: String): String = when (thinkingLevelLabelKey(level)) {
-    "none" -> stringResource(R.string.thinking_level_none)
-    "minimal" -> stringResource(R.string.thinking_level_minimal)
-    "low" -> stringResource(R.string.thinking_level_low)
-    "medium" -> stringResource(R.string.thinking_level_medium)
-    "high" -> stringResource(R.string.thinking_level_high)
-    "xhigh" -> stringResource(R.string.thinking_level_xhigh)
+    "none" -> "Off"
+    "minimal" -> "Minimal"
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh" -> "Extra high"
     else -> level
 }
 
