@@ -11,6 +11,7 @@ import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -506,6 +507,77 @@ class Att45WorkspaceFilesTest {
             assertEquals("new-a", writer.fileText(emptyList(), "a.txt"))
             assertTrue(writer.openedFiles.any { opened -> opened.first == "a.txt" && opened.second })
         }
+    }
+
+    @Test
+    fun exportSingleFileZipRoundTrip() {
+        withTempParent { parent ->
+            val workspace = workspaceUnder(parent)
+            workspace.writeText("docs/report.txt", "hello archive")
+            val out = ByteArrayOutputStream()
+            val result = WorkspaceArchives.exportZipFile(workspace, "docs/report.txt", out) as ImportResult.Success
+            assertEquals(1, result.files)
+            assertTrue(result.bytes > 0L)
+            val entries = mutableMapOf<String, String>()
+            ZipInputStream(ByteArrayInputStream(out.toByteArray())).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null) {
+                    entries[entry.name] = String(zip.readBytes(), StandardCharsets.UTF_8)
+                    entry = zip.nextEntry
+                }
+            }
+            assertEquals(mapOf("report.txt" to "hello archive"), entries)
+        }
+    }
+
+    @Test
+    fun exportSingleFileRejectsDirectoriesTraversalAndSymlinks() {
+        withTempParent { parent ->
+            val workspace = workspaceUnder(parent)
+            workspace.writeText("sub/a.txt", "a")
+            val out = ByteArrayOutputStream()
+            assertTrue(WorkspaceArchives.exportZipFile(workspace, "sub", out) is ImportResult.Failure)
+            assertTrue(WorkspaceArchives.exportZipFile(workspace, "../outside.txt", out) is ImportResult.Failure)
+            assertTrue(WorkspaceArchives.exportZipFile(workspace, "", out) is ImportResult.Failure)
+            val outside = File(parent, "outside.txt")
+            outside.writeText("sentinel")
+            Files.createSymbolicLink(File(workspace.root(), "link.txt").toPath(), outside.toPath())
+            assertTrue(WorkspaceArchives.exportZipFile(workspace, "link.txt", out) is ImportResult.Failure)
+        }
+    }
+
+    @Test
+    fun exportSingleFileCancellationReturnsCancelled() {
+        withTempParent { parent ->
+            val workspace = workspaceUnder(parent)
+            workspace.writeText("a.txt", "a")
+            val out = ByteArrayOutputStream()
+            val result = WorkspaceArchives.exportZipFile(workspace, "a.txt", out, isCancelled = { true })
+            assertEquals(ImportResult.Cancelled, result)
+        }
+    }
+
+    @Test
+    fun sortWorkspaceEntriesHonoursModeAndDirectoriesFirst() {
+        val entries = listOf(
+            WorkspaceEntry("d/z", "z-dir", true, 50L, 1L),
+            WorkspaceEntry("a/small.txt", "small.txt", false, 2L, 30L),
+            WorkspaceEntry("a/big.txt", "big.txt", false, 20L, 10L),
+            WorkspaceEntry("a/other.bin", "other.bin", false, 5L, 20L),
+            WorkspaceEntry("d/a", "a-dir", true, 10L, 5L),
+        )
+        assertEquals(
+            listOf("a-dir", "z-dir", "big.txt", "other.bin", "small.txt"),
+            sortWorkspaceEntries(entries, WorkspaceSortMode.Name).map { it.name },
+        )
+        assertEquals(
+            listOf("z-dir", "a-dir", "big.txt", "other.bin", "small.txt"),
+            sortWorkspaceEntries(entries, WorkspaceSortMode.Size).map { it.name },
+        )
+        assertEquals(
+            listOf("a-dir", "z-dir", "small.txt", "other.bin", "big.txt"),
+            sortWorkspaceEntries(entries, WorkspaceSortMode.Modified).map { it.name },
+        )
     }
 }
 

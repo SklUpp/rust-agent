@@ -297,4 +297,9 @@
     <string name="mcp_warning_other">This MCP server reported a warning.</string>
     <string name="mcp_tool_denied">Denied</string>
     <string name="mcp_tool_disabled">Disabled</string>
+    <string name="files_export_file">Export as .zip…</string>
+    <string name="files_sort">Sort</string>
+    <string name="files_sort_name">Name</string>
+    <string name="files_sort_size">Size</string>
+    <string name="files_sort_modified">Modified</string>
 </resources>

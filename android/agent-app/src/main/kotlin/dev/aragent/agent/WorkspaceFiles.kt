@@ -115,6 +115,25 @@ internal data class WorkspaceEntry(
     val lastModifiedMs: Long,
 )
 
+internal enum class WorkspaceSortMode { Name, Size, Modified }
+
+/** Deterministic directory listing order: directories first, then the
+ *  selected key (name ascending case-insensitive, or size/modified
+ *  descending) with name ties broken deterministically. */
+internal fun sortWorkspaceEntries(
+    entries: List<WorkspaceEntry>,
+    mode: WorkspaceSortMode,
+): List<WorkspaceEntry> {
+    val dirsFirst = compareBy<WorkspaceEntry> { if (it.isDirectory) 0 else 1 }
+    val nameOrder = compareBy<WorkspaceEntry> { it.name.lowercase() }.thenBy { it.name }
+    val secondary = when (mode) {
+        WorkspaceSortMode.Name -> nameOrder
+        WorkspaceSortMode.Size -> compareByDescending<WorkspaceEntry> { it.size }.then(nameOrder)
+        WorkspaceSortMode.Modified -> compareByDescending<WorkspaceEntry> { it.lastModifiedMs }.then(nameOrder)
+    }
+    return entries.sortedWith(dirsFirst.then(secondary))
+}
+
 internal sealed interface WorkspaceReadResult {
     data class Text(val content: String, val size: Long) : WorkspaceReadResult
 
@@ -197,6 +216,14 @@ internal object WorkspaceArchives {
         isCancelled: () -> Boolean = { false },
         onProgress: (bytes: Long, files: Int) -> Unit = { _, _ -> },
     ): ImportResult = exportZipImpl(workspace, sourceDir, output, isCancelled, onProgress)
+
+    fun exportZipFile(
+        workspace: WorkspaceFiles,
+        relativePath: String,
+        output: OutputStream,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (bytes: Long, files: Int) -> Unit = { _, _ -> },
+    ): ImportResult = exportZipFileImpl(workspace, relativePath, output, isCancelled, onProgress)
 
     fun importStreamAsFile(
         input: InputStream,
@@ -1256,6 +1283,57 @@ private fun exportZipImpl(
         !sourceFile.isDirectory -> ImportResult.Failure("source is not a directory: $sourceDir")
         else -> writeExportZipEntries(sourceFile, output, isCancelled, onProgress)
     }
+    return result
+}
+
+private fun exportZipFileImpl(
+    workspace: WorkspaceFiles,
+    relativePath: String,
+    output: OutputStream,
+    isCancelled: () -> Boolean,
+    onProgress: (Long, Int) -> Unit,
+): ImportResult {
+    val normalized = normalizedTargetDir(relativePath)
+    val entryName = normalized.substringAfterLast('/')
+    val sourceFile = if (workspace.ensureRoot() && normalized.isNotEmpty()) {
+        workspace.absoluteFile(normalized)
+    } else {
+        null
+    }
+    val result = when {
+        entryName.isEmpty() || entryName == "." || entryName == ".." ->
+            ImportResult.Failure("invalid source file: $relativePath")
+        sourceFile == null -> ImportResult.Failure("invalid source file: $relativePath")
+        workspace.containsSymlink(normalized) || Files.isSymbolicLink(sourceFile.toPath()) ->
+            ImportResult.Failure("source is a symlink: $relativePath")
+        !sourceFile.exists() || sourceFile.isDirectory || !sourceFile.isFile ->
+            ImportResult.Failure("source is not a regular file: $relativePath")
+        else -> writeExportZipFile(sourceFile, entryName, output, isCancelled, onProgress)
+    }
+    return result
+}
+
+private fun writeExportZipFile(
+    sourceFile: File,
+    entryName: String,
+    output: OutputStream,
+    isCancelled: () -> Boolean,
+    onProgress: (Long, Int) -> Unit,
+): ImportResult {
+    val entry = WalkEntry(entryName, sourceFile, isDirectory = false)
+    val state = ExportZipState()
+    var terminal: ImportResult? = null
+    try {
+        val zipOutput = ZipOutputStream(output)
+        terminal = exportZipEntry(zipOutput, entry, state, isCancelled, onProgress)
+        if (terminal == null) {
+            zipOutput.finish()
+            terminal = ImportResult.Success(state.files, state.dirs, state.bytes, 0)
+        }
+    } catch (error: IOException) {
+        terminal = ImportResult.Failure(error.message ?: "cannot export zip")
+    }
+    val result = terminal ?: ImportResult.Failure("cannot export zip")
     return result
 }
 

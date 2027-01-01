@@ -117,6 +117,8 @@ private class FilesController(
     var policyTargetDir by mutableStateOf<String?>(null)
     var pendingTreeSource by mutableStateOf<String?>(null)
     var pendingZipSource by mutableStateOf<String?>(null)
+    var pendingZipIsFile by mutableStateOf(false)
+    var sortMode by mutableStateOf(WorkspaceSortMode.Name)
     var exportPolicy by mutableStateOf(ConflictPolicy.Rename)
     private var activeJob by mutableStateOf<Job?>(null)
     private val cancelFlag = AtomicBoolean(false)
@@ -248,29 +250,43 @@ private class FilesController(
         }
     }
 
-    fun beginExportZip(): String {
-        pendingZipSource = currentDir
-        return "${workspaceName(currentDir)}.zip"
+    fun beginExportZip(relativePath: String = currentDir, isDirectory: Boolean = true): String {
+        pendingZipSource = relativePath
+        pendingZipIsFile = !isDirectory
+        val base = if (isDirectory) workspaceName(relativePath) else relativePath.substringAfterLast('/')
+        return "$base.zip"
     }
 
     fun exportZip(uri: Uri?) {
-        val sourceDir = pendingZipSource
+        val sourcePath = pendingZipSource
+        val sourceIsFile = pendingZipIsFile
         pendingZipSource = null
+        pendingZipIsFile = false
         val ws = workspace ?: return
-        if (uri == null || sourceDir == null) return
+        if (uri == null || sourcePath == null) return
         launchTask(exportLabel) { cancelled, onProgress ->
             val out = context.contentResolver.openOutputStream(uri, "wt")
             if (out == null) {
                 ImportResult.Failure("cannot open export target")
             } else {
                 out.use {
-                    WorkspaceArchives.exportZip(
-                        workspace = ws,
-                        sourceDir = sourceDir,
-                        output = it,
-                        isCancelled = cancelled,
-                        onProgress = onProgress,
-                    )
+                    if (sourceIsFile) {
+                        WorkspaceArchives.exportZipFile(
+                            workspace = ws,
+                            relativePath = sourcePath,
+                            output = it,
+                            isCancelled = cancelled,
+                            onProgress = onProgress,
+                        )
+                    } else {
+                        WorkspaceArchives.exportZip(
+                            workspace = ws,
+                            sourceDir = sourcePath,
+                            output = it,
+                            isCancelled = cancelled,
+                            onProgress = onProgress,
+                        )
+                    }
                 }
             }
         }
@@ -440,13 +456,14 @@ private fun FilesContent(
     modifier: Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val filteredEntries = remember(controller.entries, controller.filter) {
+    val filteredEntries = remember(controller.entries, controller.filter, controller.sortMode) {
         val query = controller.filter.trim().lowercase()
-        if (query.isEmpty()) {
+        val visible = if (query.isEmpty()) {
             controller.entries
         } else {
             controller.entries.filter { it.name.lowercase().contains(query) }
         }
+        sortWorkspaceEntries(visible, controller.sortMode)
     }
     Column(modifier = modifier.fillMaxSize()) {
         FilesTopBar(controller, launchers, mutationsAllowed, onBack)
@@ -478,7 +495,7 @@ private fun FilesContent(
                 .padding(horizontal = spacing.md, vertical = spacing.xs),
         )
         FilesErrorBanner(controller)
-        FilesList(controller, filteredEntries, mutationsAllowed, Modifier.weight(1f).fillMaxWidth())
+        FilesList(controller, launchers, filteredEntries, mutationsAllowed, Modifier.weight(1f).fillMaxWidth())
         Text(
             text = stringResource(R.string.files_picker_hint),
             style = MaterialTheme.typography.labelSmall,
@@ -520,6 +537,7 @@ private fun FilesErrorBanner(controller: FilesController) {
 @Composable
 private fun FilesList(
     controller: FilesController,
+    launchers: FilesLaunchers,
     entries: List<WorkspaceEntry>,
     mutationsAllowed: Boolean,
     modifier: Modifier,
@@ -541,10 +559,16 @@ private fun FilesList(
                 entry = entry,
                 mutationsAllowed = mutationsAllowed,
                 onClick = { controller.openEntry(entry) },
-                onRename = {
-                    controller.prompt = NamePrompt(PromptMode.Rename, entry.name, entry.relativePath)
+                onAction = { action ->
+                    when (action) {
+                        EntryRowAction.Rename ->
+                            controller.prompt = NamePrompt(PromptMode.Rename, entry.name, entry.relativePath)
+                        EntryRowAction.Export -> launchers.exportZip(
+                            controller.beginExportZip(entry.relativePath, entry.isDirectory),
+                        )
+                        EntryRowAction.Delete -> controller.deleteTarget = entry
+                    }
                 },
-                onDelete = { controller.deleteTarget = entry },
             )
         }
     }
@@ -618,13 +642,23 @@ private fun FilesActionsMenu(
             ActionsMenuItem(R.string.files_import_files, onDismiss, action = launchers.importFiles)
             ActionsMenuItem(R.string.files_import_zip, onDismiss, action = launchers.importZip)
             ActionsMenuItem(R.string.files_import_folder, onDismiss, action = launchers.importTree)
+            ActionsMenuItem(
+                label = R.string.files_export_zip,
+                onDismiss = onDismiss,
+                action = { launchers.exportZip(controller.beginExportZip()) },
+            )
+            ActionsMenuItem(
+                R.string.files_export_folder,
+                onDismiss,
+                action = { controller.beginExportTree() },
+            )
         }
         ActionsMenuItem(
-            label = R.string.files_export_zip,
+            label = R.string.files_sort,
+            detail = stringResource(sortModeLabel(controller.sortMode)),
             onDismiss = onDismiss,
-            action = { launchers.exportZip(controller.beginExportZip()) },
+            action = { controller.sortMode = nextSortMode(controller.sortMode) },
         )
-        ActionsMenuItem(R.string.files_export_folder, onDismiss, action = { controller.beginExportTree() })
         ActionsMenuItem(
             label = if (controller.showHidden) R.string.files_hide_hidden else R.string.files_show_hidden,
             onDismiss = onDismiss,
@@ -634,9 +668,14 @@ private fun FilesActionsMenu(
 }
 
 @Composable
-private fun ActionsMenuItem(label: Int, onDismiss: () -> Unit, action: () -> Unit) {
+private fun ActionsMenuItem(
+    label: Int,
+    onDismiss: () -> Unit,
+    action: () -> Unit,
+    detail: String? = null,
+) {
     DropdownMenuItem(
-        text = { Text(stringResource(label)) },
+        text = { Text(if (detail == null) stringResource(label) else "${stringResource(label)}: $detail") },
         onClick = {
             onDismiss()
             action()
@@ -644,13 +683,26 @@ private fun ActionsMenuItem(label: Int, onDismiss: () -> Unit, action: () -> Uni
     )
 }
 
+private fun sortModeLabel(mode: WorkspaceSortMode): Int = when (mode) {
+    WorkspaceSortMode.Name -> R.string.files_sort_name
+    WorkspaceSortMode.Size -> R.string.files_sort_size
+    WorkspaceSortMode.Modified -> R.string.files_sort_modified
+}
+
+private fun nextSortMode(mode: WorkspaceSortMode): WorkspaceSortMode = when (mode) {
+    WorkspaceSortMode.Name -> WorkspaceSortMode.Size
+    WorkspaceSortMode.Size -> WorkspaceSortMode.Modified
+    WorkspaceSortMode.Modified -> WorkspaceSortMode.Name
+}
+
+private enum class EntryRowAction { Rename, Export, Delete }
+
 @Composable
 private fun FilesEntryRow(
     entry: WorkspaceEntry,
     mutationsAllowed: Boolean,
     onClick: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
+    onAction: (EntryRowAction) -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
@@ -694,11 +746,15 @@ private fun FilesEntryRow(
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.files_rename)) },
-                    onClick = { menuOpen = false; onRename() },
+                    onClick = { menuOpen = false; onAction(EntryRowAction.Rename) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.files_export_file)) },
+                    onClick = { menuOpen = false; onAction(EntryRowAction.Export) },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.files_delete)) },
-                    onClick = { menuOpen = false; onDelete() },
+                    onClick = { menuOpen = false; onAction(EntryRowAction.Delete) },
                 )
             }
         }

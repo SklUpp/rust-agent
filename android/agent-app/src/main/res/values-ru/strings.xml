@@ -288,4 +288,9 @@
     <string name="mcp_warning_other">Этот MCP-сервер сообщил о предупреждении.</string>
     <string name="mcp_tool_denied">Запрещён</string>
     <string name="mcp_tool_disabled">Отключён</string>
+    <string name="files_export_file">Экспортировать в .zip…</string>
+    <string name="files_sort">Сортировка</string>
+    <string name="files_sort_name">Имя</string>
+    <string name="files_sort_size">Размер</string>
+    <string name="files_sort_modified">Изменён</string>
 </resources>
