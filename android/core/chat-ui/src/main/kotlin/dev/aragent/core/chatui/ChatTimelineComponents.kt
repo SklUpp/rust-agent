@@ -3,6 +3,7 @@ package dev.aragent.core.chatui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.BlockRole
 import dev.aragent.core.ui.BlockSlot
@@ -57,6 +59,7 @@ import dev.aragent.core.ui.MarkdownText
 import dev.aragent.core.ui.StatusPill
 import dev.aragent.core.ui.StatusTone
 import dev.aragent.core.ui.formatDuration
+import dev.aragent.core.ui.formatChatTime
 import dev.aragent.core.ui.formatRate
 import dev.aragent.core.ui.formatTokens
 import dev.aragent.core.ui.tnum
@@ -185,47 +188,43 @@ fun UserMessageBubble(
     val userBubbleColor = userBubbleFill(isActionTargeted)
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val maxBubbleWidth = maxWidth * USER_BUBBLE_WIDTH_FRACTION
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .widthIn(max = maxBubbleWidth)
-                .heightIn(min = 48.dp)
-                .clip(USER_BUBBLE_SHAPE)
-                .background(userBubbleColor, USER_BUBBLE_SHAPE)
-                .combinedClickable(
-                    onClick = { if (textExpanded || textOverflow) textExpanded = !textExpanded },
-                    onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (menuActions != null) menuExpanded = true else onContextRequest(message)
-                    },
-                )
-                .padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
-            contentAlignment = Alignment.CenterStart,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+            Box(
+                modifier = Modifier
+                    .widthIn(max = maxBubbleWidth)
+                    .heightIn(min = 48.dp)
+                    .clip(USER_BUBBLE_SHAPE)
+                    .background(userBubbleColor, USER_BUBBLE_SHAPE)
+                    .combinedClickable(
+                        onClick = {
+                            if (textExpanded || textOverflow) textExpanded = !textExpanded
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (menuActions != null) menuExpanded = true else onContextRequest(message)
+                        },
+                    )
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.md,
+                        vertical = LocalAragentSpacingTokens.current.sm,
+                    ),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                ChatAttachmentThumbnails(
-                    attachments = message.attachments,
+                UserMessageBody(
+                    message = message,
+                    compact = compact,
+                    textExpanded = textExpanded,
+                    textOverflow = textOverflow,
+                    onToggleExpanded = { textExpanded = !textExpanded },
+                    onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
                     stagedThumbnailDecoder = stagedThumbnailDecoder,
                 )
-                if (message.text.isNotEmpty()) {
-                    if (compact) {
-                        userMessageCompactText(
-                            text = message.text,
-                            textExpanded = textExpanded,
-                            textOverflow = textOverflow,
-                            onToggleExpanded = { textExpanded = !textExpanded },
-                            onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
-                        )
-                    } else {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                }
             }
+            UserMessageTimestamp(createdAt = message.createdAt)
         }
         MessageActions(
             message = message,
@@ -234,6 +233,60 @@ fun UserMessageBubble(
             onMenuExpandedChange = { menuExpanded = it },
         )
     }
+}
+
+@Composable
+@Suppress("FunctionNaming", "LongParameterList")
+private fun UserMessageBody(
+    message: ChatMessage,
+    compact: Boolean,
+    textExpanded: Boolean,
+    textOverflow: Boolean,
+    onToggleExpanded: () -> Unit,
+    onTextLayoutOverflow: (Boolean) -> Unit,
+    stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+    ) {
+        ChatAttachmentThumbnails(
+            attachments = message.attachments,
+            stagedThumbnailDecoder = stagedThumbnailDecoder,
+        )
+        if (message.text.isNotEmpty()) {
+            if (compact) {
+                userMessageCompactText(
+                    text = message.text,
+                    textExpanded = textExpanded,
+                    textOverflow = textOverflow,
+                    onToggleExpanded = onToggleExpanded,
+                    onTextLayoutOverflow = onTextLayoutOverflow,
+                )
+            } else {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun UserMessageTimestamp(createdAt: Long?) {
+    val messageTime = remember(createdAt) { formatChatTime(createdAt) } ?: return
+    Text(
+        text = messageTime,
+        style = MaterialTheme.typography.labelSmall.tnum,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.padding(
+            top = LocalAragentSpacingTokens.current.xxs,
+            end = LocalAragentSpacingTokens.current.xs,
+        ),
+    )
 }
 
 /** Compact-variant body text: capped at 4 lines with an expand toggle
@@ -264,6 +317,7 @@ private fun userMessageCompactText(
             ),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
+                .clip(CircleShape)
                 .clickable(role = Role.Button) { onToggleExpanded() }
                 .padding(LocalAragentSpacingTokens.current.lg)
                 .size(LocalAragentDimensTokens.current.iconSmMd),
@@ -323,6 +377,7 @@ fun AssistantMessageCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClick = {},
                 onLongClick = longPressAction,
