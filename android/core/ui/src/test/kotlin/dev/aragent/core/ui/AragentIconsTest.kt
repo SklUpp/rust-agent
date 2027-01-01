@@ -173,10 +173,14 @@ class AragentIconsTest {
             }
         }
         for (nestedClass in cls.declaredClasses) {
-            if (!nestedClass.name.startsWith(ARAGENT_ICONS_PREFIX)) continue
-            if (nestedClass in visited) continue
-            val nested = singletonInstance(nestedClass) ?: continue
-            collectIcons(nested, prefix + nestedClass.simpleName + ".", out, visited)
+            if (nestedClass.name.startsWith(ARAGENT_ICONS_PREFIX) &&
+                nestedClass !in visited
+            ) {
+                val nested = singletonInstance(nestedClass)
+                if (nested != null) {
+                    collectIcons(nested, prefix + nestedClass.simpleName + ".", out, visited)
+                }
+            }
         }
     }
 
