@@ -22,10 +22,9 @@ aragent-engine = { path = "../aragent-engine" }
 pi-shell = { path = "../pi-shell", default-features = false, features = ["android-shell", "minimizer"] }
 pi-vcs.workspace = true
 pi-walker.workspace = true
-# Same slim-grammar pattern as crates/pi-agent/Cargo.toml:34,57-59: the
-# Android build links only the core grammars plus Kotlin/Java. Languages
-# compiled out by this feature set are filtered before parsing
-# (pi_ast::ops::is_supported_file), never parsed.
+# ATT-45 6.3 parity: `android-grammars` aliases pi-ast `full-grammars`, so the
+# APK links every grammar host links. Languages are still filtered before
+# parsing (pi_ast::ops::is_supported_file), never parsed when unsupported.
 pi-ast = { path = "../pi-ast", default-features = false, features = ["android-grammars"] }
 regex.workspace = true
 reqwest.workspace = true

@@ -77,10 +77,13 @@ full-grammars = [
 	"dep:tree-sitter-xml",
 	"dep:tree-sitter-zig",
 ]
-# Android ships the core set plus the two JVM grammars the on-device agent
-# needs for Kotlin/Java sources, and nothing else. `full-grammars` stays off so
-# the other ~40 grammar crates never enter the APK.
-android-grammars = ["core-grammars", "dep:tree-sitter-kotlin", "dep:tree-sitter-java"]
+# Android ships the full grammar set (ATT-45 6.3 parity): every grammar
+# compiled on host is compiled for aarch64-linux-android. All 56 grammar
+# crates are pure-C parser.c/scanner.c at tree-sitter ABI 13-15 (runtime
+# 15/min-compatible 13, see docs/status/att45-grammars-audit-2027-01-01.md),
+# so no grammar needs a C++ toolchain or an NDK exclusion. Alias rather than
+# restating the list so the two sets can never drift apart again.
+android-grammars = ["full-grammars"]
 default = ["core-grammars", "full-grammars"]
 
 [dependencies]

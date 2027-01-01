@@ -1,31 +1,23 @@
 //! Tree-sitter parser functions for all supported languages.
 //!
 //! The twelve core grammars are always linked (`core-grammars`); every other
-//! grammar is behind `full-grammars`, except Java and Kotlin which the Android
-//! build also links through `android-grammars`. A compiled-out parser keeps its
-//! entry point so `SupportLang`'s exhaustive dispatch still builds, and panics
-//! if called — the language is never handed out by
+//! grammar is behind `full-grammars`. `android-grammars` is an alias for
+//! `full-grammars` (ATT-45 6.3 parity), so the Android build links the same
+//! full set — there is no Android-only subset anymore. A compiled-out parser
+//! keeps its entry point so `SupportLang`'s exhaustive dispatch still builds,
+//! and panics if called — the language is never handed out by
 //! [`SupportLang::from_path`](super::SupportLang::from_path) /
 //! [`from_alias`](super::SupportLang::from_alias) in that build.
+//!
+//! Parser construction is lazy: each function converts the grammar crate's
+//! `LANGUAGE` constant into a `TSLanguage` on every call, and
+//! `SupportLang::get_ts_language` (see `mod.rs`) invokes the parser function
+//! per lookup. No `tree_sitter::Parser` is created at startup or stored in a
+//! static; a parser is built only inside a parse call.
 
 use ast_grep_core::tree_sitter::TSLanguage;
 
 macro_rules! optional_grammar {
-	($func:ident, $grammar:expr) => {
-		#[cfg(feature = "full-grammars")]
-		pub fn $func() -> TSLanguage {
-			$grammar.into()
-		}
-		#[cfg(not(feature = "full-grammars"))]
-		pub fn $func() -> TSLanguage {
-			panic!(concat!(stringify!($func), " requires the `full-grammars` feature"));
-		}
-	};
-}
-
-/// Grammars the Android build links on top of the core set: the on-device
-/// agent reads the Kotlin and Java sources it is asked about.
-macro_rules! android_grammar {
 	($func:ident, $grammar:expr) => {
 		#[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
 		pub fn $func() -> TSLanguage {
@@ -102,10 +94,10 @@ optional_grammar!(language_haskell, tree_sitter_haskell::LANGUAGE);
 optional_grammar!(language_hcl, tree_sitter_hcl::LANGUAGE);
 optional_grammar!(language_html, tree_sitter_html::LANGUAGE);
 optional_grammar!(language_ini, tree_sitter_ini::LANGUAGE);
-android_grammar!(language_java, tree_sitter_java::LANGUAGE);
+optional_grammar!(language_java, tree_sitter_java::LANGUAGE);
 optional_grammar!(language_julia, tree_sitter_julia::LANGUAGE);
 optional_grammar!(language_just, tree_sitter_just::LANGUAGE);
-android_grammar!(language_kotlin, tree_sitter_kotlin::LANGUAGE);
+optional_grammar!(language_kotlin, tree_sitter_kotlin::LANGUAGE);
 optional_grammar!(language_lua, tree_sitter_lua::LANGUAGE);
 optional_grammar!(language_make, tree_sitter_make::LANGUAGE);
 optional_grammar!(language_nix, tree_sitter_nix::LANGUAGE);

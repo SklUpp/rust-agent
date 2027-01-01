@@ -357,24 +357,13 @@ const CORE_LANGS: &[SupportLang] = {
 	&[Bash, C, Cpp, Go, JavaScript, Json, Markdown, Python, Rust, Toml, Tsx, TypeScript, Yaml]
 };
 
-/// Grammars the Android build links on top of the core set: the on-device
-/// agent must be able to read the Kotlin/Java sources it is pointed at.
-#[cfg(all(feature = "android-grammars", not(feature = "full-grammars")))]
-const ANDROID_LANGS: &[SupportLang] = {
-	use SupportLang::*;
-	&[
-		Bash, C, Cpp, Go, Java, JavaScript, Json, Kotlin, Markdown, Python, Rust, Toml, Tsx,
-		TypeScript, Yaml,
-	]
-};
-
-#[cfg(feature = "full-grammars")]
+/// `android-grammars` aliases `full-grammars` (ATT-45 6.3 parity), so either
+/// feature links every grammar and `ALL_LANGS` is the full set. A build with
+/// neither feature links only the core set.
+#[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
 const ALL_LANGS: &[SupportLang] = EVERY_LANGS;
 
-#[cfg(all(not(feature = "full-grammars"), feature = "android-grammars"))]
-const ALL_LANGS: &[SupportLang] = ANDROID_LANGS;
-
-#[cfg(all(not(feature = "full-grammars"), not(feature = "android-grammars")))]
+#[cfg(not(any(feature = "full-grammars", feature = "android-grammars")))]
 const ALL_LANGS: &[SupportLang] = CORE_LANGS;
 
 /// Semantic operation a backend may or may not provide for a language.
@@ -470,12 +459,6 @@ impl SupportLang {
 	/// variant panics.
 	pub fn is_available(self) -> bool {
 		ALL_LANGS.contains(&self)
-	}
-
-	/// Kotlin and Java are the two grammars the Android build links beyond the
-	/// core set, so they are not `full-grammars`-only there.
-	const fn is_android_grammar(self) -> bool {
-		matches!(self, Self::Java | Self::Kotlin)
 	}
 
 	/// The canonical lowercase name used as a stable key in alias maps,
@@ -575,8 +558,10 @@ impl SupportLang {
 	/// filesystem. Callers combine it with resolved server config/status.
 	pub fn capabilities(self) -> LanguageCapability {
 		let ast_supported = self.is_available();
-		let ast_full_grammar_only = !CORE_LANGS.contains(&self)
-			&& !(cfg!(feature = "android-grammars") && self.is_android_grammar());
+		// The Android feature links the full set, so no grammar is
+		// full-grammars-only in an Android build.
+		let ast_full_grammar_only =
+			!CORE_LANGS.contains(&self) && !cfg!(feature = "android-grammars");
 		let repo_map_tags = ast_supported && crate::map::has_tag_query(self);
 		let default_lsp_server = default_lsp_server(self);
 		let mut supported_ops = Vec::with_capacity(SemanticOp::ALL.len());
@@ -1111,29 +1096,29 @@ mod tests {
 		assert!(java.supported_ops.contains(&SemanticOp::LspDefinition));
 	}
 
-	#[cfg(all(not(feature = "full-grammars"), feature = "android-grammars"))]
+	#[cfg(feature = "android-grammars")]
 	#[test]
-	fn android_build_links_kotlin_and_java_with_the_core_set() {
-		for language in [SupportLang::Java, SupportLang::Kotlin] {
+	fn android_build_links_the_full_grammar_set() {
+		// ATT-45 6.3 parity: `android-grammars` aliases `full-grammars`, so
+		// every variant is available, discoverable from its canonical name,
+		// and not reported as full-grammars-only.
+		for language in EVERY_LANGS {
 			let capability = language.capabilities();
 			assert!(capability.ast_supported, "{language:?} must parse");
 			assert!(!capability.ast_full_grammar_only, "{language:?}");
+			assert_eq!(
+				SupportLang::from_alias(language.canonical_name()),
+				Some(*language),
+				"{language:?} must resolve from its canonical name"
+			);
 		}
-		assert_eq!(
-			SupportLang::from_path(Path::new("Main.kt")),
-			Some(SupportLang::Kotlin)
-		);
-		assert_eq!(
-			SupportLang::from_path(Path::new("Main.java")),
-			Some(SupportLang::Java)
-		);
-		// Only the core set plus those two ships; every other grammar stays out.
-		for language in [SupportLang::Ruby, SupportLang::CSharp, SupportLang::Html] {
-			assert!(!language.is_available(), "{language:?} must stay compiled out");
-			assert!(language.capabilities().ast_full_grammar_only, "{language:?}");
-		}
+		assert_eq!(SupportLang::all_langs(), EVERY_LANGS);
+		assert_eq!(SupportLang::from_path(Path::new("Main.kt")), Some(SupportLang::Kotlin));
+		assert_eq!(SupportLang::from_path(Path::new("Main.java")), Some(SupportLang::Java));
 		// Dispatch really is compiled in, not merely advertised.
 		let _ = super::parsers::language_java();
 		let _ = super::parsers::language_kotlin();
+		let _ = super::parsers::language_ruby();
+		let _ = super::parsers::language_html();
 	}
 }
