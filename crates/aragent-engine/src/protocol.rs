@@ -518,8 +518,7 @@ pub struct McpWarningView {
 /// `mcp.list` params: intentionally empty (roster has no options).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct McpListParams {
-}
+pub struct McpListParams {}
 
 /// `mcp.set_enabled` params.
 #[derive(Debug, Deserialize)]

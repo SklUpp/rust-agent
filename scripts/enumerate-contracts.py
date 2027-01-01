@@ -74,7 +74,7 @@ ARM_BODY_RE = re.compile(
 )
 PARSE_PARAMS_RE = re.compile(r"parse_params::<(\w+)>|let\s+params:\s*(\w+)\s*=\s*parse_params\(")
 STRUCT_RE = re.compile(
-    r"(?:#\[derive\([^\n]*Deserialize[^\n]*\)\]\s*(?:#\[[^\n]+\]\s*)*)pub\s+struct\s+(\w+)\s*\{(.*?)\n\}",
+    r"(?:#\[derive\([^\n]*Deserialize[^\n]*\)\]\s*(?:#\[[^\n]+\]\s*)*)pub\s+struct\s+(\w+)\s*(?:\{\s*\}|\{(.*?)\n\})",
     re.DOTALL,
 )
 FIELD_RE = re.compile(r"^[ \t]*pub\s+([a-z_][a-z0-9_]*)\s*:\s*([^,\n]+)", re.MULTILINE)
@@ -217,7 +217,7 @@ def ground_truth_method_schemas() -> dict[str, tuple[list[str], list[str]]]:
     proto_text = PROTOCOL_RS.read_text(encoding="utf-8")
     structs: dict[str, tuple[list[str], list[str]]] = {}
     for sm in STRUCT_RE.finditer(proto_text):
-        sname, body = sm.group(1), sm.group(2)
+        sname, body = sm.group(1), sm.group(2) or ""
         all_fields: list[str] = []
         req_fields: list[str] = []
         lines = body.splitlines()
