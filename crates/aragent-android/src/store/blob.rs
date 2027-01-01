@@ -338,6 +338,21 @@ impl BlobStore {
 		Ok(deleted)
 	}
 
+	/// Resyncs `total_size` from a directory scan without discarding
+	/// increments from puts that raced the scan: `scan_start` is the
+	/// tracker value before the scan, so any positive delta is added to
+	/// the scanned on-disk total. (A put that landed during the scan and
+	/// was also counted by it may be double-counted; over-counting is
+	/// conservative and heals on the next scan.)
+	fn resync_scanned_total(&self, disk_total: u64, scan_start: u64) {
+		let _ = self
+			.total_size
+			.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+				let concurrent_puts = current.saturating_sub(scan_start);
+				Some(disk_total.saturating_add(concurrent_puts))
+			});
+	}
+
 	/// Persistence intercept over a serialized event line: a large
 	/// `data_base64` on an attachment-shaped object sitting directly in
 	/// the typed `data.attachments` array of a `user.message` event is
