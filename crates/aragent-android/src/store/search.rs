@@ -1542,7 +1542,14 @@ mod tests {
 			.search("rust", 10, watch_cancel())
 			.await
 			.expect("search");
-		assert_eq!(hits.len(), 1);
+		// Hybrid backfill also embeds the noise journal, so assert the
+		// lexical target row exists rather than exact total hit count.
+		assert!(
+			hits
+				.iter()
+				.any(|hit| hit.session_id == "s-main" && hit.seq == 1),
+			"lexical hit missing: {hits:?}"
+		);
 		assert_eq!(index_counts(&dir, "s-main"), (2, 2));
 		store.delete_sync("s-main").expect("delete");
 		assert_eq!(index_counts(&dir, "s-main"), (0, 0), "events and embeddings cleaned");
@@ -1760,10 +1767,11 @@ mod tests {
 				"resume meta must stay absolute, not double-counted"
 			);
 			assert_eq!(index_counts(&dir, "s-main").0, seq as i64);
+			assert_eq!(index_counts(&dir, "s-main").1, seq as i64);
 			assert_eq!(
 				fake.doc_input_count(),
-				1,
-				"resume must not wipe rows and re-embed earlier events"
+				seq as usize,
+				"each event is embedded once; resume must not wipe rows and re-embed earlier events"
 			);
 		}
 		let _ = fs::remove_dir_all(&dir);

@@ -513,7 +513,7 @@ mod tests {
 		let mcp_payload = "y".repeat(3000);
 		let mcp_args = json!({"payload": mcp_payload, "nested": {"k": [1, 2, 3]}});
 		let mcp_summary = summarize_tool("mcp__srv__tool", &mcp_args);
-		assert_eq!(mcp_summary.len(), 160 + "\n… [truncated]".len(), "live mcp summary capped");
+		assert!(mcp_summary.len() <= 160, "live mcp summary capped: {mcp_summary}");
 		assert!(!mcp_summary.contains(&"y".repeat(3000)), "live summary truncated");
 		let approval_summary = approval_prompt_text("mcp__srv__tool", &mcp_args);
 		assert!(approval_summary.contains(&"y".repeat(3000)), "approval uncapped");

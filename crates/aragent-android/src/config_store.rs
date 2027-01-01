@@ -1058,18 +1058,27 @@ mod tests {
 		let parsed = parse_config_text(&text).expect("template keys parse");
 		assert!(parsed.warnings.is_empty(), "warnings: {:?}", parsed.warnings);
 		assert!(parsed.permissions_failure.is_none(), "{:?}", parsed.permissions_failure);
+		// `[mcp]` / `[mcp_servers]` rows are host-loader-owned validation
+		// metadata (no AppConfig field / patch key); everything else must
+		// round-trip through AppConfigPatch and effective_to_json.
+		let host_loaded = |key: &str| key.starts_with("mcp.") || key.starts_with("mcp_servers.");
 		let keys: std::collections::BTreeSet<String> =
 			patch_keys(&parsed.patch).into_iter().collect();
 		let expected: std::collections::BTreeSet<String> = CONFIG_META
 			.iter()
+			.filter(|meta| !host_loaded(meta.key))
 			.map(|meta| meta.key.to_string())
 			.collect();
-		assert_eq!(keys, expected, "patch_keys covers every CONFIG_META key");
+		assert_eq!(keys, expected, "patch_keys covers every AppConfig CONFIG_META key");
 		let json = effective_to_json(&aragent_engine::AppConfig::default());
 		let object = json.as_object().expect("json object");
-		for meta in CONFIG_META {
+		for meta in CONFIG_META.iter().filter(|meta| !host_loaded(meta.key)) {
 			assert!(object.contains_key(meta.key), "effective_to_json missing {}", meta.key);
 		}
+		assert!(
+			CONFIG_META.iter().any(|meta| host_loaded(meta.key)),
+			"MCP host-loader keys remain registered in CONFIG_META"
+		);
 		// patch_to_toml round-trips every key back through the parser.
 		let rendered = patch_to_toml(&parsed.patch);
 		for section in ["embeddings", "hooks"] {
