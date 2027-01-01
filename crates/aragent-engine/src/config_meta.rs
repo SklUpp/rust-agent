@@ -539,6 +539,14 @@ pub static CONFIG_META: &[ConfigKeyMeta] = &[
 		"Off by default; hints append to tool results or the message tail, never messages[0].",
 	),
 	key(
+		"hooks.soft_double_remind",
+		"hooks",
+		NextSession,
+		Forbid,
+		"Re-remind once when a soft-mode hook's target file stays untouched.",
+		"Off by default; at most two reminders per target/rule per turn, reset each turn.",
+	),
+	key(
 		"hooks.shell_timeout_ms",
 		"hooks",
 		NextSession,

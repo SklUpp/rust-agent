@@ -1724,6 +1724,7 @@ impl AppHost {
 				workspace.clone(),
 				self.approval.clone(),
 				app.hooks_soft_mode,
+				app.hooks_soft_double_remind,
 				app.hooks_shell_timeout_ms,
 			));
 			Arc::new(base_hooks.compose_with_project(project))

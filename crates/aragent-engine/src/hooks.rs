@@ -456,6 +456,9 @@ impl HookPipeline {
 		if !self.is_enabled() {
 			return;
 		}
+		if let Some(project) = &self.project {
+			project.on_turn_start(event.session_id);
+		}
 		for observer in &self.observers {
 			observer.on_turn_start(event);
 		}
@@ -472,6 +475,9 @@ impl HookPipeline {
 				.lock()
 				.unwrap_or_else(PoisonError::into_inner)
 				.record_turn_end(event.session_id);
+		}
+		if let Some(project) = &self.project {
+			project.reset_turn_reminds(event.session_id);
 		}
 		if !self.is_enabled() {
 			return;
@@ -1162,7 +1168,29 @@ struct ProjectHookState {
 	pending_hints: HashMap<String, Vec<String>>,
 	session_hints: HashMap<String, Vec<String>>,
 	soft_fired:    HashSet<String>,
+	// Per-turn double-remind counts (only used when
+	// `soft_double_remind` is on): keyed by
+	// `session\0rule-part\0target-or-empty`.
+	soft_reminds:  HashMap<String, SoftRemindState>,
 }
+
+/// Per-turn reminder state for one soft-hook rule+target:
+/// reminders emitted this turn, the canonical target file
+/// (`None` for non-file calls), whether a later successful
+/// write touched that target, and the call whose result
+/// delivered the latest reminder (its own execution predates
+/// delivery, so it never counts as touching).
+#[derive(Debug, Clone)]
+struct SoftRemindState {
+	count:        u8,
+	target:       Option<String>,
+	touched:      bool,
+	last_call_id: String,
+}
+
+/// Hard cap on soft reminders per target/rule per turn when
+/// `hooks.soft_double_remind` is enabled.
+const MAX_SOFT_REMINDS: u8 = 2;
 
 fn call_key(session_id: &str, call_id: &str) -> String {
 	format!("{session_id}\0{call_id}")
@@ -1219,6 +1247,7 @@ impl ProjectHooks {
 		workspace: Arc<dyn Workspace>,
 		approval: Arc<dyn ApprovalPort>,
 		soft_mode: bool,
+		soft_double_remind: bool,
 		shell_timeout_ms: u64,
 	) -> Self {
 		Self {
@@ -1227,6 +1256,7 @@ impl ProjectHooks {
 			workspace,
 			approval,
 			soft_mode,
+			soft_double_remind,
 			shell_timeout_ms: shell_timeout_ms.clamp(100, 30_000),
 			state: Mutex::new(ProjectHookState::default()),
 		}
@@ -1271,13 +1301,22 @@ impl ProjectHooks {
 		call_id: &str,
 		rule_key: &str,
 		reason: String,
+		tool: &str,
+		arguments: &Value,
 	) -> HookDecision {
 		if !self.soft_mode {
 			return HookDecision::Block { reason };
 		}
-		let soft_key = format!("{session_id}\0{rule_key}");
 		let hint = format!("[hook hint] {reason}");
 		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		if self.soft_double_remind {
+			let target = Self::soft_target(tool, arguments);
+			if Self::try_soft_remind(&mut state, session_id, rule_key, target, call_id) {
+				push_pending_hint(&mut state, session_id, call_id, hint);
+			}
+			return HookDecision::Continue;
+		}
+		let soft_key = format!("{session_id}\0{rule_key}");
 		if state.soft_fired.insert(soft_key) {
 			push_pending_hint(&mut state, session_id, call_id, hint);
 		}
@@ -1287,9 +1326,20 @@ impl ProjectHooks {
 	fn session_soft_hint(&self, session_id: &str, event: &str, rule_key: &str, hint: String) {
 		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
 		if self.soft_mode {
-			let soft_key = format!("{session_id}\0{event}\0{rule_key}");
-			if !state.soft_fired.insert(soft_key) {
-				return;
+			if self.soft_double_remind {
+				let rule_part = format!("{event}\0{rule_key}");
+				// Session hints carry no call id and no file
+				// target: the empty call id never matches a
+				// delivering call, so touched detection stays
+				// inert for the None target.
+				if !Self::try_soft_remind(&mut state, session_id, &rule_part, None, "") {
+					return;
+				}
+			} else {
+				let soft_key = format!("{session_id}\0{event}\0{rule_key}");
+				if !state.soft_fired.insert(soft_key) {
+					return;
+				}
 			}
 		}
 		push_session_hint(&mut state, session_id, hint);
@@ -1545,6 +1595,8 @@ impl ProjectHooks {
 								call_id,
 								&rule_key,
 								"approval denied by project hook".to_string(),
+								tool,
+								arguments,
 							);
 							if matches!(decision, HookDecision::Block { .. }) {
 								return decision;
@@ -1556,6 +1608,8 @@ impl ProjectHooks {
 								call_id,
 								&rule_key,
 								format!("approval denied: {reason}"),
+								tool,
+								arguments,
 							);
 							if matches!(decision, HookDecision::Block { .. }) {
 								return decision;
@@ -1643,6 +1697,9 @@ impl ProjectHooks {
 				.remove(&call_key(session_id, call_id))
 				.unwrap_or_default()
 		};
+		if execution.ok {
+			self.mark_soft_reminds_touched(session_id, call_id, tool, arguments);
+		}
 		for (index, entry) in self.config.hooks.iter().enumerate() {
 			if entry.event.trim() != "PostToolUse" || !Self::entry_tool_matches(entry, tool) {
 				continue;
@@ -1849,6 +1906,9 @@ impl SessionResetter for ProjectHooks {
 		state
 			.soft_fired
 			.retain(|key| !key.starts_with(&soft_prefix));
+		state
+			.soft_reminds
+			.retain(|key, _| !key.starts_with(&soft_prefix));
 	}
 }
 
@@ -2698,6 +2758,16 @@ mod tests {
 		shell: Arc<FakeShell>,
 		workspace: Arc<FakeWorkspace>,
 	) -> Arc<ProjectHooks> {
+		project_from_json_with_double(value, soft_mode, false, shell, workspace)
+	}
+
+	fn project_from_json_with_double(
+		value: Value,
+		soft_mode: bool,
+		soft_double_remind: bool,
+		shell: Arc<FakeShell>,
+		workspace: Arc<FakeWorkspace>,
+	) -> Arc<ProjectHooks> {
 		let bytes = serde_json::to_vec(&value).expect("hooks json");
 		let config = parse_hook_file(&bytes).expect("valid hooks");
 		Arc::new(ProjectHooks::new(
@@ -2706,8 +2776,32 @@ mod tests {
 			workspace,
 			Arc::new(AllowApproval),
 			soft_mode,
+			soft_double_remind,
 			5_000,
 		))
+	}
+
+	async fn soft_call_content(
+		pipeline: &HookPipeline,
+		session_id: &str,
+		turn_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+		cancel: &CancelSignal,
+	) -> String {
+		assert_eq!(
+			pipeline
+				.project_pre_tool(session_id, turn_id, call_id, tool, arguments, cancel)
+				.await,
+			HookDecision::Continue,
+			"soft mode never blocks"
+		);
+		let mut execution = ToolExecution::success("ok".to_string(), false);
+		pipeline
+			.project_post_tool(session_id, turn_id, call_id, tool, arguments, &mut execution, cancel)
+			.await;
+		execution.content.unwrap_or_default()
 	}
 
 	fn deny_write_hooks() -> Value {
