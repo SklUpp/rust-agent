@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::naming::NamingError;
+use crate::{budget::ToolBudget, naming::NamingError};
 
 /// SHA-256 of `bytes` as lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -120,6 +120,11 @@ pub enum ConfigError {
 	InvalidUrl(String),
 	#[error("server name is empty")]
 	EmptyServerName,
+	#[error(
+		"invalid [mcp] global config value (expected max_schema_tokens: non-negative integer, \
+		 allow_tools/deny_tools: string arrays, allow_local: bool)"
+	)]
+	InvalidGlobalConfig,
 }
 
 fn default_enabled() -> bool {
@@ -204,6 +209,89 @@ impl McpServerConfig {
 	pub fn is_stdio(&self) -> bool {
 		self.command.is_some()
 	}
+}
+
+/// Global `[mcp]` settings shared by every server: the schema-token
+/// budget, tool allow/deny lists, and the loopback opt-in. Defaults
+/// are fail-closed: `max_schema_tokens: 0` means unlimited (matching
+/// [`ToolBudget`]), the allow/deny lists are empty, and loopback
+/// endpoints are denied (`allow_local: false`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpGlobalConfig {
+	/// Maximum estimated tokens per tool schema. `0` means unlimited.
+	#[serde(default)]
+	pub max_schema_tokens: usize,
+	/// Raw server tool names to expose. Empty means "all except deny".
+	#[serde(default)]
+	pub allow_tools:       Vec<String>,
+	/// Raw server tool names never to expose or call.
+	#[serde(default)]
+	pub deny_tools:        Vec<String>,
+	/// Opt in to loopback MCP endpoints (SSRF policy `allow_loopback`).
+	#[serde(default)]
+	pub allow_local:       bool,
+}
+
+impl McpGlobalConfig {
+	/// Tool exposure budget derived from these global settings.
+	pub fn to_tool_budget(&self) -> ToolBudget {
+		ToolBudget {
+			max_schema_tokens: self.max_schema_tokens,
+			allow_tools:       self.allow_tools.clone(),
+			deny_tools:        self.deny_tools.clone(),
+		}
+	}
+}
+
+/// A full TOML MCP configuration: the server map plus the global
+/// `[mcp]` budget.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpConfigFile {
+	/// Configured servers, keyed by name.
+	pub servers: BTreeMap<String, McpServerConfig>,
+	/// Global budget/trust-adjacent settings from `[mcp]`.
+	pub budget:  McpGlobalConfig,
+}
+
+fn string_list(value: &Value) -> Result<Vec<String>, ConfigError> {
+	let Value::Array(items) = value else {
+		return Err(ConfigError::InvalidGlobalConfig);
+	};
+	let mut out = Vec::with_capacity(items.len());
+	for item in items {
+		let Some(text) = item.as_str() else {
+			return Err(ConfigError::InvalidGlobalConfig);
+		};
+		out.push(text.to_owned());
+	}
+	Ok(out)
+}
+
+/// Extract the `[mcp]` globals. Absent table means defaults; a
+/// present-but-wrong-typed value is an error (never echoed).
+fn global_from_mcp_value(value: Option<&Value>) -> Result<McpGlobalConfig, ConfigError> {
+	let Some(value) = value else {
+		return Ok(McpGlobalConfig::default());
+	};
+	let Value::Object(map) = value else {
+		return Err(ConfigError::InvalidGlobalConfig);
+	};
+	let mut global = McpGlobalConfig::default();
+	if let Some(raw) = map.get("max_schema_tokens") {
+		let raw = raw.as_u64().ok_or(ConfigError::InvalidGlobalConfig)?;
+		global.max_schema_tokens =
+			usize::try_from(raw).map_err(|_| ConfigError::InvalidGlobalConfig)?;
+	}
+	if let Some(raw) = map.get("allow_tools") {
+		global.allow_tools = string_list(raw)?;
+	}
+	if let Some(raw) = map.get("deny_tools") {
+		global.deny_tools = string_list(raw)?;
+	}
+	if let Some(raw) = map.get("allow_local") {
+		global.allow_local = raw.as_bool().ok_or(ConfigError::InvalidGlobalConfig)?;
+	}
+	Ok(global)
 }
 
 fn is_valid_env_var_name(name: &str) -> bool {
@@ -295,18 +383,58 @@ pub fn parse_mcp_json(bytes: &[u8]) -> Result<BTreeMap<String, McpServerConfig>,
 	servers_from_value(value)
 }
 
-/// Parse the TOML equivalent: `[mcp.servers.<name>]` tables (a bare
-/// `[servers.<name>]` or direct name map is also accepted).
-pub fn parse_mcp_toml(text: &str) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+/// Parse a full TOML MCP document: servers plus the global `[mcp]`
+/// budget (`max_schema_tokens`, `allow_tools`, `deny_tools`,
+/// `allow_local`).
+///
+/// Server tables may live under any of `[mcp_servers.<id>]`,
+/// `[mcp.servers.<id>]`, `[servers.<id>]`, or as a bare name map at
+/// the document root (checked in that order). In a global-config
+/// style document that also carries a `[mcp]` table, only root
+/// tables carrying a `url`/`command` key count as bare servers, so
+/// unrelated application sections are ignored. Secret-bearing keys
+/// (`token`, `api_key`, `authorization`, ...) are rejected anywhere
+/// in the document via the secret-material scan; unknown non-secret
+/// keys are ignored.
+pub fn parse_mcp_toml_full(text: &str) -> Result<McpConfigFile, ConfigError> {
 	let value: toml::Value = toml::from_str(text).map_err(|_| ConfigError::InvalidToml)?;
 	let json = serde_json::to_value(value).map_err(|_| ConfigError::InvalidToml)?;
-	let inner = json
-		.get("mcp")
-		.and_then(|mcp| mcp.get("servers"))
+	reject_secret_material(&json)?;
+	let budget = global_from_mcp_value(json.get("mcp"))?;
+	let container = json
+		.get("mcp_servers")
 		.cloned()
-		.or_else(|| json.get("servers").cloned())
-		.unwrap_or(json);
-	servers_from_value(inner)
+		.or_else(|| json.get("mcp").and_then(|mcp| mcp.get("servers")).cloned())
+		.or_else(|| json.get("servers").cloned());
+	let servers = match container {
+		Some(container) => servers_from_value(container)?,
+		None if json.get("mcp").is_some() => {
+			let Value::Object(root) = &json else {
+				return Err(ConfigError::InvalidToml);
+			};
+			let candidates: serde_json::Map<String, Value> = root
+				.iter()
+				.filter(|(key, entry)| {
+					!matches!(key.as_str(), "mcp" | "mcp_servers" | "servers")
+						&& entry.as_object().is_some_and(|table| {
+							table.contains_key("url") || table.contains_key("command")
+						})
+				})
+				.map(|(key, entry)| (key.clone(), entry.clone()))
+				.collect();
+			servers_from_value(Value::Object(candidates))?
+		},
+		None => servers_from_value(json.clone())?,
+	};
+	Ok(McpConfigFile { servers, budget })
+}
+
+/// Parse the TOML equivalent: `[mcp_servers.<name>]`,
+/// `[mcp.servers.<name>]`, `[servers.<name>]` tables, or a direct
+/// name map; only the server map is returned. Use
+/// [`parse_mcp_toml_full`] for the `[mcp]` global budget as well.
+pub fn parse_mcp_toml(text: &str) -> Result<BTreeMap<String, McpServerConfig>, ConfigError> {
+	Ok(parse_mcp_toml_full(text)?.servers)
 }
 
 /// Per-server snapshot hash over the typed config.

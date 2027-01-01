@@ -114,6 +114,7 @@ name = "aragent-android"
 version = "0.2.0-dev.1"
 dependencies = [
  "aragent-engine",
+ "aragent-mcp",
  "async-trait",
  "flate2",
  "flume",

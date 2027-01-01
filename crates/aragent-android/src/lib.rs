@@ -16,6 +16,7 @@ pub mod file_search;
 pub(crate) mod git;
 pub mod hooks;
 pub(crate) mod log;
+pub mod mcp_host;
 pub mod memory_store;
 pub mod paths;
 pub mod policy;

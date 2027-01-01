@@ -41,9 +41,9 @@ pub use client::{
 	negotiate_protocol_version, preferred_protocol_versions,
 };
 pub use config::{
-	ConfigError, ConfigTrust, McpServerConfig, TrustVerdict, canonical_json, parse_mcp_json,
-	parse_mcp_toml, server_snapshot_hash, sha256_hex, snapshot_hash_from_bytes,
-	snapshot_hash_from_toml, snapshot_hash_from_value,
+	ConfigError, ConfigTrust, McpConfigFile, McpGlobalConfig, McpServerConfig, TrustVerdict,
+	canonical_json, parse_mcp_json, parse_mcp_toml, parse_mcp_toml_full, server_snapshot_hash,
+	sha256_hex, snapshot_hash_from_bytes, snapshot_hash_from_toml, snapshot_hash_from_value,
 };
 pub use content::{
 	CleanedText, DefaultTaintTagger, TaggedText, Taint, TaintTagger, clean_external_text,
