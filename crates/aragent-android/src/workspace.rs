@@ -119,6 +119,21 @@ impl AppPrivateWorkspace {
 			.map_err(ContainError::into_api_error)
 	}
 
+	fn modified_times_ms_sync(&self, paths: &[String]) -> Vec<Option<u64>> {
+		paths
+			.iter()
+			.map(|path| {
+				let target = self.resolve_existing(path).ok()?;
+				let modified = fs::metadata(&target).ok()?.modified().ok()?;
+				let millis = modified
+					.duration_since(std::time::UNIX_EPOCH)
+					.ok()?
+					.as_millis();
+				Some(u64::try_from(millis).unwrap_or(u64::MAX))
+			})
+			.collect()
+	}
+
 	fn resolve_existing(&self, path: &str) -> Result<PathBuf> {
 		// Bare `.`/`./` normalized to an empty relative path: this surface
 		// rejects it as an invalid path (search resolves it to the root).
@@ -653,6 +668,20 @@ impl Workspace for AppPrivateWorkspace {
 		tokio::task::spawn_blocking(move || workspace.stage_private_file_sync(&name, &content))
 			.await
 			.map_err(blocking_error)?
+	}
+
+	async fn modified_times_ms(&self, paths: &[String]) -> Vec<Option<u64>> {
+		let workspace = AppPrivateWorkspace {
+			contained:        self.contained.clone(),
+			user_context_dir: self.user_context_dir.clone(),
+			tmp_dir_path:     self.tmp_dir_path.clone(),
+			cache_dir:        self.cache_dir.clone(),
+		};
+		let count = paths.len();
+		let paths = paths.to_vec();
+		tokio::task::spawn_blocking(move || workspace.modified_times_ms_sync(&paths))
+			.await
+			.unwrap_or_else(|_| vec![None; count])
 	}
 
 	async fn remove_private_file(&self, abs_path: &str) -> Result<()> {

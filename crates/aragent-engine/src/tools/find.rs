@@ -3,7 +3,7 @@ use std::{
 	future::Future,
 	path::Path,
 	pin::Pin,
-	time::{Duration, Instant, SystemTime},
+	time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use pi_ast::{
@@ -627,13 +627,21 @@ async fn execute_with_budget(
 		let original_index = candidates.len();
 		candidates.push(Candidate { path, original_index, score, meta_score, best_match: None });
 	}
-	if let Some(root) = ctx.workspace.root().map(Path::to_path_buf) {
-		for candidate in &mut candidates {
-			if let Ok(metadata) = tokio::fs::metadata(root.join(&candidate.path)).await
-				&& let Ok(mtime) = metadata.modified()
-				&& let Ok(age) = SystemTime::now().duration_since(mtime)
-			{
-				candidate.meta_score += recent_bonus(age);
+	if !candidates.is_empty() {
+		let paths: Vec<String> = candidates.iter().map(|c| c.path.clone()).collect();
+		let mut cancel = ctx.cancel.clone();
+		let mtimes = tokio::select! {
+			biased;
+			_ = crate::ports::wait_cancelled(&mut cancel) => return Err(ApiError::cancelled()),
+			values = ctx.workspace.modified_times_ms(&paths) => values,
+		};
+		let now_ms = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+			.unwrap_or(0);
+		for (candidate, mtime_ms) in candidates.iter_mut().zip(mtimes) {
+			if let Some(age_ms) = mtime_ms.and_then(|stamp| now_ms.checked_sub(stamp)) {
+				candidate.meta_score += recent_bonus(Duration::from_millis(age_ms));
 			}
 		}
 	}
@@ -669,7 +677,8 @@ async fn execute_with_budget(
 		(0..candidates.len().min(MAX_FIND_SCAN_FILES)).collect()
 	};
 	let mut scanned: Vec<(String, String)> = Vec::new();
-	let mut scanned_attempted = 0usize;
+	let mut visited = 0usize;
+	let mut scanned_files = 0usize;
 	let mut scanned_bytes = 0usize;
 	let mut byte_limit_hit = false;
 	let mut time_limit_hit = false;
@@ -685,7 +694,7 @@ async fn execute_with_budget(
 			byte_limit_hit = true;
 			break;
 		}
-		scanned_attempted += 1;
+		visited += 1;
 		let path = candidates[index].path.clone();
 		let text = match ctx
 			.workspace
@@ -704,6 +713,7 @@ async fn execute_with_budget(
 		if truncated.contains('\0') {
 			continue;
 		}
+		scanned_files += 1;
 		let (content_score, best_match) = scan_content(truncated, &parsed.keywords);
 		candidates[index].score = candidates[index].score.saturating_add(content_score);
 		candidates[index].best_match = best_match;
@@ -711,8 +721,8 @@ async fn execute_with_budget(
 			scanned.push((path, truncated.to_string()));
 		}
 	}
-	let byte_limit_hit = byte_limit_hit
-		|| (scanned_attempted < scan_order.len() && scanned_bytes >= budget.total_bytes);
+	let byte_limit_hit =
+		byte_limit_hit || (visited < scan_order.len() && scanned_bytes >= budget.total_bytes);
 	let boosts = repo_map_boosts(&scanned, &parsed.keywords);
 	let boosted = boosts.len();
 	if !boosts.is_empty() {
@@ -741,26 +751,27 @@ async fn execute_with_budget(
 		})
 		.collect();
 	let count = formatted.len();
-	let coverage_note =
-		(weak_path_match || byte_limit_hit || time_limit_hit || scanned_attempted < candidate_count)
-			.then(|| {
-				let mut note = format!(
-					"scanned {scanned_attempted} of {candidate_count} total files; content scan capped \
-					 at {scanned_attempted}/{candidate_count} files"
-				);
-				if byte_limit_hit {
-					note.push_str("; byte limit hit");
-				}
-				if time_limit_hit {
-					note.push_str("; time limit hit");
-				}
-				if byte_limit_hit || time_limit_hit || scanned_attempted < candidate_count {
-					note.push_str("; use grep for exhaustive search");
-				} else {
-					note.push_str("; coverage complete");
-				}
-				note
-			});
+	let legacy_cap_bound = scan_order.len() < candidate_count;
+	let limit_bound = byte_limit_hit || time_limit_hit || legacy_cap_bound;
+	let incomplete = limit_bound || visited < scan_order.len() || scanned_files < candidate_count;
+	let coverage_note = (weak_path_match || incomplete).then(|| {
+		let mut note = format!("scanned {scanned_files} of {candidate_count} total files");
+		if limit_bound {
+			note.push_str(&format!("; content scan capped at {visited}/{candidate_count} files"));
+		}
+		if byte_limit_hit {
+			note.push_str("; byte limit hit");
+		}
+		if time_limit_hit {
+			note.push_str("; time limit hit");
+		}
+		if incomplete {
+			note.push_str("; use grep for exhaustive search");
+		} else {
+			note.push_str("; coverage complete");
+		}
+		note
+	});
 	let body = if formatted.is_empty() {
 		format!("No matches for '{}'", parsed.query)
 	} else {
@@ -785,7 +796,7 @@ async fn execute_with_budget(
 		pattern:    parsed.pattern,
 		path:       parsed.path,
 		candidates: Some(candidate_count),
-		scanned:    Some(scanned_attempted),
+		scanned:    Some(scanned_files),
 		boosted:    Some(boosted),
 		count:      Some(count),
 		results:    (!formatted.is_empty()).then_some(formatted),
@@ -1047,6 +1058,13 @@ mod tests {
 			.map(|i| format!("find{i}.rs"))
 			.collect();
 		let workspace = Arc::new(MemoryWorkspace::new(&[]));
+		for path in &paths {
+			workspace
+				.files
+				.lock()
+				.expect("files lock")
+				.insert(path.clone(), "fn main() {}\n".to_string());
+		}
 		let ctx = test_ctx(paths, Vec::new(), workspace);
 		let result = FindTool
 			.execute(&ctx, json!({"query": "find"}))

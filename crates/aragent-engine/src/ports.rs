@@ -550,6 +550,14 @@ pub trait Workspace: Send + Sync {
 	async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
 		Ok(BoundedFile::Whole(self.read_text(path, None, None).await?))
 	}
+	/// Last-modified timestamps (milliseconds since the UNIX epoch) for
+	/// workspace-relative `paths`, aligned by index; `None` when the host
+	/// has no filesystem metadata or the path is missing. Hosts without a
+	/// real filesystem keep the all-`None` default so tools never touch
+	/// host paths directly.
+	async fn modified_times_ms(&self, paths: &[String]) -> Vec<Option<u64>> {
+		vec![None; paths.len()]
+	}
 	/// Whether `path` names an existing regular workspace file as a
 	/// literal string. `read` probes the full target string before
 	/// peeling `:selector` suffixes and `;` path lists, so a file
