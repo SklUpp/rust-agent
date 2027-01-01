@@ -13,6 +13,10 @@ domain: cross-platform
 (ATT-44, 2027-01-01). База: HEAD `>= 95161b5c` (старт работ —
 `b95c0e0b`, CI success `53011441312`).
 
+> Продолжение: [att44-1-regressions-testdebt-plan-2027-01-01.md](att44-1-regressions-testdebt-plan-2027-01-01.md)
+> (ATT-44.1 — добивка регрессий и тест-долга после полного патча
+> ATT-44, база `5fa2399a`).
+
 ## Адаптация исполнения под контракт репозитория
 
 - Verify-before-edit: пункт отмечается `Already Fixed`, если дефект
