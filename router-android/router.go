@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -270,9 +271,14 @@ func startRouterPayload(rawConfig string) string {
 			runningFp := router.openCodeKeyFp
 			router.mu.Unlock()
 			routerInfo("router running with stale opencode key (fp=%q), restarting for fp=%q", runningFp, currentFp)
-			committed = true
-			stopRouterPayload()
-			return startRouterPayload(rawConfig)
+			if code := stopRouterPayload(); code != 0 {
+				return errorPayload(fmt.Errorf("router shutdown timed out during restart"))
+			}
+			payload := startRouterPayload(rawConfig)
+			if statusPayloadIsRunning(payload) {
+				committed = true
+			}
+			return payload
 		}
 		router.mu.Unlock()
 		return errorPayload(fmt.Errorf("router already running with a different configuration"))
@@ -302,7 +308,7 @@ func startRouterPayload(rawConfig string) string {
 		router.mu.Unlock()
 		return errorPayload(err)
 	}
-	cfg, stateDir, fallbackDNS, rawMgmtKey, err := parseStartInput(rawConfig)
+	cfg, stateDir, fallbackDNS, rawMgmtKey, err := parseStartConfig(rawConfig)
 	if err != nil {
 		return fail(err)
 	}
@@ -312,7 +318,10 @@ func startRouterPayload(rawConfig string) string {
 	if err := ensureManagementPanel(stateDir); err != nil {
 		return fail(fmt.Errorf("management panel: %w", err))
 	}
-	cfg = mergeExistingConfig(stateDir, cfg)
+	cfg = mergeExistingConfigRaw(stateDir, cfg)
+	if err := enforceConfig(cfg, stateDir); err != nil {
+		return fail(err)
+	}
 	if _, err := persistConfig(stateDir, cfg); err != nil {
 		return fail(fmt.Errorf("write config: %w", err))
 	}
@@ -674,18 +683,18 @@ func newReadyNonce() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
-// parseStartInput accepts either the envelope {stateDir,port,fallbackDNS,config}
+// parseStartConfig accepts either the envelope {stateDir,port,fallbackDNS,config}
 // or a bare CLIProxyAPI config (JSON or YAML). Config text is parsed with the
-// SDK parser; YAML accepts JSON, so both wire formats work. The Android
-// hardening contract is applied before anything is persisted or any process
-// environment is changed.
+// SDK parser; YAML accepts JSON, so both wire formats work. It validates the
+// stateDir and applies envelope secrets, but leaves the Android hardening
+// contract to enforceConfig after prepareStateDir.
 type rawMgmtMeta struct {
 	RemoteManagement struct {
 		SecretKey string `yaml:"secret-key"`
 	} `yaml:"remote-management"`
 }
 
-func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, error) {
+func parseStartConfig(raw string) (*sdkconfig.Config, string, []string, string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, "", nil, "", fmt.Errorf("empty router configuration")
 	}
@@ -745,6 +754,17 @@ func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, e
 		return nil, "", nil, "", fmt.Errorf("stateDir must be absolute, got %q", stateDir)
 	}
 	stateDir = filepath.Clean(stateDir)
+	return cfg, stateDir, fallbackDNS, rawMgmtKey, nil
+}
+
+// parseStartInput parses and enforces the Android hardening contract. Runtime
+// starts call parseStartConfig first so prepareStateDir runs before
+// enforceConfig (which touches process-wide env and plugin extraction).
+func parseStartInput(raw string) (*sdkconfig.Config, string, []string, string, error) {
+	cfg, stateDir, fallbackDNS, rawMgmtKey, err := parseStartConfig(raw)
+	if err != nil {
+		return nil, "", nil, "", err
+	}
 	if err := enforceConfig(cfg, stateDir); err != nil {
 		return nil, "", nil, "", err
 	}
@@ -916,10 +936,11 @@ func ensureManagementPanel(stateDir string) error {
 	return nil
 }
 
-// mergeExistingConfig preserves user-configured providers, aliases, and extra
-// API keys stored in <stateDir>/config.yaml across router restarts while
-// re-applying the host/port/management secret and Android hardening contract.
-func mergeExistingConfig(stateDir string, incoming *sdkconfig.Config) *sdkconfig.Config {
+// mergeExistingConfigRaw preserves user-configured providers, aliases, and
+// extra API keys stored in <stateDir>/config.yaml across router restarts while
+// re-applying the host/port/management secret. The Android hardening contract
+// is applied by enforceConfig afterwards.
+func mergeExistingConfigRaw(stateDir string, incoming *sdkconfig.Config) *sdkconfig.Config {
 	configPath := filepath.Join(stateDir, "config.yaml")
 	rawDisk, err := os.ReadFile(configPath)
 	if err != nil {
@@ -943,11 +964,22 @@ func mergeExistingConfig(stateDir string, incoming *sdkconfig.Config) *sdkconfig
 	existing.Port = incoming.Port
 	existing.RemoteManagement.SecretKey = incoming.RemoteManagement.SecretKey
 	existing.APIKeys = mergeAPIKeys(incoming.APIKeys, existing.APIKeys)
-	if err := enforceConfig(existing, stateDir); err != nil {
+	return existing
+}
+
+// mergeExistingConfig merges an existing on-disk config and enforces the
+// Android contract. The runtime path calls mergeExistingConfigRaw and enforces
+// the merged config once after prepareStateDir.
+func mergeExistingConfig(stateDir string, incoming *sdkconfig.Config) *sdkconfig.Config {
+	merged := mergeExistingConfigRaw(stateDir, incoming)
+	if merged == incoming {
+		return incoming
+	}
+	if err := enforceConfig(merged, stateDir); err != nil {
 		routerWarn("enforce merged config failed: %v; using fresh config", err)
 		return incoming
 	}
-	return existing
+	return merged
 }
 
 func mergeAPIKeys(required, existing []string) []string {
@@ -1135,9 +1167,17 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 		c.Next()
 		return
 	}
-	if query := c.Request.URL.Query(); query.Has("is_webui") {
-		query.Del("is_webui")
-		c.Request.URL.RawQuery = query.Encode()
+	if query := c.Request.URL.Query(); query != nil {
+		removed := false
+		for key := range query {
+			if strings.EqualFold(key, "is_webui") {
+				delete(query, key)
+				removed = true
+			}
+		}
+		if removed {
+			c.Request.URL.RawQuery = query.Encode()
+		}
 	}
 	if !isOAuthStartPath(c.Request.URL.Path) || c.Request.Body == nil {
 		c.Next()
@@ -1166,7 +1206,11 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
 				return
 			}
-			delete(fields, "is_webui")
+			for key := range fields {
+				if strings.EqualFold(key, "is_webui") {
+					delete(fields, key)
+				}
+			}
 			encoded, errMarshal := json.Marshal(fields)
 			if errMarshal != nil {
 				routerWarn("stripIsWebUIMiddleware 400 json marshal: %v", errMarshal)
@@ -1174,14 +1218,32 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 				return
 			}
 			rewritten = encoded
-		} else if bytes.Contains(body, []byte("is_webui")) {
+		} else if looksLikeJSONObject(body) {
+			// Upstream json.Unmarshals the OAuth body even when the client
+			// sends a non-JSON Content-Type, so decode JSON-looking bodies
+			// before applying the raw form detector. That catches escaped
+			// keys such as is\u005fwebui that never appear literally.
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				routerWarn("stripIsWebUIMiddleware 400 invalid json-like body: %v", err)
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "invalid oauth json body"})
+				return
+			}
+			for key := range fields {
+				if strings.EqualFold(key, "is_webui") {
+					routerWarn("stripIsWebUIMiddleware 400 rejected is_webui in non-JSON content type")
+					c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
+					return
+				}
+			}
+		} else if bodyCarriesIsWebUI(body) {
 			// Form, multipart or any other encoding would reach upstream intact.
 			routerWarn("stripIsWebUIMiddleware 400 rejected non-JSON is_webui payload")
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
 			return
 		}
 	}
-	if bytes.Contains(rewritten, []byte("is_webui")) {
+	if bodyCarriesIsWebUI(rewritten) {
 		routerWarn("stripIsWebUIMiddleware 400 is_webui survived rewrite")
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "is_webui is not accepted"})
 		return
@@ -1192,6 +1254,45 @@ func stripIsWebUIMiddleware(c *gin.Context) {
 	c.Request.Header.Set("Content-Length", strconv.Itoa(len(rewritten)))
 	c.Request.TransferEncoding = nil
 	c.Next()
+}
+
+// looksLikeJSONObject reports whether body starts with a JSON object. Upstream
+// decodes OAuth request bodies as JSON regardless of the declared Content-Type,
+// so the middleware must not trust Content-Type to skip JSON inspection.
+func looksLikeJSONObject(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+// bodyCarriesIsWebUI detects the flag in raw or URL-encoded form keys. Form
+// bodies spell the key as is_webui, IS_WEBUI or percent-encoded is%5Fwebui;
+// upstream decodes form keys, so fail closed on any equivalent spelling.
+func bodyCarriesIsWebUI(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if bytes.Contains(bytes.ToLower(body), []byte("is_webui")) {
+		return true
+	}
+	for _, part := range strings.Split(string(body), "&") {
+		rawKey, _, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err == nil && strings.EqualFold(key, "is_webui") {
+			return true
+		}
+	}
+	return false
+}
+
+// statusPayloadIsRunning reports whether a startRouterPayload result carries a
+// running router status, used by the key-change restart to decide whether the
+// new key became committed.
+func statusPayloadIsRunning(payload string) bool {
+	var status statusPayload
+	if err := json.Unmarshal([]byte(payload), &status); err != nil {
+		return false
+	}
+	return status.Status == stateRunning
 }
 
 func isJSONContentType(contentType string) bool {

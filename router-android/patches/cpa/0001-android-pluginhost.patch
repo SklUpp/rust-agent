@@ -8,7 +8,7 @@
  
 --- orig/internal/pluginhost/loader_android.go	1970-01-01 05:00:00.000000000 +0500
 +++ new/internal/pluginhost/loader_android.go	2026-12-09 17:19:38.746069879 +0500
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,783 @@
 +//go:build android && !noplugin
 +
 +package pluginhost
@@ -202,6 +202,29 @@
 +	return androidShimLoader{}
 +}
 +
++// androidShimFileMatches verifies that path is an executable regular file of
++// the expected size whose contents hash to the embedded shim. Size and +x alone
++// let a stale or corrupted cache entry (for example after an interrupted
++// update) run with the wrong code.
++func androidShimFileMatches(path string, size int64, want [32]byte) bool {
++	info, errStat := os.Stat(path)
++	if errStat != nil || !info.Mode().IsRegular() || info.Size() != size || info.Mode()&0o111 == 0 {
++		return false
++	}
++	file, errOpen := os.Open(path)
++	if errOpen != nil {
++		return false
++	}
++	defer file.Close()
++	hasher := sha256.New()
++	if _, errCopy := io.Copy(hasher, file); errCopy != nil {
++		return false
++	}
++	var got [32]byte
++	copy(got[:], hasher.Sum(nil))
++	return got == want
++}
++
 +func ensureAndroidShimBinary() (string, error) {
 +	if len(androidPluginShimBinary) == 0 {
 +		return "", fmt.Errorf("android plugin shim binary is not embedded for this architecture")
@@ -210,17 +233,15 @@
 +	androidShimExtractMu.Lock()
 +	defer androidShimExtractMu.Unlock()
 +
++	sum := sha256.Sum256(androidPluginShimBinary)
++	expectedSize := int64(len(androidPluginShimBinary))
 +	if androidShimExecPath != "" {
-+		if info, errStat := os.Stat(androidShimExecPath); errStat == nil &&
-+			info.Mode().IsRegular() &&
-+			info.Size() == int64(len(androidPluginShimBinary)) &&
-+			info.Mode()&0o111 != 0 {
++		if androidShimFileMatches(androidShimExecPath, expectedSize, sum) {
 +			return androidShimExecPath, nil
 +		}
 +		androidShimExecPath = ""
 +	}
 +
-+	sum := sha256.Sum256(androidPluginShimBinary)
 +	name := "cliproxy-plugin-shim-" + hex.EncodeToString(sum[:8])
 +	dirs := []string{shadowPluginBaseDir(), os.TempDir()}
 +	var lastErr error
@@ -233,10 +254,7 @@
 +			continue
 +		}
 +		target := filepath.Join(dir, name)
-+		if info, errStat := os.Stat(target); errStat == nil &&
-+			info.Mode().IsRegular() &&
-+			info.Size() == int64(len(androidPluginShimBinary)) &&
-+			info.Mode()&0o111 != 0 {
++		if androidShimFileMatches(target, expectedSize, sum) {
 +			androidShimExecPath = target
 +			return target, nil
 +		}
@@ -257,10 +275,7 @@
 +		}
 +		if errRename := os.Rename(tmpName, target); errRename != nil {
 +			_ = os.Remove(tmpName)
-+			if info, errStat := os.Stat(target); errStat == nil &&
-+				info.Mode().IsRegular() &&
-+				info.Size() == int64(len(androidPluginShimBinary)) &&
-+				info.Mode()&0o111 != 0 {
++			if androidShimFileMatches(target, expectedSize, sum) {
 +				androidShimExecPath = target
 +				return target, nil
 +			}
@@ -298,7 +313,7 @@
 +
 +	fallbackPath, fallbackGuard, errFallback := acquireShadowPluginFallbackLoad(file, loadPath)
 +	if errFallback != nil {
-+		return nil, errOpen
++		return nil, errors.Join(errOpen, errFallback)
 +	}
 +	clientFallback, errOpenFallback := startAndroidShimClient(shimPath, file, fallbackPath, fallbackGuard, host)
 +	if errOpenFallback != nil {
@@ -306,7 +321,7 @@
 +			fallbackGuard()
 +		}
 +		removeShadowPlugin(fallbackPath)
-+		return nil, errOpen
++		return nil, errors.Join(errOpen, errOpenFallback)
 +	}
 +	return clientFallback, nil
 +}
@@ -865,7 +880,7 @@
  	}
 --- orig/internal/pluginhost/shim/plugin_shim_android.c	1970-01-01 05:00:00.000000000 +0500
 +++ new/internal/pluginhost/shim/plugin_shim_android.c	2026-12-09 17:16:15.466069956 +0500
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,616 @@
 +#define _GNU_SOURCE
 +#include <dlfcn.h>
 +#include <errno.h>
@@ -888,6 +903,7 @@
 +#define MAX_METHOD_LEN (64U * 1024U)
 +#define MAX_PAYLOAD_LEN (128U * 1024U * 1024U)
 +#define SHUTDOWN_CALL_WAIT_SEC 15
++#define MAX_CONCURRENT_PLUGIN_CALLS 32
 +
 +enum {
 +	MSG_READY = 1,
@@ -953,13 +969,18 @@
 +static atomic_int g_shutting_down = 0;
 +static atomic_uint_fast64_t g_next_host_call_id = 1;
 +static pthread_mutex_t g_calls_mu = PTHREAD_MUTEX_INITIALIZER;
-+static pthread_cond_t g_calls_cond = PTHREAD_COND_INITIALIZER;
++static pthread_cond_t g_calls_cond;
 +static int g_active_calls = 0;
 +
-+static void calls_begin(void) {
++static int calls_try_begin(void) {
++	int admitted = 0;
 +	pthread_mutex_lock(&g_calls_mu);
-+	g_active_calls++;
++	if (g_active_calls < MAX_CONCURRENT_PLUGIN_CALLS) {
++		g_active_calls++;
++		admitted = 1;
++	}
 +	pthread_mutex_unlock(&g_calls_mu);
++	return admitted;
 +}
 +
 +static void calls_end(void) {
@@ -971,7 +992,7 @@
 +
 +static void calls_wait_idle(void) {
 +	struct timespec ts;
-+	clock_gettime(CLOCK_REALTIME, &ts);
++	clock_gettime(CLOCK_MONOTONIC, &ts);
 +	ts.tv_sec += SHUTDOWN_CALL_WAIT_SEC;
 +	pthread_mutex_lock(&g_calls_mu);
 +	while (g_active_calls > 0) {
@@ -1318,11 +1339,17 @@
 +				(void)send_frame(MSG_PLUGIN_CALL_RESP, 1, id, NULL, 0, NULL, 0);
 +				continue;
 +			}
++			if (!calls_try_begin()) {
++				free(task);
++				free(method);
++				free(payload);
++				(void)send_frame(MSG_PLUGIN_CALL_RESP, 1, id, NULL, 0, NULL, 0);
++				continue;
++			}
 +			task->id = id;
 +			task->method = method;
 +			task->payload = payload;
 +			task->payload_len = payload_len;
-+			calls_begin();
 +			spawn_detached(plugin_call_worker, task);
 +		} else if (kind == MSG_HOST_CALL_RESP) {
 +			free(method);
@@ -1394,6 +1421,19 @@
 +
 +	signal(SIGPIPE, SIG_IGN);
 +	prctl(PR_SET_PDEATHSIG, SIGTERM);
++
++	pthread_condattr_t calls_cond_attr;
++	if (pthread_condattr_init(&calls_cond_attr) != 0) {
++		fprintf(stderr, "pthread_condattr_init calls_cond failed\n");
++		return 1;
++	}
++	if (pthread_condattr_setclock(&calls_cond_attr, CLOCK_MONOTONIC) != 0 ||
++	    pthread_cond_init(&g_calls_cond, &calls_cond_attr) != 0) {
++		pthread_condattr_destroy(&calls_cond_attr);
++		fprintf(stderr, "pthread_cond_init calls_cond failed\n");
++		return 1;
++	}
++	pthread_condattr_destroy(&calls_cond_attr);
 +
 +	pthread_t reader_tid;
 +	if (pthread_create(&reader_tid, NULL, reader_loop, NULL) != 0) {

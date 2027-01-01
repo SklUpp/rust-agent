@@ -333,6 +333,72 @@ func TestStripIsWebUIMiddlewareRemovesFlagOnly(t *testing.T) {
 	}
 }
 
+func TestStripIsWebUIMiddlewareRejectsCaseAndEncodingVariants(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(stripIsWebUIMiddleware)
+	var seenQuery, seenBody string
+	engine.POST("/v0/management/oauth/auth-url", func(c *gin.Context) {
+		seenQuery = c.Request.URL.RawQuery
+		body, _ := io.ReadAll(c.Request.Body)
+		seenBody = string(body)
+		c.Status(http.StatusOK)
+	})
+
+	t.Run("uppercase json key stripped", func(t *testing.T) {
+		body := `{"provider":"anthropic","IS_WEBUI":true}`
+		req := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if strings.Contains(strings.ToLower(seenBody), "is_webui") {
+			t.Fatalf("uppercase IS_WEBUI survived: %s", seenBody)
+		}
+	})
+
+	t.Run("mixed case query stripped", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost,
+			"http://127.0.0.1/v0/management/oauth/auth-url?IS_WEBUI=true&keep=1", strings.NewReader(`{"provider":"anthropic"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if strings.Contains(strings.ToLower(seenQuery), "is_webui") || !strings.Contains(seenQuery, "keep=1") {
+			t.Fatalf("RawQuery = %q, want IS_WEBUI removed and keep=1 preserved", seenQuery)
+		}
+	})
+
+	t.Run("encoded query stripped", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost,
+			"http://127.0.0.1/v0/management/oauth/auth-url?is%5Fwebui=true", strings.NewReader(`{"provider":"anthropic"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if strings.Contains(strings.ToLower(seenQuery), "webui") {
+			t.Fatalf("encoded is%%5Fwebui survived: %q", seenQuery)
+		}
+	})
+
+	t.Run("encoded form rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url",
+			strings.NewReader("provider=anthropic&is%5Fwebui=true"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+	})
+}
+
 func TestLoopbackHostOriginMiddleware(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -508,11 +574,17 @@ func TestOAuthGateRejectsEncodedIsWebUI(t *testing.T) {
 		{"form", `provider=anthropic&is_webui=true`, "application/x-www-form-urlencoded"},
 		{"multipart", "--b\r\nContent-Disposition: form-data; name=\"is_webui\"\r\n\r\ntrue\r\n--b--\r\n", "multipart/form-data; boundary=b"},
 		{"plain text", `is_webui=true`, "text/plain"},
+		{"escaped json key as text/plain", `{"provider":"codex","is\u005fwebui":true}`, "text/plain"},
+		{"escaped json key without content type", `{"provider":"codex","is\u005fwebui":true}`, ""},
 	}
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/v0/management/oauth/auth-url", strings.NewReader(tc.body))
-			request.Header.Set("Content-Type", tc.mediaType)
+			if tc.mediaType != "" {
+				request.Header.Set("Content-Type", tc.mediaType)
+			} else {
+				request.Header.Del("Content-Type")
+			}
 			recorder := httptest.NewRecorder()
 			engine.ServeHTTP(recorder, request)
 			if recorder.Code != http.StatusBadRequest {
@@ -536,6 +608,44 @@ func TestOAuthGateRejectsEncodedIsWebUI(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("oversize body status = %d, want 400", recorder.Code)
 	}
+}
+
+func TestKeyChangeRestartHandlesStopTimeoutAndRestoresEnv(t *testing.T) {
+	raw := `{"stateDir":"/tmp/restart-timeout","port":18994,"openCodeKey":"new-key","config":{"host":"127.0.0.1","port":18994,"remote-management":{"secret-key":"s"}}}`
+	t.Setenv(envOpenCodeGoAPIKey, "old-key")
+	previousTimeout := stopTimeout
+	stopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		stopTimeout = previousTimeout
+		router.mu.Lock()
+		router.state = stateStopped
+		router.rawInput = ""
+		router.openCodeKeyFp = ""
+		router.done = nil
+		router.cancel = nil
+		router.orphanDone = nil
+		router.lastErr = ""
+		router.mu.Unlock()
+	})
+
+	done := make(chan struct{})
+	router.mu.Lock()
+	router.state = stateRunning
+	router.rawInput = envelopeConfigIdentity(raw)
+	router.openCodeKeyFp = "stale-fingerprint"
+	router.done = done
+	router.cancel = func() {}
+	router.mu.Unlock()
+
+	payload := startRouterPayload(raw)
+	status := decodeStatus(t, payload)
+	if status.Status != "error" || !strings.Contains(status.Error, "timed out") {
+		t.Fatalf("payload = %s, want restart timeout error", payload)
+	}
+	if got := os.Getenv(envOpenCodeGoAPIKey); got != "old-key" {
+		t.Fatalf("env after failed restart = %q, want old-key restored", got)
+	}
+	close(done)
 }
 
 func TestConcurrentStartStopDoesNotDeadlock(t *testing.T) {
@@ -1299,12 +1409,19 @@ func TestMergeExistingConfigPreservesPluginsEnabled(t *testing.T) {
 }
 
 func TestRedactRouterLog(t *testing.T) {
-	raw := "Authorization: Bearer super-secret-jwt X-Management-Key: mgmt-123 sk-abcdef123456 aragent_mgmt_session=cookie-xyz"
+	raw := "Authorization: Bearer super-secret-jwt X-Management-Key: mgmt-123 sk-abcdef123456 aragent_mgmt_session=cookie-xyz " +
+		"x-api-key: api-key-secret x-goog-api-key: goog-header-secret AIzaSyA1234567890abcdefghij https://x.test/?key=query-secret&other=1"
 	redacted := redactRouterLog(raw)
-	for _, leak := range []string{"super-secret-jwt", "mgmt-123", "sk-abcdef123456", "cookie-xyz"} {
+	for _, leak := range []string{
+		"super-secret-jwt", "mgmt-123", "sk-abcdef123456", "cookie-xyz",
+		"api-key-secret", "goog-header-secret", "AIzaSyA1234567890abcdefghij", "query-secret",
+	} {
 		if strings.Contains(redacted, leak) {
 			t.Fatalf("redacted log leaked %q: %s", leak, redacted)
 		}
+	}
+	if !strings.Contains(redacted, "other=1") {
+		t.Fatalf("redacted log dropped unrelated query param: %s", redacted)
 	}
 }
 func TestMergeExistingConfigPreservesProvidersAndEnforcesDefaults(t *testing.T) {

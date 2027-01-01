@@ -38,23 +38,27 @@ static jstring router_oom_jstring(JNIEnv *env) {
     return result;
 }
 
-// NewStringUTF expects modified UTF-8 (no 4-byte sequences, no NUL). Our JSON is
-// standard UTF-8, so copy 1-3 byte sequences verbatim and replace anything that
-// modified UTF-8 cannot represent (4-byte runes, invalid bytes) with '?'.
+// Decode standard UTF-8 into UTF-16 code units and build the JNI string with
+// NewString. NewStringUTF expects modified UTF-8 (no 4-byte sequences, no
+// NUL), which used to replace every non-BMP rune (emoji, CJK extensions) with
+// '?'. Invalid, overlong, surrogate and truncated sequences still become '?'.
 static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
     if (utf8 == NULL) {
         utf8 = "";
     }
     size_t n = strlen(utf8);
-    char *safe = (char *)malloc(n + 1);
-    if (safe == NULL) {
+    if (n > (size_t)0x7fffffffU) {
+        return router_oom_jstring(env);
+    }
+    jchar *units = (jchar *)malloc((n + 1) * sizeof(jchar));
+    if (units == NULL) {
         return router_oom_jstring(env);
     }
     size_t out = 0;
     for (size_t i = 0; i < n;) {
         unsigned char b = (unsigned char)utf8[i];
         if (b < 0x80) {
-            safe[out++] = (char)b;
+            units[out++] = (jchar)b;
             i++;
             continue;
         }
@@ -70,12 +74,12 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
             len = 4;
             cp = b & 0x07u;
         } else {
-            safe[out++] = '?';
+            units[out++] = (jchar)'?';
             i++;
             continue;
         }
         if (i + (size_t)len > n) {
-            safe[out++] = '?';
+            units[out++] = (jchar)'?';
             i++;
             continue;
         }
@@ -90,22 +94,21 @@ static jstring router_new_jstring(JNIEnv *env, const char *utf8) {
         }
         if (!valid || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu) ||
             (len == 2 && cp < 0x80u) || (len == 3 && cp < 0x800u) || (len == 4 && cp < 0x10000u)) {
-            safe[out++] = '?';
+            units[out++] = (jchar)'?';
             i++;
             continue;
         }
         if (len == 4) {
-            safe[out++] = '?';
-            i += 4;
-            continue;
+            cp -= 0x10000u;
+            units[out++] = (jchar)(0xD800u + (cp >> 10));
+            units[out++] = (jchar)(0xDC00u + (cp & 0x3FFu));
+        } else {
+            units[out++] = (jchar)cp;
         }
-        memcpy(safe + out, utf8 + i, (size_t)len);
-        out += (size_t)len;
         i += (size_t)len;
     }
-    safe[out] = '\0';
-    jstring result = (*env)->NewStringUTF(env, safe);
-    free(safe);
+    jstring result = (*env)->NewString(env, units, (jsize)out);
+    free(units);
     if (result == NULL) {
         (*env)->ExceptionClear(env);
         result = router_oom_jstring(env);

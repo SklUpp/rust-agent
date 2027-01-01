@@ -28,7 +28,10 @@ var (
 	logcatHookInstalled bool
 	reBearer            = regexp.MustCompile(`(?i)(authorization:\s*bearer\s+|bearer\s+)([^\s"';]+)`)
 	reMgmtHeader        = regexp.MustCompile(`(?i)(x-management-key:\s*)([^\s"';]+)`)
+	reAPIKeyHeader      = regexp.MustCompile(`(?i)(["']?x-(?:goog-)?api-key["']?\s*[:=]\s*["']?)([^\s"';,}]+)`)
 	reSkToken           = regexp.MustCompile(`\bsk-[A-Za-z0-9._-]{8,}`)
+	reGoogleKey         = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{8,}`)
+	reKeyParam          = regexp.MustCompile(`(?i)(\bkey=)([^\s&"';]+)`)
 	reCookieToken       = regexp.MustCompile(`(aragent_mgmt_session=)([^;\s]+)`)
 )
 
@@ -126,7 +129,10 @@ func sprintf(format string, args ...any) string {
 func redactRouterLog(msg string) string {
 	msg = reBearer.ReplaceAllString(msg, "${1}<redacted>")
 	msg = reMgmtHeader.ReplaceAllString(msg, "${1}<redacted>")
+	msg = reAPIKeyHeader.ReplaceAllString(msg, "${1}<redacted>")
 	msg = reSkToken.ReplaceAllString(msg, "sk-<redacted>")
+	msg = reGoogleKey.ReplaceAllString(msg, "AIza<redacted>")
+	msg = reKeyParam.ReplaceAllString(msg, "${1}<redacted>")
 	msg = reCookieToken.ReplaceAllString(msg, "${1}<redacted>")
 	return msg
 }
