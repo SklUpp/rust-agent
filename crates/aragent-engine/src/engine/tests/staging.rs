@@ -197,7 +197,10 @@ async fn staging_store_cap_four_evicts_oldest_and_generation_grows() {
 	assert_eq!(workspace.files.lock().expect("files")["a.txt"], "bar");
 }
 
-fn rewind_test_actor(session_id: &str, events: Arc<Mutex<Vec<JournalEvent>>>) -> SessionActor {
+pub(super) fn rewind_test_actor(
+	session_id: &str,
+	events: Arc<Mutex<Vec<JournalEvent>>>,
+) -> SessionActor {
 	SessionActor::new(
 		session_id.to_string(),
 		TEST_SESSION_CREATED_AT,
