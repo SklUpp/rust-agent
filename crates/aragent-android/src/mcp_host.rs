@@ -1125,6 +1125,7 @@ mod tests {
 			description:   Some(description.to_owned()),
 			input_schema:  schema,
 			output_schema: None,
+			taint:         Taint::External { server: server.to_owned(), source: "tool" },
 		}
 	}
 
