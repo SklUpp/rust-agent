@@ -821,9 +821,9 @@ private fun AtFileAutocompleteBar(
 /** Clears the draft before invoking the slash handler so the handler
  *  observes an empty composer (order is pinned by unit test). */
 internal fun applySlashCommand(
-    command: String,
+    command: ChatSlashCommand,
     onDraftChange: (String) -> Unit,
-    onSlashCommand: ((String) -> Unit)?,
+    onSlashCommand: ((ChatSlashCommand) -> Unit)?,
 ) {
     onDraftChange("")
     onSlashCommand?.invoke(command)

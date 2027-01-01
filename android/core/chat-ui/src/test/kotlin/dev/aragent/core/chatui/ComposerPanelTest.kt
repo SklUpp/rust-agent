@@ -8,9 +8,9 @@ class ComposerPanelTest {
     fun slashCommandClearsDraftBeforeInvokingHandler() {
         val order = mutableListOf<String>()
         applySlashCommand(
-            command = "compact",
+            command = ChatSlashCommand("compact"),
             onDraftChange = { order += "draft:$it" },
-            onSlashCommand = { order += "slash:$it" },
+            onSlashCommand = { order += "slash:${it.name}" },
         )
         assertEquals(listOf("draft:", "slash:compact"), order)
     }

@@ -1259,6 +1259,18 @@ impl McpHost {
 		Ok(())
 	}
 
+	/// Whether `id` names a configured MCP server (read-only).
+	pub fn has_server(&self, id: &str) -> bool {
+		self.servers.contains_key(id)
+	}
+
+	/// Configured MCP server ids in deterministic sorted order.
+	pub fn server_ids(&self) -> Vec<String> {
+		let mut ids: Vec<String> = self.servers.keys().cloned().collect();
+		ids.sort();
+		ids
+	}
+
 	/// Per-server operation lock: serialize one server's network call
 	/// without holding the host-wide mutex across I/O.
 	pub fn server_op_lock(
