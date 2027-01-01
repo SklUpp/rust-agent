@@ -27,15 +27,44 @@ fn read_view(enabled: bool, denied: bool) -> McpToolView {
 
 #[derive(Default)]
 struct FakeMcpState {
-	enabled:   bool,
-	trusted:   bool,
-	rug_pull:  bool,
-	tool_on:   bool,
-	denied:    bool,
-	calls:     Vec<(String, String, Value)>,
-	trusts:    Vec<(String, String)>,
-	refreshes: Vec<Option<String>>,
-	sets:      Vec<(String, bool)>,
+	enabled:      bool,
+	trusted:      bool,
+	rug_pull:     bool,
+	tool_on:      bool,
+	denied:       bool,
+	// Extra exposed tools beyond the canonical `fs.read`, used to
+	// exercise registry filtering (invalid name, unknown server,
+	// denied/disabled roster, non-object schema, duplicate builtin).
+	// Roster flags live on the view only (`McpExposedTool` has none):
+	// `denied_names`/`off_names` key the mirrored `McpToolView`s by
+	// exposed name.
+	extras:       Vec<McpExposedTool>,
+	denied_names: Vec<String>,
+	off_names:    Vec<String>,
+	calls:        Vec<(String, String, Value)>,
+	trusts:       Vec<(String, String)>,
+	refreshes:    Vec<Option<String>>,
+	sets:         Vec<(String, bool)>,
+}
+
+fn exposed(server: &str, name: &str) -> McpExposedTool {
+	McpExposedTool {
+		server:       server.to_string(),
+		name:         name.to_string(),
+		exposed_name: format!("mcp__{server}__{name}"),
+		description:  format!("{server} {name}"),
+		input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+	}
+}
+
+fn tool_view(server: &str, name: &str, enabled: bool, denied: bool) -> McpToolView {
+	McpToolView {
+		name: name.to_string(),
+		exposed_name: format!("mcp__{server}__{name}"),
+		description: format!("{server} {name}"),
+		enabled,
+		denied,
+	}
 }
 
 struct FakeMcpPort {
@@ -58,7 +87,15 @@ impl FakeMcpPort {
 			trusted:    s.trusted,
 			trust_hash: Some(HASH.to_string()),
 			status:     "ready".to_string(),
-			tools:      vec![read_view(s.tool_on, s.denied)],
+			tools:      {
+				let mut tools = vec![read_view(s.tool_on, s.denied)];
+				for extra in &s.extras {
+					let denied = s.denied_names.contains(&extra.exposed_name);
+					let enabled = !s.off_names.contains(&extra.exposed_name);
+					tools.push(tool_view(&extra.server, &extra.name, enabled, denied));
+				}
+				tools
+			},
 			error:      None,
 			rug_pull:   s.rug_pull,
 			warnings:   Vec::new(),
@@ -104,13 +141,14 @@ impl McpPort for FakeMcpPort {
 	}
 
 	async fn exposed_tools(&self) -> Result<Vec<McpExposedTool>> {
-		{
+		let extras = {
 			let s = self.state.lock().expect("state");
 			if !s.enabled || !s.trusted || s.rug_pull {
 				return Ok(Vec::new());
 			}
-		}
-		Ok(vec![McpExposedTool {
+			s.extras.clone()
+		};
+		let mut out = vec![McpExposedTool {
 			server:       "fs".to_string(),
 			name:         "read".to_string(),
 			exposed_name: "mcp__fs__read".to_string(),
@@ -121,7 +159,9 @@ impl McpPort for FakeMcpPort {
 				"required": ["path"],
 				"additionalProperties": false
 			}),
-		}])
+		}];
+		out.extend(extras);
+		Ok(out)
 	}
 
 	async fn call_tool(
@@ -143,15 +183,18 @@ impl McpPort for FakeMcpPort {
 
 fn callable_state() -> Arc<Mutex<FakeMcpState>> {
 	Arc::new(Mutex::new(FakeMcpState {
-		enabled:   true,
-		trusted:   true,
-		rug_pull:  false,
-		tool_on:   true,
-		denied:    false,
-		calls:     Vec::new(),
-		trusts:    Vec::new(),
-		refreshes: Vec::new(),
-		sets:      Vec::new(),
+		enabled:      true,
+		trusted:      true,
+		rug_pull:     false,
+		tool_on:      true,
+		denied:       false,
+		extras:       Vec::new(),
+		denied_names: Vec::new(),
+		off_names:    Vec::new(),
+		calls:        Vec::new(),
+		trusts:       Vec::new(),
+		refreshes:    Vec::new(),
+		sets:         Vec::new(),
 	}))
 }
 
@@ -477,4 +520,393 @@ fn mcp_policy_known_and_overrides() {
 	let yolo = ToolPolicy::new(crate::policy::PolicyConfig::default());
 	assert_eq!(judge(&yolo, "mcp__fs__read"), PolicyAction::Allow);
 	assert_eq!(judge(&yolo, "nope_tool"), PolicyAction::Deny);
+}
+
+/// Approval port that flips shared fake state mid-request (a
+/// rug-pull landing while the prompt is open) before answering.
+struct FlipApproval {
+	state:    Arc<Mutex<FakeMcpState>>,
+	decision: ApprovalDecision,
+	prompts:  Arc<Mutex<Vec<ApprovalPrompt>>>,
+}
+
+#[async_trait::async_trait]
+impl ApprovalPort for FlipApproval {
+	async fn request(&self, prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+		self.prompts.lock().expect("prompts").push(prompt);
+		self.state.lock().expect("state").rug_pull = true;
+		self.decision.clone()
+	}
+
+	fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> Result<()> {
+		Ok(())
+	}
+
+	fn set_foreground(&self, _active: bool) {}
+}
+
+fn definition_names(registry: &crate::ports::ToolRegistry) -> Vec<String> {
+	registry
+		.definitions()
+		.iter()
+		.map(|d| d.name.clone())
+		.collect()
+}
+
+#[tokio::test]
+async fn mcp_registry_exposes_only_callable_tools() {
+	let state = callable_state();
+	{
+		let mut s = state.lock().expect("state");
+		let mut bad_schema = exposed("fs", "badschema");
+		bad_schema.input_schema = json!("not-an-object");
+		let mut invalid_name = exposed("fs", "weird");
+		invalid_name.exposed_name = "mcp__fs".to_string();
+		let mut mismatch = exposed("fs", "write");
+		mismatch.exposed_name = "mcp__other__write".to_string();
+		s.extras = vec![
+			exposed("fs", "write"),
+			bad_schema,
+			invalid_name,
+			mismatch,
+			exposed("ghost", "boo"),
+			exposed("fs", "deniedtool"),
+			exposed("fs", "offtool"),
+			exposed("fs", "read"),
+		];
+		// Host budget classification flags (mirrored onto the view):
+		// deniedtool is budget-denied, offtool is disabled.
+		s.denied_names = vec!["mcp__fs__deniedtool".to_string()];
+		s.off_names = vec!["mcp__fs__offtool".to_string()];
+	}
+	let host =
+		host_with_mcp(Arc::clone(&state), Arc::new(AllowPolicy), Arc::new(AllowApproval), Vec::new());
+	let registry = host.refresh_mcp_registry().await.expect("registry");
+	let names = definition_names(&registry);
+	assert!(names.contains(&"mcp__fs__read".to_string()), "canonical kept: {names:?}");
+	assert!(names.contains(&"mcp__fs__write".to_string()), "write kept: {names:?}");
+	assert!(!names.contains(&"mcp__fs__badschema".to_string()), "non-object schema dropped");
+	assert!(!names.contains(&"mcp__fs__weird".to_string()), "invalid name dropped");
+	assert!(!names.contains(&"mcp__other__write".to_string()), "mismatched identity dropped");
+	assert!(!names.contains(&"mcp__ghost__boo".to_string()), "unknown server dropped");
+	assert!(!names.contains(&"mcp__fs__deniedtool".to_string()), "budget-denied dropped");
+	assert!(!names.contains(&"mcp__fs__offtool".to_string()), "disabled tool dropped");
+	assert!(
+		names.iter().filter(|n| *n == "mcp__fs__read").count() == 1,
+		"duplicate exposed name registered once: {names:?}"
+	);
+	// Builtins are untouched by MCP filtering.
+	assert!(names.contains(&"read".to_string()), "builtin read present: {names:?}");
+	assert!(names.contains(&"bash".to_string()), "builtin bash present: {names:?}");
+}
+
+#[tokio::test]
+async fn mcp_registry_drops_denied_disabled_and_untrusted() {
+	for (label, mutate) in [
+		("denied", |s: &mut FakeMcpState| s.denied = true),
+		("tool_off", |s: &mut FakeMcpState| s.tool_on = false),
+		("untrusted", |s: &mut FakeMcpState| s.trusted = false),
+		("rug_pull", |s: &mut FakeMcpState| s.rug_pull = true),
+		("server_off", |s: &mut FakeMcpState| s.enabled = false),
+	] {
+		let state = callable_state();
+		mutate(&mut state.lock().expect("state"));
+		let host = host_with_mcp(
+			Arc::clone(&state),
+			Arc::new(AllowPolicy),
+			Arc::new(AllowApproval),
+			Vec::new(),
+		);
+		let registry = host.refresh_mcp_registry().await.expect("registry");
+		let names = definition_names(&registry);
+		assert!(
+			!names.contains(&"mcp__fs__read".to_string()),
+			"{label}: read must not be exposed: {names:?}"
+		);
+		assert!(names.contains(&"read".to_string()), "{label}: builtin read kept");
+	}
+}
+
+#[tokio::test]
+async fn mcp_trust_makes_tools_callable_via_rpc() {
+	let state = callable_state();
+	state.lock().expect("state").trusted = false;
+	let host =
+		host_with_mcp(Arc::clone(&state), Arc::new(AllowPolicy), Arc::new(AllowApproval), Vec::new());
+	let before = host.refresh_mcp_registry().await.expect("registry");
+	assert!(!definition_names(&before).contains(&"mcp__fs__read".to_string()));
+	host
+		.execute("mcp.trust", json!({"server": "fs", "expected_hash": HASH}))
+		.await
+		.expect("trust");
+	let after = host.refresh_mcp_registry().await.expect("registry");
+	assert!(definition_names(&after).contains(&"mcp__fs__read".to_string()));
+	assert_eq!(state.lock().expect("state").trusts, vec![("fs".to_string(), HASH.to_string())]);
+}
+
+#[tokio::test]
+async fn mcp_set_enabled_rebuilds_registry() {
+	let state = callable_state();
+	let host =
+		host_with_mcp(Arc::clone(&state), Arc::new(AllowPolicy), Arc::new(AllowApproval), Vec::new());
+	let on = host.refresh_mcp_registry().await.expect("registry");
+	assert!(definition_names(&on).contains(&"mcp__fs__read".to_string()));
+	host
+		.execute("mcp.set_enabled", json!({"server": "fs", "enabled": false}))
+		.await
+		.expect("disable");
+	let off = host.refresh_mcp_registry().await.expect("registry");
+	assert!(!definition_names(&off).contains(&"mcp__fs__read".to_string()));
+	host
+		.execute("mcp.set_enabled", json!({"server": "fs", "enabled": true}))
+		.await
+		.expect("enable");
+	let back = host.refresh_mcp_registry().await.expect("registry");
+	assert!(definition_names(&back).contains(&"mcp__fs__read".to_string()));
+	assert_eq!(state.lock().expect("state").sets, vec![
+		("fs".to_string(), false),
+		("fs".to_string(), true)
+	]);
+}
+
+#[tokio::test]
+async fn mcp_tools_appear_in_model_roster_when_trusted() {
+	let state = callable_state();
+	let recorded = Arc::new(Mutex::new(Vec::new()));
+	let mut responses = std::collections::VecDeque::new();
+	responses.push_back(scripted_response("hello", None));
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::clone(&recorded),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	host.set_mcp(Some(Arc::new(FakeMcpPort::new(state))));
+	let session_id = create_session(&host).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hi", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	for _ in 0..600 {
+		if !recorded.lock().expect("recorded").is_empty() {
+			break;
+		}
+		tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+	}
+	let recorded = recorded.lock().expect("recorded");
+	assert!(!recorded.is_empty(), "model stream called");
+	assert!(
+		recorded[0].tool_names.iter().any(|n| n == "mcp__fs__read"),
+		"mcp tool in roster: {:?}",
+		recorded[0].tool_names
+	);
+	assert!(
+		recorded[0].tool_names.iter().any(|n| n == "read"),
+		"builtin read still in roster: {:?}",
+		recorded[0].tool_names
+	);
+}
+
+#[tokio::test]
+async fn mcp_no_port_means_no_mcp_tools_anywhere() {
+	// Portability: without a host port the default registry carries
+	// no dynamic tools and the initial registry is the plain base.
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(std::collections::VecDeque::new()),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::new(Mutex::new(Vec::new())) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let registry = host.refresh_mcp_registry().await.expect("registry");
+	let names = definition_names(&registry);
+	assert!(
+		!names.iter().any(|n| n.starts_with("mcp__")),
+		"no dynamic tools without a port: {names:?}"
+	);
+	assert!(names.contains(&"read".to_string()));
+}
+
+#[tokio::test]
+async fn mcp_rug_pull_during_approval_blocks_call() {
+	let state = callable_state();
+	let approval = Arc::new(FlipApproval {
+		state:    Arc::clone(&state),
+		decision: ApprovalDecision::Allow,
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+	});
+	let (host, sink_events, session_id) =
+		prompt_mode_host(state.clone(), approval, prompt_policy()).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read it", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert!(
+		state.lock().expect("state").calls.is_empty(),
+		"rug-pull after approval must block the port call"
+	);
+	let results = tool_result_texts(&sink_events.lock().expect("events"));
+	assert!(
+		results.iter().any(|t| t.contains("rug pull")),
+		"re-verify reason surfaced: {results:?}"
+	);
+}
+
+#[tokio::test]
+async fn mcp_remembered_approval_still_reverifies() {
+	let state = callable_state();
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::AllowAlways {
+			patterns: vec!["mcp__fs__read:mcp://*".to_string()],
+		})),
+	});
+	let prompts = Arc::clone(&approval.prompts);
+	let mut responses = std::collections::VecDeque::new();
+	responses.push_back(tool_response());
+	responses.push_back(scripted_response("turn one", None));
+	responses.push_back(tool_response());
+	responses.push_back(scripted_response("turn two", None));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let host = AppHost::new(
+		Arc::new(MemorySessionLog::default()),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		prompt_policy(),
+		approval,
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	host.set_mcp(Some(Arc::new(FakeMcpPort::new(Arc::clone(&state)))));
+	let session_id = create_session(&host).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read it", "model": "m"}),
+		)
+		.await
+		.expect("prompt one");
+	wait_for_completed(&sink_events, 1).await;
+	assert_eq!(state.lock().expect("state").calls.len(), 1, "first turn called the port");
+	assert_eq!(prompts.lock().expect("prompts").len(), 1, "first turn prompted");
+
+	// Rug-pull lands between turns; the remembered approval must
+	// not bypass the roster gate on the second turn.
+	state.lock().expect("state").rug_pull = true;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p2", "text": "read again", "model": "m"}),
+		)
+		.await
+		.expect("prompt two");
+	wait_for_completed(&sink_events, 2).await;
+	assert_eq!(
+		state.lock().expect("state").calls.len(),
+		1,
+		"remembered approval must not bypass rug-pull gate"
+	);
+	assert_eq!(prompts.lock().expect("prompts").len(), 1, "no second prompt needed");
+	let results = tool_result_texts(&sink_events.lock().expect("events"));
+	assert!(
+		results.iter().any(|t| t.contains("rug pull")),
+		"block reason surfaced on remembered path: {results:?}"
+	);
+}
+
+#[tokio::test]
+async fn mcp_call_without_prompt_mode_is_denied() {
+	// YOLO + Allow policy must still not execute an MCP tool without
+	// interactive approval: execute_after_approval is only reached
+	// via an Ask verdict, so force Ask via a per-tool override and
+	// confirm the non-Prompt guard denies before any prompt/port.
+	let state = callable_state();
+	let policy = ToolPolicy::from_app_config(&crate::config::AppConfig {
+		permissions_mode: PermissionMode::Yolo,
+		permissions_tool_overrides: HashMap::from([("mcp__fs__read".to_string(), PolicyAction::Ask)]),
+		..crate::config::AppConfig::default()
+	});
+	let approval = Arc::new(RecordingApproval {
+		prompts:  Arc::new(Mutex::new(Vec::new())),
+		decision: Arc::new(Mutex::new(ApprovalDecision::Allow)),
+	});
+	let prompts = Arc::clone(&approval.prompts);
+	let (host, sink_events, session_id) =
+		prompt_mode_host(state.clone(), approval, Arc::new(policy)).await;
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "read it", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_completed(&sink_events, 1).await;
+	assert!(prompts.lock().expect("prompts").is_empty(), "guard denies before prompting");
+	assert!(state.lock().expect("state").calls.is_empty(), "guard denies before port");
+	let results = tool_result_texts(&sink_events.lock().expect("events"));
+	assert!(
+		results.iter().any(|t| t.contains("prompt mode")),
+		"non-Prompt guard reason surfaced: {results:?}"
+	);
+}
+
+#[tokio::test]
+async fn mcp_rpc_rejects_malformed_params() {
+	let state = callable_state();
+	let host =
+		host_with_mcp(Arc::clone(&state), Arc::new(AllowPolicy), Arc::new(AllowApproval), Vec::new());
+	for (method, params) in [
+		("mcp.set_enabled", json!({"server": "fs"})),
+		("mcp.set_enabled", json!({"server": "fs", "enabled": "yes"})),
+		("mcp.set_enabled", json!({"server": "fs", "enabled": true, "extra": 1})),
+		("mcp.trust", json!({"server": "fs"})),
+		("mcp.trust", json!({"expected_hash": HASH})),
+		("mcp.trust", json!({"server": 42, "expected_hash": HASH})),
+		("mcp.refresh", json!({"server": 42})),
+		("mcp.list", json!({"bogus": true})),
+	] {
+		let err = host
+			.execute(method, params)
+			.await
+			.expect_err("malformed params must fail");
+		assert_eq!(err.code, ErrorCode::InvalidRequest, "{method}");
+	}
+	let s = state.lock().expect("state");
+	assert!(
+		s.sets.is_empty() && s.trusts.is_empty() && s.refreshes.is_empty(),
+		"malformed params never reach the port"
+	);
 }
