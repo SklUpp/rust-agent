@@ -806,7 +806,7 @@ const fn extensions(lang: SupportLang) -> &'static [&'static str] {
 		Php => &["php"],
 		Powershell => &["ps1", "psm1"],
 		Proto => &["proto"],
-		Python => &["py", "py3", "pyi", "bzl"],
+		Python => &["py", "py3", "pyi"],
 		R => &["r"],
 		Regex => &[],
 		Ruby => &["rb", "rbw", "gemspec"],
@@ -1071,6 +1071,22 @@ mod tests {
 			Some(SupportLang::Rust)
 		);
 		assert_eq!(SupportLang::from_path_unconditional(Path::new("notes.unknownext")), None);
+	}
+
+	#[test]
+	fn starlark_owns_bzl_extension_not_python() {
+		assert!(!SupportLang::Python.extensions().contains(&"bzl"));
+		assert!(SupportLang::Starlark.extensions().contains(&"bzl"));
+		assert_eq!(
+			SupportLang::from_path_unconditional(Path::new("rules.bzl")),
+			Some(SupportLang::Starlark)
+		);
+	}
+
+	#[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
+	#[test]
+	fn starlark_bzl_alias_resolves_when_grammar_is_available() {
+		assert_eq!(SupportLang::from_alias("bzl"), Some(SupportLang::Starlark));
 	}
 
 	#[test]
