@@ -1,3 +1,12 @@
+---
+title: "ATT-45 6.3: grammar audit for Android parity"
+kind: status
+status: active
+date: 2027-01-01
+updated: 2027-01-01
+domain: cross-platform
+---
+
 # ATT-45 6.3 — grammar audit for Android parity (2027-01-01)
 
 Scope: every grammar crate in `crates/pi-ast/Cargo.toml` (`core-grammars` +
