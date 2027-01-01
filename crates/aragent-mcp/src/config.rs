@@ -275,6 +275,9 @@ impl McpServerConfig {
 			if !parsed.username().is_empty() || parsed.password().is_some() {
 				return Err(ConfigError::UrlUserinfoRejected);
 			}
+			if url_query_has_secret(&parsed) {
+				return Err(ConfigError::SecretMaterial("url".to_owned()));
+			}
 		}
 		if let Some(command) = &self.command {
 			if command.trim().is_empty() {
@@ -287,7 +290,7 @@ impl McpServerConfig {
 			}
 		}
 		for (header, value) in &self.headers {
-			if is_forbidden_key(header) || is_secret_like_header(header) {
+			if is_secret_like_header(header) {
 				return Err(ConfigError::SecretMaterial(bounded_key(header)));
 			}
 			if looks_like_secret_value(value) {
@@ -306,8 +309,11 @@ impl McpServerConfig {
 			}
 		}
 		for (name, value) in &self.env.values {
-			if !is_valid_env_var_name(name) || value.len() > 4096 || looks_like_secret_value(value) {
+			if !is_valid_env_var_name(name) || value.len() > 4096 {
 				return Err(ConfigError::InvalidEnvName);
+			}
+			if looks_like_secret_value(value) {
+				return Err(ConfigError::SecretMaterial(bounded_key(name)));
 			}
 		}
 		// Args are scanned too (typed-level; raw scan is primary):
@@ -481,17 +487,11 @@ fn looks_like_secret_value(text: &str) -> bool {
 	if trimmed.starts_with("bearer ") {
 		return true;
 	}
-	// key=value assignments (with or without leading dashes).
-	for needle in
-		["token=", "api_key=", "apikey=", "password=", "passwd=", "secret=", "access_token=", "auth="]
-	{
-		if trimmed.contains(needle) {
-			return true;
-		}
+	if has_secret_assignment(trimmed) {
+		return true;
 	}
 	// Well-known token prefixes (requires a body after the prefix so
-	// innocuous words like `sk-learn` do not trip: `sk-` needs at
-	// least 10 following chars).
+	// innocuous words like `sk-learn` do not trip).
 	for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxb-", "xoxp-", "xoxa-"]
 	{
 		if trimmed.contains(prefix) {
@@ -519,18 +519,91 @@ fn looks_like_secret_value(text: &str) -> bool {
 	false
 }
 
+/// Credential assignments in free-form values (`token=abc`, URL query
+/// `?token=abc`, `--api-key=...`). Positional words and benign count
+/// flags (`--max-token=4096`) are not secret assignments.
+fn has_secret_assignment(text: &str) -> bool {
+	for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | '?' | ',')) {
+		let Some((key, value)) = raw.split_once('=') else {
+			continue;
+		};
+		if value.is_empty() {
+			continue;
+		}
+		let key = key
+			.trim_matches(|c| c == '"' || c == '\'')
+			.trim_start_matches('-')
+			.to_ascii_lowercase();
+		let exact = [
+			"token",
+			"api-key",
+			"apikey",
+			"api_key",
+			"password",
+			"passwd",
+			"secret",
+			"access-token",
+			"access_token",
+			"auth",
+			"client-secret",
+			"secret-key",
+		]
+		.contains(&key.as_str());
+		let benign_count = ["max-token", "max_token", "num-token", "num_token"];
+		let suffix = !benign_count.contains(&key.as_str())
+			&& ["-token", "_token", "-secret", "_secret", "-password", "_password"]
+				.iter()
+				.any(|suffix| key.ends_with(suffix));
+		if exact || suffix {
+			return true;
+		}
+	}
+	false
+}
+
+fn url_query_has_secret(parsed: &url::Url) -> bool {
+	for (key, value) in parsed.query_pairs() {
+		if is_forbidden_key(&key) || looks_like_secret_value(&value) {
+			return true;
+		}
+	}
+	false
+}
+
+fn url_string_has_secret_query(text: &str) -> bool {
+	url::Url::parse(text).is_ok_and(|parsed| url_query_has_secret(&parsed))
+}
+
 /// Credential flag names (without dashes, lowercase): exact match
 /// against the flag token. `--api-key-file`/`--token-file` and
 /// other `-file`/`-path` variants are *not* credential flags.
-const SECRET_FLAG_NAMES: &[&str] =
-	&["token", "api-key", "apikey", "password", "passwd", "secret", "auth", "access-token"];
+const SECRET_FLAG_NAMES: &[&str] = &[
+	"token",
+	"api-key",
+	"apikey",
+	"password",
+	"passwd",
+	"secret",
+	"auth",
+	"access-token",
+	"client-secret",
+	"auth-token",
+	"bearer",
+	"bearer-token",
+	"credential",
+	"secret-key",
+];
 
 /// Whether one argv element is a credential flag (`--token`,
 /// `--api-key`, `-password`), in `flag=value` or bare form.
 /// Case-insensitive. Non-secret flags (`--port`, `--api-key-file`)
 /// return false.
 fn is_secret_flag(arg: &str) -> bool {
-	let lowered = arg.trim().trim_start_matches('-').to_ascii_lowercase();
+	let trimmed = arg.trim();
+	if !trimmed.starts_with('-') || trimmed.len() < 2 {
+		return false;
+	}
+	let lowered = trimmed.trim_start_matches('-').to_ascii_lowercase();
 	let name = lowered.split('=').next().unwrap_or("");
 	SECRET_FLAG_NAMES.contains(&name)
 }
@@ -576,6 +649,13 @@ fn scan_server_entry(entry: &Value) -> Result<(), ConfigError> {
 			match normalized_key(key).as_str() {
 				"headers" => scan_headers(child)?,
 				"args" => scan_args(child)?,
+				"url" => {
+					if let Value::String(text) = child {
+						if url_string_has_secret_query(text) {
+							return Err(ConfigError::SecretMaterial("url".to_owned()));
+						}
+					}
+				},
 				// env identifiers + literal values: names are never
 				// scanned (identifiers); literal values are trusted
 				// plaintext config (documented residual risk — the
@@ -728,19 +808,24 @@ fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
 	let Value::Object(root) = value else {
 		return Ok(());
 	};
-	// TOML global table.
-	if let Some(global) = root.get("mcp") {
-		scan_global_mcp(global)?;
+	let mcp_value = root.get("mcp");
+	let mcp_entry = mcp_value.is_some_and(looks_like_server_entry);
+	let mcp_global = mcp_value.is_some_and(looks_like_global_mcp);
+	// TOML global table, unless `mcp` is clearly a bare server entry.
+	if let Some(global) = mcp_value {
+		if mcp_entry && !mcp_global {
+			scan_server_entry(global)?;
+		} else {
+			scan_global_mcp(global)?;
+			if mcp_entry {
+				scan_server_entry(global)?;
+			}
+		}
 	}
 	// Explicit containers.
 	for container_key in ["mcpServers", "mcp_servers", "servers"] {
 		if let Some(container) = root.get(container_key) {
-			let is_entry = container
-				.as_object()
-				.is_some_and(|table| table.contains_key("url") || table.contains_key("command"));
-			if is_entry {
-				// A server literally named like the container key:
-				// scan it as an entry too.
+			if looks_like_server_entry(container) {
 				scan_server_entry(container)?;
 			}
 			if looks_like_server_map(container) {
@@ -748,17 +833,17 @@ fn reject_secret_material(value: &Value) -> Result<(), ConfigError> {
 			}
 		}
 	}
-	// Bare root server map: every table that looks like a server
-	// entry (has url/command) gets entry scanning; container/global
-	// keys already handled above are excluded.
+	// Bare root server map: every entry that looks like a server gets
+	// entry scanning; handled container/global keys are excluded, except
+	// a bare server literally named `mcp` (already scanned above).
 	for (id, entry) in root {
-		if matches!(id.as_str(), "mcp" | "mcpServers" | "mcp_servers" | "servers") {
+		if id == "mcp" && !(mcp_entry && !mcp_global) {
 			continue;
 		}
-		if entry
-			.as_object()
-			.is_some_and(|table| table.contains_key("url") || table.contains_key("command"))
-		{
+		if matches!(id.as_str(), "mcpServers" | "mcp_servers" | "servers") {
+			continue;
+		}
+		if looks_like_server_entry(entry) {
 			scan_server_entry(entry)?;
 		}
 	}
@@ -1173,9 +1258,28 @@ mod tests {
 		] {
 			assert!(looks_like_secret_value(value), "{value}");
 		}
-		for benign in ["--port", "8080", "debug", "/usr/bin", "sk-learn"] {
+		for benign in [
+			"--port",
+			"8080",
+			"debug",
+			"/usr/bin",
+			"sk-learn",
+			"--mode",
+			"secret",
+			"--task-timeout-ms",
+			"--disk-cache-directory",
+			"/opt/task-timeout-ms",
+			"--max-token=4096",
+			"--mode=secret",
+		] {
 			assert!(!looks_like_secret_value(benign), "{benign}");
 		}
+		assert!(!args_contain_secret(&[
+			"--mode".to_owned(),
+			"secret".to_owned(),
+			"--task-timeout-ms".to_owned(),
+		]));
+		assert!(args_contain_secret(&["--client-secret".to_owned(), "abc".to_owned()]));
 		// Separate-flag argv forms.
 		assert!(args_contain_secret(&["--api-key".to_owned(), "abc".to_owned()]));
 		assert!(args_contain_secret(&["--token".to_owned(), "secret".to_owned()]));

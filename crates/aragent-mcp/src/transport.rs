@@ -397,7 +397,7 @@ mod tests {
 		// value (never clobber the runner's proxy config) and only
 		// assert construction succeeds with proxy env present.
 		// SAFETY: single writer in this test binary; restored below.
-		let previous = unsafe { std::env::var("HTTPS_PROXY").ok() };
+		let previous = std::env::var("HTTPS_PROXY").ok();
 		unsafe { std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9") };
 		let client = build_http_client(&RedirectPolicyConfig::default());
 		unsafe {

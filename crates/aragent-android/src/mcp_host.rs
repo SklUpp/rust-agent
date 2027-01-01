@@ -102,18 +102,53 @@ impl From<ConfigError> for McpHostError {
 /// MCP-bearing text to `parse_mcp_toml_full` so unrelated app sections
 /// are not interpreted as bare MCP server entries.
 fn global_config_has_mcp_sections(text: &str) -> bool {
-	text.lines().map(str::trim).any(|line| {
-		let Some(header) = line.strip_prefix('[') else {
-			return false;
-		};
-		let header = header.trim_start_matches('[');
-		header.starts_with("mcp]")
-			|| header.starts_with("mcp.")
-			|| header.starts_with("mcp_servers]")
-			|| header.starts_with("mcp_servers.")
-			|| header.starts_with("servers]")
-			|| header.starts_with("servers.")
-	})
+	let mut triple: Option<&str> = None;
+	for raw in text.lines() {
+		let line = raw.trim();
+		if let Some(delim) = triple {
+			if line.matches(delim).count() % 2 == 1 {
+				triple = None;
+			}
+			continue;
+		}
+		let mut opened_triple = false;
+		for delim in ["\"\"\"", "'''"] {
+			if line.matches(delim).count() % 2 == 1 {
+				triple = Some(delim);
+				opened_triple = true;
+				break;
+			}
+		}
+		if opened_triple {
+			continue;
+		}
+		if let Some(body) = line.strip_prefix('[') {
+			let header = body.trim_start_matches('[').trim_start();
+			if header.starts_with("mcp]")
+				|| header.starts_with("mcp ")
+				|| header.starts_with("mcp.")
+				|| header.starts_with("mcp_servers]")
+				|| header.starts_with("mcp_servers ")
+				|| header.starts_with("mcp_servers.")
+				|| header.starts_with("servers]")
+				|| header.starts_with("servers.")
+			{
+				return true;
+			}
+		} else if let Some((key, _)) = line.split_once('=') {
+			let key = key.trim().trim_matches(|c| c == '"' || c == '\'');
+			if key == "mcp"
+				|| key == "mcp_servers"
+				|| key == "servers"
+				|| key.starts_with("mcp.")
+				|| key.starts_with("mcp_servers.")
+				|| key.starts_with("servers.")
+			{
+				return true;
+			}
+		}
+	}
+	false
 }
 
 /// Truncate a third-party error string for display/storage.
