@@ -187,6 +187,31 @@ fn exact_cycle_guidance(attempt: usize, maximum: usize) -> String {
 	format!("{EXACT_CYCLE_REDIRECT}\nAttempt #{attempt}/{maximum}")
 }
 
+/// Folds one non-final attempt's billed usage into `pending_usage`.
+/// Untimed `output_tokens` (`generation_ms.is_none()`) are dropped so
+/// the final `output_tokens / generation_ms` tok/s numerator cannot mix
+/// them with timed attempts; billed input/cost/timing still fold. This
+/// normalization happens per attempt before aggregation, so mixed
+/// timed+untimed pending attempts keep only the timed output tokens.
+fn add_pending_attempt_usage(pending: &mut Option<ModelUsage>, usage: &ModelUsage) {
+	if usage.generation_ms.is_none() && usage.output_tokens.is_some() {
+		let mut normalized = usage.clone();
+		normalized.output_tokens = None;
+		add_usage(pending, &normalized);
+	} else {
+		add_usage(pending, usage);
+	}
+}
+
+/// Interactive-approval floor for dynamic MCP tools (ATT-46): an
+/// `mcp__*` call must never be allowed through a non-Prompt mode, in
+/// either the sequential or the shared parallel batch path.
+fn mcp_prompt_floor_error(name: &str, mode: crate::policy::PermissionMode) -> Option<ApiError> {
+	(name.starts_with("mcp__") && !matches!(mode, crate::policy::PermissionMode::Prompt)).then(
+		|| ApiError::new(ErrorCode::Denied, "mcp tool requires interactive approval (prompt mode)"),
+	)
+}
+
 /// Guidance journaled for tools skipped when a steer lands mid-batch:
 /// the call never ran, so its effect must not be assumed done or
 /// verified — the model has to re-emit it if still needed.
@@ -1213,7 +1238,7 @@ impl SessionActor {
 					let matches = collector.check_response(&response);
 					if !matches.is_empty() {
 						if let Some(usage) = &response.usage {
-							add_usage(&mut state.pending_usage, usage);
+							add_pending_attempt_usage(&mut state.pending_usage, usage);
 						}
 						let reasoning = if response.reasoning.trim().is_empty() {
 							collector.reasoning_snapshot()
@@ -1229,7 +1254,7 @@ impl SessionActor {
 					// recovery; fold billed evidence before returning.
 					if is_cancelled(cancel) {
 						if let Some(usage) = &response.usage {
-							add_usage(&mut state.pending_usage, usage);
+							add_pending_attempt_usage(&mut state.pending_usage, usage);
 						}
 						let reasoning = if response.reasoning.trim().is_empty() {
 							collector.reasoning_snapshot()
@@ -1262,7 +1287,7 @@ impl SessionActor {
 								max_injections = MAX_EXACT_CYCLE_INJECTIONS,
 							);
 							if let Some(usage) = &response.usage {
-								add_usage(&mut state.pending_usage, usage);
+								add_pending_attempt_usage(&mut state.pending_usage, usage);
 							}
 							let reasoning = if response.reasoning.trim().is_empty() {
 								collector.reasoning_snapshot()
@@ -1299,7 +1324,7 @@ impl SessionActor {
 					// (attached to the error by the gateway) joins the
 					// pending fold so retry/terminal paths count it.
 					if let Some(usage) = Self::usage_from_error_details(&error) {
-						add_usage(&mut state.pending_usage, &usage);
+						add_pending_attempt_usage(&mut state.pending_usage, &usage);
 					}
 					{
 						let reasoning = collector.reasoning_snapshot();
@@ -1325,10 +1350,11 @@ impl SessionActor {
 					// identity (retryable/terminal classification below)
 					// instead of becoming guidance retries.
 					if error.code == ErrorCode::Cancelled
-						&& !collector.emitted()
+						&& !is_cancelled(cancel)
 						&& let Some(signal) = collector.exact_cycle_signal()
 					{
-						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
+						let emitted = collector.emitted();
+						if !emitted && state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
 							state.exact_cycle_injections += 1;
 							let injection = state.exact_cycle_injections;
 							tracing::warn!(
@@ -1352,16 +1378,19 @@ impl SessionActor {
 							repetitions = signal.repetitions,
 							fingerprint = signal.fingerprint,
 							injections = state.exact_cycle_injections,
+							emitted = emitted,
 						);
-						// Cap spent on our own abort: terminal protocol
-						// failure, not a user cancellation (the Ok
-						// branch accepts the capped response instead).
+						// Our own exact-cycle abort: once output was
+						// already emitted or the injection cap is spent,
+						// this is a terminal protocol failure, never a
+						// user cancellation (the Ok branch accepts the
+						// capped response instead).
 						return AttemptOutcome::Terminal {
-							error:   ApiError::new(
+							error: ApiError::new(
 								ErrorCode::Protocol,
 								"exact cycle persisted after capped retries",
 							),
-							emitted: collector.emitted(),
+							emitted,
 						};
 					}
 					if error.code == ErrorCode::Cancelled {
@@ -1564,7 +1593,7 @@ impl SessionActor {
 		} = receipt;
 		if is_cancelled(cancel) {
 			if let Some(usage) = &response.usage {
-				add_usage(&mut state.pending_usage, usage);
+				add_pending_attempt_usage(&mut state.pending_usage, usage);
 			}
 			if state.pending_reasoning.trim().is_empty() {
 				state.pending_reasoning = if !response.reasoning.trim().is_empty() {
@@ -1630,7 +1659,7 @@ impl SessionActor {
 				saw_block,
 			);
 			if let Some(usage) = &assistant_data.usage {
-				add_usage(&mut state.pending_usage, usage);
+				add_pending_attempt_usage(&mut state.pending_usage, usage);
 			}
 			if !assistant_data.reasoning.trim().is_empty() {
 				state.pending_reasoning = assistant_data.reasoning.clone();
@@ -2000,6 +2029,19 @@ impl SessionActor {
 								continue;
 							}
 						}
+						if let Some(error) = mcp_prompt_floor_error(prepared.name(), self.policy.mode()) {
+							tracing::info!(
+								ev = "policy.deny",
+								turn_id = %turn_id,
+								cid = %run_call.id,
+								tool = %prepared.name(),
+							);
+							slots.push(Slot {
+								final_call,
+								outcome: SlotOutcome::Done(ToolExecution::failed(error), false),
+							});
+							continue;
+						}
 						let subjects = subjects_for_call(
 							&prepared,
 							&self.staging_store,
@@ -2011,7 +2053,16 @@ impl SessionActor {
 							prepared.arguments(),
 							true,
 						) {
-							PolicyAction::Allow => SlotOutcome::Launch(prepared),
+							// Explicit Allow overrides for `mcp__*` still
+							// route through the approval path so
+							// roster/Prompt/AllowAlways re-checks run.
+							PolicyAction::Allow => {
+								if prepared.name().starts_with("mcp__") {
+									SlotOutcome::Approval(prepared)
+								} else {
+									SlotOutcome::Launch(prepared)
+								}
+							},
 							PolicyAction::Deny => {
 								tracing::info!(
 									ev = "policy.deny",
@@ -2239,7 +2290,7 @@ impl SessionActor {
 			if call.name == "task" {
 				self.append_synthetic_usage(turn_id, model, usage).await?;
 			} else {
-				add_usage(&mut state.pending_usage, usage);
+				add_pending_attempt_usage(&mut state.pending_usage, usage);
 			}
 		}
 		let result_text = self

@@ -113,7 +113,7 @@ pub fn apply_edits_checked(
 		return Ok(ApplyResult { text: authored.0, first_changed_line: authored.1, warnings });
 	}
 	if let Some((repaired_edits, repaired_warnings)) =
-		repair_boundary_variants(&normalized, &original, path, baseline_parses)?
+		repair_boundary_variants(&normalized, &original, path, baseline_parses, token)?
 	{
 		let repaired = materialize(&original, &repaired_edits, token)?;
 		if parses_cleanly_opt(path, &repaired.0) {
@@ -461,7 +461,7 @@ fn resolve_inward_landing(
 	}
 }
 
-fn node_chain(lines: &[String], path: &str, line: u32) -> Vec<pi_ast::block::NodeSpan> {
+fn node_chain(code: &str, path: &str, line: u32) -> Vec<pi_ast::block::NodeSpan> {
 	let Some(lang) = pi_ast::SupportLang::from_path(std::path::Path::new(path)) else {
 		return Vec::new();
 	};
@@ -469,7 +469,7 @@ fn node_chain(lines: &[String], path: &str, line: u32) -> Vec<pi_ast::block::Nod
 		return Vec::new();
 	}
 	pi_ast::block::node_chain_at(pi_ast::block::BlockRangeOptions {
-		code: lines.join("\n"),
+		code: code.to_string(),
 		lang: None,
 		path: Some(path.to_string()),
 		line,
@@ -487,13 +487,14 @@ fn body_is_relocatable_construct(rows: &[String], path: &str) -> bool {
 	if last == 0 {
 		return false;
 	}
+	let code = rows.join("\n");
 	let mut line = 1u32;
 	while (line as usize) <= last {
 		if !has_non_whitespace(&rows[(line - 1) as usize]) {
 			line += 1;
 			continue;
 		}
-		let spans = node_chain(rows, path, line);
+		let spans = node_chain(&code, path, line);
 		let mut end = 0u32;
 		for span in &spans {
 			if span.start_line == line && span.end_line > end {
@@ -567,6 +568,7 @@ fn repair_after_insert_landings(
 			_ => {},
 		}
 	}
+	let mut file_code: Option<String> = None;
 	for group in &groups {
 		let rows: Vec<String> = group
 			.members
@@ -616,7 +618,11 @@ fn repair_after_insert_landings(
 				if target_cols >= indent_columns(anchor_text) {
 					continue;
 				}
-				let chain = node_chain(file_lines, path, group.anchor);
+				let chain = node_chain(
+					file_code.get_or_insert_with(|| file_lines.join("\n")),
+					path,
+					group.anchor,
+				);
 				if !chain
 					.iter()
 					.any(|node| node.start_line == group.anchor && node.end_line > group.anchor)
@@ -905,8 +911,9 @@ fn is_annotation_echo_run(
 	last: u32,
 ) -> bool {
 	let Some(path) = path else { return false };
+	let code = file_lines.join("\n");
 	(first..=last).all(|line| {
-		node_chain(file_lines, path, line).iter().any(|node| {
+		node_chain(&code, path, line).iter().any(|node| {
 			node.start_line == line
 				&& node.end_line == line
 				&& matches!(
@@ -1360,7 +1367,11 @@ fn repair_boundary_variants(
 	file_lines: &[String],
 	path: Option<&str>,
 	baseline_parses: bool,
+	token: Option<&CancelSignal>,
 ) -> Result<Option<(Vec<Edit>, Vec<String>)>, String> {
+	if token.is_some_and(is_cancelled) {
+		return Err(APPLY_CANCELLED.to_string());
+	}
 	let Some(path) = path else { return Ok(None) };
 	let mut groups: Vec<(ReplacementGroup, Vec<GroupVariant>)> = Vec::new();
 	let mut ambiguous_group: Option<(u32, u32)> = None;
@@ -1408,18 +1419,21 @@ fn repair_boundary_variants(
 		next.truncate(MAX_BOUNDARY_COMBOS);
 		combos = next;
 	}
-	let authored_text = materialize(file_lines, edits, None)?.0;
+	let authored_text = materialize(file_lines, edits, token)?.0;
 	combos.retain(|combo| combo.touched > 0);
 	combos.sort_by_key(|combo| (combo.touched, combo.kept, combo.dropped));
 	let mut best: Option<(BoundaryCombo, String)> = None;
 	for combo in combos {
+		if token.is_some_and(is_cancelled) {
+			return Err(APPLY_CANCELLED.to_string());
+		}
 		if best.as_ref().is_some_and(|(value, _)| {
 			(combo.touched, combo.kept, combo.dropped) > (value.touched, value.kept, value.dropped)
 		}) {
 			break;
 		}
 		let candidate = splice_boundary_combo(edits, &groups, &combo.choices);
-		let text = materialize(file_lines, &candidate, None)?.0;
+		let text = materialize(file_lines, &candidate, token)?.0;
 		if text == authored_text || !super::syntax::parses_cleanly(path, &text) {
 			continue;
 		}
@@ -1451,4 +1465,19 @@ fn repair_boundary_variants(
 		})
 		.collect();
 	Ok(Some((splice_boundary_combo(edits, &groups, &combo.choices), warnings)))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn repair_boundary_variants_honors_cancelled_token() {
+		let (_tx, rx) = tokio::sync::watch::channel(true);
+		let edits = Vec::new();
+		let lines = vec!["fn main() {}".to_string()];
+		let error = repair_boundary_variants(&edits, &lines, Some("a.rs"), true, Some(&rx))
+			.expect_err("cancelled repair must abort");
+		assert_eq!(error, APPLY_CANCELLED);
+	}
 }

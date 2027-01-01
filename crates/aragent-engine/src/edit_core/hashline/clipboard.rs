@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use super::{
 	budget::{Budget, MAX_SESSION_REGISTER_BYTES},
-	parser::{Edit, PasteAt},
+	parser::{Cursor, Edit, PasteAt},
 };
 
 /// Register state for one edit batch.
@@ -314,14 +314,6 @@ pub fn resolve(
 				budget.charge_bytes(lines_bytes(&lines))?;
 				match at {
 					PasteAt::Gap(cursor) => {
-						if lines.len() > super::parser::MAX_CLIPBOARD_PASTED_LINES {
-							return Err(format!(
-								"line {line_num}: paste expands to {} lines, above the {}-line clipboard \
-								 limit",
-								lines.len(),
-								super::parser::MAX_CLIPBOARD_PASTED_LINES
-							));
-						}
 						for text in lines {
 							resolved.push(Edit::Insert {
 								cursor: *cursor,
@@ -333,14 +325,6 @@ pub fn resolve(
 						}
 					},
 					PasteAt::Span(range) => {
-						if lines.len() > super::parser::MAX_CLIPBOARD_PASTED_LINES {
-							return Err(format!(
-								"line {line_num}: paste expands to {} lines, above the {}-line clipboard \
-								 limit",
-								lines.len(),
-								super::parser::MAX_CLIPBOARD_PASTED_LINES
-							));
-						}
 						if range.start < 1
 							|| usize::try_from(range.end).unwrap_or(usize::MAX) > file_lines.len()
 						{
@@ -459,5 +443,29 @@ mod tests {
 			.expect("must reject");
 		assert!(error.contains("session bound"), "{error}");
 		assert!(session.is_empty());
+	}
+
+	#[test]
+	fn paste_above_line_limit_is_rejected_once_by_the_shared_check() {
+		let mut clipboard = Clipboard {
+			named:             BTreeMap::from([("big".to_string(), vec![
+				"line".to_string();
+				super::parser::MAX_CLIPBOARD_PASTED_LINES
+					+ 1
+			])]),
+			lines:             None,
+			pending_anon_cuts: Vec::new(),
+		};
+		let edits = vec![Edit::Paste {
+			at:          PasteAt::Gap(Cursor::Eof),
+			register:    Some("big".to_string()),
+			line_num:    1,
+			block_start: None,
+		}];
+		let mut warnings = Vec::new();
+		let mut budget = Budget::default();
+		let error = resolve(&edits, &["a".to_string()], &mut clipboard, &mut warnings, &mut budget)
+			.expect_err("paste over line cap rejected");
+		assert!(error.contains("clipboard limit"), "{error}");
 	}
 }

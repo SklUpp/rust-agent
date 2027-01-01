@@ -191,12 +191,16 @@ fn apply_candidate(text: &DecodedText, candidate: &Candidate) -> DecodedText {
 
 fn exact_starts(lf: &str, old_lf: &str) -> Vec<usize> {
 	let mut starts: Vec<usize> = Vec::new();
-	let mut byte = 0;
-	while byte < lf.len() {
-		if lf[byte..].starts_with(old_lf) {
-			starts.push(byte);
-		}
-		byte += lf[byte..].chars().next().map_or(1, char::len_utf8);
+	let mut offset = 0;
+	while offset < lf.len() {
+		let Some(found) = lf[offset..].find(old_lf) else {
+			break;
+		};
+		let at = offset + found;
+		starts.push(at);
+		// Advance one character from the match start so overlapping
+		// occurrences are still reported.
+		offset = at + lf[at..].chars().next().map_or(1, char::len_utf8);
 	}
 	starts
 }
@@ -1065,5 +1069,12 @@ mod tests {
 		let decoded = DecodedText::decode("  foo\n").expect("d");
 		let error = apply_replace_once(&decoded, "    foo", "  foo").expect_err("uniform noop");
 		assert!(error.message.contains("edit does not change the file"), "{}", error.message);
+	}
+
+	#[test]
+	fn exact_starts_finds_overlapping_and_multibyte_matches() {
+		assert_eq!(exact_starts("aaaa", "aa"), vec![0, 1, 2]);
+		assert_eq!(exact_starts("éé", "é"), vec![0, 2]);
+		assert_eq!(exact_starts("ab", "x"), Vec::<usize>::new());
 	}
 }

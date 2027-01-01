@@ -503,9 +503,10 @@ fn classify_resolve_read(read: Result<BoundedFile, ApiError>, before_hash: u64) 
 /// written, the whole batch stays pending untouched, and the result
 /// is a real `Conflict` failure. Only an all-fresh batch is written;
 /// a write failure mid-apply then retains just the failed/unwritten
-/// remainder (applies are never transactions). Cancellation aborts
-/// with the staged state untouched; the store generation captured at
-/// start guards the finish so a batch staged/cleared meanwhile is
+/// remainder (applies are never transactions). Cancellation during
+/// apply commits already-written files through `finish_resolve` and
+/// keeps the unwritten remainder staged; the store generation captured
+/// at start guards the finish so a batch staged/cleared meanwhile is
 /// never clobbered or resurrected. Called directly by the write tool
 /// for `xd://resolve`.
 pub(crate) async fn execute_ast_edit_resolve(
@@ -618,6 +619,12 @@ pub(crate) async fn execute_ast_edit_resolve(
 	let mut failed_files: Vec<ByteEdit> = Vec::new();
 	for (index, file) in staged.files.iter().enumerate() {
 		if is_cancelled(&ctx.cancel) {
+			// Cancellation mid-apply: commit the files already written
+			// (pops them from the batch) and keep the current plus
+			// unwritten remainder staged, instead of returning with the
+			// whole batch still containing applied files.
+			ctx.staging_store
+				.finish_resolve(started_generation, staged.files[index..].to_vec());
 			return Err(ApiError::cancelled());
 		}
 		match ctx
@@ -635,7 +642,13 @@ pub(crate) async fn execute_ast_edit_resolve(
 			},
 			Err(error) => {
 				if error.code == ErrorCode::Cancelled || is_cancelled(&ctx.cancel) {
-					return Err(error);
+					ctx.staging_store
+						.finish_resolve(started_generation, staged.files[index..].to_vec());
+					return Err(if is_cancelled(&ctx.cancel) {
+						ApiError::cancelled()
+					} else {
+						error
+					});
 				}
 				failed.push(format!("{}: {error}", file.path));
 				failed_files.push(file.clone());
@@ -759,12 +772,22 @@ pub(crate) fn parse_ast_edit_paths(args: &Value) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
+	use std::{
+		collections::HashMap,
+		sync::{Arc, Mutex},
+	};
+
 	use super::{
 		ByteEdit, ResolveRead, StagingStore, classify_resolve_read, execute_ast_edit_reject,
+		execute_ast_edit_resolve,
 	};
 	use crate::{
-		domain::{ApiError, ErrorCode},
-		ports::{BoundedFile, WHOLE_FILE_READ_LIMIT, stable_text_hash},
+		domain::{ApiError, ErrorCode, Result},
+		ports::{
+			AstGrepOutput, BoundedFile, CancelSignal, FileSearch, GlobOutput, GrepOutput, GrepRequest,
+			ToolContext, ToolLimits, WHOLE_FILE_READ_LIMIT, Workspace, slice_read_text,
+			stable_text_hash,
+		},
 	};
 
 	fn byte_edit(path: &str) -> ByteEdit {
@@ -899,5 +922,144 @@ mod tests {
 		assert_eq!(details["discarded"], false);
 		assert_eq!(details["label"], serde_json::Value::Null);
 		assert_eq!(details["action"], "discard");
+	}
+
+	struct MemoryWorkspace {
+		files:     Mutex<HashMap<String, String>>,
+		cancel_on: Option<String>,
+		cancel_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+	}
+
+	#[async_trait::async_trait]
+	impl Workspace for MemoryWorkspace {
+		async fn read_text(
+			&self,
+			path: &str,
+			offset: Option<i64>,
+			limit: Option<usize>,
+		) -> Result<String> {
+			let text = self
+				.files
+				.lock()
+				.expect("files lock")
+				.get(path)
+				.cloned()
+				.ok_or_else(|| ApiError::new(ErrorCode::NotFound, "file not found"))?;
+			slice_read_text(&text, offset, limit)
+		}
+
+		async fn read_whole(&self, path: &str) -> Result<BoundedFile> {
+			let text = self.read_text(path, None, None).await?;
+			if text.len() > WHOLE_FILE_READ_LIMIT {
+				return Ok(BoundedFile::TooLarge { limit: WHOLE_FILE_READ_LIMIT });
+			}
+			Ok(BoundedFile::Whole(text))
+		}
+
+		async fn write_text(&self, path: &str, content: &str) -> Result<()> {
+			self
+				.files
+				.lock()
+				.expect("files lock")
+				.insert(path.to_string(), content.to_string());
+			if self.cancel_on.as_deref() == Some(path) {
+				if let Some(tx) = self.cancel_tx.lock().expect("tx lock").take() {
+					let _ = tx.send(true);
+				}
+			}
+			Ok(())
+		}
+
+		async fn edit_text(&self, _path: &str, _old: &str, _new: &str) -> Result<()> {
+			Err(ApiError::internal("unused"))
+		}
+	}
+
+	struct FakeFileSearch;
+
+	#[async_trait::async_trait]
+	impl FileSearch for FakeFileSearch {
+		async fn list_files(
+			&self,
+			_pattern: Option<&str>,
+			_sub_path: Option<&str>,
+			_hidden: bool,
+			_gitignore: bool,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<GlobOutput> {
+			Ok(GlobOutput::default())
+		}
+
+		async fn grep_text(
+			&self,
+			_request: &GrepRequest,
+			_cancel: CancelSignal,
+		) -> Result<GrepOutput> {
+			Ok(GrepOutput::default())
+		}
+
+		async fn ast_grep_text(
+			&self,
+			_pattern: &str,
+			_sub_path: Option<&str>,
+			_skip: usize,
+			_limit: usize,
+			_cancel: CancelSignal,
+		) -> Result<AstGrepOutput> {
+			Ok(AstGrepOutput::default())
+		}
+	}
+
+	#[tokio::test]
+	async fn resolve_cancelled_mid_apply_commits_written_files_and_retains_remainder() {
+		let (tx, rx) = tokio::sync::watch::channel(false);
+		let workspace = Arc::new(MemoryWorkspace {
+			files:     Mutex::new(HashMap::from([
+				("a.txt".to_string(), "foo".to_string()),
+				("b.txt".to_string(), "foo".to_string()),
+			])),
+			cancel_on: Some("a.txt".to_string()),
+			cancel_tx: Mutex::new(Some(tx)),
+		});
+		let ctx = ToolContext::new(
+			workspace.clone(),
+			Arc::new(FakeFileSearch),
+			rx,
+			ToolLimits::new(64 * 1024, 1_000_000),
+		);
+		let edit = |path: &str| ByteEdit {
+			path:         path.to_string(),
+			base_hash:    stable_text_hash("foo"),
+			before:       "foo".to_string(),
+			after:        "bar".to_string(),
+			replacements: 1,
+		};
+		let generation = ctx
+			.staging_store
+			.stage("batch".to_string(), vec![edit("a.txt"), edit("b.txt")]);
+		let error = execute_ast_edit_resolve(&ctx, "go")
+			.await
+			.expect_err("cancelled mid-apply");
+		assert_eq!(error.code, ErrorCode::Cancelled);
+		assert_eq!(
+			workspace.files.lock().expect("files lock")["a.txt"],
+			"bar",
+			"already-written file stays applied"
+		);
+		assert_eq!(
+			workspace.files.lock().expect("files lock")["b.txt"],
+			"foo",
+			"unwritten file untouched"
+		);
+		let snapshot = ctx.staging_store.snapshot();
+		assert_eq!(snapshot.len(), 1, "batch still pending for the unwritten remainder");
+		let remaining: Vec<&str> = snapshot[0]
+			.files
+			.iter()
+			.map(|file| file.path.as_str())
+			.collect();
+		assert_eq!(remaining, vec!["b.txt"]);
+		assert!(ctx.staging_store.generation() > generation, "finish_resolve commits the generation");
 	}
 }

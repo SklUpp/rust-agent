@@ -147,7 +147,7 @@ impl<'a> EditEngine<'a> {
 		settings: EditSettings,
 	) -> Self {
 		Self {
-			vw: VirtualWorkspace::new(workspace, cancel.clone()).with_assume_fresh(),
+			vw: VirtualWorkspace::new(workspace, cancel.clone()),
 			settings,
 			cancel,
 			hashline_registers: Arc::new(Mutex::new(BTreeMap::new())),
@@ -334,4 +334,43 @@ pub(crate) fn rollback_note(report: &CommitReport) -> String {
 		note.push_str("Nothing was applied. ");
 	}
 	note
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::Arc;
+
+	use super::{EditEngine, EditSettings, r#virtual::test_support::MemoryWorkspace};
+	use crate::domain::ErrorCode;
+
+	#[tokio::test]
+	async fn edit_engine_commit_rechecks_prepared_bytes_cas() {
+		let workspace = Arc::new(MemoryWorkspace::new(&[("a.txt", "foo\n")]));
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let mut engine = EditEngine::new(&*workspace, cancel, EditSettings::default());
+		let prepared = engine
+			.prepare_replace("a.txt", &[("foo".to_string(), "bar".to_string())])
+			.await
+			.expect("prepare");
+		assert_eq!(prepared.after, "bar\n");
+		workspace
+			.files
+			.lock()
+			.expect("files lock")
+			.insert("a.txt".to_string(), "external\n".to_string());
+		let failure = engine
+			.commit()
+			.await
+			.expect_err("external change must fail CAS");
+		assert_eq!(failure.error.code, ErrorCode::Conflict);
+		assert!(
+			failure
+				.error
+				.message
+				.contains("changed after the edit was prepared"),
+			"{}",
+			failure.error.message
+		);
+		assert_eq!(workspace.file_text("a.txt").as_deref(), Some("external\n"));
+	}
 }

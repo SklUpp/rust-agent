@@ -580,7 +580,10 @@ async fn reasoning_only_stops_are_empty_and_terminal_usage_is_journaled() {
 	assert_eq!(assistants.len(), 1, "terminal usage row journaled: {events:?}");
 	let usage = assistants[0].usage.as_ref().expect("usage");
 	assert_eq!(usage.input_tokens, Some(30), "empty attempts' billed input folded in");
-	assert_eq!(usage.output_tokens, Some(6));
+	assert_eq!(
+		usage.output_tokens, None,
+		"untimed empty-attempt output tokens are stripped from the pending fold"
+	);
 	assert_eq!(assistants[0].reasoning, "t3", "last reasoning preserved");
 	let finished = events.iter().find_map(|event| match &event.kind {
 		EventKind::TurnFinished { data, .. } => Some(data),
@@ -1165,4 +1168,499 @@ async fn retry_on_thinking_only_false_fails_fast_on_first_cutoff() {
 	assert_eq!(finished.status, TurnStatus::Failed);
 	assert_eq!(finished.error.as_ref().expect("error").code, ErrorCode::RateLimited);
 	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn multi_delta_exact_cycle_abort_with_emitted_output_is_protocol_failure() {
+	struct MultiDeltaCycleAbort {
+		calls:  Arc<Mutex<usize>>,
+		deltas: Vec<String>,
+	}
+	#[async_trait::async_trait]
+	impl ModelGateway for MultiDeltaCycleAbort {
+		async fn stream(
+			&self,
+			_request: ModelRequest,
+			_cancel: CancelSignal,
+			on_delta: DeltaCallback,
+		) -> Result<ModelResponse> {
+			*self.calls.lock().expect("calls") += 1;
+			for delta in &self.deltas {
+				on_delta(ModelDelta::Text(delta.clone()));
+			}
+			Err(ApiError::new(ErrorCode::Cancelled, "child stream aborted"))
+		}
+
+		async fn list_models(&self) -> Result<Vec<ModelInfo>> {
+			Ok(Vec::new())
+		}
+	}
+	let unit: String = ('a'..='z').chain('A'..='S').collect();
+	assert_eq!(unit.len(), 45);
+	let calls = Arc::new(Mutex::new(0usize));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(MultiDeltaCycleAbort {
+			calls:  Arc::clone(&calls),
+			deltas: vec![unit.clone(), unit.clone(), unit.clone(), unit],
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	assert_eq!(*calls.lock().expect("calls"), 1, "no retry after emitted exact cycle");
+	let events = stored_events(&store, &session_id);
+	let finished = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::TurnFinished { data, .. } => Some(data),
+			_ => None,
+		})
+		.expect("turn finished");
+	assert_eq!(finished.status, TurnStatus::Failed, "never turns into a user cancel");
+	let error = finished.error.as_ref().expect("protocol error");
+	assert_eq!(error.code, ErrorCode::Protocol);
+	assert!(error.message.contains("exact cycle"), "{}", error.message);
+	host.shutdown().await;
+}
+
+struct SharedMcpTestTool {
+	calls: Arc<Mutex<usize>>,
+}
+
+impl crate::ports::Tool for SharedMcpTestTool {
+	fn name(&self) -> &str {
+		"mcp__fs__read"
+	}
+
+	fn description(&self) -> &str {
+		"counting MCP proxy"
+	}
+
+	fn schema(&self) -> Value {
+		json!({"type": "object", "properties": {}})
+	}
+
+	fn concurrency(&self) -> crate::ports::ToolConcurrency {
+		crate::ports::ToolConcurrency::Shared
+	}
+
+	fn validate(&self, _args: &Value, _max_text_bytes: usize) -> Result<()> {
+		Ok(())
+	}
+
+	fn execute<'a>(
+		&'a self,
+		_ctx: &'a crate::ports::ToolContext<'a>,
+		_args: Value,
+	) -> std::pin::Pin<
+		Box<dyn std::future::Future<Output = Result<crate::ports::ToolExecution>> + Send + 'a>,
+	> {
+		let calls = Arc::clone(&self.calls);
+		Box::pin(async move {
+			*calls.lock().expect("calls") += 1;
+			Ok(crate::ports::ToolExecution::success("ran".to_string(), false))
+		})
+	}
+}
+
+#[tokio::test]
+async fn shared_parallel_mcp_batch_requires_prompt_mode() {
+	let calls = Arc::new(Mutex::new(0usize));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = xd_actor(Arc::new(AllowPolicy), Arc::new(AllowApproval));
+	actor.registry = Arc::new(
+		(*actor.registry)
+			.clone()
+			.with_tool(Arc::new(SharedMcpTestTool { calls: Arc::clone(&calls) })),
+	);
+	actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+	let (_tx, cancel) = watch::channel(false);
+	let tool_calls = vec![
+		ToolCall {
+			id:                "c1".to_string(),
+			name:              "mcp__fs__read".to_string(),
+			arguments:         json!({}),
+			thought_signature: None,
+		},
+		ToolCall {
+			id:                "c2".to_string(),
+			name:              "mcp__fs__read".to_string(),
+			arguments:         json!({}),
+			thought_signature: None,
+		},
+	];
+	let mut state = TurnState::new(10);
+	let outcome = actor
+		.run_tool_batch("t-mcp", "m", &cancel, &tool_calls, false, &mut state)
+		.await
+		.expect("batch completes");
+	assert!(matches!(outcome, BatchOutcome::Continue));
+	assert_eq!(*calls.lock().expect("calls"), 0, "non-Prompt MCP batch never executes");
+	let events = sink_events.lock().expect("events");
+	let results: Vec<(String, bool, Option<String>)> = events
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::ToolResult { call_id, ok, content, .. } => {
+				Some((call_id.clone(), *ok, content.clone()))
+			},
+			_ => None,
+		})
+		.collect();
+	assert_eq!(results.len(), 2, "both slots journaled: {results:?}");
+	assert!(results.iter().all(|(_, ok, _)| !ok), "both denied: {results:?}");
+	let errors: Vec<String> = events
+		.iter()
+		.filter_map(|event| match event {
+			AgentEvent::ToolResult { error: Some(error), .. } => Some(error.message.clone()),
+			_ => None,
+		})
+		.collect();
+	assert!(
+		errors.iter().all(|message| message.contains("prompt mode")),
+		"denial names the prompt-mode floor: {errors:?}"
+	);
+}
+
+#[tokio::test]
+async fn untimed_empty_attempt_output_tokens_do_not_inflate_folded_rate() {
+	let responses = std::collections::VecDeque::from([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     "thinking".to_string(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(200),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+		ModelResponse {
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(20),
+				output_tokens: Some(5),
+				generation_ms: Some(40),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+	]);
+	let store = Arc::new(MemorySessionLog::default());
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let assistant = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => Some(data),
+			_ => None,
+		})
+		.expect("assistant row");
+	let usage = assistant.usage.as_ref().expect("usage");
+	assert_eq!(usage.input_tokens, Some(30), "billed input still folds");
+	assert_eq!(usage.output_tokens, Some(5), "untimed 200-token empty attempt stripped");
+	assert_eq!(usage.generation_ms, Some(40), "successful timed attempt preserved");
+	let rate = usage.output_tokens.expect("output") as f64 * 1000.0
+		/ usage.generation_ms.expect("generation") as f64;
+	assert_eq!(rate, 125.0, "rate uses only timed output tokens");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn timed_pending_attempt_output_tokens_still_fold() {
+	let responses = std::collections::VecDeque::from([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     "thinking".to_string(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(3),
+				generation_ms: Some(10),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+		ModelResponse {
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(20),
+				output_tokens: Some(5),
+				generation_ms: Some(40),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+	]);
+	let store = Arc::new(MemorySessionLog::default());
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let assistant = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => Some(data),
+			_ => None,
+		})
+		.expect("assistant row");
+	let usage = assistant.usage.as_ref().expect("usage");
+	assert_eq!(usage.output_tokens, Some(8), "timed pending output folds");
+	assert_eq!(usage.generation_ms, Some(50), "timed pending generation folds");
+	host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mixed_timed_and_untimed_pending_output_tokens_exclude_only_untimed() {
+	let responses = std::collections::VecDeque::from([
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     "t1".to_string(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(3),
+				generation_ms: Some(10),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+		ModelResponse {
+			text:          String::new(),
+			tool_calls:    Vec::new(),
+			reasoning:     "t2".to_string(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(10),
+				output_tokens: Some(200),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+		ModelResponse {
+			text:          "ok".to_string(),
+			tool_calls:    Vec::new(),
+			reasoning:     String::new(),
+			usage:         Some(ModelUsage {
+				input_tokens: Some(20),
+				output_tokens: Some(5),
+				generation_ms: Some(40),
+				..ModelUsage::default()
+			}),
+			finish_reason: Some("stop".to_string()),
+		},
+	]);
+	let store = Arc::new(MemorySessionLog::default());
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let host = AppHost::new(
+		store.clone(),
+		Arc::new(ScriptedModel {
+			responses: Mutex::new(responses),
+			requests:  Arc::new(Mutex::new(Vec::new())),
+			recorded:  Arc::new(Mutex::new(Vec::new())),
+			script:    Mutex::new(std::collections::VecDeque::new()),
+		}),
+		Arc::new(MemoryWorkspace::default()),
+		Arc::new(MemoryShell),
+		Arc::new(MemoryFileSearch::default()),
+		Arc::new(AllowPolicy),
+		Arc::new(AllowApproval),
+		Arc::new(RecordingSink { events: Arc::clone(&sink_events) }),
+		EngineConfig { system_prompt: String::new(), ..EngineConfig::default() },
+	);
+	let created = host
+		.execute("session.create", json!({}))
+		.await
+		.expect("create session");
+	let session_id = created["session"]["header"]["session_id"]
+		.as_str()
+		.expect("session id")
+		.to_string();
+	host
+		.execute(
+			"turn.prompt",
+			json!({"session_id": session_id, "prompt_id": "p1", "text": "hello", "model": "m"}),
+		)
+		.await
+		.expect("prompt");
+	wait_for_terminal(&sink_events, 1).await;
+	let events = stored_events(&store, &session_id);
+	let assistant = events
+		.iter()
+		.find_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if !data.synthetic => Some(data),
+			_ => None,
+		})
+		.expect("assistant row");
+	let usage = assistant.usage.as_ref().expect("usage");
+	assert_eq!(usage.input_tokens, Some(40), "timed and untimed input both fold");
+	assert_eq!(
+		usage.output_tokens,
+		Some(8),
+		"untimed 200 excluded; timed 3 + successful 5 preserved"
+	);
+	assert_eq!(usage.generation_ms, Some(50), "timed generation preserved and summed");
+	host.shutdown().await;
+}
+
+struct PromptAllowPolicy;
+
+impl Policy for PromptAllowPolicy {
+	fn evaluate(&self, _tool: &str, _args: &Value) -> PolicyAction {
+		PolicyAction::Allow
+	}
+
+	fn mode(&self) -> crate::policy::PermissionMode {
+		crate::policy::PermissionMode::Prompt
+	}
+}
+
+struct CountingApproval {
+	prompts: Arc<Mutex<usize>>,
+}
+
+#[async_trait::async_trait]
+impl ApprovalPort for CountingApproval {
+	async fn request(&self, _prompt: ApprovalPrompt, _cancel: CancelSignal) -> ApprovalDecision {
+		*self.prompts.lock().expect("prompts") += 1;
+		ApprovalDecision::Allow
+	}
+
+	fn respond(&self, _request_id: &str, _decision: ApprovalDecision) -> Result<()> {
+		Ok(())
+	}
+
+	fn set_foreground(&self, _active: bool) {}
+}
+
+#[tokio::test]
+async fn shared_parallel_mcp_explicit_allow_override_routes_to_approval() {
+	let calls = Arc::new(Mutex::new(0usize));
+	let prompts = Arc::new(Mutex::new(0usize));
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let mut actor = xd_actor(
+		Arc::new(PromptAllowPolicy),
+		Arc::new(CountingApproval { prompts: Arc::clone(&prompts) }),
+	);
+	actor.registry = Arc::new(
+		(*actor.registry)
+			.clone()
+			.with_tool(Arc::new(SharedMcpTestTool { calls: Arc::clone(&calls) })),
+	);
+	actor.sink = Arc::new(RecordingSink { events: Arc::clone(&sink_events) });
+	let (_tx, cancel) = watch::channel(false);
+	let tool_calls = vec![
+		ToolCall {
+			id:                "c1".to_string(),
+			name:              "mcp__fs__read".to_string(),
+			arguments:         json!({}),
+			thought_signature: None,
+		},
+		ToolCall {
+			id:                "c2".to_string(),
+			name:              "mcp__fs__read".to_string(),
+			arguments:         json!({}),
+			thought_signature: None,
+		},
+	];
+	let mut state = TurnState::new(10);
+	let outcome = actor
+		.run_tool_batch("t-mcp-approval", "m", &cancel, &tool_calls, false, &mut state)
+		.await
+		.expect("batch completes");
+	assert!(matches!(outcome, BatchOutcome::Continue));
+	assert_eq!(
+		*prompts.lock().expect("prompts"),
+		2,
+		"explicit Allow override for mcp__ must route through approval"
+	);
+	assert_eq!(*calls.lock().expect("calls"), 0, "no direct Launch execution");
 }
