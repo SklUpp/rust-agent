@@ -90,7 +90,13 @@ impl From<()> for CancelToken {
 impl CancelToken {
 	#[must_use]
 	pub fn new(timeout_ms: Option<u32>) -> Self {
-		Self::with_timeout(timeout_ms.map(|ms| Duration::from_millis(u64::from(ms))))
+		// `Some(0)` disables the timeout (same convention as
+		// `ShellExecuteOptions`/`ShellRunOptions::timeout_ms`).
+		Self::with_timeout(
+			timeout_ms
+				.filter(|ms| *ms > 0)
+				.map(|ms| Duration::from_millis(u64::from(ms))),
+		)
 	}
 
 	#[must_use]
@@ -99,9 +105,11 @@ impl CancelToken {
 	}
 
 	/// Arms the call timeout (if any), keeping an earlier existing
-	/// deadline: the run aborts at whichever fires first.
+	/// deadline: the run aborts at whichever fires first. `Some(0)`
+	/// disables the per-call timeout instead of arming an already
+	/// expired deadline.
 	pub fn tighten_timeout_ms(&mut self, timeout_ms: Option<u32>) {
-		if let Some(ms) = timeout_ms {
+		if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
 			let candidate = Instant::now() + Duration::from_millis(u64::from(ms));
 			self.deadline = Some(match self.deadline {
 				Some(existing) if existing < candidate => existing,
@@ -220,6 +228,12 @@ mod tests {
 		assert_eq!(token.deadline, Some(original), "a later candidate must not extend the deadline");
 		token.tighten_timeout_ms(None);
 		assert_eq!(token.deadline, Some(original), "None must be a no-op");
+		token.tighten_timeout_ms(Some(0));
+		assert_eq!(token.deadline, Some(original), "Some(0) disables the per-call timeout");
+		let mut unlimited = CancelToken::new(Some(0));
+		assert_eq!(unlimited.deadline, None, "Some(0) never arms an expired deadline");
+		unlimited.tighten_timeout_ms(Some(0));
+		assert_eq!(unlimited.deadline, None);
 		let mut short = CancelToken::new(Some(60_000));
 		short.tighten_timeout_ms(Some(1));
 		assert!(

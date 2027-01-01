@@ -173,6 +173,8 @@ pub struct ShellRunOptions {
 	/// the command, so it never leaks into later calls (use
 	/// [`ShellOptions::session_env`] for session-wide variables).
 	pub env:        Option<HashMap<String, String>>,
+	/// Per-call timeout in milliseconds; `None` or `Some(0)` means no
+	/// timeout.
 	pub timeout_ms: Option<u32>,
 }
 
@@ -212,6 +214,8 @@ pub struct ShellExecuteOptions {
 	/// Session environment. Only platform essentials are inherited from the
 	/// host; pass anything else a command needs here.
 	pub session_env:   Option<HashMap<String, String>>,
+	/// Per-call timeout in milliseconds; `None` or `Some(0)` means no
+	/// timeout.
 	pub timeout_ms:    Option<u32>,
 	pub snapshot_path: Option<String>,
 	pub minimizer:     Option<minimizer::MinimizerOptions>,
@@ -5877,6 +5881,21 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 		}
 		assert_eq!(stdout, b"out\n");
 		assert_eq!(stderr, b"err\n");
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread")]
+	async fn execute_shell_zero_timeout_means_no_timeout() {
+		let options = ShellExecuteOptions {
+			command: "sleep 0.2; echo done".to_string(),
+			timeout_ms: Some(0),
+			..Default::default()
+		};
+		let result = execute_shell(options, None, CancelToken::default())
+			.await
+			.expect("execute");
+		assert!(!result.timed_out, "Some(0) disables the per-call timeout: {result:?}");
+		assert_eq!(result.exit_code, Some(0));
 	}
 
 	#[cfg(unix)]
