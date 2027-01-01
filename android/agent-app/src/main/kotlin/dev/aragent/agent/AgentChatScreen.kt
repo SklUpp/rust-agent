@@ -1933,16 +1933,18 @@ private fun ChatContent(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     state.contextPercent?.let { currentPercent ->
+                                        val currentUsed = state.contextUsedTokens.coerceAtLeast(0L)
+                                        val currentWindow = state.contextWindowTokens
+                                            ?: currentModelForPicker?.contextWindow?.takeIf { it > 0L }
                                         Text(
                                             text = stringResource(
                                                 R.string.context_compact_confirm_current,
-                                                formatContextPercent(
+                                                formatContextPercentPrecise(
                                                     currentPercent,
-                                                    state.contextUsedTokens.coerceAtLeast(0L),
+                                                    currentUsed,
+                                                    currentWindow,
                                                 ),
-                                                formatCompactCount(
-                                                    state.contextUsedTokens.coerceAtLeast(0L),
-                                                ),
+                                                formatCompactCount(currentUsed),
                                             ),
                                             style = MaterialTheme.typography.bodySmall.tnum,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,

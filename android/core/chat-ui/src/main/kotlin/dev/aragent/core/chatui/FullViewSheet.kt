@@ -567,6 +567,7 @@ internal fun FullViewLineRow(
     val spacing = LocalAragentSpacingTokens.current
     val statusColors = LocalStatusColors.current
     val line = text.text
+    val displayText = fullViewDiffLineText(text, isDiff)
     val lineColor = when {
         !isDiff -> MaterialTheme.colorScheme.onSurface
         line.startsWith("+") -> statusColors.success
@@ -591,7 +592,7 @@ internal fun FullViewLineRow(
             Spacer(modifier = Modifier.width(spacing.dense))
         }
         Text(
-            text = if (text.isNotEmpty()) text else AnnotatedString(" "),
+            text = if (displayText.isNotEmpty()) displayText else AnnotatedString(" "),
             style = AragentMono.body,
             color = lineColor,
             softWrap = wrap,

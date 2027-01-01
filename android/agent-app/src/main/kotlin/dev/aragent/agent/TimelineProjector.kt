@@ -1134,9 +1134,12 @@ internal fun buildTimelineRows(
         turn.userMessage?.let { message ->
             rows += TimelineRow.Entry(ChatTimelineItem.Message(message))
         }
-        val compactionEntries = turn.steps.flatMap { step ->
-            step.items.filter { it.isCompactionEntry() }
-        }
+        // Mid-turn compaction notices stay at their chronological position;
+        // only notices trailing every non-compaction entry of the turn defer
+        // past the footer (so the footer closes the turn before the change).
+        val mergedEntries = mergedByStep.flatMap { (_, merged) -> merged }
+        val trailingStart = mergedEntries.indexOfLast { !it.entry.isCompactionEntry() } + 1
+        var seenEntries = 0
         var pendingRun = ArrayList<Pair<ChatTimelineItem.Tool, List<String>>>()
         fun flushRun() {
             if (pendingRun.isEmpty()) return
@@ -1157,21 +1160,23 @@ internal fun buildTimelineRows(
             }
             pendingRun = ArrayList()
         }
-        mergedByStep.forEach { (_, merged) ->
-            val entries = merged.map { it.entry }
-            entries.forEachIndexed { i, entry ->
-                val parts = merged[i].thinkingParts
-                when {
-                    // Compaction notices render under the footer of the
-                    // turn that ended before compaction.
-                    entry.isCompactionEntry() -> flushRun()
-                    entry is ChatTimelineItem.Tool ->
-                        pendingRun.add(entry to parts)
-                    else -> {
-                        flushRun()
-                        if (!entry.isBlankAssistantEmission(parts)) {
-                            rows += TimelineRow.Entry(entry, thinkingParts = parts)
-                        }
+        mergedEntries.forEach { segment ->
+            val entry = segment.entry
+            val parts = segment.thinkingParts
+            val position = seenEntries++
+            when {
+                entry.isCompactionEntry() -> {
+                    flushRun()
+                    if (position < trailingStart) {
+                        rows += TimelineRow.Entry(entry)
+                    }
+                }
+                entry is ChatTimelineItem.Tool ->
+                    pendingRun.add(entry to parts)
+                else -> {
+                    flushRun()
+                    if (!entry.isBlankAssistantEmission(parts)) {
+                        rows += TimelineRow.Entry(entry, thinkingParts = parts)
                     }
                 }
             }
@@ -1190,10 +1195,11 @@ internal fun buildTimelineRows(
                 )
             }
         }
-        // Status notices (compaction) always follow the turn footer so the
-        // reader sees "turn finished -> model switch / compaction -> next".
-        compactionEntries.forEach { entry ->
-            rows += TimelineRow.Entry(entry)
+        // Trailing compaction notices follow the turn footer so the reader
+        // sees "turn finished -> compaction -> next"; mid-turn notices
+        // were already emitted chronologically above.
+        mergedEntries.drop(trailingStart).forEach { segment ->
+            rows += TimelineRow.Entry(segment.entry)
         }
     }
     return insertModelDividers(rows)

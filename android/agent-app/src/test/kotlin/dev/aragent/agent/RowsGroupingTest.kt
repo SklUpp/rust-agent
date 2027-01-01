@@ -344,6 +344,31 @@ class RowsGroupingTest {
     }
 
     @Test
+    fun midTurnCompactionStaysChronologicalWhileTrailingCompactionFollowsFooter() {
+        val compaction1 = ChatTimelineItem.Message(
+            ChatMessage(id = "c1", role = "compaction", text = "100 → 40"),
+        )
+        val compaction2 = ChatTimelineItem.Message(
+            ChatMessage(id = "c2", role = "compaction", text = "90 → 30"),
+        )
+        val rows = buildTimelineRows(
+            listOf(user("u1"), compaction1, assistant("a1"), compaction2),
+            running = false,
+        )
+        val order = rows.mapNotNull { row ->
+            when (row) {
+                is TimelineRow.Entry -> when (val entry = row.entry) {
+                    is ChatTimelineItem.Message -> entry.message.role
+                    else -> null
+                }
+                is TimelineRow.TurnFooter -> "footer"
+                else -> null
+            }
+        }
+        assertEquals(listOf("user", "compaction", "assistant", "footer", "compaction"), order)
+    }
+
+    @Test
     fun visibleDigestRowsFilterCollapsedToolsOnly() {
         val rows = buildTimelineRows(
             listOf(user("u1"), tool("t1", "read"), tool("t2", "grep"), assistant("a1")),

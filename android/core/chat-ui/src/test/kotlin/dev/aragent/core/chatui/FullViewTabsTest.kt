@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -169,6 +170,23 @@ class FullViewTabsTest {
         assertEquals("Bash", fullViewHeaderTitle("Bash", "  "))
         assertEquals("src/A.kt", fullViewHeaderTitle("", "src/A.kt"))
         assertFalse(fullViewHeaderTitle("Bash", "src/A.kt").contains("·"))
+    }
+
+    @Test
+    fun diffRowsVisualizeWhitespaceAfterSignWhileContextAndPlainTextStayRaw() {
+        assertEquals(
+            "+··foo→·¶",
+            fullViewDiffLineText(AnnotatedString("+  foo\t "), isDiff = true).text,
+        )
+        assertEquals("-¶", fullViewDiffLineText(AnnotatedString("-"), isDiff = true).text)
+        assertEquals(
+            " ctx ",
+            fullViewDiffLineText(AnnotatedString(" ctx "), isDiff = true).text,
+        )
+        assertEquals(
+            "+  foo\t ",
+            fullViewDiffLineText(AnnotatedString("+  foo\t "), isDiff = false).text,
+        )
     }
 
     @Test

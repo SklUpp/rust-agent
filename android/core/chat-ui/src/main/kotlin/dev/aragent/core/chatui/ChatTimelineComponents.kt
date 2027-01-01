@@ -667,18 +667,46 @@ private fun ThinkingBlock(
 }
 
 private const val MARKDOWN_MIN_FENCE_RUN = 3
+private const val MARKDOWN_TAB_STOP = 4
+private const val MARKDOWN_MAX_FENCE_INDENT = 3
 
-private data class MarkdownFenceMarker(val char: Char, val run: Int, val rest: String) {
+private data class MarkdownFenceMarker(
+    val char: Char,
+    val run: Int,
+    val rest: String,
+    val indent: Int,
+) {
     fun opens(): Boolean =
         run >= MARKDOWN_MIN_FENCE_RUN && !(char == '`' && rest.contains('`'))
 }
 
 private fun markdownFenceMarker(rawLine: String): MarkdownFenceMarker? {
-    val trimmed = rawLine.trimStart()
-    val ch = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' } ?: return null
+    var indent = 0
+    var first = 0
+    while (first < rawLine.length && rawLine[first].isWhitespace()) {
+        indent = when (rawLine[first]) {
+            '\t' -> indent + (MARKDOWN_TAB_STOP - indent % MARKDOWN_TAB_STOP)
+            else -> indent + 1
+        }
+        first++
+    }
+    val trimmed = rawLine.substring(first)
+    val ch = trimmed.firstOrNull()?.takeIf { it == '`' || it == '~' }
     var run = 0
-    while (run < trimmed.length && trimmed[run] == ch) run++
-    return MarkdownFenceMarker(ch, run, trimmed.substring(run))
+    if (ch != null) {
+        while (run < trimmed.length && trimmed[run] == ch) run++
+    }
+    return if (ch != null && indent <= MARKDOWN_MAX_FENCE_INDENT) {
+        MarkdownFenceMarker(ch, run, trimmed.substring(run), indent)
+    } else {
+        null
+    }
+}
+
+private fun stripMarkdownFenceIndent(rawLine: String, maxSpaces: Int): String {
+    var remove = 0
+    while (remove < maxSpaces && remove < rawLine.length && rawLine[remove] == ' ') remove++
+    return rawLine.substring(remove)
 }
 
 private fun markdownPlainLine(rawLine: String): String {
@@ -707,6 +735,7 @@ internal fun markdownToPlainText(markdown: String): String {
     var inFence = false
     var fenceChar = '`'
     var fenceLength = 0
+    var fenceIndent = 0
     for (rawLine in markdown.lineSequence()) {
         val marker = markdownFenceMarker(rawLine)
         val opener = marker?.opens() == true
@@ -716,10 +745,17 @@ internal fun markdownToPlainText(markdown: String): String {
             inFence = true
             fenceChar = marker.char
             fenceLength = marker.run
+            fenceIndent = marker.indent
         } else if (closing) {
             inFence = false
+            fenceIndent = 0
         } else {
-            out.append(if (inFence) rawLine else markdownPlainLine(rawLine)).append('\n')
+            val text = if (inFence) {
+                stripMarkdownFenceIndent(rawLine, fenceIndent)
+            } else {
+                markdownPlainLine(rawLine)
+            }
+            out.append(text).append('\n')
         }
     }
     return out.toString().trimEnd()

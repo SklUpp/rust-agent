@@ -2122,6 +2122,34 @@ internal fun visualizeDiffWhitespace(text: AnnotatedString, kind: DiffKind): Ann
     }
 }
 
+/** FullView display text for one diff row: Added/Removed rows
+ *  visualize leading/trailing spaces and tabs after the +/- sign
+ *  (span-preserving, same glyphs as the inline diff card); context
+ *  rows and non-diff text stay untouched. */
+internal fun fullViewDiffLineText(text: AnnotatedString, isDiff: Boolean): AnnotatedString {
+    val kind = if (!isDiff || text.isEmpty()) {
+        null
+    } else {
+        when (text[0]) {
+            '+' -> DiffKind.Added
+            '-' -> DiffKind.Removed
+            else -> null
+        }
+    }
+    val rendered = if (kind == null) {
+        text
+    } else {
+        val sign = text.subSequence(0, 1)
+        val body = if (text.length > 1) {
+            text.subSequence(1, text.length)
+        } else {
+            AnnotatedString("")
+        }
+        sign + visualizeDiffWhitespace(body, kind)
+    }
+    return rendered
+}
+
 /** Ranges of this list clipped to `[0, maxLength)`; empty results
  *  (zero-width at the cut) are dropped. */
 private fun <T> List<AnnotatedString.Range<T>>.clippedTo(

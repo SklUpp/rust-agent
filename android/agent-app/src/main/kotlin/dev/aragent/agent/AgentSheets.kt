@@ -89,6 +89,7 @@ import androidx.compose.ui.res.stringResource
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.formatContextPercent
+import dev.aragent.core.ui.formatContextPercentPrecise
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2006,7 +2007,11 @@ internal fun SessionInfoSheet(
                         contextPercent?.let { percent ->
                             val value = stringResource(
                                 R.string.chat_status_context,
-                                formatContextPercent(percent, contextUsedTokens),
+                                formatContextPercentPrecise(
+                                    percent,
+                                    contextUsedTokens,
+                                    state.contextWindowTokens ?: contextWindow,
+                                ),
                             )
                             InfoRow(
                                 label = stringResource(R.string.session_info_context_usage),

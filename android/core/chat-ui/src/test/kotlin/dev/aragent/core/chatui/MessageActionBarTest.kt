@@ -73,6 +73,14 @@ class MessageActionBarTest {
     }
 
     @Test
+    fun plainTextFencesFollowCommonMarkIndentRulesAndStripOpenerIndent() {
+        val indentedCode = "    ```\n    code\n    ```"
+        assertEquals(indentedCode, markdownToPlainText(indentedCode))
+        val fence = "  ```kotlin\n  val x = 1\n  ```"
+        assertEquals("val x = 1", markdownToPlainText(fence))
+    }
+
+    @Test
     fun plainTextStripsMarkdownButKeepsFencedCodeVerbatim() {
         val markdown = "# Title\n\n- **bold** and `code` [link](https://example.com)\n" +
             "- snake_case stays\n\n```kotlin\nval **not bold** = 1\n```\n> quoted\n1) numbered\n" +
