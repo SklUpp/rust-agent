@@ -526,6 +526,7 @@ fun AgentChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                                .clip(MaterialTheme.shapes.small)
                                 .selectable(
                                     selected = selected,
                                     enabled = rewindFilesModeEnabled(option.mode, rewindDiffBlank),
@@ -1844,7 +1845,9 @@ private fun ChatContent(
                     IconButton(
                         onClick = { compactConfirmVisible = true },
                         enabled = canRequestManualCompaction(state),
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+                        modifier = Modifier
+                            .size(LocalAragentDimensTokens.current.touchTarget)
+                            .clip(CircleShape),
                     ) {
                         Box(
                             modifier = Modifier

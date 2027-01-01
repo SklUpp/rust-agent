@@ -15,7 +15,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -589,6 +588,7 @@ private fun TruncatedFooter(label: String, onOpen: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = dimens.touchTarget)
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onOpen),
     )
 }
@@ -848,6 +848,7 @@ internal fun UnifiedBlockCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = if (compactHeader) spacing.xxl else dimens.touchTarget)
+                .clip(MaterialTheme.shapes.medium)
                 .then(
                     if (hasExpandable) {
                         Modifier.combinedClickable(
@@ -3756,6 +3757,7 @@ private fun ApprovalPreviewHeaderRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+            .clip(MaterialTheme.shapes.small)
             .then(
                 if (canOpenFull) {
                     Modifier.clickable(

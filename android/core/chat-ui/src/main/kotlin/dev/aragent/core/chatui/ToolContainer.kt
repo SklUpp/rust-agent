@@ -686,6 +686,7 @@ private fun ToolHeader(
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
             .heightIn(min = dimens.touchTarget)
+            .clip(RoundedCornerShape(TOOL_CONTAINER_CORNER))
             .combinedClickable(
                 onClick = toggleWithHaptic,
                 onLongClick = onLongClick,

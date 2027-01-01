@@ -1106,6 +1106,7 @@ private fun AskOptionRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
                 .selectable(
                     selected = selected,
                     enabled = enabled,

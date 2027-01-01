@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -483,6 +484,7 @@ fun ChatComposerCore(
                         },
                         modifier = Modifier
                             .size(LocalAragentDimensTokens.current.touchTarget)
+                            .clip(CircleShape)
                             .then(
                                 if (action == ComposerAction.Cancelling) {
                                     Modifier.semantics {
@@ -651,16 +653,14 @@ private fun ComposerImportMenu(
     onAttachFile: (() -> Unit)?,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    val attachContainer = if (enabled) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    }
-    val attachTint = if (enabled) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        LocalAragentColors.current.disabled
-    }
+    val attachContainer =
+        if (enabled) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        }
+    val attachTint =
+        if (enabled) MaterialTheme.colorScheme.onSurface else LocalAragentColors.current.disabled
     Box {
         // Same painted-circle treatment as the send chip: a 32dp
         // tonal circle centered in the 48dp touch target, so `+` and
@@ -668,7 +668,9 @@ private fun ComposerImportMenu(
         IconButton(
             onClick = { menuOpen = true },
             enabled = enabled,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
+            modifier = Modifier
+                .size(LocalAragentDimensTokens.current.touchTarget)
+                .clip(CircleShape),
         ) {
             Box(
                 modifier = Modifier
@@ -690,6 +692,7 @@ private fun ComposerImportMenu(
         ) {
             if (onAttachImage != null) {
                 DropdownMenuItem(
+                    modifier = Modifier.clip(MaterialTheme.shapes.small),
                     text = { Text(stringResource(R.string.attach_image)) },
                     onClick = {
                         menuOpen = false
@@ -699,6 +702,7 @@ private fun ComposerImportMenu(
             }
             if (onAttachFile != null) {
                 DropdownMenuItem(
+                    modifier = Modifier.clip(MaterialTheme.shapes.small),
                     text = { Text(stringResource(R.string.attach_file)) },
                     onClick = {
                         menuOpen = false

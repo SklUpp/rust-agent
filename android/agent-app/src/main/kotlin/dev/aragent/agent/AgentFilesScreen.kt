@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -740,6 +741,7 @@ private fun ActionsMenuItem(
     detail: String? = null,
 ) {
     DropdownMenuItem(
+        modifier = Modifier.clip(MaterialTheme.shapes.small),
         text = { Text(if (detail == null) stringResource(label) else "${stringResource(label)}: $detail") },
         onClick = {
             onDismiss()
@@ -776,6 +778,7 @@ private fun FilesEntryRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = dimens.touchTarget)
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
             .padding(horizontal = spacing.md),
         verticalAlignment = Alignment.CenterVertically,
@@ -808,21 +811,47 @@ private fun FilesEntryRow(
             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(dimens.touchTarget)) {
                 Icon(Icons.Outlined.MoreVert, contentDescription = stringResource(R.string.files_entry_actions))
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.files_rename)) },
-                    onClick = { menuOpen = false; onAction(EntryRowAction.Rename) },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.files_export_file)) },
-                    onClick = { menuOpen = false; onAction(EntryRowAction.Export) },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.files_delete)) },
-                    onClick = { menuOpen = false; onAction(EntryRowAction.Delete) },
-                )
-            }
+            EntryRowActionMenu(
+                expanded = menuOpen,
+                onDismiss = { menuOpen = false },
+                onAction = onAction,
+            )
         }
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming")
+private fun EntryRowActionMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onAction: (EntryRowAction) -> Unit,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            modifier = Modifier.clip(MaterialTheme.shapes.small),
+            text = { Text(stringResource(R.string.files_rename)) },
+            onClick = {
+                onDismiss()
+                onAction(EntryRowAction.Rename)
+            },
+        )
+        DropdownMenuItem(
+            modifier = Modifier.clip(MaterialTheme.shapes.small),
+            text = { Text(stringResource(R.string.files_export_file)) },
+            onClick = {
+                onDismiss()
+                onAction(EntryRowAction.Export)
+            },
+        )
+        DropdownMenuItem(
+            modifier = Modifier.clip(MaterialTheme.shapes.small),
+            text = { Text(stringResource(R.string.files_delete)) },
+            onClick = {
+                onDismiss()
+                onAction(EntryRowAction.Delete)
+            },
+        )
     }
 }
 
@@ -1173,6 +1202,7 @@ private fun ConflictOption(label: Int, selected: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
             .padding(vertical = LocalAragentSpacingTokens.current.xs),
         verticalAlignment = Alignment.CenterVertically,

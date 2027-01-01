@@ -1092,6 +1092,7 @@ fun DigestToolRow(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
                             .clickable(onClick = onCollapseGroup)
                             .padding(vertical = LocalAragentSpacingTokens.current.xs),
                     ) {

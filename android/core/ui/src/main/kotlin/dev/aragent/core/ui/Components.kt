@@ -410,6 +410,7 @@ fun AragentMenuItem(
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     DropdownMenuItem(
+        modifier = modifier.clip(MaterialTheme.shapes.small),
         text = {
             val labelColor = when {
                 destructive -> MaterialTheme.colorScheme.error
