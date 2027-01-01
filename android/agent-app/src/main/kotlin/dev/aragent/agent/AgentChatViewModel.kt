@@ -2151,6 +2151,47 @@ class AgentChatViewModel(
         }
     }
 
+    /** Confirms trust for the current project-hooks snapshot via the
+     *  runtime `hooks.trust` RPC, then reopens the session so trusted
+     *  project hooks compose into a fresh pipeline (an open actor
+     *  keeps its snapshot lifetime). While a turn is running the
+     *  banner clears and hooks apply on the next session open. */
+    fun confirmHookTrust() {
+        val sessionId = _state.value.sessionId ?: return
+        viewModelScope.launch {
+            val androidRuntime = runtime as? AndroidAgentRuntime
+            val applied = if (androidRuntime != null) {
+                androidRuntime.trustProjectHooks(sessionId)
+            } else {
+                val response = sendRequest(
+                    "hooks.trust",
+                    buildJsonObject { put("session_id", sessionId) },
+                )
+                response.boolOrNull("ok") == true
+            }
+            if (!applied || _state.value.sessionId != sessionId) return@launch
+            dismissHookWarnings()
+            val snapshot = _state.value
+            if (snapshot.running || snapshot.sessionBusy || inFlightTurnRpcs != 0) return@launch
+            val busy = acquireSessionBusy()
+            try {
+                openSessionInternal(sessionId)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                DiagLog.w(
+                    "viewmodel",
+                    "hook_trust_reopen_failed",
+                    "hooks.trust: session reopen failed: ${failure.message}",
+                    mapOf("err" to failure.javaClass.simpleName),
+                    failure,
+                )
+            } finally {
+                releaseSessionBusy(busy)
+            }
+        }
+    }
+
     fun selectModel(model: String) {
         val selected = model.trim()
         if (selected.isEmpty()) return
@@ -3681,7 +3722,8 @@ class AgentChatViewModel(
      *  stale-running quiet-window probe handles the `running` case. */
     private fun canResyncOverflowNow(sessionId: String?): Boolean {
         val state = _state.value
-        return sessionId != null &&
+        return foreground &&
+            sessionId != null &&
             sessionId == state.sessionId &&
             !state.sessionBusy &&
             !state.running &&
@@ -3954,44 +3996,20 @@ class AgentChatViewModel(
                     OVERFLOW_STALE_RUNNING_QUIET_MS,
                 )
                 val deadlineProbeReady = overflowDeadlineReady && pollQuiescent
-                if (pendingOverflowSessionId != null && pendingOverflowSessionId != _state.value.sessionId) {
-                    // Session changed since the marker arrived: never
-                    // resync against the wrong session.
-                    clearPendingOverflow()
-                } else if (pendingResyncReady) {
-                    // openSessionInternal surfaces backend failures via
-                    // ok:false in state (authoritative corrupt/not-found,
-                    // already shown to the user) instead of throwing.
-                    // Clearing on a non-throwing return therefore loses
-                    // no transient failure — those throw, retain the
-                    // mark, and retry on a later poll. Retaining on
-                    // !ok would re-open the session every poll.
-                    if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow")) {
-                        clearPendingOverflow()
-                    }
-                } else if (
+                // Background: no overflow probes, deadlines or resync
+                // RPCs hit :server; pending marks and the quiet
+                // window survive until the foreground probe
+                // (setForeground) reconciles. Conditions hoisted
+                // into locals to keep the if-chain within detekt
+                // ComplexCondition budgets.
+                val overflowOtherSession = foreground &&
+                    pendingOverflowSessionId != null &&
+                    pendingOverflowSessionId != _state.value.sessionId
+                val overflowDeadlineProbeDue = foreground &&
                     deadlineProbeReady &&
                     pollConnectedIdle &&
                     overflowProbeReady
-                ) {
-                    // Deadline probe: the pending mark is anchored to the
-                    // FIRST marker (not refreshed by later polls). Once its
-                    // deadline elapsed, one non-destructive session.status
-                    // decides: pending_gates non-empty -> restore missing
-                    // gates (deduped by request_id); running == false ->
-                    // snapshot resync; running == true && gates empty ->
-                    // NEVER reset the live stream to idle. An inconclusive
-                    // probe keeps the mark for a later quiet window.
-                    lastOverflowProbeMs = nowMs()
-                    val busy = acquireSessionBusy()
-                    try {
-                        if (pendingOverflowDeadlineProbe(pendingOverflowSessionId)) {
-                            clearPendingOverflow()
-                        }
-                    } finally {
-                        releaseSessionBusy(busy)
-                    }
-                } else if (
+                val overflowStaleRunningDue = foreground &&
                     pendingOverflowSessionId != null &&
                     _state.value.running &&
                     !_state.value.sessionBusy &&
@@ -4005,7 +4023,41 @@ class AgentChatViewModel(
                         lastOverflowProbeMs,
                         OVERFLOW_STALE_RUNNING_QUIET_MS,
                     )
-                ) {
+                if (overflowOtherSession) {
+                    // Session changed since the marker arrived: never
+                    // resync against the wrong session.
+                    clearPendingOverflow()
+                } else if (foreground && pendingResyncReady) {
+                    // openSessionInternal surfaces backend failures via
+                    // ok:false in state (authoritative corrupt/not-found,
+                    // already shown to the user) instead of throwing.
+                    // Clearing on a non-throwing return therefore loses
+                    // no transient failure — those throw, retain the
+                    // mark, and retry on a later poll. Retaining on
+                    // !ok would re-open the session every poll.
+                    if (resyncSessionFromPoll(pendingOverflowSessionId, "bridge overflow")) {
+                        clearPendingOverflow()
+                    }
+                } else if (overflowDeadlineProbeDue) {
+                    // Deadline probe: the pending mark is anchored to the
+                    // FIRST marker (not refreshed by later polls). Once its
+                    // deadline elapsed, one non-destructive session.status
+                    // decides: pending_gates non-empty -> restore missing
+                    // gates (deduped by request_id); running == false ->
+                    // snapshot resync; running == true && gates empty ->
+                    // NEVER reset the live stream to idle. An inconclusive
+                    // probe keeps the mark for a later quiet window.
+                    lastOverflowProbeMs = nowMs()
+                    val busy = acquireSessionBusy()
+                    try {
+                        val pendingId = pendingOverflowSessionId
+                        if (pendingId != null && pendingOverflowDeadlineProbe(pendingId)) {
+                            clearPendingOverflow()
+                        }
+                    } finally {
+                        releaseSessionBusy(busy)
+                    }
+                } else if (overflowStaleRunningDue) {
                     // Stale-running recovery: the dropped batch may have
                     // carried turn.finished, leaving `running` stuck true
                     // and every resync/open path guarded off forever.

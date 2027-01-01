@@ -267,6 +267,16 @@ private class RuntimeConfigRpcSupport(
             },
         ) != null
     }
+
+    /** Records user trust for the current project-hooks snapshot via
+     *  the host `hooks.trust` RPC; true only on an `ok` envelope. */
+    suspend fun trustProjectHooks(sessionId: String): Boolean {
+        if (sessionId.isBlank()) return false
+        return configRpc(
+            "hooks.trust",
+            buildJsonObject { put("session_id", sessionId) },
+        ) != null
+    }
 }
 
 /** Permission-mode / thinking-level prefs+config migration,
@@ -903,6 +913,9 @@ internal class AndroidAgentRuntime(
 
     suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean =
         configRpcSupport.setHooksEnabled(sessionId, enabled)
+
+    suspend fun trustProjectHooks(sessionId: String): Boolean =
+        configRpcSupport.trustProjectHooks(sessionId)
 
     override suspend fun migrateLegacyPermissionMode() =
         preferencesSupport.migrateLegacyPermissionMode()

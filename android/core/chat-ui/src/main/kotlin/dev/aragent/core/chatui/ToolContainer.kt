@@ -1568,6 +1568,11 @@ internal fun layoutContextTreemap(
     }
 }
 
+/** Percent suffix for the context popup header; an unknown percent
+ *  yields an empty suffix (never a fabricated 0 / `<1%`). */
+internal fun contextPopupHeaderPercentSuffix(providerTotal: ContextProviderTotal?): String =
+    providerTotal?.percent?.let { " · " + formatContextPercent(it, providerTotal.tokens) }.orEmpty()
+
 @Composable
 @Suppress("FunctionNaming")
 internal fun ContextPopupHeader(
@@ -1588,9 +1593,7 @@ internal fun ContextPopupHeader(
         if (providerTotal != null && providerTotal.tokens > 0L) {
             // Unknown percent stays unknown: never substitute 0 (which
             // would render a misleading `<1%`).
-            val percentText = providerTotal.percent?.let {
-                " · " + formatContextPercent(it, providerTotal.tokens)
-            }.orEmpty()
+            val percentText = contextPopupHeaderPercentSuffix(providerTotal)
             Text(
                 text = formatCompactCount(providerTotal.tokens) + percentText,
                 style = MaterialTheme.typography.bodySmall.tnum,

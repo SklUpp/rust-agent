@@ -53,6 +53,7 @@
     <string name="chat_subagent_turn_running">Нельзя открыть сессию субагента, пока идёт ход</string>
     <string name="chat_interrupted_dismiss">Скрыть</string>
     <string name="chat_hooks_disable">Отключить хуки</string>
+    <string name="chat_hooks_trust">Доверять хукам</string>
     <string name="hooks_pending_next_session">Применится в следующей сессии</string>
     <string name="model_none">нет</string>
     <string name="model_pill_description">Модель: %1$s</string>

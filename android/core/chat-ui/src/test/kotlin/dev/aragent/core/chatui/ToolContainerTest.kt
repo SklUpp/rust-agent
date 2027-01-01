@@ -561,6 +561,17 @@ class ToolContainerTest {
     // ---- task live current tool pill ----
 
     @Test
+    fun contextHeaderPercentSuffixNeverFabricatesZeroWhenUnknown() {
+        assertEquals("", contextPopupHeaderPercentSuffix(null))
+        assertEquals("", contextPopupHeaderPercentSuffix(ContextProviderTotal(tokens = 12_345L, percent = null)))
+        assertEquals(" · 42%", contextPopupHeaderPercentSuffix(ContextProviderTotal(tokens = 12_345L, percent = 42)))
+        assertEquals(
+            " · <1%",
+            contextPopupHeaderPercentSuffix(ContextProviderTotal(tokens = 12_345L, percent = 0)),
+        )
+    }
+
+    @Test
     fun taskCurrentToolParsesLastProgressLine() {
         val progress = """
             [child-1] read src/App.kt

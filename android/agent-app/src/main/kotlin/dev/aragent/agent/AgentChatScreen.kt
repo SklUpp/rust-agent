@@ -1204,8 +1204,15 @@ private fun ChatContent(
     // Pending-config badges anchor under their originating turn
     // footer in chat order (stored anchor, else the last footer).
     // Blank ids (legacy local summaries) never anchor: resolved
-    // anchor is always null or a real turn id.
-    val badgeAnchorTurnId = state.configPending.anchorTurnId?.takeIf { it.isNotBlank() }
+    // anchor is always null or a real turn id. An explicit anchor
+    // only wins while its footer row is still displayed: a
+    // stale/legacy turn id falls back to the last visible footer so
+    // the badges can never be silently dropped.
+    val badgeAnchorTurnId = state.configPending.anchorTurnId
+        ?.takeIf { anchor ->
+            anchor.isNotBlank() &&
+                displayedRows.any { it is TimelineRow.TurnFooter && it.summary.turnId == anchor }
+        }
         ?: displayedRows.lastOrNull {
             it is TimelineRow.TurnFooter && it.summary.turnId.isNotBlank()
         }?.let { (it as TimelineRow.TurnFooter).summary.turnId }
@@ -2328,6 +2335,11 @@ private fun ChatContent(
                 pendingNextSession = state.hookPendingNextSession,
                 onDismiss = viewModel::dismissHookWarnings,
                 onDisableHooks = { viewModel.setHooksEnabled(false) },
+                onTrustHooks = if (state.hookWarnings.any { it.code == HOOKS_UNTRUSTED_CODE }) {
+                    viewModel::confirmHookTrust
+                } else {
+                    null
+                },
             )
         }
         val contextPercent = state.contextPercent
@@ -3118,9 +3130,13 @@ private fun CorruptBanner(state: AgentChatUiState) {
     }
 }
 
+/** `session.status` `hook_warnings` code for an untrusted project
+ *  hooks snapshot — the only warning that offers a Trust button. */
+private const val HOOKS_UNTRUSTED_CODE = "hooks_untrusted"
+
 /** Compact hook-warnings dock banner (ATT-44 4.5): warning messages,
  *  the next-session note while the change is pending, and Dismiss /
- *  Disable hooks actions wired to the ViewModel contract. */
+ *  Trust / Disable hooks actions wired to the ViewModel contract. */
 @Composable
 @Suppress("FunctionNaming")
 private fun HookWarningsBanner(
@@ -3128,6 +3144,7 @@ private fun HookWarningsBanner(
     pendingNextSession: Boolean,
     onDismiss: () -> Unit,
     onDisableHooks: () -> Unit,
+    onTrustHooks: (() -> Unit)?,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -3167,19 +3184,40 @@ private fun HookWarningsBanner(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(text = stringResource(R.string.chat_interrupted_dismiss))
-                    }
-                    TextButton(onClick = onDisableHooks) {
-                        Text(text = stringResource(R.string.chat_hooks_disable))
-                    }
-                }
+                HookWarningActionsRow(
+                    onDismiss = onDismiss,
+                    onDisableHooks = onDisableHooks,
+                    onTrustHooks = onTrustHooks,
+                )
             }
+        }
+    }
+}
+
+/** Action row of the hook-warnings dock banner (extracted so
+ *  `HookWarningsBanner` stays within the LongMethod budget). */
+@Composable
+@Suppress("FunctionNaming")
+private fun HookWarningActionsRow(
+    onDismiss: () -> Unit,
+    onDisableHooks: () -> Unit,
+    onTrustHooks: (() -> Unit)?,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TextButton(onClick = onDismiss) {
+            Text(text = stringResource(R.string.chat_interrupted_dismiss))
+        }
+        if (onTrustHooks != null) {
+            TextButton(onClick = onTrustHooks) {
+                Text(text = stringResource(R.string.chat_hooks_trust))
+            }
+        }
+        TextButton(onClick = onDisableHooks) {
+            Text(text = stringResource(R.string.chat_hooks_disable))
         }
     }
 }

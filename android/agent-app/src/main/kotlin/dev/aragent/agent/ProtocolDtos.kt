@@ -759,6 +759,11 @@ data class HooksSetEnabledParams(
 )
 
 @Serializable
+data class HooksTrustParams(
+    @SerialName("session_id") val sessionId: String
+)
+
+@Serializable
 data class SessionCompactResult(
     @SerialName("session_id") val sessionId: String,
     // Whether a compaction summary was journaled (history shrank).
