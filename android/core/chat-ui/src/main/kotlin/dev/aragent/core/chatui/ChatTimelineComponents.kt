@@ -172,7 +172,9 @@ fun UserMessageBubble(
 ) {
     var textExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
     var textOverflow by remember(message.id) { mutableStateOf(false) }
-    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    // Popup state is intentionally not saveable: scrolling a row away
+    // must not resurrect its dropdown when the row returns.
+    var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val haptic = LocalHapticFeedback.current
     // Mockup user bubble (variant A): L2 surface fill, no border,
@@ -293,7 +295,7 @@ fun AssistantMessageCard(
     isActionTargeted: Boolean = false,
 ) {
     val haptic = LocalHapticFeedback.current
-    var menuExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+    var menuExpanded by remember(message.id) { mutableStateOf(false) }
     // Assistant text and error bodies are always fully expanded (variant A);
     // only ThinkingBlock stays collapsible.
     val compact = menuActions != null

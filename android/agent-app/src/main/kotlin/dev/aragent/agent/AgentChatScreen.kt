@@ -150,6 +150,7 @@ import dev.aragent.core.chatui.LocalTickerMs
 import dev.aragent.core.chatui.MessageMenuActions
 import dev.aragent.core.chatui.ModelPickerSheet
 import dev.aragent.core.chatui.LocalToolInspectOnToggle
+import dev.aragent.core.chatui.LocalToolQuote
 import dev.aragent.core.chatui.ToolExecutionCard
 import dev.aragent.core.chatui.UserMessageBubble
 import dev.aragent.core.diagnostics.DiagLog
@@ -430,8 +431,8 @@ fun AgentChatScreen(
         rewindFailed,
     ) {
         MessageMenuActions(
-            onCopy = { message ->
-                copyText(message.text) { snackbarHostState.showSnackbar(copiedMessage) }
+            onCopy = { clipboardText ->
+                copyText(clipboardText) { snackbarHostState.showSnackbar(copiedMessage) }
             },
             onFork = { message ->
                 viewModel.forkFromMessage(message, onFailure = {
@@ -1677,8 +1678,19 @@ private fun ChatContent(
             // Shell+Tokens (owner): ctx pill lives here, not in the
             // status bar. Amber at the warning threshold, error red
             // at the error threshold.
-            val ctxPercent = state.contextPercent
             val ctxBreakdown = state.contextBreakdown
+            val ctxWindow = state.contextWindowTokens
+                ?: currentModelForPicker?.contextWindow?.takeIf { it > 0L }
+            // Derive percent from the latest recorded prompt tokens whenever
+            // a window is known: the stored percent can lag behind the
+            // end-of-turn token refresh (e.g. context-less final reply), so
+            // warning color and visibility must follow the fresh numerator.
+            val ctxPercent = if (ctxWindow != null && ctxWindow > 0L && state.contextUsedTokens > 0L) {
+                ((state.contextUsedTokens.coerceAtMost(ctxWindow) * TOPBAR_CONTEXT_PERCENT_MAX +
+                    ctxWindow / 2L) / ctxWindow).toInt().coerceIn(0, TOPBAR_CONTEXT_PERCENT_MAX)
+            } else {
+                state.contextPercent
+            }
             Row(
                 modifier = Modifier
                     .width(TOPBAR_CONTEXT_PILL_WIDTH)
@@ -1691,8 +1703,6 @@ private fun ChatContent(
                     ctxPercent >= TOPBAR_CONTEXT_WARNING_PERCENT -> LocalStatusColors.current.warning
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
-                val ctxWindow = state.contextWindowTokens
-                    ?: currentModelForPicker?.contextWindow?.takeIf { it > 0L }
                 val ctxFraction = if (ctxWindow != null && ctxWindow > 0L) {
                     (state.contextUsedTokens.toDouble() / ctxWindow.toDouble())
                         .toFloat()
@@ -1958,6 +1968,12 @@ private fun ChatContent(
                     }
                     followDetachedFromBottom = true
                 },
+                LocalToolQuote provides { text ->
+                    viewModel.quoteMessageText(text)
+                    scope.launch {
+                        snackbarHostState.showSnackbar(quotedMessage)
+                    }
+                },
             ) {
             val feedCacheWindow = remember {
                 LazyLayoutCacheWindow(aheadFraction = 0.5f, behindFraction = 0.2f)
@@ -2126,7 +2142,7 @@ private fun ChatContent(
                             )
                         }
                         isTurnStart ->
-                            Modifier.padding(top = LocalAragentSpacingTokens.current.md)
+                            Modifier.padding(top = LocalAragentSpacingTokens.current.sm)
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
                     Column(modifier = rowModifier) {

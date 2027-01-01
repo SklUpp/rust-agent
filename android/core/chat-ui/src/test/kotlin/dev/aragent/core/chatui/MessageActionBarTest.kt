@@ -14,43 +14,34 @@ class MessageActionBarTest {
     ) = ChatMessage(id = id, role = role, text = text)
 
     @Test
-    fun userPopupListsEveryAction() {
+    fun popupListsCopyAndOptionalQuoteOnly() {
         assertEquals(
-            listOf(
-                MessageContextAction.CopyText,
-                MessageContextAction.CopyMarkdown,
-                MessageContextAction.SelectFragment,
-                MessageContextAction.Quote,
-                MessageContextAction.Rewind,
-                MessageContextAction.Branch,
-            ),
-            messageContextActions(message(role = "user"), hasQuote = true, hasRewind = true),
+            listOf(MessageContextAction.Copy, MessageContextAction.Quote),
+            messageContextActions(message(role = "user"), hasQuote = true),
         )
+        assertEquals(
+            listOf(MessageContextAction.Copy, MessageContextAction.Quote),
+            messageContextActions(message(role = "assistant"), hasQuote = true),
+        )
+        assertEquals(
+            listOf(MessageContextAction.Copy),
+            messageContextActions(message(role = "assistant"), hasQuote = false),
+        )
+        assertTrue(messageContextActions(message(text = "  "), hasQuote = true).isEmpty())
     }
 
     @Test
-    fun assistantPopupOmitsRewindAndOptionalQuote() {
-        assertEquals(
-            listOf(
-                MessageContextAction.CopyText,
-                MessageContextAction.CopyMarkdown,
-                MessageContextAction.SelectFragment,
-                MessageContextAction.Branch,
-            ),
-            messageContextActions(message(role = "assistant"), hasQuote = false, hasRewind = true),
-        )
-    }
-
-    @Test
-    fun blankTextStillOffersRewindAndBranch() {
-        assertEquals(
-            listOf(MessageContextAction.Branch),
-            messageContextActions(message(role = "assistant", text = "  "), hasQuote = true, hasRewind = true),
+    fun copyPayloadIsPlainTextForAssistantAndVerbatimForUser() {
+        val assistant = message(
+            role = "assistant",
+            text = "**bold** and `code`\n```kotlin\nval x = 1\n```",
         )
         assertEquals(
-            listOf(MessageContextAction.Rewind, MessageContextAction.Branch),
-            messageContextActions(message(role = "user", text = "  "), hasQuote = true, hasRewind = true),
+            "bold and code\nval x = 1",
+            messageCopyPayload(assistant),
         )
+        val user = message(role = "user", text = "*literal* user text")
+        assertEquals("*literal* user text", messageCopyPayload(user))
     }
 
     @Test

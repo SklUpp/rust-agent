@@ -44,9 +44,10 @@ data class ChatAttachment(
     val stagedPath: String = "",
 )
 
-/** Actions exposed by the contextual message action bar and selection sheet. */
+/** Actions exposed by the contextual message action bar and tool menu. */
 data class MessageMenuActions(
-    val onCopy: (ChatMessage) -> Unit,
+    /** Copies the plain-text clipboard payload (assistant Markdown flattened). */
+    val onCopy: (String) -> Unit,
     val onFork: (ChatMessage) -> Unit,
     val onQuote: ((ChatMessage) -> Unit)? = null,
     /** Destructive in-place rewind (user messages only); null hides it. */
