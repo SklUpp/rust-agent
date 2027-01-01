@@ -1030,8 +1030,13 @@ impl McpHost {
 		};
 		let mut store = ToolPinStore::new();
 		store.pin_all(&tools.iter().map(to_pinned).collect::<Vec<_>>());
-		client.restore_pins(store.clone());
-		self.put_client(server, client);
+		if let Some(client) = self
+			.servers
+			.get_mut(server)
+			.and_then(|state| state.client.as_mut())
+		{
+			client.restore_pins(store.clone());
+		}
 		self.pins.insert(server.to_owned(), store);
 		self.trust.record(server, &current);
 		self.persist_state()?;
