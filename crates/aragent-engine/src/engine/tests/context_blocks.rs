@@ -114,6 +114,14 @@ async fn context_blocks_include_external_user_and_ancestor_files_in_depth_order(
 		"ancestor restated by closer root file deduped: {block}"
 	);
 	assert!(!block.contains("/blank"), "blank external renders as absent: {block}");
+	assert!(
+		!block.contains("/user/") && !block.contains("/near/"),
+		"external absolute host paths never render in the prompt: {block}"
+	);
+	assert!(
+		block.contains("<file path=\"RULES.md\">"),
+		"external file renders by basename label: {block}"
+	);
 }
 
 #[tokio::test]

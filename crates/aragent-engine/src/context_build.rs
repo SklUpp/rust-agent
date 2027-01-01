@@ -150,6 +150,22 @@ pub(crate) fn ymd_from_ms(ts: u64) -> String {
 	format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// Non-host label for a context file: absolute host paths (external
+/// user/ancestor files) collapse to their basename so app-private
+/// directories never enter model context; relative workspace paths
+/// keep their shown form.
+fn context_file_label(path: &str) -> &str {
+	let trimmed = path.trim();
+	if trimmed.starts_with('/') {
+		trimmed
+			.rsplit('/')
+			.find(|segment| !segment.is_empty())
+			.unwrap_or("context")
+	} else {
+		trimmed
+	}
+}
+
 /// Prompt-facing workspace label: host-absolute workspace paths are
 /// private to the host (Android app data, user home) and must never be
 /// echoed into model context or leak back into tool arguments. Absolute
@@ -278,7 +294,8 @@ fn assemble_context_bands_with_caps(
 			);
 		}
 		for (path, content) in &files {
-			block.push_str(&format!("\n<file path=\"{path}\">\n{}\n</file>", content.trim()));
+			let label = context_file_label(path);
+			block.push_str(&format!("\n<file path=\"{label}\">\n{}\n</file>", content.trim()));
 		}
 		if let Some(append) = &append {
 			block.push_str("\n\n");
