@@ -2986,6 +2986,14 @@ pub trait Policy: Send + Sync {
 	/// Forget every remembered `AllowAlways` pattern (root-session
 	/// switch/delete and permission-mode changes). Default: no-op.
 	fn clear_allow_always(&self) {}
+
+	/// Current permission mode. Default: `Yolo` (non-Prompt), so
+	/// callers gating Prompt-only behaviour (MCP interactive
+	/// approval) fail closed for custom policies that do not track
+	/// a mode; `ToolPolicy` overrides with its live mode.
+	fn mode(&self) -> crate::policy::PermissionMode {
+		crate::policy::PermissionMode::Yolo
+	}
 }
 
 /// Tool definitions advertised to an OpenAI-compatible model: built

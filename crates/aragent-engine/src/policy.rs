@@ -1335,6 +1335,10 @@ impl ToolPolicy {
 }
 
 impl Policy for ToolPolicy {
+	fn mode(&self) -> PermissionMode {
+		ToolPolicy::mode(self)
+	}
+
 	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
 		self.apply_mode(mode);
 		Ok(())
