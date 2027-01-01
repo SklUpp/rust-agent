@@ -184,8 +184,9 @@ mod tests {
 
 	#[test]
 	fn shown_counts_only_file_lines_in_bounded_content() {
-		let files: Vec<String> =
-			["src/a.rs".into(), "src/b.rs".into(), "src/c.rs".into(), "src/d.rs".into()];
+		let files: Vec<String> = ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"]
+			.map(String::from)
+			.to_vec();
 		// Head/tail kept, middle elided: marker and spill footer lines
 		// must not inflate the shown count.
 		let content = "src/a.rs\nsrc/b.rs\n... [10 bytes, 1 lines elided] ...\nsrc/d.rs\n[raw \
