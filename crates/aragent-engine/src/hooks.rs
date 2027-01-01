@@ -944,14 +944,17 @@ pub trait ProjectHooksLoader: Send + Sync {
 		false
 	}
 
-	/// Persist an explicit user trust approval for the current
-	/// project-hooks snapshot (the `hooks.trust` RPC). Returns true
-	/// only when a valid, unbroken snapshot was hashed and recorded;
-	/// hosts without trust storage keep the default `false`.
+	/// Persist an explicit user trust approval for the snapshot the
+	/// session displayed (`expected_hash`, the hash shown in the
+	/// untrusted warning). Returns true only when the current valid,
+	/// unbroken snapshot still hashes to `expected_hash` and the
+	/// record was written; hosts without trust storage keep the
+	/// default `false`.
 	async fn trust_project_hooks(
 		&self,
 		_workspace: &Arc<dyn Workspace>,
 		_config: &AppConfig,
+		_expected_hash: &str,
 	) -> bool {
 		false
 	}

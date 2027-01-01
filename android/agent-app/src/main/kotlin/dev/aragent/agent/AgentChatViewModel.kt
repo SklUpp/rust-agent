@@ -2151,11 +2151,12 @@ class AgentChatViewModel(
         }
     }
 
-    /** Confirms trust for the current project-hooks snapshot via the
-     *  runtime `hooks.trust` RPC, then reopens the session so trusted
-     *  project hooks compose into a fresh pipeline (an open actor
-     *  keeps its snapshot lifetime). While a turn is running the
-     *  banner clears and hooks apply on the next session open. */
+    /** Confirms trust for the project-hooks snapshot the session
+     *  displayed via the runtime `hooks.trust` RPC, then reopens the
+     *  session so trusted project hooks compose into a fresh pipeline
+     *  (an open actor keeps its snapshot lifetime). While a turn is
+     *  running the banner stays visible (the live actor still holds
+     *  the untrusted snapshot); hooks apply on the next session open. */
     fun confirmHookTrust() {
         val sessionId = _state.value.sessionId ?: return
         viewModelScope.launch {
@@ -2170,12 +2171,14 @@ class AgentChatViewModel(
                 response.boolOrNull("ok") == true
             }
             if (!applied || _state.value.sessionId != sessionId) return@launch
-            dismissHookWarnings()
             val snapshot = _state.value
             if (snapshot.running || snapshot.sessionBusy || inFlightTurnRpcs != 0) return@launch
             val busy = acquireSessionBusy()
             try {
                 openSessionInternal(sessionId)
+                // The reopened actor now composes the trusted snapshot;
+                // only now is the stale untrusted banner cleared.
+                if (_state.value.sessionId == sessionId) dismissHookWarnings()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

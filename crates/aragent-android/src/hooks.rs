@@ -240,15 +240,21 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 		&self,
 		workspace: &std::sync::Arc<dyn Workspace>,
 		_config: &AppConfig,
+		expected_hash: &str,
 	) -> bool {
-		// Explicit user confirmation: trust exactly the bytes the
-		// snapshot hashed now (broken/oversize snapshots are never
-		// trusted). Recorded under trust_lock like every other write.
+		// Explicit user confirmation pinned to the hash the session
+		// displayed: if the bytes changed since (a turn wrote the
+		// hooks), the user never saw this content — refuse and let
+		// the next snapshot surface the new hash. Broken/oversize
+		// snapshots are never trusted. Recorded under trust_lock.
 		let snapshot = match snapshot(workspace.as_ref()).await {
 			Ok(Some(snapshot)) => snapshot,
 			_ => return false,
 		};
 		if snapshot.broken_script.is_some() || snapshot.parsed.is_err() {
+			return false;
+		}
+		if snapshot.hash != expected_hash {
 			return false;
 		}
 		let key = workspace_key(workspace.as_ref());
@@ -334,7 +340,22 @@ mod tests {
 		let ask = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
 		let blocked = loader.load_project_hooks(&workspace, &ask).await;
 		assert!(blocked.project.is_none(), "untrusted until explicit confirmation");
-		assert!(loader.trust_project_hooks(&workspace, &ask).await, "trust recorded");
+		let shown_hash = blocked
+			.snapshot_hash
+			.clone()
+			.expect("untrusted snapshot records its hash");
+		assert!(
+			!loader
+				.trust_project_hooks(&workspace, &ask, "not-the-shown-hash")
+				.await,
+			"trust for a hash the user did not see must be refused"
+		);
+		assert!(
+			loader
+				.trust_project_hooks(&workspace, &ask, &shown_hash)
+				.await,
+			"trust recorded for the displayed snapshot"
+		);
 		let trusted = loader.load_project_hooks(&workspace, &ask).await;
 		assert!(trusted.project.is_some(), "explicit trust unblocks exact bytes");
 		assert!(
@@ -362,7 +383,9 @@ mod tests {
 		let loader = LocalProjectHooksLoader::new(&base.join("config"));
 		let config = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
 		assert!(
-			!loader.trust_project_hooks(&workspace, &config).await,
+			!loader
+				.trust_project_hooks(&workspace, &config, "any-hash")
+				.await,
 			"broken hooks.json must never be trusted"
 		);
 		let _ = std::fs::remove_dir_all(&base);

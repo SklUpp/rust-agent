@@ -919,16 +919,16 @@ impl AppHost {
 			"hooks.trust" => {
 				let params: HooksTrustParams = parse_params(params)?;
 				validate_session_id(&params.session_id)?;
-				let workspace = {
+				let snapshot = {
 					let snapshots = self
 						.hooks_snapshots
 						.lock()
 						.unwrap_or_else(std::sync::PoisonError::into_inner);
 					snapshots
 						.get(&params.session_id)
-						.map(|(workspace, _)| Arc::clone(workspace))
+						.map(|(workspace, hash)| (Arc::clone(workspace), hash.clone()))
 				};
-				let Some(workspace) = workspace else {
+				let Some((workspace, session_hash)) = snapshot else {
 					return Err(ApiError::new(
 						ErrorCode::NotFound,
 						"session has no project-hooks snapshot",
@@ -946,10 +946,16 @@ impl AppHost {
 					));
 				};
 				let app = self.app_config();
-				if !loader.trust_project_hooks(&workspace, &app).await {
+				// Pinned to the hash this session displayed (snapshot
+				// recorded at open): if the hooks changed on disk since,
+				// the user must see the new warning/hash first (reopen).
+				if !loader
+					.trust_project_hooks(&workspace, &app, &session_hash)
+					.await
+				{
 					return Err(ApiError::new(
 						ErrorCode::InvalidRequest,
-						"project hooks are missing or broken; nothing to trust",
+						"project hooks are missing, broken, or changed since the session snapshot",
 					));
 				}
 				result_value(EmptyResult {})

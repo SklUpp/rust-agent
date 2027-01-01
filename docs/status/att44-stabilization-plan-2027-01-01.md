@@ -264,5 +264,8 @@ domain: cross-platform
 | 4.6: `badgeAnchor` при устаревшем anchor мог терять бейджи | Fixed | `AgentChatScreen.kt` (anchor wins только при видимом footer, иначе последний видимый) | compile |
 | 0.3-остаток: `ip_is_loopback` не покрывал unspecified `0.0.0.0`/`::` | Fixed (ранее в этой волне) | `web_fetch.rs` | `blocked_loopback_port_rejects_router_even_when_allow_local` |
 | 3.2: самописный gitignore-матчер (без поддержки `**`, вложенных `!`-инверсий и т.п.) | Fixed: порт на `ignore` crate (layers, deepest-first, `matched_path_or_any_parents`), граница #4 соблюдена | `pi-vcs/Cargo.toml`, `Cargo.lock`, `shadow.rs`, `mutate.rs` | `gitignore_matcher_anchors_negation_and_dir_only` (обновлён под `IgnoreLayer`) |
-| 3.3/5.1 P2: `execute_shell_streams` не honour `timeout_ms` | Fixed + тест | `pi-shell/src/shell.rs` | `execute_shell_streams_honours_options_timeout_ms` |
+| 3.3/5.1 P2: `execute_shell_streams` не honour `timeout_ms` | проверено тестом; поведение — `941d0c91` (эта волна добавила только тест) | `pi-shell/src/shell.rs` | `execute_shell_streams_honours_options_timeout_ms` |
+| Регрессия `941d0c91`: `timeout_ms: Some(0)` считался 0 мс (падение `drop_cancel`) | Fixed (`af4949eb`) | `pi-shell/src/cancel.rs`, `shell.rs` | `execute_shell_zero_timeout_means_no_timeout` + assert в `tighten_timeout_ms_keeps_earlier_deadline` |
+| Ревью P2: trust не был привязан к показанному хэшу снимка | Fixed: `hooks.trust` сверяет текущий диск с hash снимка сессии (из `hooks_snapshots`); расхождения/битые → отказ | `engine/src/hooks.rs`, `app_host.rs`, `android/src/hooks.rs` | `explicit_trust_records_snapshot_and_unblocks_hooks` (неверный hash отклонён) |
+| Ревью P3: баннер гас при running turn до reopen | Fixed: dismiss только после успешного reopen | `AgentChatViewModel.kt` | compile |
 | 5.3: percent==null в заголовке popup | Fixed + тест (ранее в этой волне) | `ToolContainer.kt` | `contextHeaderPercentSuffixNeverFabricatesZeroWhenUnknown` |
