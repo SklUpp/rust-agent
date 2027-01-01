@@ -153,28 +153,31 @@ class Att441VmTest {
         val known = setOf("p1", "p2")
         val previousLimit = AttachmentLimitState.maxAttachments
         AttachmentLimitState.maxAttachments = 2
-        // Matched session: vanished chip file + pending overflow past
-        // the cap (cap 2 over [a, c, d]) -> [d] orphans.
-        val matched = stagedAttachmentsAfterCancelReconcile(
-            beforeState = before,
-            updatedSessionId = "s1",
-            sessionId = "s1",
-            serverQueue = serverQueue,
-            knownPromptIds = known,
-        )
-        assertEquals(listOf("att-d.bin"), matched.map { it.stagedPath })
+        try {
+            // Matched session: vanished chip file + pending overflow
+            // past the cap (cap 2 over [a, c, d]) -> [d] orphans.
+            val matched = stagedAttachmentsAfterCancelReconcile(
+                beforeState = before,
+                updatedSessionId = "s1",
+                sessionId = "s1",
+                serverQueue = serverQueue,
+                knownPromptIds = known,
+            )
+            assertEquals(listOf("att-d.bin"), matched.map { it.stagedPath })
 
-        // Switched away before the reconcile landed: nothing deletes,
-        // even though the old session has orphan candidates.
-        val switched = stagedAttachmentsAfterCancelReconcile(
-            beforeState = before,
-            updatedSessionId = "s2",
-            sessionId = "s1",
-            serverQueue = serverQueue,
-            knownPromptIds = known,
-        )
-        assertTrue(switched.isEmpty())
-        AttachmentLimitState.maxAttachments = previousLimit
+            // Switched away before the reconcile landed: nothing
+            // deletes, even though old session has orphan candidates.
+            val switched = stagedAttachmentsAfterCancelReconcile(
+                beforeState = before,
+                updatedSessionId = "s2",
+                sessionId = "s1",
+                serverQueue = serverQueue,
+                knownPromptIds = known,
+            )
+            assertTrue(switched.isEmpty())
+        } finally {
+            AttachmentLimitState.maxAttachments = previousLimit
+        }
     }
 
     // 3.1: foreground gate.

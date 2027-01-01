@@ -983,7 +983,7 @@ internal fun stagedAttachmentsAfterCancelReconcile(
     serverQueue: List<UiQueuedPrompt>,
     knownPromptIds: Set<String>,
 ): List<UiAttachment> {
-    if (updatedSessionId != sessionId) return emptyList()
+    if (beforeState.sessionId != sessionId || updatedSessionId != sessionId) return emptyList()
     val vanished = beforeState.queuedPrompts.filter { chip ->
         chip.promptId in knownPromptIds &&
             serverQueue.none { it.promptId == chip.promptId }

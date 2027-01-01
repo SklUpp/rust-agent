@@ -151,7 +151,7 @@ private fun scanFenceLine(input: String, start: Int, end: Int): FenceLineScan {
     var p = runEnd
     while (p < end) {
         val c = input[p]
-        if (c == '`') backtickInInfo = true
+        if (ch == '`' && c == '`') backtickInInfo = true
         if (!c.isWhitespace()) remainderBlank = false
         p++
     }

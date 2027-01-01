@@ -54,7 +54,7 @@
     <string name="chat_interrupted_dismiss">Скрыть</string>
     <string name="chat_hooks_disable">Отключить хуки</string>
     <string name="chat_hooks_trust">Доверять хукам</string>
-    <string name="chat_hooks_trust_failed">Не удалось довериться хукам проекта</string>
+    <string name="chat_hooks_trust_failed">Не удалось подтвердить доверие к хукам проекта</string>
     <string name="chat_hooks_toggle_failed">Не удалось изменить настройку хуков</string>
     <string name="hooks_pending_next_session">Применится в следующей сессии</string>
     <string name="model_none">нет</string>

@@ -92,4 +92,16 @@ class MarkdownParserTest {
         assertTrue(fence.code.contains("~~~kotlin"))
         assertTrue(fence.code.contains("code"))
     }
+
+    @Test
+    fun cachedPrefixBoundaryAllowsBackticksInTildeInfoString() {
+        // Backticks are only forbidden in backtick-fence info strings;
+        // a tilde fence may carry them (e.g. ~~~ `rust`).
+        val head = "~~~ `rust`\n\n"
+        parseMarkdownBlocksCached(head)
+        val blocks = parseMarkdownBlocksCached(head + "code\n~~~")
+        assertEquals(1, blocks.size)
+        val fence = blocks.single() as MarkdownBlock.CodeFence
+        assertTrue(fence.code.contains("code"))
+    }
 }
