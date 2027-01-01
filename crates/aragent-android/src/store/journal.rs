@@ -558,8 +558,10 @@ const PER_STRING_CAP_BYTES: usize = 500_000;
 fn truncate_value_to_fit(value: &mut serde_json::Value, max_bytes: usize) -> bool {
 	cap_long_strings(value, PER_STRING_CAP_BYTES);
 	for _ in 0..64 {
-		if serialized_len(value) <= max_bytes {
-			return true;
+		if serialized_len_estimate(value) <= max_bytes {
+			if serialized_len(value) <= max_bytes {
+				return true;
+			}
 		}
 		if !halve_longest_string(value) {
 			break;
@@ -572,6 +574,65 @@ fn serialized_len(value: &serde_json::Value) -> usize {
 	serde_json::to_string(value).map_or(usize::MAX, |line| line.len())
 }
 
+/// Single-pass lower bound on the serialized JSON length (raw string
+/// lengths plus punctuation; escaping only makes the real line
+/// longer). Truncation loops use it as the cheap shrink predicate and
+/// only run the full serializer when the estimate says the value may
+/// already fit.
+fn serialized_len_estimate(value: &serde_json::Value) -> usize {
+	fn digit_count(mut value: u64) -> usize {
+		let mut len = 1;
+		while value >= 10 {
+			value /= 10;
+			len += 1;
+		}
+		len
+	}
+	fn number_len(number: &serde_json::Number) -> usize {
+		if let Some(unsigned) = number.as_u64() {
+			digit_count(unsigned)
+		} else if let Some(signed) = number.as_i64() {
+			digit_count(signed.unsigned_abs()) + usize::from(signed < 0)
+		} else {
+			number.to_string().len()
+		}
+	}
+	match value {
+		serde_json::Value::Null => 4,
+		serde_json::Value::Bool(flag) => {
+			if *flag {
+				4
+			} else {
+				5
+			}
+		},
+		serde_json::Value::Number(number) => number_len(number),
+		serde_json::Value::String(text) => text.len().saturating_add(2),
+		serde_json::Value::Array(items) => {
+			let mut est = 2usize;
+			for item in items {
+				est = est.saturating_add(serialized_len_estimate(item));
+			}
+			if items.len() > 1 {
+				est = est.saturating_add(items.len() - 1);
+			}
+			est
+		},
+		serde_json::Value::Object(map) => {
+			let mut est = 2usize;
+			for (key, child) in map {
+				est = est
+					.saturating_add(key.len().saturating_add(3))
+					.saturating_add(serialized_len_estimate(child));
+			}
+			if map.len() > 1 {
+				est = est.saturating_add(map.len() - 1);
+			}
+			est
+		},
+	}
+}
+
 /// Deterministic convergence phase (see [`truncate_value_to_fit`]):
 /// every pass either halves all strings over 128 bytes or replaces the
 /// largest `Value`-slot container subtree with [`TRUNCATED_MARKER`]
@@ -582,7 +643,7 @@ fn serialized_len(value: &serde_json::Value) -> usize {
 /// never written).
 fn force_fit(value: &mut serde_json::Value, max_bytes: usize) -> bool {
 	for _ in 0..256 {
-		if serialized_len(value) <= max_bytes {
+		if serialized_len_estimate(value) <= max_bytes && serialized_len(value) <= max_bytes {
 			return true;
 		}
 		if shrink_long_strings_once(value) {

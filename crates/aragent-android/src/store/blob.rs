@@ -301,9 +301,12 @@ impl BlobStore {
 			self.total_size.store(disk_total, Ordering::Relaxed);
 			return Ok(0);
 		}
+		// Resync the drifted tracker once before deleting. Per-deletion
+		// `subtract_size` then preserves increments from concurrent puts
+		// that land after the scan; a final `store` would discard them.
+		self.total_size.store(disk_total, Ordering::Relaxed);
 		aged.sort_by_key(|(modified, ..)| *modified);
 		let mut deleted = 0usize;
-		let mut deleted_bytes: u64 = 0;
 		let mut total = disk_total;
 		for (observed, path, name, len) in aged {
 			if total <= budget_bytes {
@@ -321,7 +324,6 @@ impl BlobStore {
 			if current == Some(observed) {
 				if fs::remove_file(&trash).is_ok() {
 					deleted += 1;
-					deleted_bytes = deleted_bytes.saturating_add(len);
 					total = total.saturating_sub(len);
 					self.subtract_size(len);
 				}
@@ -329,9 +331,6 @@ impl BlobStore {
 				let _ = fs::rename(&trash, &path);
 			}
 		}
-		self
-			.total_size
-			.store(disk_total.saturating_sub(deleted_bytes), Ordering::Relaxed);
 		if deleted > 0 {
 			let _ = sync_dir(&self.root);
 		}
