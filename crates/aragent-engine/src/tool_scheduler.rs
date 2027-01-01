@@ -307,49 +307,12 @@ impl SessionActor {
 	/// parallel-`Shared` pre-pass, where an `Ask` call executes
 	/// sequentially in place instead of joining the concurrent run.
 	/// Fail-closed MCP roster gate (ATT-45 8.2): `Some(reason)` when
-	/// an `mcp__<server>__<tool>` call must not reach the port —
-	/// invalid exposed name, roster lookup failure, unknown/disabled/
-	/// untrusted/rug-pulled server, or unknown/disabled/denied tool.
-	/// `None` means the live roster proves the call callable; policy
-	/// and approval still judge it afterwards (and approval is
-	/// re-verified through this gate, since trust can change while
-	/// the prompt is open).
+	/// an `mcp__<server>__<tool>` call must not reach the port.
+	/// Delegates to [`mcp_call_block_reason`] so the sequential,
+	/// approval, parallel-batch, and nested-`xd://` paths share one
+	/// definition.
 	async fn mcp_call_block_reason(&self, name: &str) -> Option<String> {
-		let Some((server, raw_tool)) = crate::tools::parse_mcp_exposed_name(name) else {
-			return Some(format!("invalid mcp tool name: {name}"));
-		};
-		let servers = match self.mcp.list_servers().await {
-			Ok(servers) => servers,
-			Err(_) => return Some("mcp server roster unavailable".to_string()),
-		};
-		let Some(view) = servers.iter().find(|view| view.id == server) else {
-			return Some(format!("mcp server not found: {server}"));
-		};
-		if !view.enabled {
-			return Some(format!("mcp server disabled: {server}"));
-		}
-		if !view.trusted {
-			return Some(format!("mcp server untrusted: {server}"));
-		}
-		if view.rug_pull {
-			return Some(format!("mcp server tool set changed (rug pull): {server}"));
-		}
-		let Some(listed) = view.tools.iter().find(|tool| tool.exposed_name == name) else {
-			return Some(format!("mcp tool not listed: {name}"));
-		};
-		if listed.denied {
-			return Some(format!("mcp tool denied by budget/policy: {name}"));
-		}
-		if !listed.enabled {
-			return Some(format!("mcp tool disabled: {name}"));
-		}
-		// Cross-check the parsed segments against the roster entry:
-		// a host that lists a tool under a different exposed name
-		// must not be callable through a remapped identity.
-		if listed.name != raw_tool {
-			return Some(format!("mcp tool name mismatch: {name}"));
-		}
-		None
+		mcp_call_block_reason(&self.mcp, name).await
 	}
 
 	pub(crate) async fn execute_after_approval(
@@ -791,6 +754,7 @@ impl SessionActor {
 			approval: Arc::clone(&self.approval),
 			hooks:    Arc::clone(&self.hooks),
 			registry: Arc::clone(&self.registry),
+			mcp:      Arc::clone(&self.mcp),
 			turn_id:  turn_id.to_string(),
 		});
 		let buffer = match &ctx.call_id {
@@ -908,7 +872,58 @@ struct ActorToolInvoker {
 	approval: Arc<dyn ApprovalPort>,
 	hooks:    Arc<HookPipeline>,
 	registry: Arc<crate::ports::ToolRegistry>,
+	mcp:      Arc<dyn crate::ports::McpPort>,
 	turn_id:  String,
+}
+
+/// Fail-closed MCP roster gate (ATT-45 8.2): `Some(reason)` when
+/// an `mcp__<server>__<tool>` call must not reach the port —
+/// invalid exposed name, roster lookup failure, unknown/disabled/
+/// untrusted/rugged-pulled server, or unknown/disabled/denied tool.
+/// `None` means the live roster proves the call callable; policy
+/// and approval still judge it afterwards (and approval is
+/// re-verified through this gate, since trust can change while
+/// the prompt is open). Shared by the depth-0 sequential path, the
+/// parallel-batch pre-pass, and the nested `xd://` invoker.
+async fn mcp_call_block_reason(
+	port: &Arc<dyn crate::ports::McpPort>,
+	name: &str,
+) -> Option<String> {
+	let Some((server, raw_tool)) = crate::tools::parse_mcp_exposed_name(name) else {
+		return Some(format!("invalid mcp tool name: {name}"));
+	};
+	let servers = match port.list_servers().await {
+		Ok(servers) => servers,
+		Err(_) => return Some("mcp server roster unavailable".to_string()),
+	};
+	let Some(view) = servers.iter().find(|view| view.id == server) else {
+		return Some(format!("mcp server not found: {server}"));
+	};
+	if !view.enabled {
+		return Some(format!("mcp server disabled: {server}"));
+	}
+	if !view.trusted {
+		return Some(format!("mcp server untrusted: {server}"));
+	}
+	if view.rug_pull {
+		return Some(format!("mcp server tool set changed (rug pull): {server}"));
+	}
+	let Some(listed) = view.tools.iter().find(|tool| tool.exposed_name == name) else {
+		return Some(format!("mcp tool not listed: {name}"));
+	};
+	if listed.denied {
+		return Some(format!("mcp tool denied by budget/policy: {name}"));
+	}
+	if !listed.enabled {
+		return Some(format!("mcp tool disabled: {name}"));
+	}
+	// Cross-check the parsed segments against the roster entry:
+	// a host that lists a tool under a different exposed name
+	// must not be callable through a remapped identity.
+	if listed.name != raw_tool {
+		return Some(format!("mcp tool name mismatch: {name}"));
+	}
+	None
 }
 
 impl ToolInvoker for ActorToolInvoker {
@@ -979,6 +994,31 @@ impl ToolInvoker for ActorToolInvoker {
 					return Err(error);
 				},
 			};
+			// MCP gate mirrors depth-0 `execute_call`: nested
+			// `xd://mcp__*` dispatch (e.g. via `write`) must fail
+			// closed on the live roster before policy/approval, and
+			// MCP calls additionally require Prompt mode (interactive
+			// approval) exactly like `execute_after_approval`.
+			// Non-MCP nested calls are untouched.
+			if name.starts_with("mcp__") {
+				if let Some(reason) = mcp_call_block_reason(&self.mcp, name).await {
+					tracing::info!(
+						ev = "mcp.call_blocked",
+						sid = %ctx.session_id,
+						turn_id = %self.turn_id,
+						cid = %nested_call_id,
+						tool = %name,
+						reason = %reason,
+					);
+					return Err(ApiError::new(ErrorCode::Denied, reason));
+				}
+				if !matches!(self.policy.mode(), crate::policy::PermissionMode::Prompt) {
+					return Err(ApiError::new(
+						ErrorCode::Denied,
+						"mcp tool requires interactive approval (prompt mode)",
+					));
+				}
+			}
 			let subjects =
 				subjects_for_call(&prepared, &ctx.staging_store, ctx.workspace.guest_mount());
 			match self.policy.evaluate_subjects_parsed_known(
@@ -1009,6 +1049,23 @@ impl ToolInvoker for ActorToolInvoker {
 					);
 					let remembered = !self.policy.protected_floor(&subjects)
 						&& self.policy.allow_always_matches(&subjects);
+					if remembered {
+						// A remembered approval skips the prompt:
+						// re-verify the MCP roster before executing,
+						// mirroring `execute_after_approval`.
+						if name.starts_with("mcp__") {
+							if let Some(reason) = mcp_call_block_reason(&self.mcp, name).await {
+								tracing::info!(
+									ev = "approval.decision",
+									cid = %nested_call_id,
+									tool = %name,
+									decision = "mcp_blocked_after_approval",
+									reason = %reason,
+								);
+								return Err(ApiError::new(ErrorCode::Denied, reason));
+							}
+						}
+					}
 					if !remembered {
 						let (always_patterns, origin, tier) = approval_context(
 							&subjects,
@@ -1028,6 +1085,22 @@ impl ToolInvoker for ActorToolInvoker {
 						};
 						match self.approval.request(prompt, ctx.cancel.clone()).await {
 							ApprovalDecision::Allow => {
+								// Re-verify the live roster after an
+								// interactive Allow (trust may have
+								// changed while the prompt was open),
+								// mirroring depth-0.
+								if name.starts_with("mcp__") {
+									if let Some(reason) = mcp_call_block_reason(&self.mcp, name).await {
+										tracing::info!(
+											ev = "approval.decision",
+											cid = %nested_call_id,
+											tool = %name,
+											decision = "mcp_blocked_after_approval",
+											reason = %reason,
+										);
+										return Err(ApiError::new(ErrorCode::Denied, reason));
+									}
+								}
 								tracing::info!(
 									ev = "approval.decision",
 									turn_id = %self.turn_id,
@@ -1042,6 +1115,21 @@ impl ToolInvoker for ActorToolInvoker {
 									.filter(|pattern| offered_patterns.contains(pattern))
 									.collect();
 								self.policy.record_allow_always(&remembered);
+								// Trust can change while the prompt is
+								// open: re-verify before executing,
+								// mirroring depth-0 approval re-check.
+								if name.starts_with("mcp__") {
+									if let Some(reason) = mcp_call_block_reason(&self.mcp, name).await {
+										tracing::info!(
+											ev = "approval.decision",
+											cid = %nested_call_id,
+											tool = %name,
+											decision = "mcp_blocked_after_approval",
+											reason = %reason,
+										);
+										return Err(ApiError::new(ErrorCode::Denied, reason));
+									}
+								}
 								tracing::info!(
 									ev = "approval.decision",
 									turn_id = %self.turn_id,
