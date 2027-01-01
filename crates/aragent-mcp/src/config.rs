@@ -571,6 +571,13 @@ mod tests {
 	}
 
 	#[test]
+		let nested =
+			"[mcp]\nallow_local = true\n\n[mcp.servers.fs]\nurl = \"https://fs.example/mcp\"\n";
+		let full =
+			parse_mcp_toml_full("[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\n").unwrap();
+			assert_eq!(parse_mcp_toml_full(bad), Err(ConfigError::InvalidGlobalConfig), "{bad}");
+			"[mcp_servers.fs]\nurl = \"https://x.example/mcp\"\ntoken_env = \
+			 \"FS_TOKEN\"\n[mcp_servers.fs.headers]\nauthorization = \"Bearer x\"\n",
 	fn trust_registry_verdicts() {
 		let mut trust = ConfigTrust::new();
 		assert_eq!(trust.verdict("s", "h1"), TrustVerdict::Unknown);
