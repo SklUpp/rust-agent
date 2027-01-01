@@ -73,9 +73,12 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
         val rawLine = lines[idx]
         val trimmed = rawLine.trimStart()
         val fence = fenceOpener(trimmed)
+        // A closer carries no info string: a longer fenced line with a
+        // language (````markdown inside ```) is content, not a closer.
         val fenceMatches = fence != null &&
             fence.first == fenceChar &&
-            fence.second >= fenceLength
+            fence.second >= fenceLength &&
+            trimmed.substring(fence.second).isBlank()
         if (fence != null && (!inFence || fenceMatches)) {
             if (!inFence) {
                 flushParagraph()

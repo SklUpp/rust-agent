@@ -237,6 +237,7 @@
     <string name="theme_light">Light</string>
     <string name="diagnostics_verbose">Detailed logs (30 min)</string>
     <string name="diagnostics_verbose_remaining">%1$d min remaining</string>
+    <string name="diagnostics_verbose_scope">Applies to the UI and the :server process; the router keeps its current level until restart.</string>
     <string name="diagnostics_size_format">%1$s / 20 MB</string>
     <string name="diagnostics_crashes">%1$d crashes</string>
     <string name="diagnostics_export">Export diagnostics (.zip)</string>

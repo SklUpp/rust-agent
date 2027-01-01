@@ -38,6 +38,28 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun infoStringFenceDoesNotCloseOuterBacktickFence() {
+        // ````markdown inside a ``` fence is content, not a closer: a
+        // closing fence must have a blank info string.
+        val markdown = "```\n````markdown\ncode\n```"
+        val blocks = parseMarkdownBlocks(markdown)
+        assertEquals(1, blocks.size)
+        val fence = blocks.single() as MarkdownBlock.CodeFence
+        assertEquals("````markdown\ncode", fence.code)
+        assertTrue(fence.language.isEmpty())
+    }
+
+    @Test
+    fun infoStringFenceDoesNotCloseOuterTildeFence() {
+        val markdown = "~~~\n~~~kotlin\ncode\n~~~"
+        val blocks = parseMarkdownBlocks(markdown)
+        assertEquals(1, blocks.size)
+        val fence = blocks.single() as MarkdownBlock.CodeFence
+        assertEquals("~~~kotlin\ncode", fence.code)
+        assertTrue(fence.language.isEmpty())
+    }
+
+    @Test
     fun longerClosingFenceStillCloses() {
         val markdown = "```kotlin\nx\n````"
         val blocks = parseMarkdownBlocks(markdown)

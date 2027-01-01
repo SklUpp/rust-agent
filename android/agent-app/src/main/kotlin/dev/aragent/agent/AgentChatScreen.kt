@@ -225,6 +225,22 @@ internal fun rewindConfirmEnabled(
                 !(preview.loading || preview.failed || !preview.present || preview.blank)
             )
 
+/** Pending-config badge anchor: the stored [anchorTurnId] wins only
+ *  while its footer row is still displayed; a stale/missing/blank
+ *  anchor falls back to the last visible footer with a real turn id,
+ *  so the badges can never be silently dropped. Null when no footer
+ *  is displayed. */
+internal fun resolveBadgeAnchorTurnId(
+    anchorTurnId: String?,
+    displayedRows: List<TimelineRow>,
+): String? =
+    anchorTurnId?.takeIf { anchor ->
+        anchor.isNotBlank() &&
+            displayedRows.any { it is TimelineRow.TurnFooter && it.summary.turnId == anchor }
+    } ?: displayedRows.lastOrNull {
+        it is TimelineRow.TurnFooter && it.summary.turnId.isNotBlank()
+    }?.let { (it as TimelineRow.TurnFooter).summary.turnId }
+
 private val RewindModeChoices = listOf(
     RewindModeChoice(RewindMode.Both, R.string.rewind_mode_both),
     RewindModeChoice(RewindMode.ChatOnly, R.string.rewind_mode_chat_only),
@@ -1203,19 +1219,10 @@ private fun ChatContent(
     val displayedRows = visibleRows
     // Pending-config badges anchor under their originating turn
     // footer in chat order (stored anchor, else the last footer).
-    // Blank ids (legacy local summaries) never anchor: resolved
-    // anchor is always null or a real turn id. An explicit anchor
-    // only wins while its footer row is still displayed: a
-    // stale/legacy turn id falls back to the last visible footer so
-    // the badges can never be silently dropped.
-    val badgeAnchorTurnId = state.configPending.anchorTurnId
-        ?.takeIf { anchor ->
-            anchor.isNotBlank() &&
-                displayedRows.any { it is TimelineRow.TurnFooter && it.summary.turnId == anchor }
-        }
-        ?: displayedRows.lastOrNull {
-            it is TimelineRow.TurnFooter && it.summary.turnId.isNotBlank()
-        }?.let { (it as TimelineRow.TurnFooter).summary.turnId }
+    val badgeAnchorTurnId = resolveBadgeAnchorTurnId(
+        anchorTurnId = state.configPending.anchorTurnId,
+        displayedRows = displayedRows,
+    )
     // Group lookup for the single continuous digest stripe:
     // per-run tools (active color + last segment) by turnKey.
     val digestHeadByKey = remember(turnRows) {

@@ -148,6 +148,11 @@ private fun DiagnosticsBody(
                         }
                     },
                 )
+                Text(
+                    text = stringResource(R.string.diagnostics_verbose_scope),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(spacing.xs),
                     verticalAlignment = Alignment.CenterVertically,

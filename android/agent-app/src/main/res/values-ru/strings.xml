@@ -228,6 +228,7 @@
     <string name="theme_light">Светлая</string>
     <string name="diagnostics_verbose">Подробные логи (30 мин)</string>
     <string name="diagnostics_verbose_remaining">Осталось %1$d мин</string>
+    <string name="diagnostics_verbose_scope">Применяется к UI и процессу :server; роутер сохраняет текущий уровень до перезапуска.</string>
     <string name="diagnostics_size_format">%1$s / 20 МБ</string>
     <string name="diagnostics_crashes">Крашей: %1$d</string>
     <string name="diagnostics_export">Экспорт диагностики (.zip)</string>

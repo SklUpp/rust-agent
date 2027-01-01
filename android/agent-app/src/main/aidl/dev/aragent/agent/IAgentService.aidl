@@ -5,6 +5,7 @@ interface IAgentService {
     String request(String raw);
     String drainEvents();
     void setForeground(boolean active);
-    void setVerboseUntil(long untilEpochMs);
+    // oneway: must never block the UI-thread bridge on the :server binder.
+    oneway void setVerboseUntil(long untilEpochMs);
     void shutdown();
 }
