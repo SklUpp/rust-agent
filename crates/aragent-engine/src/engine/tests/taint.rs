@@ -50,7 +50,8 @@ fn successful_external_result_taints_stickily_and_seeds_from_journal() {
 			compacted_until_seq: 1,
 			tokens_before:       100,
 			tokens_after:        40,
-			model:               "m1".to_string(),
+			model:               Some("m1".to_string()),
+			usage:               None,
 		},
 	});
 	assert!(actor.external_content_tainted, "compaction must not untaint");

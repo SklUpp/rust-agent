@@ -195,7 +195,7 @@ impl SessionActor {
 		// removed, or unpinned tool can never reach the port, even
 		// when a stale proxy still sits in the actor registry.
 		if call.name.starts_with("mcp__") {
-			if let Some(reason) = self.mcp_call_block_reason(&call.name).await {
+			if let Some(reason) = mcp_call_block_reason(&self.mcp, &call.name).await {
 				tracing::info!(
 					ev = "mcp.call_blocked",
 					sid = %self.session_id,
@@ -311,9 +311,6 @@ impl SessionActor {
 	/// Delegates to [`mcp_call_block_reason`] so the sequential,
 	/// approval, parallel-batch, and nested-`xd://` paths share one
 	/// definition.
-	async fn mcp_call_block_reason(&self, name: &str) -> Option<String> {
-		mcp_call_block_reason(&self.mcp, name).await
-	}
 
 	pub(crate) async fn execute_after_approval(
 		&mut self,
@@ -350,7 +347,7 @@ impl SessionActor {
 			// Allow: a rug-pull/disable since the approval still
 			// fails closed before the port.
 			if prepared.name().starts_with("mcp__") {
-				if let Some(reason) = self.mcp_call_block_reason(prepared.name()).await {
+				if let Some(reason) = mcp_call_block_reason(&self.mcp, prepared.name()).await {
 					tracing::info!(
 						ev = "approval.decision",
 						cid = %call.id,
@@ -394,7 +391,7 @@ impl SessionActor {
 		if prepared.name().starts_with("mcp__")
 			&& matches!(decision, ApprovalDecision::Allow | ApprovalDecision::AllowAlways { .. })
 		{
-			if let Some(reason) = self.mcp_call_block_reason(prepared.name()).await {
+			if let Some(reason) = mcp_call_block_reason(&self.mcp, prepared.name()).await {
 				tracing::info!(
 					ev = "approval.decision",
 					cid = %call.id,

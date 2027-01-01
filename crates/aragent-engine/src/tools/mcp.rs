@@ -358,7 +358,7 @@ mod tests {
 	struct FakeMcpPort {
 		content:  String,
 		is_error: bool,
-		calls:    Mutex<Vec<(String, String, Value)>>,
+		calls:    Arc<Mutex<Vec<(String, String, Value)>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -400,7 +400,7 @@ mod tests {
 	}
 
 	struct RecordingStore {
-		puts: Mutex<Vec<(String, Vec<u8>)>>,
+		puts: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 	}
 
 	#[async_trait::async_trait]
@@ -431,6 +431,7 @@ mod tests {
 		async fn read_ranges(
 			&self,
 			_session_id: &str,
+			_id: &str,
 			_ranges: &[crate::ports::LineRange],
 			_raw: bool,
 			_cancel: CancelSignal,
@@ -569,10 +570,10 @@ mod tests {
 		let port = Arc::new(FakeMcpPort {
 			content:  "hello\u{E0041} world\u{200B}\u{202E}".to_string(),
 			is_error: false,
-			calls:    Mutex::new(Vec::new()),
+			calls:    Arc::new(Mutex::new(Vec::new())),
 		});
 		let calls = Arc::clone(&port.calls);
-		let store = Arc::new(RecordingStore { puts: Mutex::new(Vec::new()) });
+		let store = Arc::new(RecordingStore { puts: Arc::new(Mutex::new(Vec::new())) });
 		let (_rx, ctx) = ctx_with(port, store, 4096);
 		let proxy = McpToolProxy::new(exposed("fs", "read")).expect("proxy");
 		let execution = proxy
@@ -595,9 +596,9 @@ mod tests {
 		let port = Arc::new(FakeMcpPort {
 			content:  "boom".to_string(),
 			is_error: true,
-			calls:    Mutex::new(Vec::new()),
+			calls:    Arc::new(Mutex::new(Vec::new())),
 		});
-		let store = Arc::new(RecordingStore { puts: Mutex::new(Vec::new()) });
+		let store = Arc::new(RecordingStore { puts: Arc::new(Mutex::new(Vec::new())) });
 		let (_rx, ctx) = ctx_with(port, store, 4096);
 		let proxy = McpToolProxy::new(exposed("fs", "read")).expect("proxy");
 		let execution = proxy
@@ -611,9 +612,12 @@ mod tests {
 	#[tokio::test]
 	async fn execute_spills_oversized_output_to_artifact_store() {
 		let big = "x".repeat(200_000);
-		let port =
-			Arc::new(FakeMcpPort { content: big, is_error: false, calls: Mutex::new(Vec::new()) });
-		let store = Arc::new(RecordingStore { puts: Mutex::new(Vec::new()) });
+		let port = Arc::new(FakeMcpPort {
+			content:  big,
+			is_error: false,
+			calls:    Arc::new(Mutex::new(Vec::new())),
+		});
+		let store = Arc::new(RecordingStore { puts: Arc::new(Mutex::new(Vec::new())) });
 		let puts = Arc::clone(&store.puts);
 		let (_rx, ctx) = ctx_with(port, store, 1024);
 		let proxy = McpToolProxy::new(exposed("fs", "read")).expect("proxy");

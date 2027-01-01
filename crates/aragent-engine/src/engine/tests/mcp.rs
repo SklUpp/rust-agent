@@ -2,7 +2,7 @@
 //! rebuild/push, and the engine-side fail-closed MCP call gate
 //! (trust/rug-pull/enable/deny filtering + Prompt-mode approval).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde_json::json;
 
@@ -450,13 +450,14 @@ async fn mcp_call_denied_approval_never_reaches_port() {
 
 #[tokio::test]
 async fn mcp_call_fails_closed_when_untrusted_or_rug_pull() {
-	for (label, mutate) in [
+	let cases: [(&str, fn(&mut FakeMcpState)); 5] = [
 		("untrusted", |s: &mut FakeMcpState| s.trusted = false),
 		("rug_pull", |s: &mut FakeMcpState| s.rug_pull = true),
 		("denied", |s: &mut FakeMcpState| s.denied = true),
 		("disabled_tool", |s: &mut FakeMcpState| s.tool_on = false),
 		("disabled_server", |s: &mut FakeMcpState| s.enabled = false),
-	] {
+	];
+	for (label, mutate) in cases {
 		let state = callable_state();
 		mutate(&mut state.lock().expect("state"));
 		let approval = Arc::new(RecordingApproval {
@@ -509,7 +510,7 @@ fn mcp_policy_known_and_overrides() {
 	// Explicit per-tool Deny override wins even in Prompt mode.
 	let deny = ToolPolicy::from_app_config(&crate::config::AppConfig {
 		permissions_mode: PermissionMode::Prompt,
-		permissions_tool_overrides: HashMap::from([(
+		permissions_tool_overrides: BTreeMap::from([(
 			"mcp__fs__read".to_string(),
 			PolicyAction::Deny,
 		)]),
@@ -602,13 +603,14 @@ async fn mcp_registry_exposes_only_callable_tools() {
 
 #[tokio::test]
 async fn mcp_registry_drops_denied_disabled_and_untrusted() {
-	for (label, mutate) in [
+	let cases: [(&str, fn(&mut FakeMcpState)); 5] = [
 		("denied", |s: &mut FakeMcpState| s.denied = true),
 		("tool_off", |s: &mut FakeMcpState| s.tool_on = false),
 		("untrusted", |s: &mut FakeMcpState| s.trusted = false),
 		("rug_pull", |s: &mut FakeMcpState| s.rug_pull = true),
 		("server_off", |s: &mut FakeMcpState| s.enabled = false),
-	] {
+	];
+	for (label, mutate) in cases {
 		let state = callable_state();
 		mutate(&mut state.lock().expect("state"));
 		let host = host_with_mcp(
@@ -856,7 +858,10 @@ async fn mcp_call_without_prompt_mode_is_denied() {
 	let state = callable_state();
 	let policy = ToolPolicy::from_app_config(&crate::config::AppConfig {
 		permissions_mode: PermissionMode::Yolo,
-		permissions_tool_overrides: HashMap::from([("mcp__fs__read".to_string(), PolicyAction::Ask)]),
+		permissions_tool_overrides: BTreeMap::from([(
+			"mcp__fs__read".to_string(),
+			PolicyAction::Ask,
+		)]),
 		..crate::config::AppConfig::default()
 	});
 	let approval = Arc::new(RecordingApproval {
@@ -1063,10 +1068,11 @@ async fn mcp_nested_xd_allowed_when_trusted() {
 
 #[tokio::test]
 async fn mcp_nested_xd_fails_closed_on_rug_pull_and_untrusted() {
-	for (label, mutate) in [
+	let cases: [(&str, fn(&mut FakeMcpState)); 2] = [
 		("rug_pull", |s: &mut FakeMcpState| s.rug_pull = true),
 		("untrusted", |s: &mut FakeMcpState| s.trusted = false),
-	] {
+	];
+	for (label, mutate) in cases {
 		let state = callable_state();
 		mutate(&mut state.lock().expect("state"));
 		let mut actor = mcp_actor(

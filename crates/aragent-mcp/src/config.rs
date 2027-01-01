@@ -1355,11 +1355,12 @@ mod tests {
 		let unknown = br#"{"mcpServers":{"s":{"url":"https://x.example/mcp","api_key":"k"}}}"#;
 		assert!(matches!(parse_mcp_json(unknown), Err(ConfigError::SecretMaterial(_))));
 		// Token-like args and bearer header values are rejected.
-		for args_doc in [
+		let secret_args: [&[u8]; 3] = [
 			br#"{"mcpServers":{"s":{"command":"srv","args":["--token=abc"]}}}"#,
 			br#"{"mcpServers":{"s":{"command":"srv","args":["--api-key","abc"]}}}"#,
 			br#"{"mcpServers":{"s":{"command":"srv","args":["--password=abc"]}}}"#,
-		] {
+		];
+		for args_doc in secret_args {
 			assert!(
 				matches!(parse_mcp_json(args_doc), Err(ConfigError::SecretMaterial(_))),
 				"{args_doc:?}"
