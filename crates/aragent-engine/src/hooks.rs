@@ -1861,26 +1861,25 @@ impl ProjectHooks {
 							}
 						},
 						ShellHookOutcome::Block(reason) => {
-							hints.push(format!("[hook blocked] {reason}"));
-							if self.soft_mode {
+							// Soft+double hints go through the shared
+							// `try_soft_remind` gate (per-turn cap and
+							// untouched-target checks), exactly like the
+							// PreToolUse paths: push only when it allows.
+							// Every other mode keeps the legacy
+							// unconditional PostToolUse hint (and the
+							// legacy single-shot bookkeeping in soft mode).
+							if self.soft_mode && self.soft_double_remind {
+								let target = Self::soft_target(tool, arguments);
 								let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-								if self.soft_double_remind {
-									let target = Self::soft_target(tool, arguments);
-									let key =
-										Self::soft_remind_key(session_id, &rule_key, target.as_deref());
-									let entry =
-										state
-											.soft_reminds
-											.entry(key)
-											.or_insert_with(|| SoftRemindState {
-												count:        0,
-												target:       target.clone(),
-												touched:      false,
-												last_call_id: String::new(),
-											});
-									entry.count = entry.count.saturating_add(1).min(MAX_SOFT_REMINDS);
-									entry.last_call_id = call_id.to_string();
-								} else {
+								if Self::try_soft_remind(&mut state, session_id, &rule_key, target, call_id)
+								{
+									hints.push(format!("[hook blocked] {reason}"));
+								}
+							} else {
+								hints.push(format!("[hook blocked] {reason}"));
+								if self.soft_mode {
+									let mut state =
+										self.state.lock().unwrap_or_else(PoisonError::into_inner);
 									state.soft_fired.insert(format!("{session_id}\0{rule_key}"));
 								}
 							}
@@ -3465,6 +3464,96 @@ mod tests {
 		}
 		let third = soft_call_content(&pipeline, "s1", "t1", "c3", "read", &arguments, &cancel).await;
 		assert_eq!(third, "ok");
+	}
+
+	#[tokio::test]
+	async fn post_tool_shell_block_double_remind_caps_hints_per_turn() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(2, String::new(), "blocked by script".to_string()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PostToolUse",
+					"name": "post-guard",
+					"matcher": {"tool": "write"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		// Failed executions isolate the per-turn cap from touched-target
+		// tracking (a successful write to the same target marks it
+		// touched and suppresses the second reminder by design).
+		for (call_id, expect_hint) in [("c1", true), ("c2", true), ("c3", false)] {
+			let mut execution = ToolExecution::failed(ApiError::new(
+				crate::domain::ErrorCode::Internal,
+				"write failed",
+			));
+			project
+				.post_tool("s1", "t1", call_id, "write", &arguments, &mut execution, &cancel)
+				.await;
+			let content = execution.content.unwrap_or_default();
+			assert_eq!(
+				content.contains("[hook blocked] blocked by script"),
+				expect_hint,
+				"{call_id}: {content}"
+			);
+		}
+		// The cap is per turn: after turn start the reminder fires again.
+		project.on_turn_start("s1");
+		let mut execution =
+			ToolExecution::failed(ApiError::new(crate::domain::ErrorCode::Internal, "write failed"));
+		project
+			.post_tool("s1", "t2", "c4", "write", &arguments, &mut execution, &cancel)
+			.await;
+		let content = execution.content.unwrap_or_default();
+		assert!(content.contains("[hook blocked] blocked by script"), "{content}");
+	}
+
+	#[tokio::test]
+	async fn post_tool_shell_block_without_double_remind_keeps_legacy_hints() {
+		// Flag-off legacy: with `soft_double_remind` disabled the
+		// PostToolUse shell-block hint stays unconditional on every call
+		// (soft mode only keeps its single-shot bookkeeping).
+		for soft_mode in [true, false] {
+			let workspace = Arc::new(FakeWorkspace::default());
+			let shell =
+				Arc::new(FakeShell::with_exit(2, String::new(), "blocked by script".to_string()));
+			let project = project_from_json_with_double(
+				json!({
+					"version": 1,
+					"hooks": [{
+						"event": "PostToolUse",
+						"name": "post-guard",
+						"matcher": {"tool": "write"},
+						"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+					}]
+				}),
+				soft_mode,
+				false,
+				shell,
+				workspace,
+			);
+			let (_tx, cancel) = tokio::sync::watch::channel(false);
+			let arguments = json!({"path": "a.txt"});
+			for call_id in ["c1", "c2", "c3"] {
+				let mut execution = ToolExecution::success("ok".to_string(), false);
+				project
+					.post_tool("s1", "t1", call_id, "write", &arguments, &mut execution, &cancel)
+					.await;
+				let content = execution.content.unwrap_or_default();
+				assert!(
+					content.contains("[hook blocked] blocked by script"),
+					"soft={soft_mode} {call_id}: {content}"
+				);
+			}
+		}
 	}
 
 	#[tokio::test]

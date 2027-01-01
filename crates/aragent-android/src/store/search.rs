@@ -269,8 +269,15 @@ fn index_session_file(
 		delete_session_index_rows(connection, session_id)?;
 		None
 	};
-	let mut lines_processed = resume_lines;
-	let mut bytes_processed = resume_bytes;
+	// `seen` counts every line read this scan (skip progress, cancel
+	// checks); `lines_read`/`bytes_read` count only lines past the
+	// resumed prefix. Stored meta is the absolute resume offset plus
+	// the processed counters. (Seeding counters at the resume values
+	// and counting the skipped prefix again would double-count on
+	// every resume and trip the shrink guard next time.)
+	let mut seen = 0u64;
+	let mut lines_read = 0u64;
+	let mut bytes_read = 0u64;
 	let mut to_skip = resume_lines;
 	let mut restarted = false;
 	'attempts: loop {
@@ -282,24 +289,25 @@ fn index_session_file(
 			if *lines_budget == 0 {
 				break 'attempts;
 			}
-			if lines_processed % 1024 == 0 && lines_processed > 0 && cancelled(cancel) {
+			if seen % 1024 == 0 && seen > 0 && cancelled(cancel) {
 				break 'attempts;
 			}
 			let Some(line) = read_line_capped(&mut reader, SEARCH_LINE_CAP_BYTES) else {
 				break 'attempts;
 			};
 			*lines_budget = lines_budget.saturating_sub(1);
-			lines_processed += 1;
-			bytes_processed += match &line {
-				Some(Some(bytes)) => bytes.len() as u64,
-				_ => SEARCH_LINE_CAP_BYTES as u64,
-			};
+			seen += 1;
 			if to_skip > 0 {
 				to_skip -= 1;
 				continue;
 			}
+			lines_read += 1;
+			bytes_read += match &line {
+				Some(Some(bytes)) => bytes.len() as u64,
+				_ => SEARCH_LINE_CAP_BYTES as u64,
+			};
 			// First line of a fresh scan is the session header, never an event.
-			if lines_processed == 1 {
+			if seen == 1 && resume_lines == 0 {
 				continue;
 			}
 			let Some(bytes) = line else {
@@ -318,8 +326,11 @@ fn index_session_file(
 				&& snapshot_max_seq.is_some_and(|max| seq <= max)
 			{
 				delete_session_index_rows(connection, session_id)?;
-				lines_processed = 0;
-				bytes_processed = 0;
+				resume_lines = 0;
+				resume_bytes = 0;
+				seen = 0;
+				lines_read = 0;
+				bytes_read = 0;
 				to_skip = 0;
 				restarted = true;
 				continue 'attempts;
@@ -348,7 +359,12 @@ fn index_session_file(
 		 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(session_id) DO UPDATE SET indexed_lines = \
 		 excluded.indexed_lines, indexed_bytes = excluded.indexed_bytes, mtime_ms = \
 		 excluded.mtime_ms",
-		params![session_id, lines_processed as i64, bytes_processed as i64, mtime_ms as i64],
+		params![
+			session_id,
+			(resume_lines + lines_read) as i64,
+			(resume_bytes + bytes_read) as i64,
+			mtime_ms as i64
+		],
 	)?;
 	Ok(())
 }
@@ -555,7 +571,11 @@ fn search_sync(dir: PathBuf, query: String, limit: usize, cancel: CancelSignal) 
 
 /// Decoded embedding rows for one model plus coverage flags, loaded
 /// under the shared row/byte caps (over-cap corpora skip the semantic
-/// stage entirely, mirroring memory recall).
+/// stage entirely, mirroring memory recall). Event text is deliberately
+/// NOT loaded here: up to [`MAX_EMBEDDING_ROWS`] texts of up to 1 MiB
+/// each would materialize the whole corpus per search. Text is fetched
+/// afterwards only for the merged keys that survive fusion
+/// ([`fetch_events_by_key`]); loaded rows carry empty `text`.
 struct SemanticLoad {
 	rows:        Vec<IndexedEvent>,
 	vectors:     HashMap<String, Vec<f32>>,
@@ -592,9 +612,9 @@ fn load_semantic_rows(connection: &Connection, model: &str) -> rusqlite::Result<
 		return Ok(load);
 	}
 	let mut statement = connection.prepare(
-		"SELECT e.session_id, e.seq, e.ts, e.kind, e.text, x.dim, x.embedding FROM \
-		 session_event_embeddings x JOIN session_events e ON e.session_id = x.session_id AND e.seq \
-		 = x.seq WHERE x.model = ?1 ORDER BY e.ts DESC, e.session_id ASC, e.seq ASC",
+		"SELECT e.session_id, e.seq, e.ts, e.kind, x.dim, x.embedding FROM session_event_embeddings \
+		 x JOIN session_events e ON e.session_id = x.session_id AND e.seq = x.seq WHERE x.model = \
+		 ?1 ORDER BY e.ts DESC, e.session_id ASC, e.seq ASC",
 	)?;
 	let rows = statement.query_map(params![model], |row| {
 		Ok((
@@ -602,14 +622,13 @@ fn load_semantic_rows(connection: &Connection, model: &str) -> rusqlite::Result<
 			row.get::<_, i64>(1)?,
 			row.get::<_, i64>(2)?,
 			row.get::<_, String>(3)?,
-			row.get::<_, String>(4)?,
-			row.get::<_, i64>(5)?,
-			row.get::<_, Vec<u8>>(6)?,
+			row.get::<_, i64>(4)?,
+			row.get::<_, Vec<u8>>(5)?,
 		))
 	})?;
 	let mut loaded_bytes = 0usize;
 	for row in rows {
-		let (session_id, seq, ts, kind, text, dim, blob) = row?;
+		let (session_id, seq, ts, kind, dim, blob) = row?;
 		let Some(vector) = decode_embedding(dim, &blob) else {
 			continue;
 		};
@@ -619,8 +638,14 @@ fn load_semantic_rows(connection: &Connection, model: &str) -> rusqlite::Result<
 			load.vectors.clear();
 			return Ok(load);
 		}
-		let event =
-			IndexedEvent { session_id, seq: seq.max(0) as u64, ts: ts.max(0) as u64, kind, text };
+		let event = IndexedEvent {
+			session_id,
+			seq: seq.max(0) as u64,
+			ts: ts.max(0) as u64,
+			kind,
+			// Deferred: fetched by key only for fused survivors.
+			text: String::new(),
+		};
 		load.vectors.insert(event.key(), vector);
 		load.rows.push(event);
 	}
@@ -734,6 +759,44 @@ fn load_semantic_merge(
 		load.has_missing && (!load.has_any || (lexical_keys.is_empty() && semantic_keys.is_empty()));
 	let merged = rrf_merge(lexical_keys, &semantic_keys, limit);
 	Ok((merged, load.rows, needs_backfill))
+}
+
+/// Fetches full event rows (including text) for merged keys that came
+/// from the semantic stage, whose load defers text. Bounded by the
+/// merged key count (at most the caller's `limit`); lexical rows
+/// already carry text and are never re-fetched by the caller.
+fn fetch_events_by_key(dir: &Path, keys: &[String]) -> rusqlite::Result<Vec<IndexedEvent>> {
+	let connection = open_index_db(dir)?;
+	let mut out = Vec::new();
+	for key in keys {
+		// Keys are `session_id:seq`; session ids exclude `:`.
+		let Some((session_id, seq)) = key.rsplit_once(':') else {
+			continue;
+		};
+		let Ok(seq) = seq.parse::<i64>() else {
+			continue;
+		};
+		let row = connection
+			.query_row(
+				"SELECT session_id, seq, ts, kind, text FROM session_events WHERE session_id = ?1 AND \
+				 seq = ?2",
+				params![session_id, seq],
+				|row| {
+					Ok(IndexedEvent {
+						session_id: row.get(0)?,
+						seq:        row.get::<_, i64>(1)?.max(0) as u64,
+						ts:         row.get::<_, i64>(2)?.max(0) as u64,
+						kind:       row.get(3)?,
+						text:       row.get(4)?,
+					})
+				},
+			)
+			.optional()?;
+		if let Some(event) = row {
+			out.push(event);
+		}
+	}
+	Ok(out)
 }
 
 /// Best-effort bounded backfill: embeds at most
@@ -1028,6 +1091,27 @@ impl SessionSearchPort for JsonlSessionStore {
 			}
 		}
 		merged_keys.truncate(limit);
+		// Semantic-stage rows were loaded without text (deferred):
+		// fetch full rows only for surviving non-lexical keys so snippet
+		// rendering stays bounded by the final hit count. A failed fetch
+		// keeps the placeholder rows (empty snippet) rather than failing
+		// the search.
+		let lexical_key_set: HashSet<String> = lexical_keys.iter().cloned().collect();
+		let missing: Vec<String> = merged_keys
+			.iter()
+			.filter(|key| !lexical_key_set.contains(*key))
+			.cloned()
+			.collect();
+		if !missing.is_empty() && !cancelled(&cancel) {
+			let fetch_dir = dir.clone();
+			if let Ok(Ok(fetched)) =
+				tokio::task::spawn_blocking(move || fetch_events_by_key(&fetch_dir, &missing)).await
+			{
+				for row in fetched {
+					rows_by_key.insert(row.key(), row);
+				}
+			}
+		}
 		Ok(merged_keys
 			.iter()
 			.filter_map(|key| rows_by_key.get(key))
@@ -1156,6 +1240,25 @@ mod tests {
 				|row| Ok((row.get(0)?, row.get(1)?)),
 			)
 			.expect("counts")
+	}
+
+	fn append_journal_event(dir: &Path, session_id: &str, event: &str) {
+		let mut file = fs::OpenOptions::new()
+			.append(true)
+			.open(dir.join(format!("{session_id}.jsonl")))
+			.expect("append open");
+		writeln!(file, "{event}").expect("append line");
+	}
+
+	fn index_meta(dir: &Path, session_id: &str) -> (i64, i64) {
+		let connection = Connection::open(index_db_path(dir)).expect("index db");
+		connection
+			.query_row(
+				"SELECT indexed_lines, indexed_bytes FROM session_index_files WHERE session_id = ?1",
+				params![session_id],
+				|row| Ok((row.get(0)?, row.get(1)?)),
+			)
+			.expect("meta")
 	}
 
 	fn write_hybrid_journals(dir: &Path) {
@@ -1437,6 +1540,102 @@ mod tests {
 		assert_eq!(semantic_order(&[1.0, 0.0], &rows, &vectors), vec!["s-a:1".to_string()]);
 		assert!(semantic_order(&[f32::NAN, 1.0], &rows, &vectors).is_empty());
 		assert!(semantic_order(&[0.0, 0.0], &rows, &vectors).is_empty());
+	}
+
+	#[tokio::test]
+	async fn resume_counters_do_not_double_count_across_appends() {
+		let dir = temp_dir("session-hybrid-resume");
+		write_journal(&dir, "s-main", &[
+			r#"{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{"text":"the rust parser handles tokens"}}"#,
+		]);
+		let fake = FakeEmbeddings::new(FakeMode::Keyword);
+		let store = hybrid_store(&dir, fake.clone());
+		let journal = dir.join("s-main.jsonl");
+		let file_len = |path: &Path| fs::metadata(path).expect("journal meta").len() as i64;
+		// First search indexes header+seq1 and embeds seq1 once.
+		let hits = store
+			.search("rust", 10, watch_cancel())
+			.await
+			.expect("search");
+		assert_eq!(hits.iter().map(|hit| hit.seq).collect::<Vec<_>>(), vec![1]);
+		assert_eq!(index_meta(&dir, "s-main"), (2, file_len(&journal)));
+		assert_eq!(index_counts(&dir, "s-main"), (1, 1));
+		assert_eq!(fake.doc_input_count(), 1);
+		// Two appends, each followed by a search (two resumes): meta
+		// stays absolute and earlier embeddings are never wiped/rebuilt.
+		for (seq, event) in [
+			(
+				2u64,
+				r#"{"seq":2,"event_id":"e2","ts":11,"type":"user.message","turn_id":"t1","data":{"text":"rust borrow checker"}}"#,
+			),
+			(
+				3u64,
+				r#"{"seq":3,"event_id":"e3","ts":12,"type":"user.message","turn_id":"t1","data":{"text":"rust async runtime"}}"#,
+			),
+		] {
+			append_journal_event(&dir, "s-main", event);
+			let hits = store
+				.search("rust", 10, watch_cancel())
+				.await
+				.expect("search");
+			let mut seqs: Vec<u64> = hits.iter().map(|hit| hit.seq).collect();
+			seqs.sort_unstable();
+			assert_eq!(seqs, (1..=seq).collect::<Vec<_>>());
+			assert_eq!(
+				index_meta(&dir, "s-main"),
+				((seq + 1) as i64, file_len(&journal)),
+				"resume meta must stay absolute, not double-counted"
+			);
+			assert_eq!(index_counts(&dir, "s-main").0, seq as i64);
+			assert_eq!(
+				fake.doc_input_count(),
+				1,
+				"resume must not wipe rows and re-embed earlier events"
+			);
+		}
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[tokio::test]
+	async fn semantic_load_defers_oversized_text_and_fetches_survivor_text() {
+		let dir = temp_dir("session-hybrid-deferred-text");
+		let filler = "filler ".repeat(120_000);
+		let events: Vec<String> = vec![
+			format!(
+				r#"{{"seq":1,"event_id":"e1","ts":10,"type":"user.message","turn_id":"t1","data":{{"text":"rust parser {filler}"}}}}"#
+			),
+			format!(
+				r#"{{"seq":2,"event_id":"e2","ts":11,"type":"user.message","turn_id":"t1","data":{{"text":"car engine repair {filler}"}}}}"#
+			),
+			format!(
+				r#"{{"seq":3,"event_id":"e3","ts":12,"type":"user.message","turn_id":"t1","data":{{"text":"banana smoothie {filler}"}}}}"#
+			),
+		];
+		let refs: Vec<&str> = events.iter().map(String::as_str).collect();
+		write_journal(&dir, "s-big", &refs);
+		let store = hybrid_store(&dir, FakeEmbeddings::new(FakeMode::Keyword));
+		let hits = store
+			.search("automobile repair", 10, watch_cancel())
+			.await
+			.expect("search");
+		assert_eq!(hits.len(), 1, "{hits:?}");
+		assert_eq!(hits[0].seq, 2);
+		assert!(hits[0].snippet.contains("car engine"), "fetched snippet: {}", hits[0].snippet);
+		assert!(
+			hits[0].snippet.chars().count() < 1000,
+			"snippet stays bounded: {}",
+			hits[0].snippet.len()
+		);
+		// The semantic load itself must not materialize corpus text:
+		// rows carry empty text until the survivor-only fetch.
+		let connection = Connection::open(index_db_path(&dir)).expect("index db");
+		let load = load_semantic_rows(&connection, "fake-session-model").expect("load");
+		assert_eq!(load.rows.len(), 3);
+		assert!(
+			load.rows.iter().all(|row| row.text.is_empty()),
+			"text must stay deferred in the semantic load"
+		);
+		let _ = fs::remove_dir_all(&dir);
 	}
 
 	#[tokio::test]

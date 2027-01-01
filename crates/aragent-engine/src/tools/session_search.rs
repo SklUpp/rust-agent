@@ -1,6 +1,8 @@
 //! `session_search` / `session_export` tools over the host-owned
-//! journal seam ([`crate::ports::SessionSearchPort`]): streaming
-//! substring search across session journals and whole-session render.
+//! journal seam ([`crate::ports::SessionSearchPort`]): hybrid
+//! token/prefix (FTS5) search across session journals — with embedding
+//! semantic ranking when the host provides it and a substring-scan
+//! fallback when the index is unavailable — plus whole-session render.
 
 use std::{future::Future, pin::Pin};
 
@@ -18,7 +20,7 @@ use crate::{
 /// Default / maximum hit count for `session_search`.
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MAX_SEARCH_LIMIT: usize = 100;
-/// Query length cap (chars) — journal search is a substring scan.
+/// Query length cap (chars) for one journal search.
 const MAX_QUERY_CHARS: usize = 500;
 
 fn parse_search_args(args: &Value) -> Result<(String, usize)> {
@@ -60,7 +62,7 @@ fn format_hits(query: &str, hits: &[SessionHit]) -> String {
 	out
 }
 
-/// `session_search` tool: substring-search every session journal.
+/// `session_search` tool: token/prefix-search every session journal.
 pub struct SessionSearchTool;
 
 impl Tool for SessionSearchTool {
@@ -69,7 +71,9 @@ impl Tool for SessionSearchTool {
 	}
 
 	fn description(&self) -> &str {
-		"Search session journals for matching events."
+		"Search session journals by token/prefix terms (OR across tokens); embedding semantic \
+		 matches are included when available, with a substring-scan fallback when the index is \
+		 unavailable."
 	}
 
 	fn schema(&self) -> Value {
@@ -78,7 +82,8 @@ impl Tool for SessionSearchTool {
 			"properties": {
 				"query": {
 					"type": "string",
-					"description": "case-insensitive substring in messages"
+					"description": "case-insensitive token/prefix terms (OR across tokens) in \
+					 messages; semantic matches included when embeddings are available"
 				},
 				"limit": {
 					"type": "integer",
