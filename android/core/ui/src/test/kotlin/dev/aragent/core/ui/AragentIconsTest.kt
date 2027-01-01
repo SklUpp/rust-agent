@@ -211,6 +211,27 @@ class AragentIconsTest {
     }
 
     @Test
+    fun wrapTextDrawsWrappedLineAndLeftArrowhead() {
+        val points = pointsOf(AragentIcons.Outlined.WrapText).toSet()
+        assertTrue(
+            "top line must span 3..21 at y=6",
+            (21f to 6f) in points,
+        )
+        assertTrue(
+            "wrapped line returns to x=14 at y=18",
+            (14f to 18f) in points,
+        )
+        assertTrue(
+            "arrowhead tip must point left at (14,18)",
+            (16f to 16f) in points && (14f to 18f) in points && (16f to 20f) in points,
+        )
+        assertTrue(
+            "bottom line ends at x=10 y=18",
+            (10f to 18f) in points,
+        )
+    }
+
+    @Test
     fun allIconsStayInsideViewport() {
         // Every vertex (endpoints and Bezier control points, including
         // reflective-curve reflections and arc endpoints) of every
