@@ -5881,6 +5881,20 @@ replace = [{ pattern = "^.+$", replacement = "PWD" }]
 
 	#[cfg(unix)]
 	#[tokio::test(flavor = "multi_thread")]
+	async fn execute_shell_streams_honours_options_timeout_ms() {
+		let options = ShellExecuteOptions {
+			command: "sleep 30".to_string(),
+			timeout_ms: Some(300),
+			..Default::default()
+		};
+		let result = execute_shell_streams(options, StreamSinks::default(), CancelToken::default())
+			.await
+			.expect("streams execute");
+		assert!(result.timed_out, "expected timeout on streams path, got {result:?}");
+	}
+
+	#[cfg(unix)]
+	#[tokio::test(flavor = "multi_thread")]
 	async fn execute_shell_streams_works_when_sinks_are_none() {
 		// Both sinks `None` — pipes must still drain so the child can exit.
 		let options = ShellExecuteOptions {
