@@ -863,7 +863,51 @@ internal fun stateWithLastAssistantPrompt(
  *  percent/used/breakdown/window context fields stay until the next
  *  live frame replaces them. */
 internal fun stateWithoutLastAssistantPrompt(state: AgentChatUiState): AgentChatUiState =
-    if (state.lastAssistantPromptTokens == null) state else state.copy(lastAssistantPromptTokens = null)
+    if (
+        state.lastAssistantPromptTokens == null &&
+        state.lastRequestCacheReadTokens == null
+    ) {
+        state
+    } else {
+        state.copy(
+            lastAssistantPromptTokens = null,
+            lastRequestCacheReadTokens = null,
+        )
+    }
+
+/** Whether a failed rewind may resync its snapshot: never while the
+ *  local turn is running, and never when the safe status probe reports
+ *  a running engine turn. An unknown probe result falls back to the
+ *  local idle state. */
+internal fun rewindFailureMayResync(
+    localRunning: Boolean,
+    probedRunning: Boolean?,
+): Boolean = !localRunning && probedRunning != true
+
+/** Whether an `mcp.list`/`mcp.refresh` completion still belongs to the
+ *  live request and session (stale generations and switched sessions
+ *  must not overwrite the current MCP surface). */
+internal fun mcpResponseApplies(
+    generation: Long,
+    currentGeneration: Long,
+    expectedSessionId: String?,
+    currentSessionId: String?,
+): Boolean = generation == currentGeneration && expectedSessionId == currentSessionId
+
+/** Records the cache-read tokens of ONE live `assistant.message` request
+ *  (null clears): the top-bar cache fraction must use the last request,
+ *  never a turn summary summed across steps. */
+internal fun stateWithLastRequestCacheRead(
+    state: AgentChatUiState,
+    usage: ModelUsage?,
+): AgentChatUiState {
+    val cacheRead = usage?.cacheReadTokens
+    return if (state.lastRequestCacheReadTokens == cacheRead) {
+        state
+    } else {
+        state.copy(lastRequestCacheReadTokens = cacheRead)
+    }
+}
 
 /** End-of-turn context refresh: on a completed turn, the LAST single
  *  request's prompt tokens (`lastAssistantPromptTokens`, recorded per
@@ -900,6 +944,7 @@ internal fun AgentChatUiState.withoutContextState(): AgentChatUiState =
         contextBreakdown = null,
         contextWindowTokens = null,
         lastAssistantPromptTokens = null,
+        lastRequestCacheReadTokens = null,
     )
 
 /** Live turn.finished fold: a settled backend [summary] upserts by turn
@@ -943,6 +988,10 @@ data class AgentChatUiState(
      *  null until one lands this turn. Cleared at turn/session
      *  boundaries. Never folds turn-summary Σ usage. */
     val lastAssistantPromptTokens: Long? = null,
+    /** Cache-read tokens of the last live `assistant.message` request
+     *  (single-request numerator for TopBarContextMeter); null until one
+     *  lands this turn. Cleared at turn/session boundaries. */
+    val lastRequestCacheReadTokens: Long? = null,
     /** True while a manual `session.compact` request is in flight
      *  (single-flight guard for the compact action). */
     val compactionInFlight: Boolean = false,
@@ -1647,6 +1696,8 @@ class AgentChatViewModel(
     private val visualDeltas = VisualDeltaBuffer()
     private var visualFlushJob: Job? = null
     private var sessionsRequestGeneration = 0L
+    /** Fences overlap between MCP list refreshes and session resets. */
+    private var mcpRequestGeneration = 0L
     private val knownToolCalls = mutableMapOf<String, ToolCallInfo>()
     /** Pre-id `tool.arguments_delta` fragments buffered by
      *  `turn_id|attempt|slot` until the provider identity resolves;
@@ -1835,25 +1886,59 @@ class AgentChatViewModel(
      *  `mcp.list` seam; a failed/absent result surfaces the generic
      *  MCP error and keeps the last snapshot (never trusts blind). */
     fun refreshMcp() {
+        val expectedSessionId = _state.value.sessionId
+        val generation = beginMcpRequest(expectedSessionId)
+        viewModelScope.launch { refreshMcpInternal(expectedSessionId, generation) }
+    }
+
+    /** Claims a fresh request generation and shows the loading state
+     *  synchronously, so the caller's immediate UI state is stable even
+     *  before its coroutine is dispatched. */
+    private fun beginMcpRequest(expectedSessionId: String?): Long {
+        val generation = ++mcpRequestGeneration
         _state.update { state ->
-            state.copy(mcpUiState = state.mcpUiState.copy(loading = true, error = null))
+            if (state.sessionId != expectedSessionId) {
+                state
+            } else {
+                state.copy(mcpUiState = state.mcpUiState.copy(loading = true, error = null))
+            }
         }
-        viewModelScope.launch {
-            val result = runCatching { runtime.mcpList() }
-                .onFailure { failure ->
-                    if (failure is CancellationException) throw failure
-                    DiagLog.w(
-                        "viewmodel",
-                        "mcp_list_failed",
-                        "mcp.list failed: ${failure.message}",
-                        mapOf("err" to failure.javaClass.simpleName),
-                        failure,
-                    )
-                }
-                .getOrNull()
-            val decoded = decodeMcpListResult(result)
-            val genericError = resources.getString(R.string.mcp_error_generic)
-            _state.update { state ->
+        return generation
+    }
+
+    /** Single fenced `mcp.list` refresh: claims a fresh request
+     *  generation (unless pre-claimed), awaits the runtime call, and
+     *  applies the snapshot only when neither the generation nor the
+     *  session moved. */
+    private suspend fun refreshMcpInternal(
+        expectedSessionId: String?,
+        generation: Long = beginMcpRequest(expectedSessionId),
+    ) {
+        fetchMcpListAndApply(expectedSessionId, generation)
+    }
+
+    private suspend fun fetchMcpListAndApply(expectedSessionId: String?, generation: Long) {
+        val result = runCatching { runtime.mcpList() }
+            .onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                DiagLog.w(
+                    "viewmodel",
+                    "mcp_list_failed",
+                    "mcp.list failed: ${failure.message}",
+                    mapOf("err" to failure.javaClass.simpleName),
+                    failure,
+                )
+            }
+            .getOrNull()
+        if (!mcpResponseApplies(generation, mcpRequestGeneration, expectedSessionId, _state.value.sessionId)) {
+            return
+        }
+        val decoded = decodeMcpListResult(result)
+        val genericError = resources.getString(R.string.mcp_error_generic)
+        _state.update { state ->
+            if (!mcpResponseApplies(generation, mcpRequestGeneration, expectedSessionId, state.sessionId)) {
+                state
+            } else {
                 state.copy(mcpUiState = mcpUiStateAfterList(state.mcpUiState, decoded, genericError))
             }
         }
@@ -1868,9 +1953,8 @@ class AgentChatViewModel(
         val id = server?.trim()?.takeIf { it.isNotEmpty() }
         if (id != null && id in _state.value.mcpUiState.busyServerIds) return
         if (id != null) markMcpBusy(id)
-        _state.update { state ->
-            state.copy(mcpUiState = state.mcpUiState.copy(loading = true, error = null))
-        }
+        val expectedSessionId = _state.value.sessionId
+        val generation = beginMcpRequest(expectedSessionId)
         viewModelScope.launch {
             try {
                 val refreshed = runCatching { runtime.refreshMcp(id) }
@@ -1888,36 +1972,23 @@ class AgentChatViewModel(
                 if (!refreshed) {
                     DiagLog.w("viewmodel", "mcp_refresh_failed", "mcp.refresh not acknowledged")
                 }
-                val result = runCatching { runtime.mcpList() }
-                    .onFailure { failure ->
-                        if (failure is CancellationException) throw failure
-                        DiagLog.w(
-                            "viewmodel",
-                            "mcp_list_failed",
-                            "mcp.list failed: ${failure.message}",
-                            mapOf("err" to failure.javaClass.simpleName),
-                            failure,
-                        )
-                    }
-                    .getOrNull()
-                val decoded = decodeMcpListResult(result)
-                val genericError = resources.getString(R.string.mcp_error_generic)
-                _state.update { state ->
-                    state.copy(mcpUiState = mcpUiStateAfterList(state.mcpUiState, decoded, genericError))
-                }
+                if (generation != mcpRequestGeneration) return@launch
+                fetchMcpListAndApply(expectedSessionId, generation)
             } finally {
-                if (id != null) clearMcpBusy(id)
+                if (id != null) clearMcpBusy(id, expectedSessionId)
             }
         }
     }
 
     /** Toggles one MCP server via `mcp.set_enabled`; on success the
-     *  list refetches so status/tools reflect the engine snapshot. */
+     *  list refetches (awaited) so status/tools reflect the engine
+     *  snapshot before the busy fence clears. */
     fun setMcpEnabled(server: String, enabled: Boolean) {
         val id = server.trim()
         if (id.isEmpty()) return
         if (id in _state.value.mcpUiState.busyServerIds) return
         markMcpBusy(id)
+        val expectedSessionId = _state.value.sessionId
         viewModelScope.launch {
             try {
                 val applied = runCatching { runtime.setMcpEnabled(id, enabled) }
@@ -1933,8 +2004,8 @@ class AgentChatViewModel(
                     }
                     .getOrDefault(false)
                 if (applied) {
-                    refreshMcp()
-                } else {
+                    refreshMcpInternal(expectedSessionId)
+                } else if (_state.value.sessionId == expectedSessionId) {
                     _state.update { state ->
                         state.copy(
                             mcpUiState = state.mcpUiState.copy(
@@ -1944,7 +2015,7 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
-                clearMcpBusy(id)
+                clearMcpBusy(id, expectedSessionId)
             }
         }
     }
@@ -1952,7 +2023,8 @@ class AgentChatViewModel(
     /** Trusts one MCP server at the exact [expectedHash] shown for
      *  it; a blank/missing hash never sends `mcp.trust` (no trusting
      *  without the expected hash, never on a network error). On
-     *  success the list refetches. */
+     *  success the list refetches (awaited) before the busy fence
+     *  clears. */
     fun trustMcp(server: String, expectedHash: String?) {
         val id = server.trim()
         val hash = expectedHash?.trim()?.takeIf { it.isNotEmpty() }
@@ -1962,6 +2034,7 @@ class AgentChatViewModel(
         // silently without sending `mcp.trust`.
         if (!canTrustMcpIn(_state.value.mcpUiState, id, hash)) return
         markMcpBusy(id)
+        val expectedSessionId = _state.value.sessionId
         viewModelScope.launch {
             try {
                 val applied = runCatching { runtime.trustMcp(id, hash) }
@@ -1977,8 +2050,8 @@ class AgentChatViewModel(
                     }
                     .getOrDefault(false)
                 if (applied) {
-                    refreshMcp()
-                } else {
+                    refreshMcpInternal(expectedSessionId)
+                } else if (_state.value.sessionId == expectedSessionId) {
                     _state.update { state ->
                         state.copy(
                             mcpUiState = state.mcpUiState.copy(
@@ -1988,7 +2061,7 @@ class AgentChatViewModel(
                     }
                 }
             } finally {
-                clearMcpBusy(id)
+                clearMcpBusy(id, expectedSessionId)
             }
         }
     }
@@ -1999,9 +2072,15 @@ class AgentChatViewModel(
         }
     }
 
-    private fun clearMcpBusy(serverId: String) {
+    private fun clearMcpBusy(serverId: String, expectedSessionId: String?) {
         _state.update { state ->
-            state.copy(mcpUiState = state.mcpUiState.copy(busyServerIds = state.mcpUiState.busyServerIds - serverId))
+            if (state.sessionId != expectedSessionId) {
+                state
+            } else {
+                state.copy(
+                    mcpUiState = state.mcpUiState.copy(busyServerIds = state.mcpUiState.busyServerIds - serverId),
+                )
+            }
         }
     }
 
@@ -2114,12 +2193,14 @@ class AgentChatViewModel(
         // An in-flight ask response must not resurrect the prompt into
         // the disconnected state after an explicit disconnect (review).
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         _state.update {
             it.copy(
                 running = false,
                 connected = false,
                 connecting = false,
                 userStopped = true,
+                mcpUiState = McpUiState(),
                 cancelling = false,
                 retryWait = null,
                 approval = null,
@@ -2624,26 +2705,12 @@ class AgentChatViewModel(
 
     /** Enables/disables project hooks for the active session via the
      *  runtime `hooks.set_enabled` RPC (`session_id` + `enabled`
-     *  params); on success the hook-warning surface clears. The
-     *  Android runtime answers through its typed helper, other
-     *  runtimes through the generic request seam. */
+     *  params); on success the hook-warning surface clears. */
     fun setHooksEnabled(enabled: Boolean) {
-        val sessionId = _state.value.sessionId ?: return
+        val sessionId = _state.value.sessionId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            val androidRuntime = runtime as? AndroidAgentRuntime
             val applied = try {
-                if (androidRuntime != null) {
-                    androidRuntime.setHooksEnabled(sessionId, enabled)
-                } else {
-                    val response = sendRequest(
-                        "hooks.set_enabled",
-                        buildJsonObject {
-                            put("session_id", sessionId)
-                            put("enabled", enabled)
-                        },
-                    )
-                    response.boolOrNull("ok") == true
-                }
+                runtime.setHooksEnabled(sessionId, enabled)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -2679,17 +2746,9 @@ class AgentChatViewModel(
      *  running the banner stays visible (the live actor still holds
      *  the untrusted snapshot); hooks apply on the next session open. */
     private suspend fun applyHookTrust(sessionId: String): Boolean {
-        val androidRuntime = runtime as? AndroidAgentRuntime
+        if (sessionId.isBlank()) return false
         return try {
-            if (androidRuntime != null) {
-                androidRuntime.trustProjectHooks(sessionId)
-            } else {
-                val response = sendRequest(
-                    "hooks.trust",
-                    buildJsonObject { put("session_id", sessionId) },
-                )
-                response.boolOrNull("ok") == true
-            }
+            runtime.trustProjectHooks(sessionId)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -3162,6 +3221,7 @@ class AgentChatViewModel(
         // timeline, superseding any pending overflow mark.
         clearPendingOverflow()
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         // Same resolution as live events: recompute the percent from
         // used/window when the engine snapshot carries no percent, so
         // a restored session does not stuck-null the status bar.
@@ -3214,6 +3274,7 @@ class AgentChatViewModel(
                 contextBreakdown = snapshotContext?.breakdown,
                 contextWindowTokens = snapshotContext?.window,
                 lastAssistantPromptTokens = null,
+                lastRequestCacheReadTokens = null,
                 compactionFeedback = null,
                 compactionInFlight = false,
                 hookWarnings = emptyList(),
@@ -3451,11 +3512,19 @@ class AgentChatViewModel(
 
     /** Failed rewind: events dropped while suppressed are unrecoverable
      *  by seq-gap; resync the authoritative snapshot so a still-active
-     *  turn resumes visibly (no-op when the session changed). */
+     *  turn resumes visibly (no-op when the session changed). A locally
+     *  running turn is NEVER reopened — the engine rejected the rewind
+     *  before cancelling it, so its live stream must keep draining.
+     *  Idle failures probe `session.status` first so a stale local idle
+     *  state cannot clobber an engine-side running turn. */
     private suspend fun resyncAfterRewindFailure(sessionId: String) {
-        if (_state.value.sessionId == sessionId) {
-            resyncSessionFromPoll(sessionId, "rewind failure")
-        }
+        val current = _state.value
+        if (current.sessionId != sessionId || !rewindFailureMayResync(current.running, null)) return
+        val status = sessionStatusProbe(sessionId)
+        val probedRunning = status?.takeIf { it.active && it.matched }?.running
+        val after = _state.value
+        if (after.sessionId != sessionId || !rewindFailureMayResync(after.running, probedRunning)) return
+        resyncSessionFromPoll(sessionId, "rewind failure")
     }
 
     /**
@@ -3524,6 +3593,7 @@ class AgentChatViewModel(
         messageSeqById.clear()
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         _state.update {
             it.withoutContextState().copy(
                 sessionId = null,
@@ -4063,6 +4133,7 @@ class AgentChatViewModel(
     private suspend fun start() {
         saveCurrentDraft()
         pendingPartialArgs.clear()
+        clearPendingOverflow()
         activeTurnStarted = false
         discardPendingVisualDeltas()
         currentAssistantMessageId = null
@@ -4070,12 +4141,14 @@ class AgentChatViewModel(
         messageSeqById.clear()
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         sessionBusyOwners.reset()
         _state.update {
             it.withoutContextState().copy(
                 connecting = true,
                 connected = false,
                 sessionId = null,
+                drillStack = emptyList(),
                 timeline = emptyList(),
                 queuedPrompts = emptyList(),
                 sessions = emptyList(),
@@ -4090,6 +4163,10 @@ class AgentChatViewModel(
                 ask = null,
                 pendingAsks = emptyList(),
                 askSubmitting = false,
+                retryWait = null,
+                rateLimitRetryAfterMs = null,
+                rateLimitDeadlineMs = null,
+                mcpUiState = McpUiState(),
                 sessionInfo = UiSessionInfo(),
                 phase = UiPhase.Connecting,
                 error = null,
@@ -4234,6 +4311,7 @@ class AgentChatViewModel(
         knownToolCalls.clear()
         resetReplayWatermark(sessionId)
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         _state.update {
             it.withoutContextState().copy(
                 sessionId = sessionId,
@@ -4701,11 +4779,13 @@ class AgentChatViewModel(
         currentAssistantMessageId = null
         resetReplayWatermark()
         askCoordinator.invalidateAsk()
+        mcpRequestGeneration++
         _state.update {
             it.copy(
                 connected = false,
                 connecting = false,
                 running = false,
+                mcpUiState = McpUiState(),
                 cancelling = false,
                 approval = null,
                 pendingApprovals = emptyList(),
@@ -4744,14 +4824,6 @@ class AgentChatViewModel(
         )
     }
 
-    /** Applies a decoded `context` update (when present) to the
-     *  top-bar percent + used tokens. A present object with a
-     *  null percent (the engine had no window for the model)
-     *  clears the percent, as the former inline handler did. */
-    private fun applyContextUpdate(update: ContextStateUpdate?) {
-        _state.update { stateWithContextUpdate(it, update) }
-    }
-
     private fun acceptDurableEvent(event: AgentEvent): Boolean {
         val state = _state.value
         val sessionId = state.sessionId
@@ -4760,7 +4832,9 @@ class AgentChatViewModel(
             val step = durableWatermarkStep(seq, lastReplayedSeq)
             if (step.ignored) return false
             if (step.jumped) {
-                DiagLog.w(
+                // Expected: non-watermark journal rows occupy seqs without
+                // emitting live durable events; diagnostic only, no resync.
+                DiagLog.d(
                     "viewmodel",
                     "durable_seq_gap",
                     "poll: durable seq jump wm=$lastReplayedSeq seq=$seq; " +
@@ -5005,38 +5079,6 @@ class AgentChatViewModel(
                     } else {
                         rememberToolCall(callId, info.name, null)
                     }
-                    // Authoritative args supersede any streamed
-                    // `tool.arguments_delta` preview row for this call.
-                    if (info.args.isNotBlank()) {
-                        _state.update { state ->
-                            val index = state.timeline.indexOfFirst {
-                                it is ChatTimelineItem.Tool && it.tool.id == callId
-                            }
-                            if (index < 0) {
-                                state
-                            } else {
-                                val tool = (state.timeline[index] as ChatTimelineItem.Tool).tool
-                                state.copy(
-                                    timeline = state.timeline.mapIndexed { i, entry ->
-                                        if (i == index) {
-                                            ChatTimelineItem.Tool(
-                                                tool.copy(
-                                                    name = info.name,
-                                                    args = info.args,
-                                                    argsSummary = toolArgsSummary(info.args, info.name),
-                                                    argsPreview = "",
-                                                    stepIndex = decoded.stepIndex.takeIf { it > 0 }
-                                                        ?: tool.stepIndex,
-                                                ),
-                                            )
-                                        } else {
-                                            entry
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
                 }
                 // Pre-id streamed fragments for this turn are superseded
                 // by the complete calls above.
@@ -5047,48 +5089,73 @@ class AgentChatViewModel(
                 val messageId = currentAssistantMessageId
                 val assistantSeq = decoded.seq
                 val fallbackMessageId = UUID.randomUUID().toString()
-                if (messageId != null) {
-                    _state.update { state ->
-                        val index = state.timeline.indexOfFirst {
+                val fallbackTs = nowMs()
+                val nextContext = contextUpdate(decoded.context)
+                _state.update { state ->
+                    var timeline = state.timeline
+                    var timelineChanged = false
+                    // Authoritative args supersede any streamed
+                    // `tool.arguments_delta` preview row for this call.
+                    parsedToolCalls.forEach { (callId, info) ->
+                        if (info.args.isNotBlank()) {
+                            val index = timeline.indexOfFirst {
+                                it is ChatTimelineItem.Tool && it.tool.id == callId
+                            }
+                            if (index >= 0) {
+                                val updated = timeline.toMutableList()
+                                val tool = (updated[index] as ChatTimelineItem.Tool).tool
+                                updated[index] = ChatTimelineItem.Tool(
+                                    tool.copy(
+                                        name = info.name,
+                                        args = info.args,
+                                        argsSummary = toolArgsSummary(info.args, info.name),
+                                        argsPreview = "",
+                                        stepIndex = decoded.stepIndex.takeIf { it > 0 } ?: tool.stepIndex,
+                                    ),
+                                )
+                                timeline = updated
+                                timelineChanged = true
+                            }
+                        }
+                    }
+                    if (messageId != null) {
+                        val index = timeline.indexOfFirst {
                             it is ChatTimelineItem.Message && it.message.id == messageId
                         }
-                        if (index < 0) {
-                            if (text.isEmpty() && reasoning.isNullOrEmpty()) return@update state
-                            return@update state.copy(
-                                timeline = state.timeline + ChatTimelineItem.Message(
-                                    assistantChatMessage(fallbackMessageId, decoded, usage, nowMs()),
-                                ),
+                        if (index >= 0) {
+                            val updated = timeline.toMutableList()
+                            val entry = updated[index] as ChatTimelineItem.Message
+                            updated[index] = ChatTimelineItem.Message(
+                                entry.message.withFinalAssistantMessage(decoded, usage, fallbackTs),
                             )
+                            timeline = updated
+                            timelineChanged = true
+                        } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
+                            timeline = timeline + ChatTimelineItem.Message(
+                                assistantChatMessage(fallbackMessageId, decoded, usage, fallbackTs),
+                            )
+                            timelineChanged = true
                         }
-                        val updated = state.timeline.toMutableList()
-                        val entry = updated[index] as ChatTimelineItem.Message
-                        updated[index] = ChatTimelineItem.Message(
-                            entry.message.withFinalAssistantMessage(decoded, usage, nowMs()),
+                    } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
+                        timeline = timeline + ChatTimelineItem.Message(
+                            assistantChatMessage(fallbackMessageId, decoded, usage, fallbackTs),
                         )
-                        state.copy(timeline = updated)
+                        timelineChanged = true
                     }
-                } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
-                    _state.update { state ->
-                        state.copy(
-                            timeline = state.timeline + ChatTimelineItem.Message(
-                                assistantChatMessage(fallbackMessageId, decoded, usage, nowMs()),
-                            ),
+                    var next = if (timelineChanged) state.copy(timeline = timeline) else state
+                    next.sessionStats?.let { stats ->
+                        next = next.copy(
+                            sessionStats = accumulateAssistantStats(stats, usage, parsedToolCalls.size),
                         )
                     }
+                    next = stateWithLastAssistantPrompt(next, decoded.usage)
+                    next = stateWithLastRequestCacheRead(next, decoded.usage)
+                    stateWithContextUpdate(next, nextContext)
                 }
                 // The branch taken above decides which id landed in the
                 // timeline; record both candidates (an unused key is inert).
                 messageSeqById[fallbackMessageId] = assistantSeq
                 messageId?.let { messageSeqById[it] = assistantSeq }
-                _state.update { state ->
-                    state.sessionStats?.let { stats ->
-                        state.copy(
-                            sessionStats = accumulateAssistantStats(stats, usage, parsedToolCalls.size),
-                        )
-                    } ?: state
-                }
-                _state.update { stateWithLastAssistantPrompt(it, decoded.usage) }
-                applyContextUpdate(contextUpdate(decoded.context))
                 discardPendingVisualDeltas()
                 currentAssistantMessageId = null
             }

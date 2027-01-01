@@ -33,7 +33,9 @@ internal fun pruneStaleStagedFiles(dir: File, nowMs: Long, maxAgeMs: Long): Int 
     val cutoff = nowMs - maxAgeMs
     var deleted = 0
     dir.listFiles().orEmpty().forEach { file ->
-        if (file.isFile && file.lastModified() < cutoff && file.delete()) {
+        val modified = file.lastModified()
+        val stale = file.isFile && modified > 0L && modified < cutoff
+        if (stale && file.delete()) {
             deleted++
         }
     }

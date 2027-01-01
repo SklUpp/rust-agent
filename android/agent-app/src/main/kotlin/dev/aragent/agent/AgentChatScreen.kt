@@ -1660,7 +1660,7 @@ private fun ChatContent(
                 )
             }
         }
-        val latestCacheReadTokens = state.turnSummaries.lastOrNull()?.cacheReadTokens
+        val latestCacheReadTokens = state.lastRequestCacheReadTokens
         // A targeted message swaps the TopBar for the contextual action bar.
         if (actionBarMessage == null) {
         Row(

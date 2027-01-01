@@ -22,6 +22,8 @@ class RouterSessionControllerTest {
         var openCodeKeyPresentValue = false
         var startCalls = 0
             private set
+        var openCodeKeyPresentFailure: Exception? = null
+        val customThinkingWrites = mutableListOf<String?>()
 
         override suspend fun connect(): Result<Unit> = Result.success(Unit)
         override suspend fun request(raw: String): String = ""
@@ -36,9 +38,15 @@ class RouterSessionControllerTest {
         }
         override suspend fun stopRouter(): Result<Int> = Result.success(0)
         override suspend fun managementSecret(): String = "management-secret"
-        override suspend fun openCodeKeyPresent(): Boolean = openCodeKeyPresentValue
+        override suspend fun openCodeKeyPresent(): Boolean {
+            openCodeKeyPresentFailure?.let { throw it }
+            return openCodeKeyPresentValue
+        }
         override suspend fun setOpenCodeKey(value: String) {
             openCodeKeyPresentValue = value.isNotBlank()
+        }
+        override suspend fun setCustomThinkingLevel(level: String?) {
+            customThinkingWrites += level
         }
     }
 
@@ -398,6 +406,72 @@ class RouterSessionControllerTest {
 
         assertEquals(emptyList<String>(), state.value.models)
         assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun invalidateCancelsManualModelRefreshAndFencesResult() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState()
+        val gate = kotlinx.coroutines.CompletableDeferred<Result<List<dev.aragent.core.chatui.ChatModelOption>>>()
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            contextWindow = 128_000L,
+        )
+        val controller = controller(this, runtime, state) { gate.await() }
+
+        controller.refreshModels()
+        runCurrent()
+        assertTrue(state.value.modelsLoading)
+
+        controller.invalidate()
+        assertFalse(state.value.modelsLoading)
+        gate.complete(Result.success(listOf(option)))
+        advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), state.value.models)
+        assertFalse(state.value.modelsLoading)
+    }
+
+    @Test
+    fun openProvidersSurvivesOpenCodeKeyPresenceFailure() = runTest {
+        val runtime = FakeRuntime().apply {
+            openCodeKeyPresentFailure = java.io.IOException("prefs unavailable")
+        }
+        val state = connectedState()
+        val controller = controller(this, runtime, state)
+
+        controller.openProviders()
+        advanceUntilIdle()
+
+        assertEquals(AppDestination.Providers, state.value.destination)
+        assertFalse(state.value.router.openCodeKeyPresent)
+    }
+
+    @Test
+    fun applyModelOptionsPersistsResolvedCustomThinkingOnce() = runTest {
+        val runtime = FakeRuntime()
+        val state = connectedState().also {
+            it.value = it.value.copy(
+                model = "m1",
+                thinkingLevel = "custom-x",
+                customThinkingLevel = "custom-x",
+            )
+        }
+        val controller = controller(this, runtime, state)
+        val option = dev.aragent.core.chatui.ChatModelOption(
+            provider = "opencode-go",
+            modelId = "m1",
+            thinkingLevels = listOf("low", "high"),
+            contextWindow = 128_000L,
+        )
+
+        controller.applyModelOptions(listOf(option))
+        advanceUntilIdle()
+
+        assertEquals(listOf("high"), runtime.customThinkingWrites)
+        assertEquals("high", state.value.customThinkingLevel)
+        assertEquals("high", state.value.thinkingLevel)
     }
 
     @Test

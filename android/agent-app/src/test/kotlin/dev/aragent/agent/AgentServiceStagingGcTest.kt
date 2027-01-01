@@ -33,6 +33,24 @@ class AgentServiceStagingGcTest {
     }
 
     @Test
+    fun pruneStaleStagedFilesKeepsFilesWithUnknownZeroMtime() {
+        val dir = Files.createTempDirectory("staging-gc-zero").toFile()
+        try {
+            val now = 100L * 24 * 60 * 60 * 1000
+            val unknownMtime = File(dir, "unknown.bin").apply { writeBytes(byteArrayOf(1)) }
+            assertTrue(unknownMtime.setLastModified(0L))
+            assertEquals(0L, unknownMtime.lastModified())
+
+            val deleted = pruneStaleStagedFiles(dir, now, STAGED_ATTACHMENTS_MAX_AGE_MS)
+
+            assertEquals(0, deleted)
+            assertTrue(unknownMtime.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun pruneStaleStagedFilesMissingDirIsNoOp() {
         val missing = File("definitely-missing-staging-dir-xyz")
         assertEquals(0, pruneStaleStagedFiles(missing, System.currentTimeMillis(), 1_000L))

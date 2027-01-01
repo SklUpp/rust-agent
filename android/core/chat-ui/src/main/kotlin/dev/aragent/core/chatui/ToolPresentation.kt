@@ -519,7 +519,8 @@ internal fun buildToolPresentation(
     val partialPreview = partialArgsPreviewText(tool)
     val inputText = when {
         partialPreview != null -> partialPreview
-        toolName == "bash" -> verbatimStringArg(args, "command") ?: tool.args
+        toolName == "bash" || toolName == "shell" ->
+            verbatimStringArg(args, "command") ?: tool.args
         toolName == "write" -> verbatimStringArg(args, "content") ?: tool.args
         isDiffEdit || allDiffLines != null -> allDiffLines.orEmpty().joinToString("\n") { line ->
             val num = line.number?.let { "$it|" } ?: ""

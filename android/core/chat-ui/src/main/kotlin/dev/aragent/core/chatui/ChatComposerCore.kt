@@ -317,8 +317,8 @@ fun ChatComposerCore(
                 SlashAutocompleteBar(
                     suggestions = slashMatches,
                     onSelect = { command ->
-                        onSlashCommand?.invoke(command)
                         onDraftChange("")
+                        onSlashCommand?.invoke(command)
                     },
                 )
             }

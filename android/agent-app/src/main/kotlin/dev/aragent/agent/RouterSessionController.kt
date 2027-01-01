@@ -82,6 +82,8 @@ internal class RouterSessionController(
         routerPollJob = null
         cancelRouterRefresh()
         cancelModelRetry()
+        cancelManualModelRefresh()
+        if (state.value.modelsLoading) clearModelsLoading()
     }
 
     fun openProviders() {
@@ -100,7 +102,7 @@ internal class RouterSessionController(
             )
         }
         scope.launch {
-            val present = runtime.openCodeKeyPresent()
+            val present = readOpenCodeKeyPresent() ?: cachedOpenCodeKeyPresent ?: false
             cachedOpenCodeKeyPresent = present
             if (generation != routerGeneration) return@launch
             state.update { current ->
@@ -172,7 +174,7 @@ internal class RouterSessionController(
                 onOpenCodeKeyUpdateFailed(error, generation, failureEvent, failureMessage, fallbackError)
                 return@launch
             }
-            val present = runtime.openCodeKeyPresent()
+            val present = readOpenCodeKeyPresent() ?: cachedOpenCodeKeyPresent ?: false
             cachedOpenCodeKeyPresent = present
             if (generation != routerGeneration) return@launch
             state.update { it.copy(router = it.router.copy(openCodeKeyPresent = present)) }
@@ -254,6 +256,7 @@ internal class RouterSessionController(
         routerPollJob = null
         cancelRouterRefresh()
         cancelModelRetry()
+        cancelManualModelRefresh()
         val generation = ++routerGeneration
         modelGeneration++
         state.update { it.copy(router = it.router.copy(busy = true, error = null)) }
@@ -291,6 +294,7 @@ internal class RouterSessionController(
         routerPollJob = null
         cancelRouterRefresh()
         cancelModelRetry()
+        cancelManualModelRefresh()
         val generation = ++routerGeneration
         modelGeneration++
         state.update { it.copy(router = it.router.copy(busy = true)) }
@@ -347,6 +351,21 @@ internal class RouterSessionController(
         if (job.isActive) {
             job.cancel()
             if (manualModelRefreshJob?.isActive != true) {
+                state.update { it.copy(modelsLoading = false) }
+            }
+        }
+    }
+
+    /** Cancels a live manual model refresh and clears its loading flag
+     *  when no background retry owns it. Called on model-generation bumps
+     *  (router start/stop/invalidate) so a stale fetch can neither write
+     *  models/error nor leave `modelsLoading` wedged. */
+    private fun cancelManualModelRefresh() {
+        val job = manualModelRefreshJob ?: return
+        manualModelRefreshJob = null
+        if (job.isActive) {
+            job.cancel()
+            if (state.value.modelsLoading && modelRetryJob?.isActive != true) {
                 state.update { it.copy(modelsLoading = false) }
             }
         }
@@ -445,10 +464,15 @@ internal class RouterSessionController(
         // manual job owns modelsLoading from here on.
         modelRetryJob?.cancel()
         modelRetryJob = null
+        val generation = modelGeneration
         state.update { it.copy(modelsLoading = true) }
         manualModelRefreshJob = scope.launch {
-            fetchModelOptions().fold(
-                onSuccess = { options -> applyModelOptions(options) },
+            val result = fetchModelOptions()
+            if (generation != modelGeneration) return@launch
+            result.fold(
+                onSuccess = { options ->
+                    if (generation == modelGeneration) applyModelOptions(options)
+                },
                 onFailure = { failure ->
                     DiagLog.e(
                         "decoder",
@@ -456,11 +480,13 @@ internal class RouterSessionController(
                         "model list refresh failed: " +
                             (failure.message ?: "failed to load models"),
                     )
-                    state.update {
-                        it.copy(
-                            modelsLoading = false,
-                            error = failure.message ?: "failed to load models",
-                        )
+                    if (generation == modelGeneration) {
+                        state.update {
+                            it.copy(
+                                modelsLoading = false,
+                                error = failure.message ?: "failed to load models",
+                            )
+                        }
                     }
                 },
             )
@@ -468,7 +494,13 @@ internal class RouterSessionController(
     }
 
     fun applyModelOptions(options: List<ChatModelOption>) {
+        var persistCustom = false
+        var customThinking: String? = null
         state.update { current ->
+            // CAS retries re-run this transform: reset attempt-local
+            // outputs so a failed first pass can never leak persistence.
+            persistCustom = false
+            customThinking = null
             var next = withModelOptions(current, options)
             // Resolve a restored custom thinking level against the
             // landed model's ladder exactly once options arrive:
@@ -477,26 +509,19 @@ internal class RouterSessionController(
             // path agree from the first frame.
             val landed = next.modelOptions.firstOrNull { it.modelId == next.model }
             val landedLevels = landed?.effectiveThinkingLevels().orEmpty()
-            val restoredCustom = normalizeCustomThinkingLevel(next.customThinkingLevel)
-            if (restoredCustom != next.customThinkingLevel || restoredCustom != null) {
-                val resolvedCustom = when {
-                    restoredCustom == null -> null
-                    restoredCustom in landedLevels || landedLevels.isEmpty() -> restoredCustom
-                    "high" in landedLevels -> "high"
-                    else -> null
-                }
+            val custom = resolveRestoredCustomThinking(
+                currentCustom = current.customThinkingLevel,
+                currentThinking = next.thinkingLevel,
+                landedLevels = landedLevels,
+            )
+            if (custom != null) {
                 next = next.copy(
-                    customThinkingLevel = resolvedCustom,
-                    thinkingLevel = resolveCurrentThinkingLevel(
-                        next.thinkingLevel,
-                        resolvedCustom,
-                        landedLevels,
-                    ),
+                    customThinkingLevel = custom.customThinkingLevel,
+                    thinkingLevel = custom.thinkingLevel,
                 )
-                if (resolvedCustom != restoredCustom ||
-                    restoredCustom != current.customThinkingLevel
-                ) {
-                    scope.launch { runtime.setCustomThinkingLevel(resolvedCustom) }
+                if (custom.persist) {
+                    persistCustom = true
+                    customThinking = custom.customThinkingLevel
                 }
             }
             // The engine may have had no window for the last model
@@ -516,6 +541,12 @@ internal class RouterSessionController(
             } else {
                 next
             }
+        }
+        // Persist outside the state CAS transform (a retried update must
+        // not launch duplicate writes).
+        if (persistCustom) {
+            val value = customThinking
+            scope.launch { runtime.setCustomThinkingLevel(value) }
         }
     }
 
@@ -569,6 +600,17 @@ internal class RouterSessionController(
     private fun clearModelsLoading() {
         state.update { it.copy(modelsLoading = false) }
     }
+
+    /** Reads the OpenCode key-presence flag without crashing the caller's
+     *  coroutine when the runtime throws a non-cancellation error. */
+    private suspend fun readOpenCodeKeyPresent(): Boolean? =
+        try {
+            runtime.openCodeKeyPresent()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
 
     private fun surfaceModelRefreshFailure(failure: Throwable?) {
         if (failure != null) {
@@ -643,5 +685,35 @@ internal fun mergeRouterSnapshot(
             callbackPorts = snapshot.callbackPorts,
             error = if (clearsOperationFailure) null else router.error,
         ),
+    )
+}
+
+/** Resolved custom-thinking state for [RouterSessionController.applyModelOptions].
+ *  [persist] is true only when the landed ladder changed the value relative to
+ *  both the normalized and stored custom level (one write, no churn). */
+internal data class RestoredCustomThinking(
+    val customThinkingLevel: String?,
+    val thinkingLevel: String?,
+    val persist: Boolean,
+)
+
+internal fun resolveRestoredCustomThinking(
+    currentCustom: String?,
+    currentThinking: String?,
+    landedLevels: List<String>,
+): RestoredCustomThinking? {
+    val restoredCustom = normalizeCustomThinkingLevel(currentCustom)
+    if (restoredCustom == currentCustom && restoredCustom == null) return null
+    val resolvedCustom = when {
+        restoredCustom == null -> null
+        restoredCustom in landedLevels || landedLevels.isEmpty() -> restoredCustom
+        "high" in landedLevels -> "high"
+        else -> null
+    }
+    val persist = resolvedCustom != restoredCustom || restoredCustom != currentCustom
+    return RestoredCustomThinking(
+        customThinkingLevel = resolvedCustom,
+        thinkingLevel = resolveCurrentThinkingLevel(currentThinking, resolvedCustom, landedLevels),
+        persist = persist,
     )
 }

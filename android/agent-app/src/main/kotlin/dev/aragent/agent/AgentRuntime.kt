@@ -160,9 +160,16 @@ interface AgentRuntime {
     suspend fun setCustomThinkingLevel(level: String?) = Unit
 
     /**
-     * Live-toggles project hooks for the currently opened session via
-     * the host `hooks.set_enabled` RPC; false when no session is
-     * known or the host does not acknowledge the toggle.
+     * Live-toggles project hooks for [sessionId] via the host
+     * `hooks.set_enabled` RPC; false when blank or the host does not
+     * acknowledge the toggle with an `ok` result envelope.
      */
-    suspend fun setHooksEnabled(enabled: Boolean): Boolean = true
+    suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean = false
+
+    /**
+     * Records user trust for the project-hooks snapshot of [sessionId]
+     * via the host `hooks.trust` RPC; false when blank or the host does
+     * not acknowledge it with an `ok` result envelope.
+     */
+    suspend fun trustProjectHooks(sessionId: String): Boolean = false
 }

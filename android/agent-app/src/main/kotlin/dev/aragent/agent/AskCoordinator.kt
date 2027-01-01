@@ -17,7 +17,10 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** 15s reply fence (opencode `permission/reply.rs` TIMEOUT_S=15): a
  *  blocking Binder request is not interruptible by coroutine cancel, so
@@ -73,42 +76,34 @@ internal suspend fun probeSessionStatus(
  *  so a late reply from a still-blocked Binder thread is ignored (never
  *  dequeues/advances the FIFO queue, never clobbers a newer attempt or ask). */
 internal class RespondAttemptTracker {
-    private var sequence = 0L
-    private val approvalAttempts = mutableMapOf<String, Long>()
-    private val askAttempts = mutableMapOf<String, Long>()
+    private val sequence = AtomicLong(0L)
+    private val approvalAttempts = ConcurrentHashMap<String, Long>()
+    private val askAttempts = ConcurrentHashMap<String, Long>()
 
     fun beginApprovalAttempt(requestId: String): Long {
-        val token = ++sequence
+        val token = sequence.incrementAndGet()
         approvalAttempts[requestId] = token
         return token
     }
 
     fun endApprovalAttempt(requestId: String, token: Long): Boolean =
-        if (approvalAttempts[requestId] != token) {
-            false
-        } else {
-            approvalAttempts.remove(requestId)
-            true
-        }
+        approvalAttempts.remove(requestId, token)
 
     fun beginAskAttempt(requestId: String): Long {
-        val token = ++sequence
+        val token = sequence.incrementAndGet()
         askAttempts[requestId] = token
         return token
     }
 
     fun endAskAttempt(requestId: String, token: Long): Boolean =
-        if (askAttempts[requestId] != token) {
-            false
-        } else {
-            askAttempts.remove(requestId)
-            true
-        }
+        askAttempts.remove(requestId, token)
 
     fun clearAsks() {
         askAttempts.clear()
     }
 }
+
+private data class InFlightAsk(val requestId: String, val callId: String?)
 
 private data class AskResponseContext(
     val requestId: String,
@@ -181,20 +176,19 @@ internal class AskCoordinator(
     /** Monotonic ask generation: incremented per newly presented ask so a
      *  late response for a superseded ask cannot resurrect it or clobber
      *  the current ask's error/submitting state (review blocker). */
-    private var askGeneration = 0L
+    private val askGeneration = AtomicLong(0L)
 
     private val respondAttempts = RespondAttemptTracker()
 
     /** Generation whose optimistic clear is in flight (set by [respondAsk]
      *  before clearing); the collector below must not treat that clear as
      *  an external invalidation. */
-    private var optimisticClearGeneration = -1L
+    private val optimisticClearGeneration = AtomicLong(-1L)
 
     /** In-flight user answer (set by [respondAsk], cleared when its
      *  response lands): lets [onToolResult] invalidate a response that
      *  is still in flight even though the ask is already cleared. */
-    private var inFlightAskRequestId: String? = null
-    private var inFlightAskCallId: String? = null
+    private val inFlightAsk = AtomicReference<InFlightAsk?>(null)
 
     init {
         // External clears (session switch/reset/disconnect/new turn in the
@@ -206,12 +200,12 @@ internal class AskCoordinator(
             state.collect { snapshot ->
                 val currentAskId = snapshot.ask?.requestId
                 if (previousAskId != null && currentAskId == null) {
-                    if (askGeneration == optimisticClearGeneration) {
+                    if (askGeneration.get() == optimisticClearGeneration.get()) {
                         // Our own optimistic clear consumed: reset so a
                         // later external clear cannot be mistaken for it.
-                        optimisticClearGeneration = -1L
+                        optimisticClearGeneration.set(-1L)
                     } else {
-                        askGeneration++
+                        askGeneration.incrementAndGet()
                     }
                 }
                 previousAskId = currentAskId
@@ -227,8 +221,8 @@ internal class AskCoordinator(
      *  lands as stale and can neither resurrect the ask nor write
      *  error/submitting state. */
     fun invalidateAsk() {
-        askGeneration++
-        optimisticClearGeneration = -1L
+        askGeneration.incrementAndGet()
+        optimisticClearGeneration.set(-1L)
         respondAttempts.clearAsks()
     }
 
@@ -237,13 +231,12 @@ internal class AskCoordinator(
      *  answered prompt (the ask is already null at this point, so
      *  the VM cannot see the match from state alone). */
     fun onToolResult(callId: String) {
-        if (callId.isNotBlank() && inFlightAskCallId == callId) invalidateAsk()
+        if (callId.isNotBlank() && inFlightAsk.get()?.callId == callId) invalidateAsk()
     }
 
     private fun clearInFlightAsk(requestId: String) {
-        if (inFlightAskRequestId == requestId) {
-            inFlightAskRequestId = null
-            inFlightAskCallId = null
+        inFlightAsk.updateAndGet { current ->
+            if (current?.requestId == requestId) null else current
         }
     }
 
@@ -283,7 +276,7 @@ internal class AskCoordinator(
             // in-flight response for the active ask stays current while
             // another ask waits behind it.
             val head = snapshot.ask
-            if (head == null) askGeneration++
+            if (head == null) askGeneration.incrementAndGet()
             val queued = AskQueues.enqueueAsk(effective, incoming)
             state.update { current ->
                 current.copy(
@@ -442,16 +435,15 @@ internal class AskCoordinator(
         if (snapshot.askSubmitting) return
         // Capture BEFORE clearing: generation + session identity decide
         // whether the async outcome may still touch state when it lands.
-        val generation = askGeneration
+        val generation = askGeneration.get()
         val sessionId = snapshot.sessionId
         val remaining = AskQueues.dequeueAsk(AskQueues.effectiveAsks(snapshot), ask.requestId)
         val nextHead = remaining.firstOrNull()
-        optimisticClearGeneration = generation
-        inFlightAskRequestId = ask.requestId
-        inFlightAskCallId = ask.callId.takeIf { it.isNotBlank() }
+        optimisticClearGeneration.set(generation)
+        inFlightAsk.set(InFlightAsk(ask.requestId, ask.callId.takeIf { it.isNotBlank() }))
         // Promoting the next queued ask supersedes the answered head's
         // outcome: bump so a late failure cannot clobber the new head.
-        if (nextHead != null) askGeneration++
+        if (nextHead != null) askGeneration.incrementAndGet()
         state.update { it.copy(pendingAsks = remaining, ask = nextHead, askSubmitting = false) }
         launchAskResponse(ask.requestId, answers, cancelled, restoreOnError = ask, generation = generation, sessionId = sessionId, captureSession = true)
     }
@@ -526,7 +518,7 @@ internal class AskCoordinator(
         // session switch superseded this ask while the request was in
         // flight — its outcome must not touch current state (no
         // resurrection, no error clobber of the current ask).
-        val current = (context.generation < 0L || context.generation == askGeneration) &&
+        val current = (context.generation < 0L || context.generation == askGeneration.get()) &&
             (!context.captureSession || context.sessionId == state.value.sessionId)
         when {
             !current -> warn(
@@ -673,7 +665,7 @@ internal class AskCoordinator(
             warn("ask.respond timeout ignored request_id=$requestId")
             return
         }
-        val current = context.generation == askGeneration &&
+        val current = context.generation == askGeneration.get() &&
             (!context.captureSession || context.sessionId == state.value.sessionId)
         if (!current) {
             warn(
@@ -686,7 +678,7 @@ internal class AskCoordinator(
         val restore = context.restoreOnError
         var restored = false
         if (restore != null && state.value.ask == null) {
-            askGeneration++
+            askGeneration.incrementAndGet()
             restored = true
             state.update { state ->
                 state.copy(
@@ -727,7 +719,7 @@ internal class AskCoordinator(
             // state transition); it runs synchronously right after
             // the committed update on this scope, so no in-flight
             // response can interleave.
-            if (advanced && before.ask?.requestId == restored.requestId) askGeneration++
+            if (advanced && before.ask?.requestId == restored.requestId) askGeneration.incrementAndGet()
             if (advanced) warn("ask.respond timeout reconciled request_id=${restored.requestId}")
         }
     }

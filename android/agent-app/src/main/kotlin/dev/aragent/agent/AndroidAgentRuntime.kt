@@ -440,20 +440,6 @@ private class RuntimePreferencesSupport(
         }
     }
 
-    suspend fun setHooksEnabled(enabled: Boolean): Boolean {
-        // Host `hooks.set_enabled` requires the target session id
-        // (engine `HooksSetEnabledParams`); the last opened session
-        // is the one the UI is showing. No known session → nothing
-        // live to toggle.
-        val sessionId =
-            preferences.lastOpenedSessionId()?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        val params = buildJsonObject {
-            put("session_id", sessionId)
-            put("enabled", enabled)
-        }
-        return configRpcSupport.configRpc("hooks.set_enabled", params) != null
-    }
-
     /** TOML basic-string content escaping for hand-built patches. */
     private fun tomlStringContent(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -961,10 +947,10 @@ internal class AndroidAgentRuntime(
     override suspend fun refreshMcp(server: String?): Boolean =
         configRpcSupport.refreshMcp(server)
 
-    suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean =
+    override suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean =
         configRpcSupport.setHooksEnabled(sessionId, enabled)
 
-    suspend fun trustProjectHooks(sessionId: String): Boolean =
+    override suspend fun trustProjectHooks(sessionId: String): Boolean =
         configRpcSupport.trustProjectHooks(sessionId)
 
     override suspend fun migrateLegacyPermissionMode() =
@@ -975,9 +961,6 @@ internal class AndroidAgentRuntime(
 
     override suspend fun setCustomThinkingLevel(level: String?) =
         preferencesSupport.setCustomThinkingLevel(level)
-
-    override suspend fun setHooksEnabled(enabled: Boolean): Boolean =
-        preferencesSupport.setHooksEnabled(enabled)
 
     override suspend fun setLastOpenedSessionId(id: String?) {
         preferences.setLastOpenedSessionId(id)

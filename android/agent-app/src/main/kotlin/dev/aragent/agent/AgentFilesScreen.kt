@@ -97,6 +97,27 @@ private class FilesLaunchers {
     var exportTree: () -> Unit = {}
 }
 
+/** Generation fence for a single import/export task's progress
+ *  updates: late callbacks from an earlier task or a disposed
+ *  controller can never resurrect the progress dialog. */
+internal class ProgressUpdateFence {
+    private var generation = 0L
+
+    fun begin(): Long = ++generation
+
+    fun isCurrent(token: Long): Boolean = token == generation
+
+    fun finish(token: Long): Boolean {
+        if (token != generation) return false
+        generation++
+        return true
+    }
+
+    fun invalidate() {
+        generation++
+    }
+}
+
 @Suppress("TooManyFunctions")
 private class FilesController(
     private val context: Context,
@@ -120,8 +141,12 @@ private class FilesController(
     var pendingZipIsFile by mutableStateOf(false)
     var sortMode by mutableStateOf(WorkspaceSortMode.Name)
     var exportPolicy by mutableStateOf(ConflictPolicy.Rename)
+    /** Mirrors the screen's `mutationsAllowed` so controller entry points
+     *  stay read-only even if a dialog callback races a turn start. */
+    var mutationsAllowed: Boolean = true
     private var activeJob by mutableStateOf<Job?>(null)
     private val cancelFlag = AtomicBoolean(false)
+    private val progressFence = ProgressUpdateFence()
     private val errorPrefix = context.getString(R.string.files_error_generic)
     private val importLabel = context.getString(R.string.files_progress_import)
     private val exportLabel = context.getString(R.string.files_progress_export)
@@ -170,6 +195,7 @@ private class FilesController(
         block: (isCancelled: () -> Boolean, onProgress: (Long, Int) -> Unit) -> ImportResult,
     ) {
         if (activeJob?.isActive == true) return
+        val token = progressFence.begin()
         cancelFlag.set(false)
         progress = FilesProgress(label, 0L, 0)
         activeJob = scope.launch {
@@ -183,15 +209,19 @@ private class FilesController(
                             if (now - lastPost.get() >= PROGRESS_POST_INTERVAL_MS) {
                                 lastPost.set(now)
                                 scope.launch(Dispatchers.Main.immediate) {
-                                    progress = FilesProgress(label, bytes, count)
+                                    if (progressFence.isCurrent(token)) {
+                                        progress = FilesProgress(label, bytes, count)
+                                    }
                                 }
                             }
                         },
                     )
                 }
             }
-            progress = null
-            activeJob = null
+            if (progressFence.finish(token)) {
+                progress = null
+                activeJob = null
+            }
             if (result is ImportResult.Failure) showError(result.reason)
             if (result is ImportResult.Success) reloadSoon()
         }
@@ -202,17 +232,28 @@ private class FilesController(
     }
 
     fun dispose() {
+        progressFence.invalidate()
         cancelFlag.set(true)
         activeJob?.cancel()
+        activeJob = null
+        progress = null
     }
 
     fun importDocuments(uris: List<Uri>) {
+        if (!mutationsAllowed) {
+            refuseReadOnly()
+            return
+        }
         val ws = workspace ?: return
         val targetDir = currentDir
         importDocuments(context, ws, targetDir, uris, ::launchTask)
     }
 
     fun importZip(uri: Uri) {
+        if (!mutationsAllowed) {
+            refuseReadOnly()
+            return
+        }
         val ws = workspace ?: return
         val targetDir = currentDir
         launchTask(importLabel) { cancelled, onProgress ->
@@ -235,6 +276,10 @@ private class FilesController(
     }
 
     fun importTree(uri: Uri) {
+        if (!mutationsAllowed) {
+            refuseReadOnly()
+            return
+        }
         val ws = workspace ?: return
         val targetDir = currentDir
         launchTask(importLabel) { cancelled, onProgress ->
@@ -323,6 +368,11 @@ private class FilesController(
     }
 
     fun confirmName(name: String) {
+        if (!mutationsAllowed) {
+            prompt = null
+            refuseReadOnly()
+            return
+        }
         val currentPrompt = prompt
         val ws = workspace
         prompt = null
@@ -353,25 +403,37 @@ private class FilesController(
     }
 
     fun confirmDelete() {
-        val target = deleteTarget ?: return
-        deleteTarget = null
-        val ws = workspace ?: return
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { ws.delete(target.relativePath) }
-            if (result.isFailure) showError(result.exceptionOrNull()?.message) else reloadSoon()
+        if (!mutationsAllowed) {
+            deleteTarget = null
+            refuseReadOnly()
+        } else {
+            val target = deleteTarget ?: return
+            deleteTarget = null
+            val ws = workspace ?: return
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { ws.delete(target.relativePath) }
+                if (result.isFailure) showError(result.exceptionOrNull()?.message) else reloadSoon()
+            }
         }
     }
 
     fun saveEditor(content: String) {
-        val target = editor ?: return
-        val ws = workspace ?: return
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { ws.writeText(target.relativePath, content) }
-            if (result.isSuccess) {
-                editor = null
-                reloadSoon()
-            } else {
-                editor = target.copy(notice = result.exceptionOrNull()?.message ?: errorPrefix)
+        if (!mutationsAllowed) {
+            editor = null
+            refuseReadOnly()
+        } else {
+            val target = editor ?: return
+            val ws = workspace ?: return
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    ws.writeText(target.relativePath, content)
+                }
+                if (result.isSuccess) {
+                    editor = null
+                    reloadSoon()
+                } else {
+                    editor = target.copy(notice = result.exceptionOrNull()?.message ?: errorPrefix)
+                }
             }
         }
     }
@@ -387,6 +449,7 @@ internal fun AgentFilesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val controller = remember(rootDir?.absolutePath) { FilesController(context, scope, rootDir) }
+    controller.mutationsAllowed = mutationsAllowed
     val launchers = rememberFilesLaunchers(controller, mutationsAllowed)
     LaunchedEffect(
         controller,
@@ -439,7 +502,9 @@ private fun rememberFilesLaunchers(controller: FilesController, mutationsAllowed
     ) { uri -> controller.exportZip(uri) }
     SideEffect {
         launchers.importFiles = { importFilesLauncher.launch(arrayOf("*/*")) }
-        launchers.importZip = { importZipLauncher.launch(arrayOf("*/*")) }
+        launchers.importZip = {
+            importZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+        }
         launchers.importTree = { treeImportLauncher.launch(null) }
         launchers.exportZip = { name -> zipExportLauncher.launch(name) }
         launchers.exportTree = { treeExportLauncher.launch(null) }

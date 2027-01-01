@@ -1220,6 +1220,7 @@ class ToolPresentationTest {
         assertEquals(listOf("1"), warnFooterLines(ToolWarnings(lines = listOf("1"))))
     }
 
+    @Test
     fun astGrepHeaderStaysOneTokenEvenWithDetailsCounts() {
         // Cards+Cleanup (package 4): header keeps the single value
         // token; limitReached surfaces via the warnings channel
@@ -1233,6 +1234,13 @@ class ToolPresentationTest {
         assertEquals(listOf("x in src"), p.headerSegments)
         assertEquals("AST grep x in src", p.header)
         assertTrue(p.warnings.isTruncated)
+    }
+
+    @Test
+    fun shellCommandPopulatesInputText() {
+        val p = presentation("shell", """{"command":"echo shell"}""")
+        assertEquals("echo shell", p.inputText)
+        assertEquals("echo shell", p.fullCommand)
     }
 
     @Test
