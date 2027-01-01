@@ -434,7 +434,6 @@ fun AragentMenuItem(
         },
         leadingIcon = leadingIcon,
         onClick = onClick,
-        modifier = modifier,
         enabled = enabled,
     )
 }
