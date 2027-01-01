@@ -94,7 +94,6 @@
     <string name="tool_content">Content</string>
     <string name="tool_collapse_details">Collapse tool details</string>
     <string name="tool_copied">Copied</string>
-    <string name="tool_copy_changes">Copy changes</string>
     <string name="tool_copy_output">Copy tool result</string>
     <string name="tool_copy_input">Copy source command</string>
     <string name="full_text_copy">Copy text</string>
@@ -112,7 +111,6 @@
     <string name="message_action_select">Select text</string>
     <string name="tool_output_truncated">Output truncated</string>
     <string name="drill_open_child">Open subagent session</string>
-    <string name="tool_copy_value">Copy value</string>
     <string name="tool_details">Details</string>
     <string name="tool_earlier_lines">… %1$d earlier lines</string>
     <string name="tool_error">Error</string>
@@ -124,11 +122,8 @@
     <string name="tool_no_output_grep">No matches found</string>
     <string name="tool_no_output_read">Reading file…</string>
     <string name="tool_no_output_cancelled">Stopped by user</string>
-    <string name="tool_output">Output</string>
-    <string name="tool_input">Command</string>
     <string name="attach">Attach</string>
     <string name="tool_close_full_view">Close</string>
-    <string name="tool_full_view_title">%1$s · %2$s</string>
     <string name="tool_open_full_view">Open full view</string>
     <string name="tool_truncated_earlier_lines">… %1$d earlier lines, showing %2$d of %3$d</string>
     <string name="tool_truncated_more_lines">… %1$d more lines, showing %2$d of %3$d</string>

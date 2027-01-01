@@ -1,5 +1,6 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,9 +16,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -65,11 +67,11 @@ private const val FULLVIEW_MEASURE_CANDIDATES = 3
 private const val FULLVIEW_WIDE_GLYPH_WEIGHT = 2
 private const val FULLVIEW_NOWRAP_SPACING_INSETS = 4
 private val FULLVIEW_TAB_INDICATOR_HEIGHT = 3.dp
-private const val FULLVIEW_MARKDOWN_LANGUAGE = "markdown"
+internal const val FULLVIEW_MARKDOWN_LANGUAGE = "markdown"
 
 /**
  * One tab of the full-view sheet (PLAN.md Supplement 7 wave 1.3):
- * [title] is the short tab-strip label (file basename or Command/Result),
+ * [title] is the short tab-strip label (file basename),
  * [fullPath] the full path/name shown in the header for the active tab,
  * [content] the verbatim body, [startLine] the first displayed line number,
  * [isDiff] colors `+`/`-` lines, and [defaultWrap] the initial wrap state.
@@ -85,16 +87,32 @@ internal data class FullViewTab(
     val defaultWrap: Boolean = true,
 )
 
+/** Optional full-view extras folded into one config so the sheet
+ *  signature stays within parameter limits: [inputBlock] renders
+ *  above the output body; [showTabs] gates the file tab strip
+ *  (callers compute it via [fullViewShowsTabs]). */
+@Immutable
+internal data class FullViewConfig(
+    val inputBlock: FullViewBlock? = null,
+    val showTabs: Boolean = true,
+)
+
 /**
- * Tabbed full-screen viewer (PLAN.md Supplement 7 wave 1.3):
- * - header: tool name + full path/name of the active tab, with the unified
- *   icon order `[Wrap] [Copy] [×]` and a thin divider underneath;
- * - multi-tab sheets: horizontally scrollable tabs with `1/N` position;
- *   a single tab renders no strip;
+ * Full-screen viewer (Step 2 redesign):
+ * - header on top: active file path (or tool title), unified icon order
+ *   `[Wrap] [Copy] [×]` and a thin divider underneath; never a joined
+ *   `tool · path` title and never input text;
+ * - optional [config]'s inputBlock in its own tonal container below
+ *   the header, output body ([tabs] active tab) in its own tonal
+ *   container below it;
+ * - tab strip only when [config]'s showTabs (callers pass
+ *   [fullViewShowsTabs]) and [tabs] has more than one file
+ *   (multi-file tools): horizontally scrollable file basenames, no
+ *   `1/N` position; a single tab renders no strip;
  * - per-tab independent line numbers (gutter strictly sized by the digit
  *   count of the tab's max line number + thin vertical border) and copy
  *   of the active tab only;
- * - tabs default to the tool-appropriate wrap state (off for Bash/Eval/Git).
+ * - bodies default to the tool-appropriate wrap state (off for Bash/Eval/Git).
  */
 @Composable
 @Suppress("FunctionNaming")
@@ -102,6 +120,7 @@ internal fun FullViewSheet(
     toolTitle: String,
     tabs: List<FullViewTab>,
     initialTab: Int = 0,
+    config: FullViewConfig = FullViewConfig(),
     onDismiss: () -> Unit,
 ) {
     var selectedTab by rememberSaveable(tabs.size, initialTab) {
@@ -110,14 +129,16 @@ internal fun FullViewSheet(
     val activeIndex = if (tabs.isEmpty()) 0 else selectedTab.coerceIn(0, tabs.lastIndex)
     val activeTab = fullViewActiveTab(tabs, activeIndex)
     val activePath = activeTab?.fullPath?.takeIf { it.isNotBlank() } ?: activeTab?.title.orEmpty()
-    val headerTitle = when {
-        toolTitle.isBlank() -> activePath
-        activePath.isBlank() || activePath == toolTitle -> toolTitle
-        else -> stringResource(R.string.tool_full_view_title, toolTitle, activePath)
-    }
+    val headerTitle = fullViewHeaderTitle(toolTitle, activePath)
     val markdown = activeTab?.language == FULLVIEW_MARKDOWN_LANGUAGE
-    var wrap by rememberSaveable(activeIndex, activeTab?.defaultWrap) {
-        mutableStateOf(activeTab?.defaultWrap ?: true)
+    val inputBlock = config.inputBlock
+    var wrap by rememberSaveable(
+        activeIndex,
+        activeTab?.defaultWrap,
+        inputBlock?.content,
+        inputBlock?.defaultWrap,
+    ) {
+        mutableStateOf(activeTab?.defaultWrap ?: inputBlock?.defaultWrap ?: true)
     }
     val activeLines = remember(activeTab?.content) {
         fullViewContentLines(activeTab?.content.orEmpty())
@@ -133,33 +154,84 @@ internal fun FullViewSheet(
                 markdown = markdown,
                 wrap = wrap,
                 onWrapChange = { wrap = it },
-                copyText = fullViewActiveCopyText(tabs, activeIndex),
+                copyText = fullViewActiveCopyText(tabs, activeIndex)
+                    .ifBlank { inputBlock?.content.orEmpty() },
             )
         },
     ) {
-        val bodyModifier = Modifier.weight(1f).fillMaxWidth()
-        if (tabs.size > 1) {
+        FullViewDialogContent(
+            tabs = tabs,
+            activeIndex = activeIndex,
+            activeTab = activeTab,
+            activeLines = activeLines,
+            markdown = markdown,
+            wrap = wrap,
+            inputBlock = inputBlock,
+            showTabs = config.showTabs,
+            onSelectTab = { selectedTab = it },
+        )
+    }
+}
+
+/** Dialog body column (Step 2): optional tab strip, optional input
+ *  container below the header, output container taking remaining
+ *  height — each in its own rounded `surfaceContainerLow` container. */
+@Composable
+@Suppress("FunctionNaming", "LongParameterList")
+private fun FullViewDialogContent(
+    tabs: List<FullViewTab>,
+    activeIndex: Int,
+    activeTab: FullViewTab?,
+    activeLines: List<String>,
+    markdown: Boolean,
+    wrap: Boolean,
+    inputBlock: FullViewBlock?,
+    showTabs: Boolean,
+    onSelectTab: (Int) -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .padding(horizontal = spacing.md, vertical = spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(spacing.sm),
+    ) {
+        if (showTabs && tabs.size > 1) {
             FullViewTabStrip(
                 tabs = tabs,
                 active = activeIndex,
-                position = fullViewTabPosition(activeIndex, tabs.size),
-                onSelect = { selectedTab = it },
+                onSelect = onSelectTab,
             )
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+        }
+        if (inputBlock != null && inputBlock.content.isNotBlank()) {
+            FullViewBlockContainer(
+                block = inputBlock,
+                wrap = wrap,
+                shape = shape,
             )
         }
         key(activeIndex) {
-            FullViewActiveBody(
-                activeTab = activeTab,
-                activeLines = activeLines,
-                markdown = markdown,
-                wrap = wrap,
-                modifier = bodyModifier,
-            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
+            ) {
+                FullViewActiveBody(
+                    activeTab = activeTab,
+                    activeLines = activeLines,
+                    markdown = markdown,
+                    wrap = wrap,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
+
 
 /** Header actions in the shared order: `[Wrap] [Copy]` (Close follows
  *  from [FullScreenDialog]); Wrap is hidden for markdown bodies. */
@@ -226,52 +298,47 @@ private fun FullViewActiveBody(
             }
         }
     } else {
-        FullViewCodeBody(
-            activeTab = activeTab,
+        FullViewCodeBodyFromLines(
             lines = activeLines,
+            content = activeTab?.content.orEmpty(),
+            language = if (activeTab?.isDiff == true) {
+                activeTab.fullPath
+            } else {
+                activeTab?.language?.takeIf { it.isNotBlank() } ?: activeTab?.fullPath.orEmpty()
+            },
+            startLine = activeTab?.startLine ?: 1,
+            isDiff = activeTab?.isDiff == true,
             wrap = wrap,
             modifier = modifier,
         )
     }
 }
 
-/** Horizontally scrollable tab strip with a non-scrolling `1/N` position. */
+/** Horizontally scrollable file-basename tab strip (Step 2: no
+ *  `1/N` position indicator). */
 @Composable
 @Suppress("FunctionNaming")
 private fun FullViewTabStrip(
     tabs: List<FullViewTab>,
     active: Int,
-    position: String,
     onSelect: (Int) -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.md, vertical = spacing.xxs),
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = spacing.xs, vertical = spacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-        ) {
-            tabs.forEachIndexed { index, tab ->
-                FullViewTabItem(
-                    tab = tab,
-                    selected = index == active,
-                    onSelect = { onSelect(index) },
-                )
-            }
+        tabs.forEachIndexed { index, tab ->
+            FullViewTabItem(
+                tab = tab,
+                selected = index == active,
+                onSelect = { onSelect(index) },
+            )
         }
-        Text(
-            text = position,
-            style = MaterialTheme.typography.labelMedium.tnum,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            softWrap = false,
-        )
     }
 }
 
@@ -322,7 +389,7 @@ private fun FullViewTabItem(
 }
 
 @Composable
-private fun rememberFullViewGutterWidth(startLine: Int, lineCount: Int): Dp {
+internal fun rememberFullViewGutterWidth(startLine: Int, lineCount: Int): Dp {
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val digitWidthDp = remember(measurer, density) {
@@ -343,7 +410,7 @@ private fun rememberFullViewGutterWidth(startLine: Int, lineCount: Int): Dp {
 }
 
 @Composable
-private fun rememberFullViewNowrapWidth(
+internal fun rememberFullViewNowrapWidth(
     lines: List<String>,
     gutterWidth: Dp,
     wrap: Boolean,
@@ -392,26 +459,25 @@ private fun rememberFullViewNowrapWidth(
     }
 }
 
+/** Scrollable code body shared by tab output and standalone input
+ *  blocks: vertical lazy scroll, horizontal scroll when nowrap.
+ *  Internal (not private) so [FullViewBlockContainer] in
+ *  FullViewBlock.kt can reuse the same mechanics. */
 @Composable
-@Suppress("FunctionNaming")
-private fun FullViewCodeBody(
-    activeTab: FullViewTab?,
+@Suppress("FunctionNaming", "LongParameterList")
+internal fun FullViewCodeBodyFromLines(
     lines: List<String>,
+    content: String,
+    language: String,
+    startLine: Int,
+    isDiff: Boolean,
     wrap: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val startLine = activeTab?.startLine ?: 1
-    val isDiff = activeTab?.isDiff == true
-    // Diff tabs carry language "diff" (resolves to plain); the file
-    // path names the real language so context lines get syntax spans
-    // while +/- rows stay single-spanned by diff mode.
-    val language = if (isDiff) {
-        activeTab?.fullPath.orEmpty()
-    } else {
-        activeTab?.language?.takeIf { it.isNotBlank() } ?: activeTab?.fullPath.orEmpty()
-    }
-    val bodyText = remember(lines) { lines.joinToString("\n") }
+    // Callers pass the already-resolved language (diff path for diff
+    // bodies, tab language/path otherwise) and raw content.
+    val bodyText = remember(content) { content }
     val highlightedLines = rememberHighlightedLines(
         code = bodyText,
         language = language,
@@ -445,12 +511,12 @@ private fun FullViewCodeBody(
                 }
             }
         }
-    }
+	}
 }
 
 @Composable
 @Suppress("FunctionNaming")
-private fun FullViewLineRow(
+internal fun FullViewLineRow(
     number: Int,
     text: AnnotatedString,
     wrap: Boolean,

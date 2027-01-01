@@ -94,7 +94,6 @@
     <string name="tool_content">Содержимое</string>
     <string name="tool_collapse_details">Свернуть детали инструмента</string>
     <string name="tool_copied">Скопировано</string>
-    <string name="tool_copy_changes">Копировать изменения</string>
     <string name="tool_copy_output">Копировать результат команды</string>
     <string name="tool_copy_input">Копировать исходную команду</string>
     <string name="full_text_copy">Копировать текст</string>
@@ -112,7 +111,6 @@
     <string name="message_action_select">Выделить</string>
     <string name="tool_output_truncated">Вывод обрезан</string>
     <string name="drill_open_child">Открыть сессию субагента</string>
-    <string name="tool_copy_value">Копировать значение</string>
     <string name="tool_details">Детали</string>
     <string name="tool_earlier_lines">… %1$d строк ранее</string>
     <string name="tool_error">Ошибка</string>
@@ -124,11 +122,8 @@
     <string name="tool_no_output_grep">Совпадений не найдено</string>
     <string name="tool_no_output_read">Чтение файла…</string>
     <string name="tool_no_output_cancelled">Остановлено пользователем</string>
-    <string name="tool_output">Вывод</string>
-    <string name="tool_input">Команда</string>
     <string name="attach">Прикрепить</string>
     <string name="tool_close_full_view">Закрыть</string>
-    <string name="tool_full_view_title">%1$s · %2$s</string>
     <string name="tool_open_full_view">Открыть полностью</string>
     <string name="tool_truncated_earlier_lines">… %1$d строк ранее, показано %2$d из %3$d</string>
     <string name="tool_truncated_more_lines">… ещё %1$d строк, показано %2$d из %3$d</string>

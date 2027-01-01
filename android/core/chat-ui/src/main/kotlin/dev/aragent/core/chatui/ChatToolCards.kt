@@ -131,7 +131,6 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.SyntaxHighlighter
-import dev.aragent.core.ui.AragentCopyButton
 
 import dev.aragent.core.ui.FullScreenDialog
 import dev.aragent.core.ui.formatDuration
@@ -718,12 +717,6 @@ private const val IN_JOINER_LEN = 4
  *  remaining-width share of the spacer. */
 private const val HEADER_PREVIEW_WEIGHT = 2f
 
-/** Tools whose collapsed preview carries the mockup italic `in`
- *  connector (Glob/Grep/AST grep pattern-in-path previews). Bash and
- *  other generic tools render their command preview plain. */
-private fun previewUsesItalicInJoiner(toolName: String): Boolean =
-    toolName in setOf("glob", "grep", "ast_grep")
-
 /** True inside the flat expanded body of a [UnifiedBlockCard]: output
  *  slots render transparent (no `surfaceContainerHigh` fill over the
  *  nested body rail) unless a caller passes an explicit fill. */
@@ -750,17 +743,16 @@ internal fun SoftErrorBadge(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Collapsed error: 2dp strip under the header, excerpt lines, copy. */
+/** Collapsed error: 2dp strip under the header, excerpt lines.
+ *  No visible copy button (Att45 step 1): copying the error lives
+ *  only in the header long-press submenu. */
 @Composable
 @Suppress("FunctionNaming")
 private fun InlineErrorExcerpt(
     lines: List<String>,
-    copyDescription: String,
-    onCopy: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -768,39 +760,21 @@ private fun InlineErrorExcerpt(
                 .height(2.dp)
                 .background(MaterialTheme.colorScheme.error.copy(alpha = AragentAlpha.alpha75)),
         )
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = spacing.xs, end = spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = spacing.sm, top = spacing.xs, end = spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-            ) {
-                lines.forEach { line ->
-                    Text(
-                        text = line,
-                        style = AragentMono.label,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        softWrap = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            IconButton(
-                onClick = onCopy,
-                modifier = Modifier.size(dimens.chip),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.Outlined.ContentCopy,
-                    contentDescription = copyDescription,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(dimens.iconSm),
+            lines.forEach { line ->
+                Text(
+                    text = line,
+                    style = AragentMono.label,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -1097,9 +1071,8 @@ internal fun OneLinePreviewText(
  *  around arbitrary expanded content (diff, grep groups, todo list,
  *  ask answers, …). The slot paints the tonal `surfaceContainerLowest`
  *  background by default (callers pass [containerFill] transparent
- *  explicitly). When [copyText] is non-empty an icon-only copy action
- *  renders in the compartment's top-end header row (the command-card
- *  output compartment). */
+ *  explicitly). No visible copy button (Att45 step 1): copying lives
+ *  only in the header long-press submenu and the full-view header. */
 @Composable
 @Suppress("LongParameterList", "FunctionNaming", "LongMethod")
 internal fun OutputBlockSlot(
@@ -1110,12 +1083,9 @@ internal fun OutputBlockSlot(
     containerFill: Color? = null,
     softFollow: Boolean = false,
     stateKey: Any? = null,
-    copyText: String? = null,
-    copyDescription: String? = null,
     content: @Composable () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
     val slotFill = containerFill ?: MaterialTheme.colorScheme.surfaceContainerLowest
     val fadeColor = if (slotFill == Color.Transparent) {
         MaterialTheme.colorScheme.background
@@ -1128,26 +1098,11 @@ internal fun OutputBlockSlot(
         contentPadding = PaddingValues(
             start = spacing.md,
             end = spacing.md,
-            top = if (copyText.isNullOrEmpty()) spacing.md else spacing.xs,
+            top = spacing.md,
             bottom = spacing.md,
         ),
         containerFill = slotFill,
     ) {
-        if (!copyText.isNullOrEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = spacing.xxs),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                AragentCopyButton(
-                    text = copyText,
-                    contentDescription = copyDescription ?: stringResource(R.string.tool_copy_output),
-                    copiedDescription = stringResource(R.string.tool_copied),
-                    modifier = Modifier.size(dimens.chip),
-                )
-            }
-        }
         ScrollableBlockBody(
             modifier = Modifier.fillMaxWidth(),
             expanded = true,
@@ -1584,6 +1539,16 @@ fun ToolExecutionCard(
             fallback = outputFullText,
         )
     }
+    // Long-press submenu copy source for the error (Att45 step 1:
+    // the only copy surface besides the full-view header). Prefers
+    // the rendered error text; falls back to raw tool output.
+    val menuErrorText = remember(failed, denied, errorText, tool.output) {
+        if (failed || denied) {
+            errorText.ifBlank { tool.output }
+        } else {
+            ""
+        }
+    }
     val hasOutput = (when {
         denied -> errorText.isNotBlank()
         isAsk -> presentation.primaryText.isNotBlank()
@@ -1636,40 +1601,30 @@ fun ToolExecutionCard(
         null
     }
     val readHeaderPaths = readTargetLines.map(::toolReadTargetPath)
-    val collapsedHeaderInput: String? = when {
-        isAsk || isTodo -> null
-        // Collapsed multi-file Read: `<first> +<N-1>`.
-        isRead -> collapsedReadHeader(readHeaderPaths)
-        isEditFamily && !useMultiEdit -> singleEditPath
-        isWriteCard && isSingleWrite -> singleWritePath
-        isWriteMulti -> presentation.writeFiles.firstOrNull()?.path
-        useMultiEdit -> presentation.editFiles.firstOrNull()?.path
-        collapsedText.isNotBlank() -> collapsedText
-        else -> null
-    }
-    val expandedHeaderInput: String? = when {
+    // Att45 step 1: the header is frameless and never carries input
+    // text. The expanded input below is the only input surface; the
+    // collapsed header shows title + trailing chrome only.
+    val expandedInputLabel: String? = when {
         isAsk || isTodo -> null
         isRead -> if (readTargetLines.size > 1) {
             null
         } else {
-            readHeaderPaths.firstOrNull() ?: collapsedHeaderInput
+            readHeaderPaths.firstOrNull()
         }
         isEditFamily && !useMultiEdit -> singleEditPath
         isWriteCard && isSingleWrite -> singleWritePath
         isWriteMulti -> presentation.writeFiles.firstOrNull()?.path
         useMultiEdit -> presentation.editFiles.firstOrNull()?.path
         expandedText.isNotBlank() -> expandedText
-        else -> collapsedHeaderInput
+        else -> collapsedText.takeIf { it.isNotBlank() }
     }
-    val headerInputText = if (expanded) expandedHeaderInput else collapsedHeaderInput
-    val headerInputIsPath = isRead || isEditFamily || isWriteCard
     var readFullTab by rememberSaveable(tool.id + "-readtab") { mutableStateOf(0) }
     var outputOverflowMeasured by remember(tool.id) { mutableStateOf(false) }
-    val relocatedInputContent: (@Composable () -> Unit)? = when {
-        expandedHeaderInput.isNullOrBlank() -> null
+    val inputContent: (@Composable () -> Unit)? = when {
+        expandedInputLabel.isNullOrBlank() -> null
         isEditFamily || isWriteCard || isRead -> ({
             Text(
-                text = expandedHeaderInput,
+                text = expandedInputLabel,
                 style = AragentMono.label,
                 color = MaterialTheme.colorScheme.onSurface,
                 softWrap = true,
@@ -2353,13 +2308,26 @@ fun ToolExecutionCard(
         isRead -> readTargetLines.size
         else -> 1
     }
-    val hasHeaderExpandAction = !isTodo &&
+    val drillChildId = remember(canonicalToolName, tool.detailsJson) {
+        if (canonicalToolName == "task") tool.childSessionId() else null
+    }
+    val isTask = isTaskTool(canonicalToolName)
+    // `task` never opens the generic full view (Step 2.6): its only
+    // presentation is the native task card + child-session drill-in.
+    // With a child id the header expand opens that session directly;
+    // without one (running before the child id exists) no expand
+    // action shows at all, and every FullViewSheet branch below is
+    // suppressed for task regardless of the saved show*Full flags.
+    val allowGenericFullView = canOpenGenericFullView(canonicalToolName)
+    val hasHeaderExpandAction = !isTodo && allowGenericFullView &&
         (hasOutput || isRead || isWriteCard || useMultiEdit ||
             !presentation.diffLines.isNullOrEmpty() ||
             presentation.grepGroups.isNotEmpty() ||
             outputFullText.isNotBlank())
+    val taskHeaderExpandAction = isTask && drillChildId != null && openChildSession != null
     val onHeaderExpand: () -> Unit = {
         when {
+            taskHeaderExpandAction -> openChildSession(drillChildId, tool.taskRoleLabel())
             useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
             isEditFamily -> diffDialogPath = singleEditPath
             isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
@@ -2369,9 +2337,8 @@ fun ToolExecutionCard(
                 showReadFull = true
             }
             presentation.grepGroups.size > 1 -> showGrepFull = true
-            // Pair tools (bash/shell/eval) open the pair sheet
-            // input-first from the header; output-first stays
-            // reachable via the truncated-output expand.
+            // bash/shell/eval open the no-tabs input+output sheet
+            // (output stays reachable via the truncated-output expand).
             canonicalToolName == "bash" || canonicalToolName == "shell" ||
                 canonicalToolName == "eval" -> showInputFull = true
             else -> showOutputFull = true
@@ -2417,9 +2384,6 @@ fun ToolExecutionCard(
                 .filter { it.isNotEmpty() && it != "No files found matching pattern" },
         ).hiddenCount > 0
     }
-    val drillChildId = remember(canonicalToolName, tool.detailsJson) {
-        if (canonicalToolName == "task") tool.childSessionId() else null
-    }
     val inspectOnToggle = LocalToolInspectOnToggle.current
     val onCardToggle: () -> Unit = {
         runToolExpandToggle(
@@ -2439,14 +2403,6 @@ fun ToolExecutionCard(
             title = headerTitle,
             titleItalic = spec.titleItalic,
             metaPills = metaPills,
-            headerInputText = headerInputText,
-            headerInputLanguage = when (canonicalToolName) {
-                "bash", "shell" -> "Bash"
-                "eval" -> "Python"
-                else -> null
-            },
-            headerInputIsPath = headerInputIsPath,
-            headerInputItalicJoiner = previewUsesItalicInJoiner(canonicalToolName),
             onLongClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 menuExpanded = true
@@ -2470,19 +2426,15 @@ fun ToolExecutionCard(
             compactInputBottom = isOutlineRead,
             truncated = tool.truncated,
             outputTabCount = outputTabs,
-            hasHeaderExpandAction = hasHeaderExpandAction,
+            hasHeaderExpandAction = hasHeaderExpandAction || taskHeaderExpandAction,
             onHeaderExpand = onHeaderExpand,
-            inputContent = relocatedInputContent,
+            inputContent = inputContent,
             outputContent = { wrap -> expandedOutputContent(wrap) },
             showOutputWrapButton = showOutputWrapButton,
             onOutputOverflowChange = { outputOverflowMeasured = it },
         )
         if (collapsedErrorLines.isNotEmpty()) {
-            InlineErrorExcerpt(
-                lines = collapsedErrorLines,
-                copyDescription = stringResource(R.string.tool_copy_error),
-                onCopy = { copyText(errorExcerptSource) {} },
-            )
+            InlineErrorExcerpt(lines = collapsedErrorLines)
         }
         DropdownMenu(
             expanded = menuExpanded,
@@ -2502,18 +2454,38 @@ fun ToolExecutionCard(
                 enabled = menuOutputText.isNotEmpty(),
                 modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
             )
+            if (menuErrorText.isNotEmpty()) {
+                AragentMenuItem(
+                    text = stringResource(R.string.tool_copy_error),
+                    textStyle = MaterialTheme.typography.labelLarge,
+                    onClick = { copyText(menuErrorText) { menuExpanded = false } },
+                    enabled = true,
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                )
+            }
         }
-        if (multiDiffPath != null) {
+        if (allowGenericFullView && multiDiffPath != null) {
             val path = multiDiffPath.orEmpty()
             val files = presentation.editFiles
             val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
+            val multiEditTabs = fullViewShowsTabs(
+                canonicalToolName = canonicalToolName,
+                fileCount = fullViewFileCount(
+                    canonicalToolName = canonicalToolName,
+                    editFileCount = files.size,
+                    writeFileCount = presentation.writeFiles.size,
+                    grepGroupCount = presentation.grepGroups.size,
+                    readTargetCount = readTargetLines.size,
+                ),
+            )
             FullViewSheet(
                 toolTitle = displayName,
                 tabs = fullViewEditTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
+                config = FullViewConfig(showTabs = multiEditTabs),
             ) { multiDiffPath = null }
         }
-        if (showGrepFull && presentation.grepGroups.size > 1) {
+        if (allowGenericFullView && showGrepFull && presentation.grepGroups.size > 1) {
             val lastGroupIndex = presentation.grepGroups.lastIndex
             val tabs = presentation.grepGroups.mapIndexed { groupIndex, group ->
                 val body = group.matches.joinToString("\n") { match ->
@@ -2539,41 +2511,64 @@ fun ToolExecutionCard(
                 toolTitle = displayName,
                 tabs = tabs,
                 initialTab = 0,
+                config = FullViewConfig(
+                    showTabs = fullViewShowsTabs(
+                    canonicalToolName = canonicalToolName,
+                    fileCount = fullViewFileCount(
+                        canonicalToolName = canonicalToolName,
+                        editFileCount = presentation.editFiles.size,
+                        writeFileCount = presentation.writeFiles.size,
+                        grepGroupCount = presentation.grepGroups.size,
+                        readTargetCount = readTargetLines.size,
+                        ),
+                    ),
+                ),
             ) { showGrepFull = false }
         }
-        val openedFromOutput = showOutputFull && !showInputFull
-        // Command/Output pair tabs belong to canonical bash/eval only;
-        // every other tool renders a single output tab.
+        // Step 2: no Command/Output pair tabs. bash/shell/eval show
+        // the input block above the output body (single tab, no
+        // strip); every other tool shows its single output body.
+        // `task` is fully suppressed by [allowGenericFullView].
         val isPairFullTool = canonicalToolName == "bash" ||
             canonicalToolName == "shell" ||
             canonicalToolName == "eval"
-        val showPairFull = isPairFullTool &&
+        val showPairFull = allowGenericFullView && isPairFullTool &&
             ((showInputFull && expandedText.isNotBlank()) ||
                 (showOutputFull && outputFullText.isNotBlank()))
+        val showGenericOutputFull = allowGenericFullView && !isPairFullTool &&
+            showOutputFull && outputFullText.isNotBlank()
         if (showPairFull) {
-            val tabs = fullViewPairTabs(
-                FullViewPairSpec(
-                    input = expandedText,
-                    output = outputFullText,
-                    inputLabel = stringResource(R.string.tool_input),
-                    outputLabel = stringResource(R.string.tool_output),
+            val inputBlock = expandedText.takeIf { it.isNotBlank() }?.let { input ->
+                FullViewBlock(
+                    content = fullViewNormalizedContent(input),
+                    language = when (canonicalToolName) {
+                        "bash", "shell" -> "Bash"
+                        "eval" -> "Python"
+                        else -> ""
+                    },
                     defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
-                ),
+                )
+            }
+            val outputTab = FullViewTab(
+                title = displayName,
+                fullPath = displayName,
+                content = outputFullText,
+                defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
             )
             FullViewSheet(
                 toolTitle = displayName,
-                tabs = tabs,
-                initialTab = if (openedFromOutput) 1 else 0,
+                tabs = listOf(outputTab),
+                config = FullViewConfig(inputBlock = inputBlock, showTabs = false),
             ) {
                 showInputFull = false
                 showOutputFull = false
             }
-        } else if (!isPairFullTool && showOutputFull && outputFullText.isNotBlank()) {
+        } else if (showGenericOutputFull) {
             FullViewSheet(
                 toolTitle = displayName,
                 tabs = listOf(
                     FullViewTab(
-                        title = stringResource(R.string.tool_output),
+                        title = displayName,
                         fullPath = displayName,
                         content = outputFullText,
                         defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
@@ -2583,7 +2578,7 @@ fun ToolExecutionCard(
                 showOutputFull = false
             }
         }
-        if (showWriteFull && writeContent != null) {
+        if (allowGenericFullView && showWriteFull && writeContent != null) {
             val content = writeContent
             val path = singleWritePath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
             FullViewSheet(
@@ -2597,16 +2592,28 @@ fun ToolExecutionCard(
                 ),
             ) { showWriteFull = false }
         }
-        writeFullPath?.let { path ->
+        if (allowGenericFullView) writeFullPath?.let { path ->
             val files = presentation.writeFiles
             val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
             FullViewSheet(
                 toolTitle = displayName,
                 tabs = fullViewWriteTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
+                config = FullViewConfig(
+                    showTabs = fullViewShowsTabs(
+                    canonicalToolName = canonicalToolName,
+                    fileCount = fullViewFileCount(
+                        canonicalToolName = canonicalToolName,
+                        editFileCount = presentation.editFiles.size,
+                        writeFileCount = files.size,
+                        grepGroupCount = presentation.grepGroups.size,
+                        readTargetCount = readTargetLines.size,
+                        ),
+                    ),
+                ),
             ) { writeFullPath = null }
         }
-        if (showReadFull) {
+        if (allowGenericFullView && showReadFull) {
             val sectionCount = readSections.count { it.first != null }
             val notePathCount = NOTE_INTERPRETED_COUNT_REGEX
                 .find(presentation.primaryText.trimStart())?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -2649,12 +2656,24 @@ fun ToolExecutionCard(
                 toolTitle = displayName,
                 tabs = tabs,
                 initialTab = initialReadTab,
+                config = FullViewConfig(
+                    showTabs = fullViewShowsTabs(
+                    canonicalToolName = canonicalToolName,
+                    fileCount = fullViewFileCount(
+                        canonicalToolName = canonicalToolName,
+                        editFileCount = presentation.editFiles.size,
+                        writeFileCount = presentation.writeFiles.size,
+                        grepGroupCount = presentation.grepGroups.size,
+                        readTargetCount = tabs.size,
+                        ),
+                    ),
+                ),
             ) { showReadFull = false }
         }
         val dialogLines = diffDialogPath?.let { path ->
             presentation.editFiles.firstOrNull { it.path == path }?.diffLines ?: presentation.diffLines
         }
-        if (diffDialogPath != null && !dialogLines.isNullOrEmpty()) {
+        if (allowGenericFullView && diffDialogPath != null && !dialogLines.isNullOrEmpty()) {
             val path = diffDialogPath.orEmpty()
                 .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
             FullViewSheet(
@@ -3517,16 +3536,19 @@ fun DiffLinesView(
 
 /** Diff-first preview body for a pending tool call (approval card):
  *  synthesized diff when the args describe an edit, else the raw
- *  args under a label with copy action. Both forms sit on a tonal
- *  [Surface] in ONE output container (never an Input+Output label
- *  pair for the same payload), so the body wraps, scrolls within
- *  [LocalBlockMaxHeight], and offers the shared full-view viewer. */
+ *  args under a label. Both forms sit on a tonal [Surface] in ONE
+ *  output container (never an Input+Output label pair for the same
+ *  payload), so the body wraps, scrolls within [LocalBlockMaxHeight],
+ *  and offers the shared full-view viewer. No visible copy button
+ *  anywhere in tool UI (owner rule): copying lives only in the
+ *  long-press submenu and the full-view header. The `task` approval
+ *  preview never opens the generic full view ([canOpenGenericFullView]). */
 @Composable
+@Suppress("FunctionNaming")
 fun ApprovalArgsPreview(
     toolName: String,
     args: String,
     label: String,
-    copyDescription: String,
     modifier: Modifier = Modifier,
 ) {
     val factsLabels = rememberDetailsFactsLabels()
@@ -3541,12 +3563,8 @@ fun ApprovalArgsPreview(
         presentation.editFiles.firstOrNull()?.path ?: presentation.collapsedInput
     }
     var showFull by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
-    val copiedLabel = stringResource(R.string.tool_copied)
-    val approvalContext = LocalContext.current
     val viewerDescription = stringResource(R.string.tool_open_full_view)
-    val fullTitle = stringResource(R.string.tool_full_view_title, toolName, label)
+    val fullTitle = fullViewHeaderTitle(toolName, label)
     // Write payloads are code, never markdown (mono gate, see
     // [payloadUsesMarkdown]).
     val markdown = payloadUsesMarkdown(
@@ -3555,105 +3573,130 @@ fun ApprovalArgsPreview(
         expandedText = args,
         argsText = args,
     )
-    val canOpenFull = !lines.isNullOrEmpty() || args.isNotEmpty()
+    val canOpenFull = approvalPreviewCanOpenFull(
+        canonicalToolName = toolIdentity(toolName).canonicalName,
+        hasDiff = !lines.isNullOrEmpty(),
+        hasArgs = args.isNotEmpty(),
+    )
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                    .then(
-                        if (canOpenFull) {
-                            Modifier.clickable(
-                                onClickLabel = viewerDescription,
-                                role = Role.Button,
-                            ) { showFull = true }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(start = LocalAragentSpacingTokens.current.md),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-                if (args.isNotEmpty() && lines.isNullOrEmpty()) {
-                    AragentCopyButton(
-                        text = args,
-                        contentDescription = copyDescription,
-                    )
-                }
-            }
-        approvalArgsBody(lines = lines, args = args, markdown = markdown, language = diffLanguage)
+            ApprovalPreviewHeaderRow(
+                label = label,
+                canOpenFull = canOpenFull,
+                viewerDescription = viewerDescription,
+                onOpenFull = { showFull = true },
+            )
+            approvalArgsBody(lines = lines, args = args, markdown = markdown, language = diffLanguage)
         }
     }
-    if (showFull && (!lines.isNullOrEmpty() || args.isNotEmpty())) {
-        if (!lines.isNullOrEmpty()) {
-            FullScreenDialog(
-                title = fullTitle,
-                closeDescription = stringResource(R.string.diff_close),
-                onDismiss = { showFull = false },
-                headerActions = {
-                    IconButton(
-                        onClick = {
-                            clipboard.setText(
-                                AnnotatedString(
-                                    lines.orEmpty().joinToString("\n") { line ->
-                                        val sign = when (line.kind) {
-                                            DiffKind.Added -> "+"
-                                            DiffKind.Removed -> "-"
-                                            DiffKind.Context -> " "
-                                        }
-                                        sign + line.text
-                                    },
-                                ),
-                            )
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            Toast.makeText(approvalContext, copiedLabel, Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(LocalAragentDimensTokens.current.touchTarget),
-                    ) {
-                        Icon(
-                            imageVector = AragentIcons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.full_text_copy),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-                        )
-                    }
+    if (showFull && canOpenFull) {
+        ApprovalFullDialog(
+            spec = ApprovalFullSpec(
+                toolName = toolName,
+                args = args,
+                label = label,
+                lines = lines,
+                diffLanguage = diffLanguage,
+                markdown = markdown,
+                fullTitle = fullTitle,
+            ),
+            onDismiss = { showFull = false },
+        )
+    }
+}
+
+/** Label header row of [ApprovalArgsPreview]: tap opens the full
+ *  view when allowed; no visible copy button (owner rule). */
+@Composable
+@Suppress("FunctionNaming")
+private fun ApprovalPreviewHeaderRow(
+    label: String,
+    canOpenFull: Boolean,
+    viewerDescription: String,
+    onOpenFull: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+            .then(
+                if (canOpenFull) {
+                    Modifier.clickable(
+                        onClickLabel = viewerDescription,
+                        role = Role.Button,
+                    ) { onOpenFull() }
+                } else {
+                    Modifier
                 },
+            )
+            .padding(start = LocalAragentSpacingTokens.current.md),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+/** Payload for [ApprovalFullDialog] folded into one holder so the
+ *  dialog signature stays within parameter limits. */
+@Immutable
+private data class ApprovalFullSpec(
+    val toolName: String,
+    val args: String,
+    val label: String,
+    val lines: List<DiffLine>?,
+    val diffLanguage: String,
+    val markdown: Boolean,
+    val fullTitle: String,
+)
+
+/** Full-view dialog for [ApprovalArgsPreview]: diff dialog when diff
+ *  lines exist, else the shared [FullViewSheet] (header Copy retained;
+ *  no visible copy button in the preview itself). */
+@Composable
+@Suppress("FunctionNaming")
+private fun ApprovalFullDialog(
+    spec: ApprovalFullSpec,
+    onDismiss: () -> Unit,
+) {
+    if (!spec.lines.isNullOrEmpty()) {
+        FullScreenDialog(
+            title = spec.fullTitle,
+            closeDescription = stringResource(R.string.diff_close),
+            onDismiss = onDismiss,
+        ) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(LocalAragentSpacingTokens.current.lg),
             ) {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(LocalAragentSpacingTokens.current.lg),
-                ) {
-                    CompositionLocalProvider(LocalDiffLanguage provides diffLanguage) {
-                        DiffLinesView(lines = lines.orEmpty(), foldContext = false)
-                    }
+                CompositionLocalProvider(LocalDiffLanguage provides spec.diffLanguage) {
+                    DiffLinesView(lines = spec.lines.orEmpty(), foldContext = false)
                 }
             }
-        } else {
-            FullViewSheet(
-                toolTitle = toolName,
-                tabs = listOf(
-                    FullViewTab(
-                        title = label,
-                        fullPath = label,
-                        content = args,
-                        language = if (markdown) "markdown" else "",
-                        defaultWrap = !fullViewDefaultsNoWrap(toolName),
-                    ),
-                ),
-            ) { showFull = false }
         }
+    } else {
+        FullViewSheet(
+            toolTitle = spec.toolName,
+            tabs = listOf(
+                FullViewTab(
+                    title = spec.label,
+                    fullPath = spec.label,
+                    content = spec.args,
+                    language = if (spec.markdown) "markdown" else "",
+                    defaultWrap = !fullViewDefaultsNoWrap(spec.toolName),
+                ),
+            ),
+            onDismiss = onDismiss,
+        )
     }
 }
 

@@ -54,28 +54,6 @@ class FullViewTabsTest {
         assertTrue(tabs.all { it.isDiff && it.language == "diff" })
     }
 
-    @Test
-    fun bashPairTabsSplitCommandAndResultWithoutEmptyTabs() {
-        val tabs = fullViewPairTabs(
-            FullViewPairSpec(
-                input = "echo hi\necho bye\n",
-                output = "hi\nbye\n",
-                inputLabel = "Command",
-                outputLabel = "Result",
-                defaultWrap = false,
-            ),
-        )
-        assertEquals(listOf("Command", "Result"), tabs.map { it.title })
-        assertEquals(listOf("echo hi\necho bye", "hi\nbye"), tabs.map { it.content })
-        assertTrue(tabs.none { it.defaultWrap })
-        assertTrue(tabs.none { it.content.startsWith("\n") || it.content.endsWith("\n") || "\n\n" in it.content })
-
-        val outputOnly = fullViewPairTabs(FullViewPairSpec("", "out\n", "Command", "Result"))
-        assertEquals(listOf("Result"), outputOnly.map { it.title })
-        val inputOnly = fullViewPairTabs(FullViewPairSpec("echo one\n", "", "Command", "Result"))
-        assertEquals(listOf("Command"), inputOnly.map { it.title })
-        assertTrue(fullViewPairTabs(FullViewPairSpec("\n", "  \n", "Command", "Result")).isEmpty())
-    }
 
     @Test
     fun gutterDigitsFollowMaxDisplayedLineNumber() {
@@ -111,11 +89,85 @@ class FullViewTabsTest {
     }
 
     @Test
-    fun tabPositionIsOneBasedAndHiddenForSingleTab() {
-        assertEquals("", fullViewTabPosition(0, 0))
-        assertEquals("", fullViewTabPosition(0, 1))
-        assertEquals("1/2", fullViewTabPosition(0, 2))
-        assertEquals("2/3", fullViewTabPosition(1, 3))
+    fun taskApprovalPreviewNeverOpensFullView() {
+        // Review fix (P1): the approval preview for `task` must not
+        // open even the diff dialog; non-task tools keep opening.
+        assertFalse(
+            approvalPreviewCanOpenFull(canonicalToolName = "task", hasDiff = true, hasArgs = true),
+        )
+        assertFalse(
+            approvalPreviewCanOpenFull(canonicalToolName = "task", hasDiff = false, hasArgs = true),
+        )
+        assertTrue(
+            approvalPreviewCanOpenFull(canonicalToolName = "edit", hasDiff = true, hasArgs = false),
+        )
+        assertTrue(
+            approvalPreviewCanOpenFull(canonicalToolName = "bash", hasDiff = false, hasArgs = true),
+        )
+        assertFalse(
+            approvalPreviewCanOpenFull(canonicalToolName = "bash", hasDiff = false, hasArgs = false),
+        )
+    }
+
+    @Test
+    fun taskSurfacesNeverMapToGenericFullView() {
+        // Step 2.6: `task` (running or settled) never opens the
+        // generic sheet, never creates tabs, and its file count is
+        // pinned to 1 regardless of family counts.
+        assertTrue(isTaskTool("task"))
+        assertFalse(isTaskTool("bash"))
+        assertFalse(canOpenGenericFullView("task"))
+        assertTrue(canOpenGenericFullView("read"))
+        assertTrue(canOpenGenericFullView("bash"))
+        assertEquals(
+            1,
+            fullViewFileCount(
+                canonicalToolName = "task",
+                editFileCount = 3,
+                writeFileCount = 3,
+                grepGroupCount = 3,
+                readTargetCount = 3,
+            ),
+        )
+        assertFalse(fullViewShowsTabs("task", fileCount = 3))
+    }
+
+    @Test
+    fun tabsOnlyForMultiFileTools() {
+        // Step 2.4: shells/eval and single-file families never show
+        // tabs; multi-file read/write/edit/grep do.
+        assertFalse(fullViewShowsTabs("bash", fileCount = 3))
+        assertFalse(fullViewShowsTabs("shell", fileCount = 3))
+        assertFalse(fullViewShowsTabs("eval", fileCount = 3))
+        assertFalse(fullViewShowsTabs("read", fileCount = 1))
+        assertFalse(fullViewShowsTabs("write", fileCount = 1))
+        assertFalse(fullViewShowsTabs("edit", fileCount = 1))
+        assertFalse(fullViewShowsTabs("grep", fileCount = 1))
+        assertTrue(fullViewShowsTabs("read", fileCount = 2))
+        assertTrue(fullViewShowsTabs("write", fileCount = 2))
+        assertTrue(fullViewShowsTabs("edit", fileCount = 2))
+        assertTrue(fullViewShowsTabs("apply_patch", fileCount = 2))
+        assertTrue(fullViewShowsTabs("ast_edit", fileCount = 2))
+        assertTrue(fullViewShowsTabs("grep", fileCount = 2))
+        assertTrue(fullViewShowsTabs("ast_grep", fileCount = 2))
+        assertEquals(
+            3,
+            fullViewFileCount("grep", editFileCount = 0, writeFileCount = 0,
+                grepGroupCount = 3, readTargetCount = 0),
+        )
+        assertEquals(
+            1,
+            fullViewFileCount("bash", editFileCount = 9, writeFileCount = 9,
+                grepGroupCount = 9, readTargetCount = 9),
+        )
+    }
+
+    @Test
+    fun headerTitleIsPathOrToolWithoutDotSeparator() {
+        assertEquals("src/A.kt", fullViewHeaderTitle("Read", "src/A.kt"))
+        assertEquals("Read", fullViewHeaderTitle("Read", ""))
+        assertEquals("Bash", fullViewHeaderTitle("Bash", "  "))
+        assertFalse(fullViewHeaderTitle("Bash", "src/A.kt").contains("·"))
     }
 
     @Test

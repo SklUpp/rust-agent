@@ -198,10 +198,6 @@ internal fun fullViewEditTabs(
     )
 }
 
-/** One-based tab position label (`2/3`); empty for untabbed sheets. */
-internal fun fullViewTabPosition(active: Int, count: Int): String =
-    if (count <= 1) "" else "${active + 1}/$count"
-
 /** Active tab clamped to the tab range (null for an empty sheet). */
 internal fun fullViewActiveTab(tabs: List<FullViewTab>, active: Int): FullViewTab? {
     if (tabs.isEmpty()) return null
@@ -238,45 +234,73 @@ internal fun fullViewContentLines(content: String): List<String> =
 internal fun fullViewNormalizedContent(text: String): String =
     fullViewContentLines(text).joinToString("\n")
 
-/** Input/output sides for [fullViewPairTabs]. */
-@Immutable
-internal data class FullViewPairSpec(
-    val input: String,
-    val output: String,
-    val inputLabel: String,
-    val outputLabel: String,
-    val inputLanguage: String = "",
-    val defaultWrap: Boolean = true,
+/** True for the subagent (`task`) canonical tool: it never opens the
+ *  generic full-view sheet in any state (running or settled) — its
+ *  only presentation is the native task card plus child-session
+ *  drill-in. Pure. */
+internal fun isTaskTool(canonicalToolName: String): Boolean =
+    canonicalToolName == "task"
+
+/** Whether [canonicalToolName] may open the generic full-view sheet
+ *  at all. `task` is excluded unconditionally. Pure. */
+internal fun canOpenGenericFullView(canonicalToolName: String): Boolean =
+    !isTaskTool(canonicalToolName)
+
+/** Tools whose full view may show a file tab strip: only tools that
+ *  can invoke multiple files simultaneously (multi-file read/write/
+ *  edit/apply_patch/ast_edit, multi-file grep/ast_grep groups).
+ *  bash/shell/eval, single-file tools, single grep and `task` never
+ *  create tabs. Pure. */
+private val MULTI_FILE_FULL_VIEW_TOOLS = setOf(
+    "read",
+    "write",
+    "edit",
+    "apply_patch",
+    "ast_edit",
+    "grep",
+    "ast_grep",
 )
 
-/**
- * Command/Result tabs for shell-family and eval full views, pure: an
- * empty side never produces a tab, so a single non-empty side renders
- * with no tab strip (and two sides become Command/Result tabs).
- */
-internal fun fullViewPairTabs(spec: FullViewPairSpec): List<FullViewTab> {
-    val tabs = ArrayList<FullViewTab>(2)
-    val inputContent = fullViewNormalizedContent(spec.input)
-    if (inputContent.isNotBlank()) {
-        tabs += FullViewTab(
-            title = spec.inputLabel,
-            fullPath = spec.inputLabel,
-            content = inputContent,
-            language = spec.inputLanguage,
-            defaultWrap = spec.defaultWrap,
-        )
-    }
-    val outputContent = fullViewNormalizedContent(spec.output)
-    if (outputContent.isNotBlank()) {
-        tabs += FullViewTab(
-            title = spec.outputLabel,
-            fullPath = spec.outputLabel,
-            content = outputContent,
-            defaultWrap = spec.defaultWrap,
-        )
-    }
-    return tabs
+/** File count driving the full-view tab strip for one call: the
+ *  simultaneous-file count of its family (edit files / write files /
+ *  grep groups / read targets), 1 for everything else (including
+ *  `task`). Pure. */
+internal fun fullViewFileCount(
+    canonicalToolName: String,
+    editFileCount: Int,
+    writeFileCount: Int,
+    grepGroupCount: Int,
+    readTargetCount: Int,
+): Int = when {
+    isTaskTool(canonicalToolName) -> 1
+    canonicalToolName == "edit" ||
+        canonicalToolName == "apply_patch" ||
+        canonicalToolName == "ast_edit" -> editFileCount.coerceAtLeast(1)
+    canonicalToolName == "write" -> writeFileCount.coerceAtLeast(1)
+    canonicalToolName == "grep" ||
+        canonicalToolName == "ast_grep" -> grepGroupCount.coerceAtLeast(1)
+    canonicalToolName == "read" -> readTargetCount.coerceAtLeast(1)
+    else -> 1
 }
+
+/** Whether the full view shows a tab strip: a multi-file tool with
+ *  more than one simultaneous file. Pure. */
+internal fun fullViewShowsTabs(canonicalToolName: String, fileCount: Int): Boolean =
+    fileCount > 1 && canonicalToolName in MULTI_FILE_FULL_VIEW_TOOLS
+
+/** Full-view header title: the active file path when present, else
+ *  the tool title — never a joined `tool · path` string. Pure. */
+internal fun fullViewHeaderTitle(toolTitle: String, activePath: String): String =
+    activePath.takeIf { it.isNotBlank() } ?: toolTitle
+
+/** Whether the approval preview may open its full-view dialog: only
+ *  non-`task` tools with diff lines or args. Pure (unit-testable
+ *  without compose); `task` is excluded via [canOpenGenericFullView]. */
+internal fun approvalPreviewCanOpenFull(
+    canonicalToolName: String,
+    hasDiff: Boolean,
+    hasArgs: Boolean,
+): Boolean = canOpenGenericFullView(canonicalToolName) && (hasDiff || hasArgs)
 
 /** First line number carried by a read target/path (`src/A.kt:10-55` → 10). */
 internal fun fullViewStartLineOf(path: String): Int {

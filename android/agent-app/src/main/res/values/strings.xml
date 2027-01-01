@@ -193,7 +193,6 @@
     <string name="approval_required">Approval required</string>
     <string name="approval_call_id_label">Call ID</string>
     <string name="approval_args_label">Arguments</string>
-    <string name="approval_copy_args">Copy arguments</string>
     <string name="approval_allow">Allow</string>
     <string name="approval_deny">Deny</string>
     <string name="approval_allow_always">Allow always</string>

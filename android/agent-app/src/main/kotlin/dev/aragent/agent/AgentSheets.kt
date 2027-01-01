@@ -538,7 +538,6 @@ internal fun ApprovalCard(
                     toolName = approval.tool,
                     args = approval.args,
                     label = stringResource(R.string.approval_args_label),
-                    copyDescription = stringResource(R.string.approval_copy_args),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

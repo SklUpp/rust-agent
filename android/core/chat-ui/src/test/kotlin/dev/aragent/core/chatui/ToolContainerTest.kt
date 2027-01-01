@@ -7,20 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToolContainerTest {
-    // ---- header layout decision (real measured widths) ----
+    // ---- header layout decision (output-side arrow verdict only) ----
 
     @Test
     fun headerLayoutFitsWithoutArrow() {
         val decision = computeToolHeaderLayout(
-            totalWidthPx = 600f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 100f,
-            hasInput = true,
             outputOverflows = false,
             truncated = false,
             tabCount = 1,
@@ -28,23 +19,12 @@ class ToolContainerTest {
             expanded = false,
         )
         assertFalse(decision.showExpandArrow)
-        assertFalse(decision.inputOverflows)
-        assertFalse(decision.relocateInputToCompartment)
     }
 
     @Test
     fun headerLayoutShowsArrowForOutputOverflowTruncationAndTabs() {
         // Wave 1.1: the FullView arrow is expanded-only.
         fun decide(output: Boolean, truncated: Boolean, tabs: Int) = computeToolHeaderLayout(
-            totalWidthPx = 600f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 100f,
-            hasInput = true,
             outputOverflows = output,
             truncated = truncated,
             tabCount = tabs,
@@ -60,18 +40,8 @@ class ToolContainerTest {
     @Test
     fun headerLayoutHidesArrowWhenCollapsedEvenWithOverflow() {
         // Wave 1.1: never on collapsed rows — not for output overflow,
-        // truncation, tabs, or a header input that does not fit; and
-        // the collapsed slot is not narrowed by a phantom arrow.
+        // truncation, or tabs.
         val decision = computeToolHeaderLayout(
-            totalWidthPx = 300f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 100f,
-            hasInput = true,
             outputOverflows = true,
             truncated = true,
             tabCount = 3,
@@ -79,140 +49,17 @@ class ToolContainerTest {
             expanded = false,
         )
         assertFalse(decision.showExpandArrow)
-        assertEquals(100f, decision.inputAvailablePx, 0.01f)
-        assertFalse(decision.inputOverflows)
     }
 
     @Test
     fun headerLayoutHidesArrowWithoutExpandAction() {
         val decision = computeToolHeaderLayout(
-            totalWidthPx = 300f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 14f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 400f,
-            hasInput = true,
             outputOverflows = true,
             truncated = true,
             tabCount = 3,
             hasExpandAction = false,
             expanded = true,
         )
-        assertFalse(decision.showExpandArrow)
-        assertTrue(decision.inputOverflows)
-    }
-
-    @Test
-    fun headerLayoutRelocatesInputWhenExpandedItOverflows() {
-        val collapsed = computeToolHeaderLayout(
-            totalWidthPx = 320f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 100f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 500f,
-            hasInput = true,
-            outputOverflows = false,
-            truncated = false,
-            tabCount = 1,
-            hasExpandAction = true,
-            expanded = false,
-        )
-        val expanded = computeToolHeaderLayout(
-            totalWidthPx = 320f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 100f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 500f,
-            hasInput = true,
-            outputOverflows = false,
-            truncated = false,
-            tabCount = 1,
-            hasExpandAction = true,
-            expanded = true,
-        )
-        assertTrue(collapsed.inputOverflows)
-        // Wave 1.1: collapsed rows never show the arrow.
-        assertFalse(collapsed.showExpandArrow)
-        assertFalse(collapsed.relocateInputToCompartment)
-        assertTrue(expanded.relocateInputToCompartment)
-    }
-
-    @Test
-    fun headerLayoutKeepsFittingExpandedInputInHeader() {
-        val decision = computeToolHeaderLayout(
-            totalWidthPx = 600f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 100f,
-            hasInput = true,
-            outputOverflows = true,
-            truncated = false,
-            tabCount = 1,
-            hasExpandAction = true,
-            expanded = true,
-        )
-        assertTrue(decision.showExpandArrow)
-        assertFalse(decision.inputOverflows)
-        assertFalse(decision.relocateInputToCompartment)
-    }
-
-    @Test
-    fun headerLayoutDeductsArrowWidthBeforeFinalOverflowVerdict() {
-        val withoutArrow = computeToolHeaderLayout(
-            totalWidthPx = 300f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 100f,
-            hasInput = true,
-            outputOverflows = true,
-            truncated = false,
-            tabCount = 1,
-            hasExpandAction = true,
-            expanded = true,
-        )
-        // base = 60 + 80 + 48 + 3 gaps (12) = 200 -> 100 slot; arrow adds 52
-        // so the remaining slot is 48 and the 100px input overflows.
-        assertTrue(withoutArrow.showExpandArrow)
-        assertEquals(48f, withoutArrow.inputAvailablePx, 0.01f)
-        assertTrue(withoutArrow.inputOverflows)
-    }
-
-    @Test
-    fun headerLayoutWithoutInputDoesNotOverflow() {
-        val decision = computeToolHeaderLayout(
-            totalWidthPx = 300f,
-            titleWidthPx = 60f,
-            spinnerWidthPx = 0f,
-            trailingWidthPx = 80f,
-            chevronWidthPx = 48f,
-            arrowWidthPx = 48f,
-            gapPx = 4f,
-            inputIntrinsicWidthPx = 0f,
-            hasInput = false,
-            outputOverflows = false,
-            truncated = false,
-            tabCount = 1,
-            hasExpandAction = true,
-            expanded = false,
-        )
-        assertFalse(decision.inputOverflows)
         assertFalse(decision.showExpandArrow)
     }
 
@@ -274,15 +121,6 @@ class ToolContainerTest {
     }
 
     // ---- multi-file Read header / outline gutter / Glob cap (wave 1.2) ----
-
-    @Test
-    fun collapsedMultiReadHeaderShowsFirstPlusRest() {
-        assertEquals("a.kt +2", collapsedReadHeader(listOf("a.kt", "b.kt", "c.kt")))
-        assertEquals("a.kt +1", collapsedReadHeader(listOf("a.kt", "b.kt")))
-        assertEquals("a.kt", collapsedReadHeader(listOf("a.kt")))
-        assertNull(collapsedReadHeader(emptyList()))
-        assertNull(collapsedReadHeader(listOf("")))
-    }
 
     @Test
     fun outlineReadsHideSyntheticGutter() {

@@ -43,7 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,18 +84,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
@@ -118,7 +111,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
-import kotlin.math.roundToInt
 
 /** Height ceiling for the expanded input compartment (~120dp): long
  *  commands/args scroll inside it and hand the gesture back to the feed
@@ -171,20 +163,12 @@ private val TOOL_WRAP_ICON_SIZE: Dp = 14.dp
 /** Muted alpha for the OFF wrap chip (container, border and glyph). */
 private const val TOOL_WRAP_OFF_ALPHA = 0.55f
 
-/** Collapsed one-line tool row height. */
-private val TOOL_COLLAPSED_HEADER_HEIGHT: Dp = 36.dp
-
 /** Min line length for the floating Wrap button. */
 internal const val TOOL_WRAP_LONG_LINE_MIN_CHARS = 64
 
 /** Maximum share of the header width the tool name may occupy before
  *  ellipsizing; keeps room for input and meta pills on 360dp. */
 private const val TOOL_HEADER_TITLE_MAX_FRACTION = 0.45f
-
-private const val TOOL_HEADER_GAP_COUNT_FALLBACK = 1
-
-/** Length of the ` in ` joiner (space + word + space) in header input. */
-private const val TOOL_HEADER_IN_JOINER_LEN = 4
 
 /** Syntax shade alphas: keyword 100%, string/number 72%, comment 48%. */
 private const val SYNTAX_STRING_ALPHA = 0.72f
@@ -206,68 +190,33 @@ private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
  */
 val LocalToolInspectOnToggle = compositionLocalOf<(() -> Unit)?> { null }
 
-/** Result of the one-pass header layout measurement: whether the dynamic
- *  FullView arrow shows, whether the header input overflows its real
- *  measured slot, the exact slot width, and whether an expanded input
- *  must move into the top input compartment. */
+/** Result of the header layout decision: whether the dynamic FullView
+ *  arrow shows. Att45 step 1 removed the header-input slot entirely
+ *  (the header never renders input text), so the verdict comes
+ *  solely from the output side. */
 @Immutable
 internal data class ToolHeaderLayoutDecision(
     val showExpandArrow: Boolean,
-    val headerOverflow: Boolean,
-    val inputOverflows: Boolean,
-    val inputAvailablePx: Float,
-    val relocateInputToCompartment: Boolean,
 )
 
 /**
- * Pure header layout decision over REAL measured widths (TextMeasurer):
- * title, spinner, trailing pills/badges/drill action, chevron, arrow and
- * the gap rhythm. The FullView arrow shows only on expanded cards
- * with real overflow (never collapsed); its width is deducted first.
- * When expanded and the input still does not fit one line, the
- * whole input relocates to the top input compartment instead of being
- * clipped in the header.
+ * Pure header layout decision: the header never renders input text,
+ * so the FullView arrow shows only on expanded cards with a real
+ * output-side overflow (measured output overflow, truncation, or
+ * multiple output tabs) and an expand action — never on collapsed
+ * rows, never without the action.
  */
-@Suppress("LongParameterList")
 internal fun computeToolHeaderLayout(
-    totalWidthPx: Float,
-    titleWidthPx: Float,
-    spinnerWidthPx: Float,
-    trailingWidthPx: Float,
-    chevronWidthPx: Float,
-    arrowWidthPx: Float,
-    gapPx: Float,
-    inputIntrinsicWidthPx: Float,
-    hasInput: Boolean,
     outputOverflows: Boolean,
     truncated: Boolean,
     tabCount: Int,
     hasExpandAction: Boolean,
     expanded: Boolean,
-): ToolHeaderLayoutDecision {
-    val leftCount = 1 + if (spinnerWidthPx > 0f) 1 else 0
-    val rightCount = 1 + if (trailingWidthPx > 0f) 1 else 0
-    // The input slot (or its zero-width spacer) is always one child, so
-    // the gap rhythm stays stable between collapsed and expanded states.
-    val baseChildren = leftCount + TOOL_HEADER_GAP_COUNT_FALLBACK + rightCount
-    val baseGaps = (baseChildren - 1).coerceAtLeast(0) * gapPx
-    val baseFixed = titleWidthPx + spinnerWidthPx + trailingWidthPx + chevronWidthPx + baseGaps
-    val availableNoArrow = (totalWidthPx - baseFixed).coerceAtLeast(0f)
-    val overflowNoArrow = hasInput && inputIntrinsicWidthPx > availableNoArrow
-    val explicitOverflow = outputOverflows || truncated || tabCount > 1
-    val headerOverflow = overflowNoArrow || explicitOverflow
-    val showArrow = expanded && hasExpandAction && headerOverflow
-    val arrowExtra = if (showArrow) arrowWidthPx + gapPx else 0f
-    val available = (availableNoArrow - arrowExtra).coerceAtLeast(0f)
-    val inputOverflows = hasInput && inputIntrinsicWidthPx > available
-    return ToolHeaderLayoutDecision(
-        showExpandArrow = showArrow,
-        headerOverflow = headerOverflow,
-        inputOverflows = inputOverflows,
-        inputAvailablePx = available,
-        relocateInputToCompartment = expanded && hasInput && inputOverflows,
+): ToolHeaderLayoutDecision =
+    ToolHeaderLayoutDecision(
+        showExpandArrow = expanded && hasExpandAction &&
+            (outputOverflows || truncated || tabCount > 1),
     )
-}
 
 /** Width of one meta pill from REAL measured text width plus the pill's
  *  own padding/icon geometry (matches [ToolMetaPill]). Pure/testable. */
@@ -434,13 +383,6 @@ internal fun readLinesCarryOwnRanges(lines: List<String>): Boolean =
 internal fun readShouldHideGutter(target: String?, lines: List<String>): Boolean =
     isOutlineReadTarget(target.orEmpty()) || readLinesCarryOwnRanges(lines)
 
-/** Collapsed multi-read header: first path plus `+<N-1>`. */
-internal fun collapsedReadHeader(paths: List<String>): String? = when {
-    paths.isEmpty() -> null
-    paths.size == 1 -> paths[0].takeIf { it.isNotBlank() }
-    else -> "${paths[0]} +${paths.size - 1}"
-}
-
 /** True while the body can still scroll forward. */
 internal fun scrollCanShowBottomFade(scrollValue: Int, scrollMaxValue: Int): Boolean =
     scrollMaxValue > 0 && scrollValue < scrollMaxValue
@@ -482,14 +424,18 @@ internal fun taskCurrentToolFromProgress(partialOutput: String): String? {
 }
 
 /**
- * Unified tool container (PLAN.md Supplement 7 wave 1.2):
- * - one outlineVariant border, radius 8dp, around header + input + output;
- * - unified header (no tool icon, dim bold tool name, normal-brightness
- *   input, meta pills right, dynamic header-only FullView arrow, chevron);
- * - input compartment: no own fill, always wraps, ~120dp ceiling;
- * - output compartment: tonal fill, muted text, ~232dp ceiling, floating
- *   Wrap toggle, fading scrollbars, real nested scroll;
- * - the same 1dp border divides input and output (no black gap).
+ * Unified tool container (Att45 step 1):
+ * - frameless header row (no border/clip around header + body; dim
+ *   bold tool name, meta pills / warning / drill / FullView arrow /
+ *   chevron right-aligned, long-press menu trigger, 48dp targets);
+ *   the header never renders input text;
+ * - expanded input compartment: own rounded `surfaceContainerLow`
+ *   container below the header, always wraps, ~120dp ceiling;
+ * - expanded output compartment: own rounded `surfaceContainerLow`
+ *   container below the input, ~232dp ceiling, floating Wrap toggle,
+ *   fading scrollbars, real nested scroll; gap separates the two
+ *   containers instead of a shared border;
+ * - collapsed renders the header only.
  */
 @Composable
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod")
@@ -500,10 +446,6 @@ internal fun ToolContainer(
     title: String,
     titleItalic: Boolean = false,
     metaPills: List<MetaPillSegment> = emptyList(),
-    headerInputText: String? = null,
-    headerInputLanguage: String? = null,
-    headerInputIsPath: Boolean = false,
-    headerInputItalicJoiner: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     running: Boolean = false,
     warningBadge: Int = 0,
@@ -525,39 +467,29 @@ internal fun ToolContainer(
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val density = LocalDensity.current
-    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
-    val outline = MaterialTheme.colorScheme.outlineVariant
     var measuredOutputOverflow by remember(toolKey) { mutableStateOf(false) }
     var outputWrap by rememberSaveable(toolKey) { mutableStateOf(initialOutputWrap) }
     val taskRawTool by rememberThrottledTaskTool(progress = taskProgress, running = taskRunning)
     val taskToolLabel = if (taskRunning) taskRawTool?.let(::toolDisplayName) else null
     val effectiveOutputOverflow = outputOverflows || (expanded && measuredOutputOverflow)
+    val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val startPaddingPx = with(density) { spacing.md.toPx() }
         val contentWidthPx = with(density) { maxWidth.toPx() } - startPaddingPx
         val layout = rememberToolHeaderLayout(
             totalWidthPx = contentWidthPx.coerceAtLeast(0f),
-            title = title,
-            titleItalic = titleItalic,
-            running = running,
-            inputText = headerInputText,
-            metaPills = metaPills,
-            taskCurrentTool = taskToolLabel,
-            warningBadge = warningBadge,
-            hasDrill = onDrillClick != null,
             outputOverflows = effectiveOutputOverflow,
             truncated = truncated,
             tabCount = outputTabCount,
             hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
             expanded = expanded,
         )
-        // Frameless when collapsed; hairline only when expanded.
+        // Frameless column (Att45 step 1): the header row stands alone
+        // with no border/clip; the expanded input and output each sit
+        // in their own rounded tonal container below it, gap-separated.
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .then(if (expanded) Modifier.border(1.dp, outline, shape) else Modifier),
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
             ToolHeader(
                 layout = layout.decision,
@@ -567,10 +499,6 @@ internal fun ToolContainer(
                 expanded = expanded,
                 onToggle = onToggle,
                 onLongClick = onLongClick,
-                inputText = headerInputText,
-                inputLanguage = headerInputLanguage,
-                inputIsPath = headerInputIsPath,
-                inputItalicJoiner = headerInputItalicJoiner,
                 metaPills = metaPills,
                 taskCurrentTool = taskToolLabel,
                 warningBadge = warningBadge,
@@ -581,30 +509,11 @@ internal fun ToolContainer(
                 running = running,
             )
             if (expanded) {
-                val relocated = layout.decision.relocateInputToCompartment
-                if (relocated) {
+                if (inputContent != null) {
                     ToolInputCompartment(compactBottom = compactInputBottom) {
-                        if (inputContent != null) {
-                            inputContent()
-                        } else if (headerInputText != null) {
-                            val input = headerInputText
-                            val language = headerInputLanguage
-                            val annotated: AnnotatedString = if (language != null) {
-                                rememberHighlightedInputText(input, language)
-                            } else {
-                                AnnotatedString(input)
-                            }
-                            Text(
-                                text = annotated,
-                                style = AragentMono.label,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                softWrap = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
+                        inputContent()
                     }
                 }
-                HorizontalDivider(color = outline, thickness = 1.dp)
                 ToolOutputCompartment(
                     wrap = outputWrap,
                     showWrapButton = showOutputWrapButton,
@@ -631,14 +540,6 @@ private data class ToolHeaderLayout(
 @Suppress("CyclomaticComplexMethod", "LongParameterList", "LongMethod")
 private fun rememberToolHeaderLayout(
     totalWidthPx: Float,
-    title: String,
-    titleItalic: Boolean,
-    running: Boolean,
-    inputText: String?,
-    metaPills: List<MetaPillSegment>,
-    taskCurrentTool: String?,
-    warningBadge: Int,
-    hasDrill: Boolean,
     outputOverflows: Boolean,
     truncated: Boolean,
     tabCount: Int,
@@ -646,118 +547,21 @@ private fun rememberToolHeaderLayout(
     expanded: Boolean,
 ): ToolHeaderLayout {
     val density = LocalDensity.current
-    val measurer = rememberTextMeasurer()
-    val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
-    val adjustment = systemFontWeightAdjustment()
-    val labelMediumStyle = MaterialTheme.typography.labelMedium
-    val monoLabelStyle = AragentMono.label
     return remember(
         totalWidthPx,
-        title,
-        titleItalic,
-        running,
-        inputText,
-        metaPills,
-        taskCurrentTool,
-        warningBadge,
-        hasDrill,
         outputOverflows,
         truncated,
         tabCount,
         hasExpandAction,
         expanded,
         density,
-        measurer,
-        spacing,
-        dimens,
-        adjustment,
-        labelMediumStyle,
-        monoLabelStyle,
     ) {
-        val titleStyle = labelMediumStyle.copy(
-            fontWeight = normalizedFontWeight(
-                if (titleItalic) FontWeight.Normal else FontWeight.SemiBold,
-                adjustment,
-            ),
-            fontStyle = if (titleItalic) FontStyle.Italic else FontStyle.Normal,
-        )
-        val pillStyle = monoLabelStyle.tnum
-        val warningStyle = labelMediumStyle
+        // Title cap from the measured width; pill/trailing widths are
+        // no longer folded into an input slot (header has no input),
+        // so they are not measured here — pills render at natural
+        // width and the title ellipsizes against the cap.
         val titleMaxWidthPx = totalWidthPx * TOOL_HEADER_TITLE_MAX_FRACTION
-        val gapPx = with(density) { spacing.xs.toPx() }
-        val densePx = with(density) { spacing.dense.toPx() }
-        val pillIconPx = with(density) { META_PILL_ICON_SIZE.toPx() }
-        val activityIndicatorPx = with(density) { TASK_ACTIVITY_INDICATOR_SIZE.toPx() }
-        val touchPx = with(density) { dimens.touchTarget.toPx() }
-        val spinnerPx = if (running) with(density) { dimens.iconSm.toPx() } else 0f
-        fun widthOf(text: String, style: TextStyle, maxWidthPx: Float? = null): Float {
-            if (text.isEmpty()) return 0f
-            val constraints = if (maxWidthPx != null && maxWidthPx.isFinite()) {
-                Constraints(maxWidth = maxWidthPx.roundToInt().coerceAtLeast(0))
-            } else {
-                Constraints()
-            }
-            return measurer.measure(
-                text = AnnotatedString(text),
-                style = style,
-                overflow = TextOverflow.Clip,
-                softWrap = false,
-                maxLines = 1,
-                constraints = constraints,
-            ).size.width.toFloat()
-        }
-        val titleWidthPx = widthOf(title, titleStyle, titleMaxWidthPx)
-        val pillWidths = metaPills.map { pill ->
-            val text = metaPillTruncate(pill.text, META_PILL_MAX_CHARS)
-            val icon = pill.icon
-            metaPillWidthPx(
-                textWidthPx = widthOf(text, pillStyle),
-                hasIcon = icon != null && metaPillIconVector(icon) != null,
-                horizontalPaddingPx = densePx,
-                iconSizePx = pillIconPx,
-                iconGapPx = gapPx,
-            )
-        }
-        var pillsRowWidth = pillWidths.sum() + gapPx * (pillWidths.size - 1).coerceAtLeast(0)
-        if (taskCurrentTool != null) {
-            val activityWidth = metaPillWidthPx(
-                textWidthPx = widthOf(taskCurrentTool, pillStyle),
-                hasIcon = true,
-                horizontalPaddingPx = densePx,
-                iconSizePx = activityIndicatorPx,
-                iconGapPx = gapPx,
-            )
-            val activityGap = if (pillWidths.isNotEmpty()) gapPx else 0f
-            val separatorWidthPx = if (pillWidths.isNotEmpty()) {
-                widthOf("|", labelMediumStyle) + gapPx
-            } else {
-                0f
-            }
-            pillsRowWidth += activityGap + separatorWidthPx + activityWidth
-        }
-        val warningWidthPx = if (warningBadge > 0) widthOf("⚠ $warningBadge", warningStyle) else 0f
-        val trailingParts = buildList {
-            if (warningWidthPx > 0f) add(warningWidthPx)
-            if (hasDrill) add(touchPx)
-            if (pillsRowWidth > 0f) add(pillsRowWidth)
-        }
-        val trailingWidthPx = trailingParts.sum() + gapPx * (trailingParts.size - 1).coerceAtLeast(0)
-        val inputWidthPx = when {
-            inputText == null -> 0f
-            inputText.contains('\n') -> Float.POSITIVE_INFINITY
-            else -> widthOf(inputText, monoLabelStyle)
-        }
         val decision = computeToolHeaderLayout(
-            totalWidthPx = totalWidthPx,
-            titleWidthPx = titleWidthPx,
-            spinnerWidthPx = spinnerPx,
-            trailingWidthPx = trailingWidthPx,
-            chevronWidthPx = touchPx,
-            arrowWidthPx = touchPx,
-            gapPx = gapPx,
-            inputIntrinsicWidthPx = inputWidthPx,
-            hasInput = inputText != null,
             outputOverflows = outputOverflows,
             truncated = truncated,
             tabCount = tabCount,
@@ -780,10 +584,6 @@ private fun ToolHeader(
     expanded: Boolean,
     onToggle: () -> Unit,
     onLongClick: (() -> Unit)?,
-    inputText: String?,
-    inputLanguage: String?,
-    inputIsPath: Boolean,
-    inputItalicJoiner: Boolean,
     metaPills: List<MetaPillSegment>,
     taskCurrentTool: String?,
     warningBadge: Int,
@@ -795,8 +595,6 @@ private fun ToolHeader(
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val toggleWithHaptic: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -813,39 +611,12 @@ private fun ToolHeader(
     val expandDescription = stringResource(
         if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
     )
-    val showHeaderInput = inputText != null &&
-        !layout.relocateInputToCompartment &&
-        layout.inputAvailablePx > 0f
     val showDrill = onDrillClick != null
-    val displayedInput = remember(
-        inputText,
-        inputIsPath,
-        layout.inputOverflows,
-        layout.inputAvailablePx,
-        measurer,
-        density,
-    ) {
-        val raw = inputText ?: return@remember null
-        if (!inputIsPath || !layout.inputOverflows) {
-            raw
-        } else {
-            val maxPx = layout.inputAvailablePx
-            segmentStartTruncateKeepingExtension(raw) { candidate ->
-                measurer.measure(
-                    text = AnnotatedString(candidate),
-                    style = AragentMono.label,
-                    overflow = TextOverflow.Clip,
-                    softWrap = false,
-                    maxLines = 1,
-                    constraints = Constraints(),
-                ).size.width <= maxPx
-            }
-        }
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TOOL_COLLAPSED_HEADER_HEIGHT)
+            .minimumInteractiveComponentSize()
+            .heightIn(min = dimens.touchTarget)
             .combinedClickable(
                 onClick = toggleWithHaptic,
                 onLongClick = onLongClick,
@@ -871,24 +642,7 @@ private fun ToolHeader(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = titleMaxWidth),
         )
-        if (showHeaderInput && displayedInput != null) {
-            val annotated = rememberHeaderInputText(
-                text = displayedInput,
-                language = inputLanguage,
-                italicInJoiner = inputItalicJoiner,
-            )
-            Text(
-                text = annotated,
-                style = AragentMono.label,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            Spacer(modifier = Modifier.weight(1f))
-        }
+        Spacer(modifier = Modifier.weight(1f))
         val hasTrailing = warningBadge > 0 || showDrill ||
             metaPills.isNotEmpty() || taskCurrentTool != null
         if (hasTrailing) {
@@ -942,50 +696,12 @@ private fun ToolHeader(
         IconButton(
             onClick = toggleWithHaptic,
             modifier = Modifier
-                .size(TOOL_COLLAPSED_HEADER_HEIGHT)
+                .size(dimens.touchTarget)
                 .semantics { contentDescription = expandDescription },
         ) {
             ChevronGlyph(expanded = expanded)
         }
     }
-}
-
-private fun headerInputAnnotated(text: String, italicInJoiner: Boolean): AnnotatedString {
-    val inIndex = if (italicInJoiner) text.indexOf(" in ") else -1
-    if (inIndex < 0) return AnnotatedString(text)
-    return buildAnnotatedString {
-        append(text.substring(0, inIndex + 1))
-        withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-            append("in")
-        }
-        append(text.substring(inIndex + TOOL_HEADER_IN_JOINER_LEN))
-    }
-}
-
-/** Header input text: highlighted asynchronously only when the card
- *  declares a syntax language; every other tool keeps the plain/italic
- *  header annotation path. */
-@Composable
-private fun rememberHeaderInputText(
-    text: String,
-    language: String?,
-    italicInJoiner: Boolean,
-): AnnotatedString = if (language == null) {
-    remember(text, italicInJoiner) { headerInputAnnotated(text, italicInJoiner) }
-} else {
-    rememberHighlightedInputText(text, language)
-}
-
-/** Single-string async highlight for tool input (Bash/Eval): plain first
- *  frame, tokenization on Dispatchers.Default. */
-@Composable
-private fun rememberHighlightedInputText(text: String, language: String): AnnotatedString {
-    val palette = rememberSyntaxPalette()
-    return key(text, language, palette) {
-        produceState<AnnotatedString>(initialValue = AnnotatedString(text)) {
-            value = SyntaxHighlighter.highlight(text, language, palette)
-        }
-    }.value
 }
 
 @Composable
@@ -1099,17 +815,28 @@ private fun ToolInputCompartment(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    ToolScrollableContent(
-        maxHeight = TOOL_INPUT_MAX_HEIGHT,
-        wrap = true,
-        contentPadding = PaddingValues(
-            start = spacing.md,
-            end = spacing.md,
-            top = spacing.sm,
-            bottom = if (compactBottom) TOOL_OUTLINE_INPUT_BOTTOM_PADDING else spacing.sm,
-        ),
-        content = content,
-    )
+    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
+    // Own tonal container (Att45 step 1): the input never shares a
+    // frame with the header above or the output below it.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
+    ) {
+        ToolScrollableContent(
+            maxHeight = TOOL_INPUT_MAX_HEIGHT,
+            wrap = true,
+            bottomFadeColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentPadding = PaddingValues(
+                start = spacing.md,
+                end = spacing.md,
+                top = spacing.sm,
+                bottom = if (compactBottom) TOOL_OUTLINE_INPUT_BOTTOM_PADDING else spacing.sm,
+            ),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -1122,10 +849,14 @@ private fun ToolOutputCompartment(
 ) {
     val spacing = LocalAragentSpacingTokens.current
     val reduceMotion = rememberReduceMotion()
+    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
+    // Own tonal container (Att45 step 1): rounded corners + fill,
+    // separated from the header/input above instead of one shared frame.
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, shape),
     ) {
         ToolScrollableContent(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,

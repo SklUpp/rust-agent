@@ -184,7 +184,6 @@
     <string name="approval_required">Нужно подтверждение</string>
     <string name="approval_call_id_label">ID вызова</string>
     <string name="approval_args_label">Аргументы</string>
-    <string name="approval_copy_args">Копировать аргументы</string>
     <string name="approval_allow">Разрешить</string>
     <string name="approval_deny">Запретить</string>
     <string name="approval_allow_always">Разрешать всегда</string>
