@@ -369,19 +369,13 @@ impl MemoryStore {
 		with_path_lock(&path, || {
 			let mut connection = Connection::open(&path)?;
 			connection.busy_timeout(std::time::Duration::from_secs(5))?;
-			let journal_mode: String =
-				connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-			if !journal_mode.eq_ignore_ascii_case("wal") {
-				return Err(MemoryStoreError::Schema(format!(
-					"memory store journal mode is {journal_mode}, expected wal"
-				)));
-			}
-			connection.pragma_update(None, "synchronous", "FULL")?;
-			connection.pragma_update(None, "foreign_keys", "ON")?;
 			// Read the creation-time vacuum mode BEFORE trying to set
-			// INCREMENTAL: the pragma only takes effect before the first
-			// CREATE TABLE, and the pre-read decides whether a one-time
-			// VACUUM rebuild is needed for an existing database below.
+			// INCREMENTAL: the pragma only takes effect on an empty
+			// database before the first write — and switching to WAL
+			// already writes page 1 — so the read, the pragma and the
+			// schema probe must all run before `journal_mode=WAL`. The
+			// pre-read decides whether a one-time VACUUM rebuild is
+			// needed for an existing database below.
 			let auto_vacuum_before: i64 =
 				connection.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))?;
 			let table_count_before: i64 = connection.query_row(
@@ -392,6 +386,15 @@ impl MemoryStore {
 			// Incremental auto-vacuum: deleted rows (TTL cleanup) release
 			// pages in bounded steps instead of a full-file VACUUM.
 			connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+			let journal_mode: String =
+				connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+			if !journal_mode.eq_ignore_ascii_case("wal") {
+				return Err(MemoryStoreError::Schema(format!(
+					"memory store journal mode is {journal_mode}, expected wal"
+				)));
+			}
+			connection.pragma_update(None, "synchronous", "FULL")?;
+			connection.pragma_update(None, "foreign_keys", "ON")?;
 			initialize(&mut connection)?;
 			// Existing non-empty databases keep their creation-time vacuum
 			// mode (the pragma above is a no-op for them), so rebuild once

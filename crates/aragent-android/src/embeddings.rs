@@ -33,8 +33,8 @@
 //!
 //! Construction happens once at host startup from the effective
 //! [`AppConfig`]; `embeddings.*` are `Forbid` in project config and
-//! `NextSession` globally, so a live config reload does not swap the
-//! port mid-process (the next host startup picks up the new values).
+//! `Restart`-scoped globally, so a live config reload does not swap the
+//! port mid-process (the next process start picks up the new values).
 
 use std::{
 	sync::{
