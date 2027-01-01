@@ -544,6 +544,30 @@ impl MemoryStore {
 	/// vector must be computed by the caller outside any SQLite transaction;
 	/// this method only opens one short write transaction for the row.
 	pub fn put_embedding(&self, memory_id: &str, model: &str, vector: &[f32]) -> MemoryResult<()> {
+		self.put_embedding_checked(memory_id, model, vector, None)
+	}
+
+	/// Like [`Self::put_embedding`] but skips the write when the current
+	/// body no longer equals `expected_body`: a newer edit owns the
+	/// embedding (and may already have invalidated or replaced it), so a
+	/// vector computed from an older body must not be stored.
+	pub(crate) fn put_embedding_if_body_unchanged(
+		&self,
+		memory_id: &str,
+		model: &str,
+		vector: &[f32],
+		expected_body: &str,
+	) -> MemoryResult<()> {
+		self.put_embedding_checked(memory_id, model, vector, Some(expected_body))
+	}
+
+	fn put_embedding_checked(
+		&self,
+		memory_id: &str,
+		model: &str,
+		vector: &[f32],
+		expected_body: Option<&str>,
+	) -> MemoryResult<()> {
 		let memory_id = normalize_record_id(memory_id)?;
 		let model = model.trim();
 		if model.is_empty() {
@@ -559,11 +583,18 @@ impl MemoryStore {
 		with_path_lock(&self.path, || {
 			let mut guard = self.lock();
 			let transaction = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-			let exists: Option<i64> = transaction
-				.query_row("SELECT 1 FROM memories WHERE id = ?1", params![memory_id], |row| row.get(0))
+			let current_body: Option<String> = transaction
+				.query_row("SELECT body FROM memories WHERE id = ?1", params![memory_id], |row| {
+					row.get(0)
+				})
 				.optional()?;
-			if exists.is_none() {
+			let Some(current_body) = current_body else {
 				return Err(MemoryStoreError::NotFound("memory record not found".to_string()));
+			};
+			if let Some(expected) = expected_body
+				&& current_body.as_str() != expected
+			{
+				return Ok(());
 			}
 			transaction.execute(
 				"INSERT INTO memory_embeddings (memory_id, model, dim, embedding, created_at) VALUES \
@@ -840,6 +871,22 @@ impl MemoryStore {
 		body: Option<&str>,
 		confidence: Option<f64>,
 	) -> MemoryResult<MemoryRecord> {
+		self
+			.edit_visible_with_change(id, cwd, body, confidence)
+			.map(|(record, _)| record)
+	}
+
+	/// Like [`Self::edit_visible`], additionally reporting whether the
+	/// stored body changed in this transaction (callback-free single-pass:
+	/// callers that re-embed use the transactional result instead of a
+	/// racy pre-read; importance-only/unchanged edits return `false`).
+	pub(crate) fn edit_visible_with_change(
+		&self,
+		id: &str,
+		cwd: Option<&str>,
+		body: Option<&str>,
+		confidence: Option<f64>,
+	) -> MemoryResult<(MemoryRecord, bool)> {
 		let id = normalize_record_id(id)?;
 		if body.is_none() && confidence.is_none() {
 			return Err(MemoryStoreError::Validation(
@@ -926,7 +973,7 @@ impl MemoryStore {
 			let record = load_record(&transaction, &id)?
 				.ok_or_else(|| MemoryStoreError::NotFound("memory record not found".to_string()))?;
 			transaction.commit()?;
-			Ok(record)
+			Ok((record, body_changed))
 		})
 	}
 
@@ -2310,21 +2357,14 @@ impl MemoryPort for SqliteMemoryPort {
 							"importance must be a finite number in 0.0..=1.0",
 						));
 					}
-					// Capture the pre-edit body so an unchanged body can
-					// skip the re-embed below (its embedding stays valid).
-					// A failed pre-read is ignored: `edit_visible` then
-					// surfaces the authoritative not-found/visibility error.
-					let previous_body = store
-						.get_visible(&id, cwd.as_deref())
-						.ok()
-						.map(|record| record.body);
-					let record = store
-						.edit_visible(&id, cwd.as_deref(), content.as_deref(), importance)
+					// Body-change detection comes from the edit
+					// transaction itself (no racy pre-read): an unchanged
+					// body or importance-only edit keeps its embedding.
+					let (record, body_changed) = store
+						.edit_visible_with_change(&id, cwd.as_deref(), content.as_deref(), importance)
 						.map_err(port_error)?;
-					let changed =
-						content.is_some() && previous_body.as_deref() != Some(record.body.as_str());
-					let pending_embed = if changed {
-						Some((record.id.clone(), embedding_document_text(&record)))
+					let pending_embed = if body_changed {
+						Some((record.id.clone(), record.body.clone(), embedding_document_text(&record)))
 					} else {
 						None
 					};
@@ -2360,7 +2400,7 @@ impl MemoryPort for SqliteMemoryPort {
 		// the edited record would drop out of semantic recall. Failures,
 		// timeouts and cancellation never roll the edit back; the record
 		// simply keeps the invalidated (no-embedding) state.
-		if let Some((record_id, text)) = pending_embed
+		if let Some((record_id, expected_body, text)) = pending_embed
 			&& !is_cancelled(&cancel)
 			&& let Some(info) = self.embeddings.info()
 		{
@@ -2377,7 +2417,12 @@ impl MemoryPort for SqliteMemoryPort {
 				let model = info.model;
 				let _ = self
 					.run_blocking(move |store| {
-						let _ = store.put_embedding(&record_id, &model, &vectors[0]);
+						let _ = store.put_embedding_if_body_unchanged(
+							&record_id,
+							&model,
+							&vectors[0],
+							&expected_body,
+						);
 						Ok(())
 					})
 					.await;
@@ -3277,6 +3322,40 @@ mod tests {
 		let tied = rrf_merge(&ids(&["x"]), &ids(&["y"]), 10);
 		assert_eq!(tied, vec!["x", "y"]);
 		assert!(rrf_merge(&fts, &semantic, 0).is_empty());
+	}
+
+	#[test]
+	fn guarded_put_embedding_skips_stale_body_snapshot() {
+		let store = MemoryStore::open_in_memory().expect("memory store");
+		let record = store
+			.add(&input(Scope::User, None, "alpha rocket"))
+			.expect("add");
+		let (edited, changed) = store
+			.edit_visible_with_change(&record.id, None, Some("beta ocean"), None)
+			.expect("edit");
+		assert!(changed);
+		store
+			.put_embedding_if_body_unchanged(&edited.id, "m1", &[1.0, 0.0], "beta ocean")
+			.expect("fresh guarded embedding");
+		let stored = store
+			.load_visible_embeddings(None, "m1")
+			.expect("load")
+			.expect("under caps");
+		assert_eq!(stored.len(), 1);
+		// A later edit invalidates the embedding; a guarded put carrying
+		// the old body snapshot must not resurrect the stale vector.
+		let (newer, changed_again) = store
+			.edit_visible_with_change(&edited.id, None, Some("gamma satellite"), None)
+			.expect("second edit");
+		assert!(changed_again);
+		store
+			.put_embedding_if_body_unchanged(&newer.id, "m1", &[0.0, 1.0], "beta ocean")
+			.expect("stale guarded put skipped");
+		let stored = store
+			.load_visible_embeddings(None, "m1")
+			.expect("load")
+			.expect("under caps");
+		assert!(stored.is_empty(), "stale vector must not be stored: {stored:?}");
 	}
 
 	#[test]
