@@ -635,6 +635,7 @@ impl McpHost {
 		ConnectOptions {
 			url_policy,
 			budget: self.global.to_tool_budget(),
+			config_trust: Some(self.trust.clone()),
 			..ConnectOptions::default()
 		}
 	}
@@ -760,6 +761,7 @@ impl McpHost {
 	async fn ensure_connected(
 		&mut self,
 		id: &str,
+		allow_untrusted: bool,
 	) -> Result<Option<Vec<ToolDescriptor>>, McpHostError> {
 		let (config, pins) = {
 			let state = self
@@ -771,7 +773,13 @@ impl McpHost {
 			}
 			(state.config.clone(), self.pins.get(id).cloned().unwrap_or_default())
 		};
-		let options = self.build_connect_options();
+		let mut options = self.build_connect_options();
+		// The explicit `trust` flow has already verified the exact
+		// snapshot hash above but records trust only after listing
+		// succeeds, so its connect must bypass the registry preflight.
+		if allow_untrusted {
+			options.skip_config_trust = true;
+		}
 		let provider = self.token_provider.as_deref();
 		match McpClient::connect(&config, &options, provider).await {
 			Ok(mut client) => {
@@ -852,7 +860,7 @@ impl McpHost {
 			}
 			return;
 		}
-		let listed = match self.ensure_connected(id).await {
+		let listed = match self.ensure_connected(id, false).await {
 			Ok(Some(tools)) => Some(tools),
 			Ok(None) => {
 				let Some(client) = self.take_client(id) else {
@@ -996,7 +1004,7 @@ impl McpHost {
 		if expected_hash.trim() != current {
 			return Err(McpHostError::TrustHashMismatch);
 		}
-		let tools = match self.ensure_connected(server).await? {
+		let tools = match self.ensure_connected(server, true).await? {
 			Some(tools) => tools,
 			None => {
 				let Some(client) = self.take_client(server) else {
@@ -1105,7 +1113,9 @@ impl McpHost {
 		if denied == Some(true) {
 			return Err(McpHostError::ToolDenied(bounded(format!("{server}:{raw_tool}"))));
 		}
-		let _ = self.ensure_connected(server).await?;
+		if let Some(tools) = self.ensure_connected(server, false).await? {
+			self.ingest(server, &tools);
+		}
 		check_cancelled(cancelled)?;
 		let Some(client) = self.take_client(server) else {
 			return Err(McpHostError::Connect("server is not connected".to_owned()));
