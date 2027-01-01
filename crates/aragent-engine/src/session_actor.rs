@@ -2556,11 +2556,10 @@ impl SessionActor {
 					error:               execution.error.clone(),
 					truncated:           execution.truncated,
 					// Executor flag (web/MCP tools set it), plus the
-					// name-based rule so a future `mcp__*` executor
-					// taints even if it forgets the builder.
+					// name-based rule: failed external calls may still
+					// carry server error bodies, so taint on any outcome.
 					external_content:    execution.external_content
-						|| (execution.ok
-							&& crate::text_safety::is_external_content_tool_name(&call.name)),
+						|| crate::text_safety::is_external_content_tool_name(&call.name),
 					edit_context_before: execution.edit_context_before.clone(),
 					edit_context_after:  execution.edit_context_after.clone(),
 					details:             execution.details.clone(),

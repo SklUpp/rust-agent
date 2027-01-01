@@ -88,17 +88,15 @@ pub fn is_external_content_tool_name(name: &str) -> bool {
 
 /// Whether one journaled tool result marks its session tainted: the
 /// durable `external_content` flag, or — for journals written before
-/// the flag existed — a successful result from an external-content
-/// tool name. Failed results never taint (they carry no fetched
-/// body).
+/// the flag existed — any result from an external-content tool name
+/// (failed calls may still carry server error bodies).
 #[must_use]
 pub fn tool_result_is_external_content(data: &ToolResultData) -> bool {
 	data.external_content
-		|| (data.ok
-			&& data
-				.name
-				.as_deref()
-				.is_some_and(is_external_content_tool_name))
+		|| data
+			.name
+			.as_deref()
+			.is_some_and(is_external_content_tool_name)
 }
 
 /// Deterministic taint recompute over a journal prefix: true when
@@ -198,7 +196,7 @@ mod tests {
 		assert!(tool_result_is_external_content(&result("web_fetch", true, false)));
 		assert!(tool_result_is_external_content(&result("mcp__s__t", true, false)));
 		assert!(tool_result_is_external_content(&result("read", true, true)));
-		assert!(!tool_result_is_external_content(&result("web_fetch", false, false)));
+		assert!(tool_result_is_external_content(&result("web_fetch", false, false)));
 		assert!(!tool_result_is_external_content(&result("read", true, false)));
 	}
 

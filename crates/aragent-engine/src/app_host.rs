@@ -1787,13 +1787,14 @@ impl AppHost {
 	) -> Result<SessionSnapshot> {
 		let opened = self.store.open_writer(session_id).await?;
 		let OpenedSession { header, events, writer, corrupt } = opened;
+		let forked_from_seq = header.forked_from_seq;
 		// Single forward pass over the journal: history, interrupted
 		// markers (suppressed at/below the fork boundary, where the cut
 		// turn/call was unfinished by construction), turn summaries,
 		// timeline, stats, todo phases, last model/usage/compaction,
 		// and the replay watermark (pre-projection: the timeline
 		// undercounts merged/synthetic rows).
-		let fold = crate::ports::fold_open_session(&events, header.forked_from_seq);
+		let fold = crate::ports::fold_open_session(&events, forked_from_seq);
 		let crate::ports::OpenSessionFold {
 			history: folded_history,
 			interrupted_calls,
@@ -2069,7 +2070,7 @@ impl AppHost {
 			.lock()
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
-		actor.seed_masked_artifacts_with_fork(&events, header.forked_from_seq);
+		actor.seed_masked_artifacts_with_fork(&events, forked_from_seq);
 		// ATT-45 7.3: exact taint recompute from the full journal
 		// (overrides the history-scan estimate from `SessionActor::new`).
 		actor.seed_external_content_taint(&events);

@@ -65,7 +65,7 @@ fn successful_external_result_taints_stickily_and_seeds_from_journal() {
 	assert!(legacy.external_content_tainted, "legacy mcp__* success taints by name");
 	let mut failed_only = test_actor(&[]);
 	failed_only.seed_external_content_taint(&[tool_result(1, "web_search", false, false)]);
-	assert!(!failed_only.external_content_tainted, "failed fetch carries no body");
+	assert!(failed_only.external_content_tainted, "failed external call taints conservatively");
 	let mut local_only = test_actor(&[]);
 	local_only.seed_external_content_taint(&[tool_result(1, "read", true, false)]);
 	assert!(!local_only.external_content_tainted, "local reads never taint");
@@ -170,7 +170,7 @@ async fn rewind_before_fetch_untaints_and_rewind_after_keeps_taint() {
 }
 
 #[tokio::test]
-async fn append_tool_result_failed_external_name_taints_only_with_explicit_flag() {
+async fn append_tool_result_failed_external_name_taints() {
 	let events = Arc::new(Mutex::new(Vec::new()));
 	let mut actor = rewind_test_actor("s-taint-append", Arc::clone(&events));
 	let cancel = tokio::sync::watch::channel(false).1;
@@ -181,14 +181,14 @@ async fn append_tool_result_failed_external_name_taints_only_with_explicit_flag(
 		thought_signature: None,
 	};
 
-	// Failed external-name call whose error was generated locally carries
-	// no external body; the ok gate keeps it from tainting permanently.
+	// Any outcome of an external-content tool name taints conservatively:
+	// even a local/transport failure can echo upstream error bodies.
 	let local_failure = ToolExecution::failed(ApiError::internal("blocked before fetch"));
 	actor
 		.append_tool_result("t1", &call("c-local"), &local_failure, false, &cancel)
 		.await
 		.expect("append local failure");
-	assert!(!actor.external_content_tainted, "locally generated failure error must not taint");
+	assert!(actor.external_content_tainted, "failed external call must taint");
 
 	// A failure that explicitly carries external server content still
 	// taints even with ok=false.

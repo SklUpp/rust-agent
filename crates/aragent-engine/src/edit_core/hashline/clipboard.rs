@@ -450,7 +450,7 @@ mod tests {
 		let mut clipboard = Clipboard {
 			named:             BTreeMap::from([("big".to_string(), vec![
 				"line".to_string();
-				super::parser::MAX_CLIPBOARD_PASTED_LINES
+				super::super::parser::MAX_CLIPBOARD_PASTED_LINES
 					+ 1
 			])]),
 			lines:             None,

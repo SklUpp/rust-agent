@@ -206,8 +206,19 @@ fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
 		return classify_ipv4(ip);
 	}
 	// Teredo 2001::/32 tunneling prefix: never a direct MCP endpoint.
-	if segments[0] == 0x2001 && segments[1] == 0 {
-		return HostClass::NonRoutable;
+	if segments[0] == 0x2001 {
+		// Teredo 2001::/32, benchmarking 2001:2::/48, ORCHID
+		// 2001:10::/28, and ORCHIDv2 2001:20::/28 are never public
+		// MCP endpoints (parity with Android web_fetch).
+		if segments[1] == 0 {
+			return HostClass::NonRoutable;
+		}
+		if segments[1] == 0x0002 && segments[2] == 0 {
+			return HostClass::NonRoutable;
+		}
+		if (segments[1] & 0xfff0) == 0x0010 || (segments[1] & 0xfff0) == 0x0020 {
+			return HostClass::NonRoutable;
+		}
 	}
 	HostClass::Public
 }
@@ -515,6 +526,19 @@ mod tests {
 		// Deprecated site-local fec0::/10 is non-routable.
 		assert_eq!(
 			check("https://[fec0::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		// 2001:2::/48, 2001:10::/28, 2001:20::/28 parity with web_fetch.
+		assert_eq!(
+			check("https://[2001:2::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert_eq!(
+			check("https://[2001:10::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert_eq!(
+			check("https://[2001:20::1]/mcp", &dev),
 			Err(UrlValidationError::NonRoutableRejected)
 		);
 	}

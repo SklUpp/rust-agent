@@ -10,8 +10,6 @@ yanked = "deny"
 ignore = [
     # Unmaintained crate with no safe upstream replacement in Cargo.lock.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained upstream with no drop-in patch release yet" },
-    # Bundled SQLite < 3.54.0 -wal page-size bug requires major rusqlite 0.33 -> 0.41 upgrade.
-    { id = "RUSTSEC-2026-0459", reason = "aragent opens only local 0700/0600 SQLite DBs; major rusqlite 0.41 upgrade tracked separately" },
 ]
 
 [licenses]

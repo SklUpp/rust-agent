@@ -223,13 +223,13 @@ impl Tool for McpToolProxy {
 				return Err(ApiError::invalid_request("mcp tool result exceeds maximum size"));
 			}
 			if outcome.is_error {
-				// Server-reported errors carry no fetched body:
-				// never taint on them (the journal fold keys taint
-				// on success + external_content).
+				// Server-reported error bodies are external content too:
+				// mark them so the journal and reopen recompute taint.
 				return Ok(ToolExecution::failed(ApiError::new(
 					crate::domain::ErrorCode::CommandFailed,
 					cleaned,
-				)));
+				))
+				.with_external_content(true));
 			}
 			let max = ctx.limits.max_output_bytes;
 			let (content, truncated) = crate::output_sink::bound_output(
@@ -592,7 +592,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn execute_error_outcome_is_failed_without_taint() {
+	async fn execute_error_outcome_is_failed_and_tainted() {
 		let port = Arc::new(FakeMcpPort {
 			content:  "boom".to_string(),
 			is_error: true,
@@ -606,7 +606,7 @@ mod tests {
 			.await
 			.expect("execution");
 		assert!(!execution.ok);
-		assert!(!execution.external_content, "error outcomes never taint");
+		assert!(execution.external_content, "server error bodies taint");
 	}
 
 	#[tokio::test]

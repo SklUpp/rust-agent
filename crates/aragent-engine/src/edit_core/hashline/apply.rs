@@ -1377,6 +1377,9 @@ fn repair_boundary_variants(
 	let mut ambiguous_group: Option<(u32, u32)> = None;
 	let mut i = 0usize;
 	while i < edits.len() {
+		if token.is_some_and(is_cancelled) {
+			return Err(APPLY_CANCELLED.to_string());
+		}
 		if let Some(group) = find_replacement_group(edits, i) {
 			let (variants, is_ambiguous) =
 				build_group_variants(&group, edits, file_lines, path, baseline_parses);
