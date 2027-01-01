@@ -929,6 +929,10 @@ internal class AndroidAgentRuntime(
             configRpcSupport.onConfigReloadReport = value
         }
 
+    override fun setConfigReloadListener(listener: ((JsonObject?) -> Unit)?) {
+        onConfigReloadReport = listener
+    }
+
     override suspend fun configPatch(toml: String): JsonObject? =
         configRpcSupport.configPatch(toml)
 

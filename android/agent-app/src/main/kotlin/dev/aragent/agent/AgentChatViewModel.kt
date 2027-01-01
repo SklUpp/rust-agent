@@ -1809,7 +1809,7 @@ class AgentChatViewModel(
         // Route every runtime config.patch result into the pending
         // badge state (badges render only for AtCompaction/
         // NextSession pending keys; Live patches leave them-empty).
-        (runtime as? AndroidAgentRuntime)?.onConfigReloadReport = { result ->
+        runtime.setConfigReloadListener { result ->
             acceptConfigReloadReport(result)
         }
         viewModelScope.launch {

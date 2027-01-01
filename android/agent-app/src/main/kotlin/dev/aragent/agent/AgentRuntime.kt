@@ -172,4 +172,8 @@ interface AgentRuntime {
      * not acknowledge it with an `ok` result envelope.
      */
     suspend fun trustProjectHooks(sessionId: String): Boolean = false
+
+    /** Registers the callback receiving every config.patch result
+     *  (null on RPC failure); hosts that do not reload config ignore it. */
+    fun setConfigReloadListener(listener: ((JsonObject?) -> Unit)?) = Unit
 }

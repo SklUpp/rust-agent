@@ -4,6 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ComposerPanelTest {
+    @Test
+    fun slashCommandClearsDraftBeforeInvokingHandler() {
+        val order = mutableListOf<String>()
+        applySlashCommand(
+            command = "compact",
+            onDraftChange = { order += "draft:$it" },
+            onSlashCommand = { order += "slash:$it" },
+        )
+        assertEquals(listOf("draft:", "slash:compact"), order)
+    }
 
     @Test
     fun inlineFieldCapsAt280dpAndFullscreenUsesThreeQuarterScreen() {

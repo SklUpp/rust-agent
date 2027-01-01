@@ -317,8 +317,7 @@ fun ChatComposerCore(
                 SlashAutocompleteBar(
                     suggestions = slashMatches,
                     onSelect = { command ->
-                        onDraftChange("")
-                        onSlashCommand?.invoke(command)
+                        applySlashCommand(command, onDraftChange, onSlashCommand)
                     },
                 )
             }
@@ -817,4 +816,15 @@ private fun AtFileAutocompleteBar(
             }
         }
     }
+}
+
+/** Clears the draft before invoking the slash handler so the handler
+ *  observes an empty composer (order is pinned by unit test). */
+internal fun applySlashCommand(
+    command: String,
+    onDraftChange: (String) -> Unit,
+    onSlashCommand: ((String) -> Unit)?,
+) {
+    onDraftChange("")
+    onSlashCommand?.invoke(command)
 }
