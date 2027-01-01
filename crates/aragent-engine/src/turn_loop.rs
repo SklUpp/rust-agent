@@ -1244,7 +1244,12 @@ impl SessionActor {
 					// Capped exact-cycle injection-retry: only after TTSR
 					// and cancel had their chance. Once the per-turn cap
 					// is spent the response is accepted as-is.
-					if let Some(signal) = collector.exact_cycle_signal() {
+					// Once the attempt emitted substantive output,
+					// replaying it as a loop injection would duplicate
+					// visible text — accept the response as-is.
+					if !collector.emitted()
+						&& let Some(signal) = collector.exact_cycle_signal()
+					{
 						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
 							state.exact_cycle_injections += 1;
 							let injection = state.exact_cycle_injections;
@@ -1320,6 +1325,7 @@ impl SessionActor {
 					// identity (retryable/terminal classification below)
 					// instead of becoming guidance retries.
 					if error.code == ErrorCode::Cancelled
+						&& !collector.emitted()
 						&& let Some(signal) = collector.exact_cycle_signal()
 					{
 						if state.exact_cycle_injections < MAX_EXACT_CYCLE_INJECTIONS {
