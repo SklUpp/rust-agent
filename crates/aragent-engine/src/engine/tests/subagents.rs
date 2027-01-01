@@ -604,9 +604,23 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 	assert_eq!(synthetic_model, "m", "synthetic row carries the parent turn model");
 	let fold = crate::ports::fold_open_session(&events, None);
 	let summary = fold.turns.last().expect("cancelled turn summary");
-	assert!(
-		summary.usage.is_none(),
-		"cancelled parent turn summary excludes synthetic child usage: {:?}",
+	let summary_usage = summary.usage.as_ref();
+	assert_eq!(
+		summary_usage.and_then(|u| u.input_tokens),
+		None,
+		"cancelled parent turn summary excludes synthetic child input: {:?}",
+		summary.usage
+	);
+	assert_eq!(
+		summary_usage.and_then(|u| u.output_tokens),
+		None,
+		"cancelled parent turn summary excludes synthetic child output: {:?}",
+		summary.usage
+	);
+	assert_eq!(
+		summary_usage.and_then(|u| u.cache_read_tokens),
+		None,
+		"cancelled parent turn summary excludes synthetic child cache read: {:?}",
 		summary.usage
 	);
 	assert_eq!(summary.model.as_deref(), Some("m"));

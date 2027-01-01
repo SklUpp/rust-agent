@@ -875,9 +875,10 @@ mod tests {
 			finished(5, "t1"),
 			user(6, "t2"),
 			assistant(7, "t2", "m2", 30, &["c2"], false),
-			// Synthetic tail: usage still folds into stats/turn, but it
-			// is not counted as an assistant message, never becomes
-			// last_model, and projects no history/timeline row.
+			// Synthetic tail: usage still folds into session stats only,
+			// but is excluded from the turn summary, not counted as an
+			// assistant message, never becomes last_model, and projects
+			// no history/timeline row.
 			assistant(8, "t2", "m-synth", 99, &[], true),
 		];
 		let fold = fold_open_session(&events, None);
@@ -908,7 +909,11 @@ mod tests {
 		assert_eq!(fold.turns[1].seq_start, 6);
 		assert_eq!(fold.turns[1].seq_end, Some(8));
 		assert_eq!(fold.turns[1].model.as_deref(), Some("m-synth"));
-		assert_eq!(fold.turns[1].usage.as_ref().and_then(|u| u.input_tokens), Some(129));
+		assert_eq!(
+			fold.turns[1].usage.as_ref().and_then(|u| u.input_tokens),
+			Some(30),
+			"turn summary excludes the synthetic tail's usage"
+		);
 		assert_eq!(timeline_kinds(&fold), vec![
 			"message:user",
 			"message:assistant",
