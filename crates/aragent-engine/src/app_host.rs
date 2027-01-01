@@ -637,12 +637,19 @@ impl AppHost {
 
 	/// Install (or clear) the per-session tool registry override.
 	/// Actors opened afterwards snapshot it; `None` restores the
-	/// host default (full shared registry).
+	/// host default (full shared registry). Like [`Self::set_mcp`],
+	/// installing or clearing invalidates the cached MCP registry:
+	/// a cache built under an override must never be reused as the
+	/// no-override default after the override is cleared.
 	pub fn set_tool_registry(&self, registry: Option<Arc<crate::ports::ToolRegistry>>) {
 		*self
 			.registry
 			.lock()
 			.unwrap_or_else(|poison| poison.into_inner()) = registry;
+		*self
+			.mcp_registry
+			.lock()
+			.unwrap_or_else(|poison| poison.into_inner()) = None;
 	}
 
 	/// Engine config for a newly opened actor: the host's base
@@ -2737,7 +2744,10 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 		git: Arc::clone(&ports.git),
 		session_search: Arc::clone(&ports.session_search),
 		embeddings: Arc::clone(&ports.embeddings),
-		mcp: Arc::clone(&ports.mcp),
+		// Subagents are MCP-excluded (roles never name `mcp__*`
+		// tools); children keep the default unavailable port so any
+		// future accidental naming fails closed at the gate.
+		mcp: Arc::new(UnavailableMcpPort),
 		hooks,
 	};
 	let finish_wait = Duration::from_secs(config.app_config.subagents_finish_timeout_secs.max(1));
