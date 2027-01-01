@@ -154,6 +154,7 @@ pub struct AppConfig {
 	// [memory]
 	pub memory_enabled: bool,
 	pub memory_recall_limit: usize,
+	pub memory_allow_from_external_content: bool,
 	// [embeddings]
 	pub embeddings_backend: String,
 	pub embeddings_base_url: String,
@@ -223,6 +224,7 @@ impl Default for AppConfig {
 			checkpoints_excludes: Vec::new(),
 			memory_enabled: true,
 			memory_recall_limit: 20,
+			memory_allow_from_external_content: false,
 			embeddings_backend: "disabled".to_string(),
 			embeddings_base_url: String::new(),
 			embeddings_model: String::new(),
@@ -294,6 +296,7 @@ pub struct AppConfigPatch {
 	pub checkpoints_excludes: Option<Vec<String>>,
 	pub memory_enabled: Option<bool>,
 	pub memory_recall_limit: Option<usize>,
+	pub memory_allow_from_external_content: Option<bool>,
 	pub embeddings_backend: Option<String>,
 	pub embeddings_base_url: Option<String>,
 	pub embeddings_model: Option<String>,
@@ -453,6 +456,9 @@ impl AppConfig {
 		if let Some(v) = patch.memory_recall_limit {
 			self.memory_recall_limit = v;
 		}
+		if let Some(v) = patch.memory_allow_from_external_content {
+			self.memory_allow_from_external_content = v;
+		}
 		if let Some(v) = &patch.embeddings_backend {
 			self.embeddings_backend.clone_from(v);
 		}
@@ -553,6 +559,7 @@ impl AppConfig {
 		cmp!("checkpoints.excludes", checkpoints_excludes);
 		cmp!("memory.enabled", memory_enabled);
 		cmp!("memory.recall_limit", memory_recall_limit);
+		cmp!("memory.allow_from_external_content", memory_allow_from_external_content);
 		cmp!("embeddings.backend", embeddings_backend);
 		cmp!("embeddings.base_url", embeddings_base_url);
 		cmp!("embeddings.model", embeddings_model);
@@ -1133,6 +1140,10 @@ fn apply_field(
 			let n = as_usize(value).ok_or_else(|| bad_type(meta.key, "an integer"))?;
 			patch.memory_recall_limit = Some(clamp(n, 1, 50));
 		},
+		"memory.allow_from_external_content" => {
+			patch.memory_allow_from_external_content =
+				Some(as_bool(value).ok_or_else(|| bad_type(meta.key, "a boolean"))?);
+		},
 		"embeddings.backend" => {
 			let raw = as_str(value).ok_or_else(|| bad_type(meta.key, "a string"))?;
 			let normalized = raw.trim().to_ascii_lowercase();
@@ -1257,6 +1268,7 @@ pub fn sanitize_project_patch(patch: &mut AppConfigPatch) -> Vec<ConfigWarning> 
 	patch.discovery_project_config = None;
 	patch.hooks_trust = None;
 	patch.hooks_soft_double_remind = None;
+	patch.memory_allow_from_external_content = None;
 	warnings
 }
 

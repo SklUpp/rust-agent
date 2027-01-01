@@ -151,24 +151,32 @@ impl Tool for WebFetchTool {
 				raw:    target.raw,
 			};
 			let response = ctx.web_fetch.fetch(&request, ctx.cancel.clone()).await?;
+			// External-content hygiene: strip invisible/bidi controls
+			// from the fetched body (and header fields) before the
+			// text reaches ranking or the model (ATT-45 7.3).
+			let cleaned_text = crate::text_safety::strip_external_invisible(&response.text);
+			let cleaned_final_url =
+				crate::text_safety::strip_external_invisible(&response.final_url).into_owned();
+			let cleaned_content_type =
+				crate::text_safety::strip_external_invisible(&response.content_type).into_owned();
 			// Completed fetch keeps its result even if cancel landed while it ran.
 			let (body, line_truncated, notes) = render_fetch_body(
-				&response.text,
+				&cleaned_text,
 				&target,
 				query.as_deref(),
 				&ctx.embeddings,
 				&ctx.cancel,
 			)
 			.await?;
-			let final_url = if response.final_url.trim().is_empty() {
+			let final_url = if cleaned_final_url.trim().is_empty() {
 				target.url.clone()
 			} else {
-				response.final_url.clone()
+				cleaned_final_url
 			};
-			let content_type = if response.content_type.trim().is_empty() {
+			let content_type = if cleaned_content_type.trim().is_empty() {
 				"application/octet-stream".to_string()
 			} else {
-				response.content_type.clone()
+				cleaned_content_type
 			};
 			let status = if response.status == 0 {
 				200
@@ -206,7 +214,9 @@ impl Tool for WebFetchTool {
 				truncated: Some(truncated),
 				notes,
 			});
-			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+			Ok(ToolExecution::success(content, truncated)
+				.with_external_content(true)
+				.with_details(Some(details)))
 		})
 	}
 }
@@ -1183,6 +1193,24 @@ mod tests {
 		assert_eq!(details["raw"], json!(true));
 		let seen = fetch.seen.lock().expect("lock");
 		assert!(seen[0].1, "raw flag must reach the port");
+	}
+
+	#[tokio::test]
+	async fn successful_fetch_is_tainted_and_stripped_of_invisible_controls() {
+		let dirty = "clean \u{E0041}text\u{200B} more\u{202E} end";
+		let fetch = Arc::new(FakeFetch::new(response(dirty, "text/plain")));
+		let ctx = test_ctx(fetch);
+		let result = WebFetchTool
+			.execute(&ctx, json!({"url": "https://example.com/page"}))
+			.await
+			.expect("fetch");
+		assert!(result.ok);
+		assert!(result.external_content, "fetch output must taint the session");
+		let content = result.content.expect("content");
+		assert!(content.contains("clean text more end"), "controls stripped: {content}");
+		assert!(!content.contains('\u{E0041}'));
+		assert!(!content.contains('\u{200B}'));
+		assert!(!content.contains('\u{202E}'));
 	}
 
 	#[test]

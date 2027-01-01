@@ -190,6 +190,7 @@ pub(crate) fn execute_todo_with_state(
 				content:             Some(message),
 				error:               Some(error),
 				truncated:           false,
+				external_content:    false,
 				edit_context_before: None,
 				edit_context_after:  None,
 				details:             Some(details),
@@ -236,6 +237,7 @@ pub(crate) fn execute_todo_with_state(
 				errors.join("; ")
 			))),
 			truncated:           false,
+			external_content:    false,
 			edit_context_before: None,
 			edit_context_after:  None,
 			details:             Some(details),

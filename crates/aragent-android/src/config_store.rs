@@ -181,6 +181,7 @@ pub fn patch_keys(patch: &AppConfigPatch) -> Vec<String> {
 	present!("checkpoints.excludes", checkpoints_excludes);
 	present!("memory.enabled", memory_enabled);
 	present!("memory.recall_limit", memory_recall_limit);
+	present!("memory.allow_from_external_content", memory_allow_from_external_content);
 	present!("embeddings.backend", embeddings_backend);
 	present!("embeddings.base_url", embeddings_base_url);
 	present!("embeddings.model", embeddings_model);
@@ -425,6 +426,10 @@ fn patch_table(patch: &AppConfigPatch) -> toml::Table {
 	}
 	if let Some(n) = patch.memory_recall_limit {
 		section(&mut root, "memory").insert("recall_limit".into(), int_usize(n));
+	}
+	if let Some(v) = patch.memory_allow_from_external_content {
+		section(&mut root, "memory")
+			.insert("allow_from_external_content".into(), toml::Value::Boolean(v));
 	}
 	if let Some(backend) = &patch.embeddings_backend {
 		section(&mut root, "embeddings")
@@ -967,6 +972,10 @@ pub fn effective_to_json(config: &AppConfig) -> serde_json::Value {
 	put!("checkpoints.excludes", serde_json::json!(config.checkpoints_excludes));
 	put!("memory.enabled", serde_json::json!(config.memory_enabled));
 	put!("memory.recall_limit", serde_json::json!(config.memory_recall_limit));
+	put!(
+		"memory.allow_from_external_content",
+		serde_json::json!(config.memory_allow_from_external_content)
+	);
 	put!("embeddings.backend", serde_json::json!(config.embeddings_backend));
 	put!("embeddings.base_url", serde_json::json!(config.embeddings_base_url));
 	put!("embeddings.model", serde_json::json!(config.embeddings_model));

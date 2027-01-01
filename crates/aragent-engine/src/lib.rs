@@ -28,6 +28,7 @@ pub(crate) mod internal_url;
 pub(crate) mod output_sink;
 pub(crate) mod skills;
 pub(crate) mod syntax_check;
+pub mod text_safety;
 pub use skills::{
 	ParsedSkill, SKILL_INDEX_MAX_BYTES, Skill, SkillContent, SkillSnapshot, compare_skill_order,
 	open_skill, parse_skill_document, resolve_skill_uri, split_frontmatter,
@@ -69,4 +70,9 @@ pub use policy::{
 	protected_write, protected_write_with,
 };
 pub use ports::*;
+pub use text_safety::{
+	events_contain_external_content, external_content_write_block, is_external_content_tool_name,
+	is_external_invisible_control, strip_external_invisible, strip_external_invisible_owned,
+	tool_result_is_external_content,
+};
 pub use tools::SubagentSemaphorePolicy;

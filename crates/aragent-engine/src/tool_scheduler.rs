@@ -638,6 +638,11 @@ impl SessionActor {
 		ctx.hashline_failures = Arc::clone(&self.hashline_failures);
 		ctx.thinking_level = self.turn_thinking_level.clone();
 		let live = self.config.live_app_config();
+		// ATT-45 7.3 gate inputs: session taint snapshot + live
+		// `memory.allow_from_external_content` (Live scope — read
+		// here per call so a config reload applies immediately).
+		ctx.external_content_tainted = self.external_content_tainted;
+		ctx.allow_from_external_content = live.memory_allow_from_external_content;
 		let mode = if self.turn_model.is_empty() {
 			self.latched.edit_mode
 		} else {

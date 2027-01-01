@@ -285,6 +285,7 @@ fn wrap_nested(ctx: &ToolContext<'_>, name: &str, inner: ToolExecution) -> ToolE
 		content: inner.content,
 		error: inner.error,
 		truncated: inner.truncated,
+		external_content: inner.external_content,
 		edit_context_before: inner.edit_context_before,
 		edit_context_after: inner.edit_context_after,
 		details,

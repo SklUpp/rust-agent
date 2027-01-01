@@ -1395,6 +1395,7 @@ async fn rewind_across_context_masked_restores_originals() {
 				content:             Some("ORIGINAL".to_string()),
 				error:               None,
 				truncated:           false,
+				external_content:    false,
 				edit_context_before: None,
 				edit_context_after:  None,
 				details:             None,

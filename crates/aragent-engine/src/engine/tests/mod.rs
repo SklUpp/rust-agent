@@ -13,6 +13,7 @@ mod hooks;
 mod resolver;
 mod staging;
 mod subagents;
+mod taint;
 mod tools_exec;
 mod ttsr;
 mod turn_host;

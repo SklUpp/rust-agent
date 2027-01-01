@@ -1865,6 +1865,7 @@ mod tests {
 					content:             None,
 					error:               None,
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             Some(serde_json::json!({"readings": readings})),

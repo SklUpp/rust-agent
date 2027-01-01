@@ -170,6 +170,7 @@ impl AskTool {
 					content:             Some("(cancelled)".to_string()),
 					error:               Some(ApiError::cancelled()),
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             Some(to_value(&AskDetails {

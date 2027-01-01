@@ -1032,6 +1032,15 @@ pub struct ToolContext<'a> {
 	/// `workspace_id` or stored header workspace), used by `task` to
 	/// create child sessions in the parent's workspace.
 	pub workspace_name:     String,
+	/// External-content taint of the owning session at context
+	/// build time (ATT-45 7.3): true once any `web_fetch` /
+	/// `web_search` / MCP result is journaled in this session.
+	/// `retain` / `memory_edit` read it (with
+	/// `allow_from_external_content`) to gate memory writes.
+	pub external_content_tainted: bool,
+	/// Live `memory.allow_from_external_content` snapshot for this
+	/// call (the key is `Live`-scoped, read per context build).
+	pub allow_from_external_content: bool,
 	pub call_id:            Option<String>,
 	pub cancel_slot:        Option<Arc<std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>>>,
 	pub cancel:             CancelSignal,
@@ -1075,6 +1084,8 @@ impl<'a> ToolContext<'a> {
 			thinking_level: None,
 			session_max_steps: None,
 			workspace_name: String::new(),
+			external_content_tainted: false,
+			allow_from_external_content: false,
 			call_id: None,
 			cancel_slot: None,
 			cancel,
@@ -1162,6 +1173,11 @@ pub struct ToolExecution {
 	pub content:             Option<String>,
 	pub error:               Option<ApiError>,
 	pub truncated:           bool,
+	/// External-content taint marker (ATT-45 7.3): set by
+	/// `web_fetch` / `web_search` (and future MCP tools via
+	/// [`Self::with_external_content`]) on successful outputs. The
+	/// journal fold copies it onto `ToolResultData` verbatim.
+	pub external_content:    bool,
 	pub edit_context_before: Option<String>,
 	pub edit_context_after:  Option<String>,
 	pub details:             Option<Value>,
@@ -1184,12 +1200,23 @@ impl ToolExecution {
 			content: Some(content),
 			error: None,
 			truncated,
+			external_content: false,
 			edit_context_before: None,
 			edit_context_after: None,
 			details: None,
 			duration_ms: None,
 			usage: None,
 		}
+	}
+
+	/// Marks (or clears) this execution as carrying external
+	/// content. The public builder future MCP tool executors use so
+	/// their outputs taint the session exactly like `web_fetch` /
+	/// `web_search` results do.
+	#[must_use]
+	pub fn with_external_content(mut self, external_content: bool) -> Self {
+		self.external_content = external_content;
+		self
 	}
 
 	#[must_use]
@@ -1218,6 +1245,7 @@ impl ToolExecution {
 			content:             None,
 			error:               Some(error),
 			truncated:           false,
+			external_content:    false,
 			edit_context_before: None,
 			edit_context_after:  None,
 			duration_ms:         None,
@@ -2991,6 +3019,7 @@ mod tests {
 					content:             Some("file content".to_string()),
 					error:               None,
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             None,
@@ -3007,6 +3036,7 @@ mod tests {
 					content:             Some("boom".to_string()),
 					error:               None,
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             None,
@@ -3810,6 +3840,7 @@ mod tests {
 					content:             Some("boom".to_string()),
 					error:               None,
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             None,
@@ -3944,6 +3975,7 @@ mod tests {
 					content:             Some("file body".to_string()),
 					error:               None,
 					truncated:           false,
+					external_content:    false,
 					edit_context_before: None,
 					edit_context_after:  None,
 					details:             None,
@@ -4076,6 +4108,7 @@ mod tests {
 					content: None,
 					error: None,
 					truncated: false,
+					external_content: false,
 					edit_context_before: None,
 					edit_context_after: None,
 					details,

@@ -521,6 +521,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			content:             Some("No staged ast_edit preview to apply.".to_string()),
 			error:               Some(ApiError::invalid_request("no staged ast_edit preview")),
 			truncated:           false,
+			external_content:    false,
 			edit_context_before: None,
 			edit_context_after:  None,
 			details:             Some(to_value(&staged_details(
@@ -592,6 +593,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 				"staged ast_edit batch is stale: {joined}"
 			))),
 			truncated:           false,
+			external_content:    false,
 			edit_context_before: None,
 			edit_context_after:  None,
 			details:             Some(to_value(&staged_details(
@@ -687,6 +689,7 @@ pub(crate) async fn execute_ast_edit_resolve(
 			Some(ApiError::internal("ast_edit apply partially failed"))
 		},
 		truncated: false,
+		external_content: false,
 		edit_context_before: None,
 		edit_context_after: None,
 		details: Some(to_value(&details)),

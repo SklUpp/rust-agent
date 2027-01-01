@@ -1803,6 +1803,9 @@ impl AppHost {
 			.unwrap_or_else(std::sync::PoisonError::into_inner)
 			.rebuild(&events);
 		actor.seed_masked_artifacts(&events);
+		// ATT-45 7.3: exact taint recompute from the full journal
+		// (overrides the history-scan estimate from `SessionActor::new`).
+		actor.seed_external_content_taint(&events);
 		// Snapshot breakdown: replace the config-only system estimate
 		// with the actor's latched-band estimate so the open snapshot
 		// matches the live path (the actor seed context keeps the

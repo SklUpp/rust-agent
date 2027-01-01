@@ -95,6 +95,17 @@ impl Tool for RetainTool {
 			if is_cancelled(&ctx.cancel) {
 				return Err(ApiError::cancelled());
 			}
+			// ATT-45 7.3: external content in this session blocks
+			// memory writes unless the user opted in
+			// (`memory.allow_from_external_content`, live-read into
+			// the context by the scheduler).
+			if let Some(blocked) = crate::text_safety::external_content_write_block(
+				"retain",
+				ctx.external_content_tainted,
+				ctx.allow_from_external_content,
+			) {
+				return Err(blocked);
+			}
 			let items_val = args
 				.get("items")
 				.and_then(Value::as_array)

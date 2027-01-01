@@ -681,6 +681,7 @@ fn project_journal_event_passes_ts_reasoning_and_usage() {
 				content:             Some("ok".to_string()),
 				error:               None,
 				truncated:           false,
+				external_content:    false,
 				edit_context_before: Some("before".to_string()),
 				edit_context_after:  Some("after".to_string()),
 				details:             Some(json!({"phases": [{"name": "P", "tasks": []}]})),

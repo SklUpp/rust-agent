@@ -111,10 +111,14 @@ impl Tool for WebSearchTool {
 				.web_search
 				.search_sources(&request, ctx.cancel.clone())
 				.await?;
-			let text = response.text;
+			// External-content hygiene: strip invisible/bidi controls
+			// from the gateway text and source fields before they
+			// reach the model or the journal (ATT-45 7.3).
+			let cleaned = crate::text_safety::strip_external_invisible(&response.text);
+			let text: &str = &cleaned;
 			// Completed search keeps its real result even if cancel
 			// landed while it ran (entry check above stays).
-			let (content, truncated) = truncate_head(&text, max);
+			let (content, truncated) = truncate_head(text, max);
 			let sources = if response.sources.is_empty() {
 				None
 			} else {
@@ -137,7 +141,9 @@ impl Tool for WebSearchTool {
 				count: sources.as_ref().map(Vec::len),
 				sources,
 			});
-			Ok(ToolExecution::success(content, truncated).with_details(Some(details)))
+			Ok(ToolExecution::success(content, truncated)
+				.with_external_content(true)
+				.with_details(Some(details)))
 		})
 	}
 }

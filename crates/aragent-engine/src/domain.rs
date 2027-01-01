@@ -661,6 +661,14 @@ pub struct ToolResultData {
 	pub error:               Option<ApiError>,
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub truncated:           bool,
+	/// External-content taint (ATT-45 7.3): true when this result
+	/// carries content fetched from outside the workspace
+	/// (`web_fetch` / `web_search` / MCP outputs). Any such result
+	/// in the session taints later memory writes unless
+	/// `memory.allow_from_external_content` is set. Absent (false)
+	/// on legacy journals.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub external_content:    bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub edit_context_before: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3051,6 +3059,7 @@ mod tests {
 			edit_context_before: None,
 			edit_context_after:  None,
 			details:             None,
+			external_content:    false,
 			duration_ms:         Some(123),
 			step_index:          4,
 		};

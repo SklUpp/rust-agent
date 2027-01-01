@@ -217,6 +217,7 @@ impl BashTool {
 			content: Some(content),
 			error: None,
 			truncated,
+			external_content: false,
 			edit_context_before: None,
 			edit_context_after: None,
 			details: Some(details),

@@ -311,6 +311,14 @@ pub(crate) struct SessionActor {
 	/// Set when the cross-turn guard trips; surfaced once as a
 	/// system warning on the next request, then cleared.
 	pub(crate) cross_turn_warning_pending: bool,
+	/// External-content taint (ATT-45 7.3): true once any
+	/// `web_fetch` / `web_search` / MCP result is journaled in this
+	/// session. Sticky across compaction (the summary may carry the
+	/// content); recomputed from the journal prefix on reopen
+	/// (`seed_external_content_taint`) and on journal-truncating
+	/// rewind, so discarding the fetching tail untaints. Gates
+	/// `retain` / `memory_edit` update via `ToolContext` snapshots.
+	pub(crate) external_content_tainted: bool,
 }
 
 impl SessionActor {
@@ -341,6 +349,7 @@ impl SessionActor {
 		// steps only re-sanitize after a dirtying append.
 		let history = sanitize_history_entries(&history);
 		let seen_call_ids = Self::collect_call_ids(&history);
+		let external_content_tainted = Self::history_external_content_tainted(&history);
 		let snapshots = Arc::new(SnapshotStore::with_capacity(config.snapshot_cap_bytes));
 		let rewind_tracker = Arc::new(Mutex::new(RewindTracker {
 			user_seqs:        history
@@ -413,6 +422,7 @@ impl SessionActor {
 				crate::repetition::CrossTurnLimits::default(),
 			),
 			cross_turn_warning_pending: false,
+			external_content_tainted,
 		}
 	}
 
@@ -461,6 +471,30 @@ impl SessionActor {
 				.hashline_failures
 				.store(0, std::sync::atomic::Ordering::SeqCst);
 		}
+	}
+
+	/// Best-effort taint from folded history entries (reopen paths
+	/// override this with the exact journal recompute in
+	/// `seed_external_content_taint`): a tool row whose call id
+	/// belongs to an external-content tool call. Compacted-away
+	/// results are invisible here, which is exactly why the journal
+	/// seed exists.
+	fn history_external_content_tainted(history: &[HistoryEntry]) -> bool {
+		let external_ids: HashSet<&str> = history
+			.iter()
+			.flat_map(|entry| entry.message.tool_calls.iter())
+			.filter(|call| crate::text_safety::is_external_content_tool_name(&call.name))
+			.map(|call| call.id.as_str())
+			.collect();
+		!external_ids.is_empty()
+			&& history.iter().any(|entry| {
+				entry.message.role == MessageRole::Tool
+					&& entry
+						.message
+						.tool_call_id
+						.as_deref()
+						.is_some_and(|id| external_ids.contains(id))
+			})
 	}
 
 	fn collect_call_ids(history: &[HistoryEntry]) -> HashSet<String> {
@@ -768,6 +802,10 @@ impl SessionActor {
 				.unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 			let folded = history_snapshot_from_events(&rewound.events);
 			self.history = folded.entries;
+			// Rewind recomputes taint from the kept journal prefix:
+			// discarding the tail that fetched external content
+			// untaints the session (files_only never reaches here).
+			self.seed_external_content_taint(&rewound.events);
 			self.history_messages_stale_from = 0;
 			self.prompt_records = folded.prompt_records;
 			*self
@@ -1519,6 +1557,15 @@ impl SessionActor {
 	}
 
 	pub(crate) fn apply_history(&mut self, event: &JournalEvent) {
+		// ATT-45 7.3: taint is sticky in-session — compaction folds
+		// the fetching result out of history but the content may
+		// survive in the summary, so only reopen/rewind recompute
+		// (from the journal prefix) may clear it.
+		if let EventKind::ToolResult { data, .. } = &event.kind
+			&& crate::text_safety::tool_result_is_external_content(data)
+		{
+			self.external_content_tainted = true;
+		}
 		self
 			.rewind_tracker
 			.lock()
@@ -2383,6 +2430,12 @@ impl SessionActor {
 					content:             execution.content.clone(),
 					error:               execution.error.clone(),
 					truncated:           execution.truncated,
+					// Executor flag (web/MCP tools set it), plus the
+					// name-based rule so a future `mcp__*` executor
+					// taints even if it forgets the builder.
+					external_content:    execution.external_content
+						|| (execution.ok
+							&& crate::text_safety::is_external_content_tool_name(&call.name)),
 					edit_context_before: execution.edit_context_before.clone(),
 					edit_context_after:  execution.edit_context_after.clone(),
 					details:             execution.details.clone(),
