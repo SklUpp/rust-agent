@@ -32,8 +32,8 @@ use crate::{
 	},
 	protocol::{
 		ApprovalRespondParams, AskRespondParams, EmptyResult, HooksSetEnabledParams,
-		ModelsListResult, PolicySetParams, PolicySetResult, QueueDropParams, QueueDropResult,
-		QueueEntryResult, QueueListParams, QueueListResult, SessionCompactParams,
+		HooksTrustParams, ModelsListResult, PolicySetParams, PolicySetResult, QueueDropParams,
+		QueueDropResult, QueueEntryResult, QueueListParams, QueueListResult, SessionCompactParams,
 		SessionCompactResult, SessionCreateParams, SessionDeleteParams, SessionDeleteResult,
 		SessionForkParams, SessionLimits, SessionListResult, SessionOpenParams, SessionRenameParams,
 		SessionRenameResult, SessionResult, SessionRewindParams, SessionRewindPreviewParams,
@@ -913,6 +913,44 @@ impl AppHost {
 					let _ = reply_rx.await;
 				} else {
 					self.hooks_snapshot().set_enabled(params.enabled);
+				}
+				result_value(EmptyResult {})
+			},
+			"hooks.trust" => {
+				let params: HooksTrustParams = parse_params(params)?;
+				validate_session_id(&params.session_id)?;
+				let workspace = {
+					let snapshots = self
+						.hooks_snapshots
+						.lock()
+						.unwrap_or_else(std::sync::PoisonError::into_inner);
+					snapshots
+						.get(&params.session_id)
+						.map(|(workspace, _)| Arc::clone(workspace))
+				};
+				let Some(workspace) = workspace else {
+					return Err(ApiError::new(
+						ErrorCode::NotFound,
+						"session has no project-hooks snapshot",
+					));
+				};
+				let loader = self
+					.hooks_loader
+					.lock()
+					.unwrap_or_else(std::sync::PoisonError::into_inner)
+					.clone();
+				let Some(loader) = loader else {
+					return Err(ApiError::new(
+						ErrorCode::Unavailable,
+						"project hooks loader is unavailable",
+					));
+				};
+				let app = self.app_config();
+				if !loader.trust_project_hooks(&workspace, &app).await {
+					return Err(ApiError::new(
+						ErrorCode::InvalidRequest,
+						"project hooks are missing or broken; nothing to trust",
+					));
 				}
 				result_value(EmptyResult {})
 			},

@@ -943,6 +943,18 @@ pub trait ProjectHooksLoader: Send + Sync {
 	) -> bool {
 		false
 	}
+
+	/// Persist an explicit user trust approval for the current
+	/// project-hooks snapshot (the `hooks.trust` RPC). Returns true
+	/// only when a valid, unbroken snapshot was hashed and recorded;
+	/// hosts without trust storage keep the default `false`.
+	async fn trust_project_hooks(
+		&self,
+		_workspace: &Arc<dyn Workspace>,
+		_config: &AppConfig,
+	) -> bool {
+		false
+	}
 }
 
 /// Parse and validate a v1 hooks.json document.

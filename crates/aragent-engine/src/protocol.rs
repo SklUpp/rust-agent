@@ -391,6 +391,14 @@ pub struct HooksSetEnabledParams {
 	pub enabled:    bool,
 }
 
+/// `hooks.trust` params: confirm trust for the session's current
+/// project-hooks snapshot (recorded by the host loader).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HooksTrustParams {
+	pub session_id: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct TurnPromptResult {
 	pub turn_id: String,

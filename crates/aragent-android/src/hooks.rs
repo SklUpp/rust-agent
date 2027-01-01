@@ -236,6 +236,31 @@ impl ProjectHooksLoader for LocalProjectHooksLoader {
 		}
 	}
 
+	async fn trust_project_hooks(
+		&self,
+		workspace: &std::sync::Arc<dyn Workspace>,
+		_config: &AppConfig,
+	) -> bool {
+		// Explicit user confirmation: trust exactly the bytes the
+		// snapshot hashed now (broken/oversize snapshots are never
+		// trusted). Recorded under trust_lock like every other write.
+		let snapshot = match snapshot(workspace.as_ref()).await {
+			Ok(Some(snapshot)) => snapshot,
+			_ => return false,
+		};
+		if snapshot.broken_script.is_some() || snapshot.parsed.is_err() {
+			return false;
+		}
+		let key = workspace_key(workspace.as_ref());
+		let _guard = self
+			.trust_lock
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		let mut state = self.read_trust_unlocked();
+		state.workspaces.insert(key, snapshot.hash.clone());
+		self.write_trust_unlocked(&state).is_ok()
+	}
+
 	async fn project_hooks_changed(
 		&self,
 		workspace: &std::sync::Arc<dyn Workspace>,
@@ -292,6 +317,54 @@ mod tests {
 			.find(|warning| warning.code == "hooks_untrusted")
 			.expect("visible untrusted warning");
 		assert!(warning.message.contains("untrusted"));
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn explicit_trust_records_snapshot_and_unblocks_hooks() {
+		let base = temp_root();
+		let root = base.join("proj");
+		write_project_hooks(
+			&root,
+			r#"{"version":1,"hooks":[{"event":"PreToolUse","matcher":{"tool":"*"},"action":{"type":"inject","text":"hook-injected"}}]}"#,
+		);
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root.clone()).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let ask = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
+		let blocked = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(blocked.project.is_none(), "untrusted until explicit confirmation");
+		assert!(loader.trust_project_hooks(&workspace, &ask).await, "trust recorded");
+		let trusted = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(trusted.project.is_some(), "explicit trust unblocks exact bytes");
+		assert!(
+			!trusted
+				.warnings
+				.iter()
+				.any(|warning| warning.code == "hooks_untrusted")
+		);
+		// Bytes change after trust: hash mismatch blocks until fresh
+		// confirmation.
+		std::fs::write(root.join(".aragent/hooks/hooks.json"), r#"{"version":1,"hooks":[]} "#)
+			.expect("modify hooks.json");
+		let stale = loader.load_project_hooks(&workspace, &ask).await;
+		assert!(stale.project.is_none(), "modified bytes need fresh confirmation");
+		let _ = std::fs::remove_dir_all(&base);
+	}
+
+	#[tokio::test]
+	async fn explicit_trust_refuses_broken_hooks_json() {
+		let base = temp_root();
+		let root = base.join("proj");
+		write_project_hooks(&root, "{not json");
+		let workspace: Arc<dyn Workspace> =
+			Arc::new(AppPrivateWorkspace::new(root).expect("workspace"));
+		let loader = LocalProjectHooksLoader::new(&base.join("config"));
+		let config = AppConfig { hooks_trust: "ask".to_string(), ..AppConfig::default() };
+		assert!(
+			!loader.trust_project_hooks(&workspace, &config).await,
+			"broken hooks.json must never be trusted"
+		);
 		let _ = std::fs::remove_dir_all(&base);
 	}
 

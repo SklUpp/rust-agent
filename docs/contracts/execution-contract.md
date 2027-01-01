@@ -101,6 +101,7 @@ Edit, formatter и merge используют один контракт верс
 | `models.list` | Модели с metadata (context window, display name, owner) |
 | `policy.set` | Установить permission-mode пресет (`yolo`/`accept`/`prompt`/`readonly`) на живой policy; неизвестный режим отклоняется |
 | `hooks.set_enabled` | Kill-switch всех hook-слоёв активной сессии (`{session_id, enabled}`); выключение пропускает observers/mutators/gates/stream-rules и проектные hooks без изменения счётчиков |
+| `hooks.trust` | Явное подтверждение доверия к текущему снимку проектных hooks сессии (`{session_id}`): хост-загрузчик хэширует валидный unbroken `hooks.json` со скриптами и пишет trust под lock; битый/отсутствующий снимок отклоняется; активной сессии нужен reopen, чтобы новый pipeline попал в actor |
 
 | Payload | Поля |
 |---|---|
