@@ -162,7 +162,6 @@ import dev.aragent.core.chatui.R as SharedR
 import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.formatCompactCount
-import dev.aragent.core.ui.formatContextPercent
 import dev.aragent.core.ui.formatContextPercentPrecise
 import dev.aragent.core.ui.popupBackdropScrim
 import dev.aragent.core.ui.formatRelativeAge

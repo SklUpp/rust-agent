@@ -88,7 +88,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import dev.aragent.core.ui.AragentMono
 import dev.aragent.core.ui.tnum
-import dev.aragent.core.ui.formatContextPercent
 import dev.aragent.core.ui.formatContextPercentPrecise
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
