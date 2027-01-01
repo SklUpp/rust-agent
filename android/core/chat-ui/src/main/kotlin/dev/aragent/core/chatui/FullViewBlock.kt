@@ -53,7 +53,7 @@ internal fun FullViewBlockContainer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(spacing.md),
+            .padding(horizontal = spacing.md, vertical = spacing.sm),
         verticalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
         if (markdown) {
@@ -100,7 +100,6 @@ internal fun FullViewCodeBodyWrapped(
     modifier: Modifier = Modifier,
     showGutter: Boolean = true,
 ) {
-    val spacing = LocalAragentSpacingTokens.current
     val highlightedLines = rememberHighlightedLines(
         code = content,
         language = language,
@@ -119,8 +118,7 @@ internal fun FullViewCodeBodyWrapped(
             Column(
                 modifier = Modifier
                     .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                    .verticalScroll(vScroll)
-                    .padding(horizontal = spacing.sm),
+                    .verticalScroll(vScroll),
             ) {
                 lines.forEachIndexed { index, line ->
                     FullViewLineRow(

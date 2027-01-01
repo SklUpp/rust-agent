@@ -1746,14 +1746,12 @@ fun ToolExecutionCard(
                                         .fillMaxWidth()
                                         .then(
                                             if (isSelected) {
-                                                val padH = spacing.sm
-                                                val padV = spacing.xxs
                                                 Modifier
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                                    .padding(horizontal = padH, vertical = padV)
+                                                    .padding(vertical = spacing.xxs)
                                             } else {
-                                                Modifier.padding(horizontal = spacing.sm)
+                                                Modifier
                                             },
                                         ),
                                 ) {
@@ -2392,6 +2390,7 @@ fun ToolExecutionCard(
         }
     }
     val inspectOnToggle = LocalToolInspectOnToggle.current
+    val quoteToolText = LocalToolQuote.current
     val onCardToggle: () -> Unit = {
         runToolExpandToggle(
             current = expanded,
@@ -2471,6 +2470,19 @@ fun ToolExecutionCard(
                     modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                 )
             }
+            if (quoteToolText != null) {
+                val quotePayload = menuOutputText.ifBlank { menuInputText }
+                AragentMenuItem(
+                    text = stringResource(R.string.message_quote),
+                    textStyle = MaterialTheme.typography.labelLarge,
+                    onClick = {
+                        quoteToolText(quotePayload)
+                        menuExpanded = false
+                    },
+                    enabled = quotePayload.isNotBlank(),
+                    modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                )
+            }
         }
         if (allowGenericFullView && multiDiffPath != null) {
             val path = multiDiffPath.orEmpty()
@@ -2490,7 +2502,13 @@ fun ToolExecutionCard(
                 toolTitle = displayName,
                 tabs = fullViewEditTabs(files, LocalWorkspaceRoot.current),
                 initialTab = initial,
-                config = FullViewConfig(inputBlock = fullViewInputBlock, showTabs = multiEditTabs),
+                config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
+                    showTabs = multiEditTabs,
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
+                ),
             ) { multiDiffPath = null }
         }
         if (allowGenericFullView && showGrepFull && presentation.grepGroups.size > 1) {
@@ -2531,6 +2549,9 @@ fun ToolExecutionCard(
                         readTargetCount = readTargetLines.size,
                         ),
                     ),
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
                 ),
             ) { showGrepFull = false }
         }
@@ -2556,7 +2577,13 @@ fun ToolExecutionCard(
             FullViewSheet(
                 toolTitle = displayName,
                 tabs = listOf(outputTab),
-                config = FullViewConfig(inputBlock = fullViewInputBlock, showTabs = false),
+                config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
+                    showTabs = false,
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
+                ),
             ) {
                 showInputFull = false
                 showOutputFull = false
@@ -2572,7 +2599,12 @@ fun ToolExecutionCard(
                         defaultWrap = !fullViewDefaultsNoWrap(canonicalToolName),
                     ),
                 ),
-                config = FullViewConfig(inputBlock = fullViewInputBlock),
+                config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
+                ),
             ) {
                 showOutputFull = false
             }
@@ -2589,7 +2621,12 @@ fun ToolExecutionCard(
                         content = content,
                     ),
                 ),
-                config = FullViewConfig(inputBlock = fullViewInputBlock),
+                config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
+                ),
             ) { showWriteFull = false }
         }
         if (allowGenericFullView) writeFullPath?.let { path ->
@@ -2611,6 +2648,9 @@ fun ToolExecutionCard(
                         readTargetCount = readTargetLines.size,
                         ),
                     ),
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
                 ),
             ) { writeFullPath = null }
         }
@@ -2669,6 +2709,9 @@ fun ToolExecutionCard(
                         readTargetCount = tabs.size,
                         ),
                     ),
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
                 ),
             ) { showReadFull = false }
         }
@@ -2690,7 +2733,12 @@ fun ToolExecutionCard(
                         isDiff = true,
                     ),
                 ),
-                config = FullViewConfig(inputBlock = fullViewInputBlock),
+                config = FullViewConfig(
+                    inputBlock = fullViewInputBlock,
+                    metaPills = metaPills,
+                    warningBadge = presentation.warnings.badgeCount,
+                    taskCurrentTool = taskProgress,
+                ),
             ) { diffDialogPath = null }
         }
     }
@@ -2986,10 +3034,7 @@ private fun GrepGroupsView(
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable { groupOpen = !groupOpen }
-                        .padding(
-                            horizontal = LocalAragentSpacingTokens.current.md,
-                            vertical = LocalAragentSpacingTokens.current.sm,
-                        ),
+                        .padding(vertical = LocalAragentSpacingTokens.current.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
                 ) {
@@ -3029,7 +3074,7 @@ private fun GrepGroupsView(
                         style = AragentMono.label,
                         color = syntax.gutter,
                         softWrap = false,
-                        textAlign = TextAlign.End,
+                        textAlign = TextAlign.Start,
                         modifier = Modifier.width(gutterWidth),
                     )
                     Spacer(modifier = Modifier.width(LocalAragentSpacingTokens.current.dense))
@@ -3181,7 +3226,7 @@ internal fun decodeToolImage(data: String): ImageBitmap? = runCatching {
 fun ToolResultImages(images: List<ToolImageBlock>) {
     if (images.isEmpty()) return
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = LocalAragentSpacingTokens.current.md, vertical = LocalAragentSpacingTokens.current.sm),
+        modifier = Modifier.fillMaxWidth().padding(vertical = LocalAragentSpacingTokens.current.sm),
         verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
     ) {
         images.forEach { image -> ToolResultImage(image) }
@@ -3378,7 +3423,7 @@ fun DiffLinesView(
                     Row(
                         modifier = Modifier
                             .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                            .padding(horizontal = spacing.sm, vertical = spacing.dense),
+                            .padding(vertical = spacing.dense),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(modifier = Modifier.width(codeColumnStart))
@@ -3398,8 +3443,7 @@ fun DiffLinesView(
                     if (isHeader) {
                         Row(
                             modifier = Modifier
-                                .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .padding(horizontal = spacing.sm),
+                                .then(if (softWrap) Modifier.fillMaxWidth() else Modifier),
                         ) {
                             Box(modifier = Modifier.width(codeColumnStart))
                             if (softWrap) {
@@ -3431,7 +3475,7 @@ fun DiffLinesView(
                         Row(
                             modifier = Modifier
                                 .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-                                .padding(horizontal = spacing.sm, vertical = spacing.dense),
+                                .padding(vertical = spacing.dense),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(modifier = Modifier.width(codeColumnStart))
@@ -3484,8 +3528,7 @@ fun DiffLinesView(
                                     } else {
                                         Modifier
                                     },
-                                )
-                                .padding(horizontal = spacing.sm),
+                                ),
                         ) {
                             Text(
                                 text = sign,
@@ -3500,7 +3543,7 @@ fun DiffLinesView(
                                     style = AragentMono.label,
                                     color = syntax.gutter,
                                     softWrap = false,
-                                    textAlign = TextAlign.End,
+                                    textAlign = TextAlign.Start,
                                     modifier = Modifier.width(gutterWidth),
                                 )
                             }

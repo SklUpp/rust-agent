@@ -61,6 +61,7 @@ fun FullScreenDialog(
     closeDescription: String,
     onDismiss: () -> Unit,
     subtitle: String? = null,
+    headerMeta: (@Composable RowScope.() -> Unit)? = null,
     headerActions: @Composable RowScope.() -> Unit = {},
     wrapTitle: Boolean = false,
     showHeaderDivider: Boolean = true,
@@ -91,8 +92,8 @@ fun FullScreenDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            horizontal = LocalAragentSpacingTokens.current.md,
-                            vertical = LocalAragentSpacingTokens.current.xxs,
+                            horizontal = LocalAragentSpacingTokens.current.sm,
+                            vertical = 0.dp,
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
@@ -114,6 +115,7 @@ fun FullScreenDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    headerMeta?.invoke(this)
                     headerActions()
                     IconButton(
                         onClick = onDismiss,

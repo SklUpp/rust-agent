@@ -77,6 +77,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -192,6 +193,10 @@ private val TOOL_OUTLINE_INPUT_BOTTOM_PADDING: Dp = 6.dp
  * (previews/tests); the host provides it once around the chat feed.
  */
 val LocalToolInspectOnToggle = compositionLocalOf<(() -> Unit)?> { null }
+
+/** Host hook that quotes tool content (`> ...`) into the composer; null
+ *  outside a host (previews/tests). */
+val LocalToolQuote = compositionLocalOf<((String) -> Unit)?> { null }
 
 /** Result of the header layout decision: whether the dynamic FullView
  *  arrow shows. The header carries a one-line argument preview and the
@@ -482,7 +487,7 @@ internal fun ToolContainer(
     val effectiveOutputOverflow = outputOverflows || (expanded && measuredOutputOverflow)
     val density = LocalDensity.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val startPaddingPx = with(density) { spacing.md.toPx() }
+        val startPaddingPx = with(density) { spacing.sm.toPx() }
         val contentWidthPx = with(density) { maxWidth.toPx() } - startPaddingPx
         val layout = rememberToolHeaderLayout(
             totalWidthPx = contentWidthPx.coerceAtLeast(0f),
@@ -496,7 +501,7 @@ internal fun ToolContainer(
         // one shared bordered assembly below it.
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
         ) {
             ToolHeader(
                 layout = layout.decision,
@@ -576,9 +581,9 @@ private fun rememberToolHeaderLayout(
         density,
     ) {
         // Title cap from the measured width; pill/trailing widths are
-        // no longer folded into an input slot (header has no input),
-        // so they are not measured here — pills render at natural
-        // width and the title ellipsizes against the cap.
+        // not folded into an input slot (header has no input), so they
+        // are not measured here — pills render at natural width and
+        // the title ellipsizes against the cap.
         val titleMaxWidthPx = totalWidthPx * TOOL_HEADER_TITLE_MAX_FRACTION
         val decision = computeToolHeaderLayout(
             outputOverflows = outputOverflows,
@@ -644,7 +649,7 @@ private fun ToolHeader(
                 role = Role.Button,
             )
             .semantics { stateDescription = expandDescription }
-            .padding(start = spacing.md),
+            .padding(start = spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing.xs),
     ) {
@@ -671,6 +676,21 @@ private fun ToolHeader(
             )
         } else {
             Spacer(modifier = Modifier.weight(1f))
+        }
+        // FullView sits before the trailing meta pills so showing it
+        // never shifts the time pill away from the chevron.
+        if (layout.showExpandArrow && hasExpandAction && onHeaderExpand != null) {
+            IconButton(
+                onClick = onHeaderExpand,
+                modifier = Modifier.size(dimens.touchTarget),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
+                    contentDescription = stringResource(R.string.tool_open_full_view),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(dimens.iconSm),
+                )
+            }
         }
         val hasTrailing = warningBadge > 0 || showDrill ||
             metaPills.isNotEmpty() || taskCurrentTool != null
@@ -707,19 +727,6 @@ private fun ToolHeader(
                         taskCurrentTool = taskCurrentTool,
                     )
                 }
-            }
-        }
-        if (layout.showExpandArrow && hasExpandAction && onHeaderExpand != null) {
-            IconButton(
-                onClick = onHeaderExpand,
-                modifier = Modifier.size(dimens.touchTarget),
-            ) {
-                Icon(
-                    imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
-                    contentDescription = stringResource(R.string.tool_open_full_view),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(dimens.iconSm),
-                )
             }
         }
         IconButton(
@@ -775,9 +782,9 @@ private fun ToolHeaderInputText(
 }
 
 @Composable
-private fun ToolMetaPillRow(
+internal fun ToolMetaPillRow(
     pills: List<MetaPillSegment>,
-    taskCurrentTool: String?,
+    taskCurrentTool: String? = null,
 ) {
     val spacing = LocalAragentSpacingTokens.current
     Row(
@@ -796,6 +803,35 @@ private fun ToolMetaPillRow(
                 )
             }
             TaskActivityPill(currentTool = taskCurrentTool)
+        }
+    }
+}
+
+/** Chat-header metadata mirrored into the FullView header: warning
+ *  badge plus the same meta pills shown on the tool card. */
+@Composable
+@Suppress("FunctionNaming")
+internal fun FullViewHeaderMeta(
+    metaPills: List<MetaPillSegment>,
+    warningBadge: Int,
+    taskCurrentTool: String? = null,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        if (warningBadge > 0) {
+            Text(
+                text = "⚠ $warningBadge",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        if (metaPills.isNotEmpty() || taskCurrentTool != null) {
+            ToolMetaPillRow(pills = metaPills, taskCurrentTool = taskCurrentTool)
         }
     }
 }
@@ -930,7 +966,9 @@ private fun ToolOutputCompartment(
                 } else {
                     spacing.md
                 },
-                top = spacing.sm,
+                // Keep the first output row clear of the input
+                // divider instead of hugging it.
+                top = spacing.md,
                 bottom = spacing.sm,
             ),
             onOverflowChange = onOverflowChange,
@@ -1021,84 +1059,96 @@ private fun ToolScrollableContent(
     }
     val scrolling = verticalState.isScrollInProgress || horizontalState.isScrollInProgress
     val fadeColor = bottomFadeColor ?: MaterialTheme.colorScheme.background
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .drawWithContent {
-                drawContent()
-                // Bottom fade while forward-scrollable (draw-only);
-                // independent of the scrollbar fade alpha below.
-                if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
-                    val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
-                    val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, fadeColor),
-                            startY = fadeTop,
-                            endY = size.height,
-                        ),
-                        topLeft = Offset(0f, fadeTop),
-                        size = Size(size.width, size.height - fadeTop),
-                    )
-                }
-                val alpha = fade.value
-                if (alpha <= 0f) return@drawWithContent
-                val barPx = TOOL_SCROLLBAR_WIDTH.toPx()
-                val insetPx = 2.dp.toPx()
-                val trackColor = barColor.copy(alpha = barColor.alpha * alpha * TOOL_SCROLLBAR_TRACK_ALPHA)
-                val radius = CornerRadius(barPx / 2f, barPx / 2f)
-                val maxV = verticalState.maxValue
-                if (maxV > 0 && size.height > 0f) {
-                    val viewport = size.height
-                    val total = maxV + viewport
-                    val thumb = (viewport * viewport / total)
-                        .coerceIn(barPx * 2f, viewport)
-                    val fraction = (verticalState.value.toFloat() / maxV).coerceIn(0f, 1f)
-                    val top = (viewport - thumb) * fraction
-                    drawRoundRect(
-                        color = trackColor,
-                        topLeft = Offset(size.width - barPx - insetPx, top),
-                        size = Size(barPx, thumb),
-                        cornerRadius = radius,
-                    )
-                }
-                val maxH = horizontalState.maxValue
-                if (maxH > 0 && size.width > 0f) {
-                    val viewport = size.width
-                    val total = maxH + viewport
-                    val thumb = (viewport * viewport / total)
-                        .coerceIn(barPx * 2f, viewport)
-                    val fraction = (horizontalState.value.toFloat() / maxH).coerceIn(0f, 1f)
-                    val left = (viewport - thumb) * fraction
-                    drawRoundRect(
-                        color = trackColor,
-                        topLeft = Offset(left, size.height - barPx - insetPx),
-                        size = Size(thumb, barPx),
-                        cornerRadius = radius,
-                    )
-                }
-            },
-    ) {
-        Column(
+    val direction = LocalLayoutDirection.current
+    val topInset = contentPadding.calculateTopPadding()
+    val bottomInset = contentPadding.calculateBottomPadding()
+    val horizontalPadding = PaddingValues(
+        start = contentPadding.calculateStartPadding(direction),
+        end = contentPadding.calculateEndPadding(direction),
+    )
+    val viewportMaxHeight = (maxHeight - topInset - bottomInset)
+        .coerceAtLeast(0.dp)
+    Box(modifier = modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = maxHeight)
-                .nestedScroll(connection)
-                .verticalScroll(verticalState),
+                .padding(top = topInset, bottom = bottomInset)
+                .drawWithContent {
+                    drawContent()
+                    // Bottom fade while forward-scrollable (draw-only);
+                    // independent of the scrollbar fade alpha below.
+                    if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
+                        val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
+                        val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, fadeColor),
+                                startY = fadeTop,
+                                endY = size.height,
+                            ),
+                            topLeft = Offset(0f, fadeTop),
+                            size = Size(size.width, size.height - fadeTop),
+                        )
+                    }
+                    val alpha = fade.value
+                    if (alpha <= 0f) return@drawWithContent
+                    val barPx = TOOL_SCROLLBAR_WIDTH.toPx()
+                    val insetPx = 2.dp.toPx()
+                    val trackColor = barColor.copy(alpha = barColor.alpha * alpha * TOOL_SCROLLBAR_TRACK_ALPHA)
+                    val radius = CornerRadius(barPx / 2f, barPx / 2f)
+                    val maxV = verticalState.maxValue
+                    if (maxV > 0 && size.height > 0f) {
+                        val viewport = size.height
+                        val total = maxV + viewport
+                        val thumb = (viewport * viewport / total)
+                            .coerceIn(barPx * 2f, viewport)
+                        val fraction = (verticalState.value.toFloat() / maxV).coerceIn(0f, 1f)
+                        val top = (viewport - thumb) * fraction
+                        drawRoundRect(
+                            color = trackColor,
+                            topLeft = Offset(size.width - barPx - insetPx, top),
+                            size = Size(barPx, thumb),
+                            cornerRadius = radius,
+                        )
+                    }
+                    val maxH = horizontalState.maxValue
+                    if (maxH > 0 && size.width > 0f) {
+                        val viewport = size.width
+                        val total = maxH + viewport
+                        val thumb = (viewport * viewport / total)
+                            .coerceIn(barPx * 2f, viewport)
+                        val fraction = (horizontalState.value.toFloat() / maxH).coerceIn(0f, 1f)
+                        val left = (viewport - thumb) * fraction
+                        drawRoundRect(
+                            color = trackColor,
+                            topLeft = Offset(left, size.height - barPx - insetPx),
+                            size = Size(thumb, barPx),
+                            cornerRadius = radius,
+                        )
+                    }
+                },
         ) {
-            if (wrap) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(contentPadding),
-                    content = content,
-                )
-            } else {
-                Box(modifier = Modifier.horizontalScroll(horizontalState)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = viewportMaxHeight)
+                    .nestedScroll(connection)
+                    .verticalScroll(verticalState),
+            ) {
+                if (wrap) {
                     Column(
-                        modifier = Modifier.padding(contentPadding),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontalPadding),
                         content = content,
                     )
+                } else {
+                    Box(modifier = Modifier.horizontalScroll(horizontalState)) {
+                        Column(
+                            modifier = Modifier.padding(horizontalPadding),
+                            content = content,
+                        )
+                    }
                 }
             }
         }
@@ -1233,7 +1283,10 @@ internal fun ToolGutterLine(
                 style = AragentMono.label,
                 color = syntax.gutter,
                 softWrap = false,
-                textAlign = TextAlign.End,
+                // Start-aligned so the digit column begins on the same
+                // left inset as the input/output text (single-digit
+                // lines previously looked indented past it).
+                textAlign = TextAlign.Start,
                 modifier = Modifier.width(gutterWidth),
             )
             Spacer(modifier = Modifier.width(spacing.dense))

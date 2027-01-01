@@ -1,7 +1,6 @@
 package dev.aragent.core.chatui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -36,7 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -67,7 +64,6 @@ import dev.aragent.core.ui.tnum
 private const val FULLVIEW_ASCII_LIMIT = 128
 private const val FULLVIEW_MEASURE_CANDIDATES = 3
 private const val FULLVIEW_WIDE_GLYPH_WEIGHT = 2
-private const val FULLVIEW_NOWRAP_SPACING_INSETS = 4
 private val FULLVIEW_TAB_INDICATOR_HEIGHT = 3.dp
 internal const val FULLVIEW_MARKDOWN_LANGUAGE = "markdown"
 
@@ -97,16 +93,22 @@ internal data class FullViewTab(
 internal data class FullViewConfig(
     val inputBlock: FullViewBlock? = null,
     val showTabs: Boolean = true,
+    /** Chat tool-header metadata pills shown in the viewer header. */
+    val metaPills: List<MetaPillSegment> = emptyList(),
+    /** Warning badge count mirrored from the chat tool header. */
+    val warningBadge: Int = 0,
+    /** Live task-tool progress label mirrored from the chat tool header. */
+    val taskCurrentTool: String? = null,
 )
 
 /**
  * Full-screen viewer (Step 2 redesign):
- * - header on top: active file path (or tool title), unified icon order
- *   `[Wrap] [Copy] [×]` and a thin divider underneath; never a joined
- *   `tool · path` title and never input text;
+ * - header on top: tool title, chat header meta pills/warning badge and
+ *   unified icon order `[Wrap] [Copy] [×]`; no header divider and never
+ *   a joined `tool · path` title;
  * - optional [config]'s inputBlock above the output body ([tabs]
- *   active tab), both inside one shared `outlineVariant` rounded frame
- *   with a thin divider between them;
+ *   active tab), full width with a thin divider between them and no
+ *   outer frame;
  * - tab strip only when [config]'s showTabs (callers pass
  *   [fullViewShowsTabs]) and [tabs] has more than one file
  *   (multi-file tools): horizontally scrollable file basenames, no
@@ -145,12 +147,19 @@ internal fun FullViewSheet(
     val activeLines = remember(activeTab?.content) {
         fullViewContentLines(activeTab?.content.orEmpty())
     }
+    val hasHeaderMeta = config.metaPills.isNotEmpty() || config.warningBadge > 0 ||
+        config.taskCurrentTool != null
     FullScreenDialog(
         title = headerTitle,
         wrapTitle = true,
-        showHeaderDivider = true,
+        showHeaderDivider = false,
         closeDescription = stringResource(R.string.tool_close_full_view),
         onDismiss = onDismiss,
+        headerMeta = if (hasHeaderMeta) {
+            { FullViewHeaderMeta(config.metaPills, config.warningBadge, config.taskCurrentTool) }
+        } else {
+            null
+        },
         headerActions = {
             FullViewHeaderActions(
                 markdown = markdown,
@@ -177,8 +186,8 @@ internal fun FullViewSheet(
 }
 
 /** Dialog body column (Step 2): optional tab strip, optional input
- *  block below the header and the output taking remaining height,
- *  both inside one shared `outlineVariant` rounded frame. */
+ *  block below the header and the output taking remaining height.
+ *  Blocks span the full sheet width without an outer frame. */
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
 private fun FullViewDialogContent(
@@ -194,11 +203,10 @@ private fun FullViewDialogContent(
     onSelectTab: (Int) -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val shape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = spacing.md, vertical = spacing.sm),
+            .padding(vertical = spacing.sm),
         verticalArrangement = Arrangement.spacedBy(spacing.sm),
     ) {
         if (showTabs && tabs.size > 1) {
@@ -211,9 +219,7 @@ private fun FullViewDialogContent(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .clip(shape)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+                .fillMaxWidth(),
         ) {
             if (inputBlock != null && inputBlock.content.isNotBlank()) {
                 FullViewBlockContainer(
@@ -230,7 +236,10 @@ private fun FullViewDialogContent(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        // Persistent inset keeps the first output row
+                        // clear of the input/output divider.
+                        .padding(top = spacing.md, bottom = spacing.sm),
                 ) {
                     FullViewActiveBody(
                         activeTab = activeTab,
@@ -302,7 +311,7 @@ private fun FullViewActiveBody(
             Box(
                 modifier = modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = spacing.sm),
+                    .padding(horizontal = spacing.md),
             ) {
                 MarkdownText(
                     text = activeTab?.content.orEmpty(),
@@ -467,7 +476,7 @@ internal fun rememberFullViewNowrapWidth(
                     ).size.width.toDp()
                 }
             } ?: 0.dp
-            measured + gutterWidth + spacing.sm * FULLVIEW_NOWRAP_SPACING_INSETS + spacing.hairline
+            measured + gutterWidth + spacing.md * 2 + spacing.dense
         }
     }
 }
@@ -508,7 +517,7 @@ internal fun FullViewCodeBodyFromLines(
             LazyColumn(
                 modifier = Modifier
                     .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                    .padding(horizontal = spacing.sm),
+                    .padding(horizontal = spacing.md),
             ) {
                 itemsIndexed(
                     items = lines,
@@ -545,19 +554,8 @@ internal fun FullViewLineRow(
         line.startsWith("-") -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                if (gutterWidth > 0.dp) {
-                    drawRect(
-                        color = dividerColor,
-                        topLeft = Offset(gutterWidth.toPx() + spacing.sm.toPx(), 0f),
-                        size = Size(spacing.hairline.toPx(), size.height),
-                    )
-                }
-            },
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
     ) {
         if (gutterWidth > 0.dp) {
@@ -566,12 +564,12 @@ internal fun FullViewLineRow(
                 style = AragentMono.body.tnum,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
                 softWrap = false,
-                textAlign = TextAlign.End,
+                textAlign = TextAlign.Start,
                 modifier = Modifier.width(gutterWidth),
             )
-            Spacer(modifier = Modifier.width(spacing.sm))
-            Spacer(modifier = Modifier.width(spacing.hairline))
-            Spacer(modifier = Modifier.width(spacing.sm))
+            // Same gutter gap as the chat ToolGutterLine: number
+            // column then one dense gap before code.
+            Spacer(modifier = Modifier.width(spacing.dense))
         }
         Text(
             text = if (text.isNotEmpty()) text else AnnotatedString(" "),
