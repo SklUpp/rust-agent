@@ -38,9 +38,9 @@ internal data class FullViewBlock(
 )
 
 /** One input block inside the shared full-view input/output assembly:
- *  transparent like the chat input compartment (the outer frame owns
- *  the border and the output owns the tonal fill), capped so a long
- *  command never crowds out output. */
+ *  transparent like the chat input compartment (no frame/border; the
+ *  output owns the tonal fill), capped so a long command never crowds
+ *  out output. */
 @Composable
 @Suppress("FunctionNaming")
 internal fun FullViewBlockContainer(

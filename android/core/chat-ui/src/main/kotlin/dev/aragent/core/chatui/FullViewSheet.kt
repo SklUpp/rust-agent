@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,9 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -108,8 +110,7 @@ internal data class FullViewConfig(
  *   unified icon order `[Wrap] [Copy] [×]`; no header divider and never
  *   a joined `tool · path` title;
  * - optional [config]'s inputBlock above the output body ([tabs]
- *   active tab), full width with a thin divider between them and no
- *   outer frame;
+ *   active tab), full width with a small blank gap and no border;
  * - tab strip only when [config]'s showTabs (callers pass
  *   [fullViewShowsTabs]) and [tabs] has more than one file
  *   (multi-file tools): horizontally scrollable file basenames, no
@@ -227,10 +228,7 @@ private fun FullViewDialogContent(
                     block = inputBlock,
                     wrap = wrap,
                 )
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                    thickness = 1.dp,
-                )
+                Spacer(modifier = Modifier.height(spacing.sm))
             }
             key(activeIndex) {
                 Box(
@@ -238,9 +236,8 @@ private fun FullViewDialogContent(
                         .weight(1f)
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        // Small gap below the input/output divider
-                        // (8dp); scrolled content fades under the
-                        // divider inside the code/markdown bodies.
+                        // Small clearance below the input block;
+                        // scrolled content fades under the top edge.
                         .padding(top = spacing.sm, bottom = spacing.sm),
                 ) {
                     FullViewActiveBody(
@@ -314,13 +311,13 @@ private fun FullViewActiveBody(
         SelectionContainer {
             Box(
                 modifier = modifier
-                    .verticalScroll(scrollState)
-                    // Top fade (draw-only) mirroring the tool-card
-                    // bodies: scrolled text darkens into the edge
-                    // it passes under.
+                    // Draw-only fade must wrap the scroll container so
+                    // it stays pinned to the viewport top edge instead
+                    // of scrolling away with the content.
                     .scrollTopFade(topFadeColor) {
                         scrollCanShowTopFade(scrollState.value, scrollState.maxValue)
                     }
+                    .verticalScroll(scrollState)
                     .padding(horizontal = spacing.md),
             ) {
                 MarkdownText(
@@ -388,6 +385,7 @@ private fun FullViewTabItem(
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = dimens.touchTarget)
+            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
             .semantics {
                 this.selected = selected
             }
