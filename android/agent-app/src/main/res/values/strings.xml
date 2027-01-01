@@ -281,4 +281,21 @@
     <string name="files_conflict_rename">Keep both (rename)</string>
     <string name="files_picker_hint">Android 11+ picker: the storage root, Download and Android/data cannot be selected, but subfolders like Download/my-repo can.</string>
     <string name="files_error_generic">File error</string>
+
+    <string name="mcp_title">MCP servers</string>
+    <string name="mcp_empty">No MCP servers configured.</string>
+    <string name="mcp_refresh">Refresh MCP servers</string>
+    <string name="mcp_retry">Retry</string>
+    <string name="mcp_trust">Trust</string>
+    <string name="mcp_error_generic">MCP servers could not be loaded. Try again.</string>
+    <string name="mcp_status_disabled">Disabled</string>
+    <string name="mcp_status_untrusted">Untrusted</string>
+    <string name="mcp_status_ready">Ready</string>
+    <string name="mcp_status_error">Error</string>
+    <string name="mcp_status_pending_restart">Pending restart</string>
+    <string name="mcp_warning_untrusted">This MCP server is untrusted. Review it before trusting.</string>
+    <string name="mcp_warning_rug_pull">This MCP server changed after it was trusted. Review the new version before trusting again.</string>
+    <string name="mcp_warning_other">This MCP server reported a warning.</string>
+    <string name="mcp_tool_denied">Denied</string>
+    <string name="mcp_tool_disabled">Disabled</string>
 </resources>

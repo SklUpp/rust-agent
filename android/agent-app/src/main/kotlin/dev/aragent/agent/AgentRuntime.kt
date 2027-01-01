@@ -127,6 +127,23 @@ interface AgentRuntime {
      *  before any file write); the result or null on failure. */
     suspend fun configSetRaw(text: String): JsonObject? = null
 
+    /** Host `mcp.list` result (servers/tools/trust state), or null
+     *  when unavailable/failed. */
+    suspend fun mcpList(): JsonObject? = null
+
+    /** Host `mcp.set_enabled` (`server` + `enabled` params); true
+     *  only on an acknowledged result envelope. */
+    suspend fun setMcpEnabled(server: String, enabled: Boolean): Boolean = false
+
+    /** Host `mcp.trust` (`server` + `expected_hash` params); true
+     *  only on an acknowledged result envelope. The hash must be
+     *  the one shown to the user — never trust without it. */
+    suspend fun trustMcp(server: String, expectedHash: String): Boolean = false
+
+    /** Host `mcp.refresh` (`server` param omitted when null);
+     *  true only on an acknowledged result envelope. */
+    suspend fun refreshMcp(server: String?): Boolean = false
+
     /**
      * One-time migration: a legacy DataStore `permission_mode`
      * (stored before `config.toml` existed) is written via

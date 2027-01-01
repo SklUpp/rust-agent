@@ -647,6 +647,7 @@ fun AgentChatScreen(
         gesturesEnabled = state.destination != AppDestination.Providers &&
             state.destination != AppDestination.Diagnostics &&
             state.destination != AppDestination.Files &&
+            state.destination != AppDestination.Mcp &&
             !state.connecting,
         drawerContent = {
             AgentSidebar(
@@ -678,6 +679,12 @@ fun AgentChatScreen(
                         viewModel.openFiles()
                     }
                 },
+                onMcp = {
+                    scope.launch {
+                        drawerState.close()
+                        viewModel.openMcp()
+                    }
+                },
                 onNewSession = {
                     scope.launch {
                         drawerState.close()
@@ -706,6 +713,7 @@ fun AgentChatScreen(
             enabled = state.destination == AppDestination.Providers ||
                 state.destination == AppDestination.Diagnostics ||
                 state.destination == AppDestination.Files ||
+                state.destination == AppDestination.Mcp ||
                 state.drillStack.isNotEmpty(),
         ) {
             if (state.destination == AppDestination.Files) {
@@ -715,6 +723,7 @@ fun AgentChatScreen(
             } else when (state.destination) {
                 AppDestination.Providers -> viewModel.closeProviders()
                 AppDestination.Diagnostics -> viewModel.closeDiagnostics()
+                AppDestination.Mcp -> viewModel.closeMcp()
                 else -> Unit
             }
         }
@@ -765,6 +774,45 @@ fun AgentChatScreen(
                     }
                     AgentDiagnosticsScreen(
                         activeModel = state.model,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                    )
+                }
+            } else if (state.destination == AppDestination.Mcp) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
+                            .padding(horizontal = LocalAragentSpacingTokens.current.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = viewModel::closeMcp,
+                            modifier = Modifier.heightIn(min = LocalAragentDimensTokens.current.touchTarget),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                            )
+                            Text(
+                                text = stringResource(R.string.back),
+                                modifier = Modifier.padding(start = LocalAragentSpacingTokens.current.xs),
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.mcp_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    AgentMcpScreen(
+                        state = state.mcpUiState,
+                        onRefresh = viewModel::refreshMcp,
+                        onSetEnabled = viewModel::setMcpEnabled,
+                        onTrust = viewModel::trustMcp,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                     )
                 }

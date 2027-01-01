@@ -63,6 +63,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
@@ -642,6 +643,7 @@ internal fun appDestinationKey(destination: AppDestination): String = when (dest
     AppDestination.Providers -> "providers"
     AppDestination.Diagnostics -> "diagnostics"
     AppDestination.Files -> "files"
+    AppDestination.Mcp -> "mcp"
 }
 
 /** Inverse of [appDestinationKey]; null/unknown keys fall back to Chat. */
@@ -650,6 +652,7 @@ internal fun appDestinationForKey(key: String?): AppDestination = when (key) {
     "providers" -> AppDestination.Providers
     "diagnostics" -> AppDestination.Diagnostics
     "files" -> AppDestination.Files
+    "mcp" -> AppDestination.Mcp
     else -> AppDestination.Chat
 }
 
@@ -891,7 +894,83 @@ data class AgentChatUiState(
     /** True when project hooks changed after this session snapshotted
      *  them (NextSession pending badge from `session.status`). */
     val hookPendingNextSession: Boolean = false,
+    /** MCP server list surface (destination [AppDestination.Mcp]);
+     *  runtime-derived, never persisted. */
+    val mcpUiState: McpUiState = McpUiState(),
 )
+
+/** MCP destination surface: the last `mcp.list` snapshot (sorted by
+ *  server id), the in-flight flag, the last action failure, and the
+ *  per-server busy set fencing concurrent toggles/refreshes. */
+data class McpUiState(
+    val servers: List<McpServerView> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val busyServerIds: Set<String> = emptySet(),
+)
+
+/** Warning classes the MCP screen banners from a server's `warnings`
+ *  plus its `rug_pull` flag (pure selection, tested without Android). */
+internal enum class McpWarningKind {
+    UNTRUSTED,
+    RUG_PULL,
+    OTHER,
+}
+
+/** Stable display order for the server list: sorted by id (Kotlin's
+ *  sort is stable, so equal ids keep their wire order). */
+internal fun sortedMcpServers(servers: List<McpServerView>): List<McpServerView> =
+    servers.sortedBy { it.id }
+
+/** Normalized status key for label mapping (`disabled`/`untrusted`/
+ *  `ready`/`error`/`pending_restart`); unknown values pass through. */
+internal fun mcpStatusKey(server: McpServerView): String =
+    server.status.trim().lowercase()
+
+/** Distinct warning kinds for [server], rug-pull first, then
+ *  untrusted, then any other warning code. The `rugPull` flag alone
+ *  (no warning entry) still selects the rug-pull banner. */
+internal fun mcpWarningKinds(server: McpServerView): List<McpWarningKind> {
+    val codes = server.warnings.map { it.code.trim().lowercase() }
+    val kinds = mutableListOf<McpWarningKind>()
+    if (server.rugPull || "mcp_rug_pull" in codes) kinds += McpWarningKind.RUG_PULL
+    if ("mcp_untrusted" in codes) kinds += McpWarningKind.UNTRUSTED
+    if (codes.any { it != "mcp_untrusted" && it != "mcp_rug_pull" }) {
+        kinds += McpWarningKind.OTHER
+    }
+    return kinds
+}
+
+/** True when [server] offers a Trust action: untrusted, or a
+ *  rug-pull that must be re-trusted at its new hash. */
+internal fun mcpOffersTrust(server: McpServerView): Boolean =
+    !server.trusted || server.rugPull
+
+/** The exact hash a Trust action must present for [server]: the
+ *  snapshot's [McpServerView.trustHash], or null when no trust
+ *  action is offered or no hash is known (never trust blind). */
+internal fun expectedMcpTrustHash(server: McpServerView): String? =
+    if (mcpOffersTrust(server)) {
+        server.trustHash?.trim()?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+
+/** Trust fence (pure): only the exact hash shown for an untrusted /
+ *  rug-pull server may be trusted — a blank, missing, or stale hash
+ *  (the server changed since the snapshot) never trusts. */
+internal fun canTrustMcp(server: McpServerView, expectedHash: String?): Boolean =
+    mcpOffersTrust(server) &&
+        expectedMcpTrustHash(server) != null &&
+        expectedHash?.trim() == expectedMcpTrustHash(server)
+
+/** Decodes a raw `mcp.list` result object; null when absent or
+ *  malformed (callers surface the generic MCP error, never a
+ *  half-trusted list). */
+internal fun decodeMcpListResult(result: JsonObject?): McpListResult? =
+    result?.let { element ->
+        runCatching { Json.decodeFromJsonElement<McpListResult>(element) }.getOrNull()
+    }
 
 /** One visible project-hook warning (`session.status` `hook_warnings`
  *  entry: string `code` + `message`). */
@@ -1589,6 +1668,142 @@ class AgentChatViewModel(
 
     fun closeFiles() {
         _state.update { it.dismissFilesDestination() }
+    }
+
+    fun openMcp() {
+        if (!canNavigateToMcp(_state.value)) return
+        _state.update { it.copy(destination = AppDestination.Mcp) }
+        refreshMcp()
+    }
+
+    fun closeMcp() {
+        _state.update { it.dismissMcpDestination() }
+    }
+
+    /** Fetches (or refetches) the MCP server list via the runtime
+     *  `mcp.list` seam; a failed/absent result surfaces the generic
+     *  MCP error and keeps the last snapshot (never trusts blind). */
+    fun refreshMcp() {
+        _state.update { state ->
+            state.copy(mcpUiState = state.mcpUiState.copy(loading = true, error = null))
+        }
+        viewModelScope.launch {
+            val result = runCatching { runtime.mcpList() }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    DiagLog.w(
+                        "viewmodel",
+                        "mcp_list_failed",
+                        "mcp.list failed: ${failure.message}",
+                        mapOf("err" to failure.javaClass.simpleName),
+                        failure,
+                    )
+                }
+                .getOrNull()
+            val decoded = decodeMcpListResult(result)
+            _state.update { state ->
+                if (decoded == null) {
+                    state.copy(
+                        mcpUiState = state.mcpUiState.copy(
+                            loading = false,
+                            error = resources.getString(R.string.mcp_error_generic),
+                        ),
+                    )
+                } else {
+                    state.copy(
+                        mcpUiState = McpUiState(
+                            servers = sortedMcpServers(decoded.servers),
+                            loading = false,
+                            busyServerIds = state.mcpUiState.busyServerIds,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Toggles one MCP server via `mcp.set_enabled`; on success the
+     *  list refetches so status/tools reflect the engine snapshot. */
+    fun setMcpEnabled(server: String, enabled: Boolean) {
+        val id = server.trim()
+        if (id.isEmpty()) return
+        if (id in _state.value.mcpUiState.busyServerIds) return
+        markMcpBusy(id)
+        viewModelScope.launch {
+            val applied = runCatching { runtime.setMcpEnabled(id, enabled) }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    DiagLog.w(
+                        "viewmodel",
+                        "mcp_set_enabled_failed",
+                        "mcp.set_enabled failed: ${failure.message}",
+                        mapOf("err" to failure.javaClass.simpleName),
+                        failure,
+                    )
+                }
+                .getOrDefault(false)
+            clearMcpBusy(id)
+            if (applied) {
+                refreshMcp()
+            } else {
+                _state.update { state ->
+                    state.copy(
+                        mcpUiState = state.mcpUiState.copy(
+                            error = resources.getString(R.string.mcp_error_generic),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Trusts one MCP server at the exact [expectedHash] shown for
+     *  it; a blank/missing hash never sends `mcp.trust` (no trusting
+     *  without the expected hash, never on a network error). On
+     *  success the list refetches. */
+    fun trustMcp(server: String, expectedHash: String?) {
+        val id = server.trim()
+        val hash = expectedHash?.trim()?.takeIf { it.isNotEmpty() }
+        if (id.isEmpty() || hash == null || id in _state.value.mcpUiState.busyServerIds) return
+        markMcpBusy(id)
+        viewModelScope.launch {
+            val applied = runCatching { runtime.trustMcp(id, hash) }
+                .onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    DiagLog.w(
+                        "viewmodel",
+                        "mcp_trust_failed",
+                        "mcp.trust failed: ${failure.message}",
+                        mapOf("err" to failure.javaClass.simpleName),
+                        failure,
+                    )
+                }
+                .getOrDefault(false)
+            clearMcpBusy(id)
+            if (applied) {
+                refreshMcp()
+            } else {
+                _state.update { state ->
+                    state.copy(
+                        mcpUiState = state.mcpUiState.copy(
+                            error = resources.getString(R.string.mcp_error_generic),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun markMcpBusy(serverId: String) {
+        _state.update { state ->
+            state.copy(mcpUiState = state.mcpUiState.copy(busyServerIds = state.mcpUiState.busyServerIds + serverId))
+        }
+    }
+
+    private fun clearMcpBusy(serverId: String) {
+        _state.update { state ->
+            state.copy(mcpUiState = state.mcpUiState.copy(busyServerIds = state.mcpUiState.busyServerIds - serverId))
+        }
     }
 
     fun workspaceDirectory(): java.io.File? = runtime.workspaceDir()

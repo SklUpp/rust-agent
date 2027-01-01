@@ -8,6 +8,7 @@ sealed interface AppDestination {
     data object Providers : AppDestination
     data object Diagnostics : AppDestination
     data object Files : AppDestination
+    data object Mcp : AppDestination
 }
 
 /** Leaves [AppDestination.Sessions] for chat; any other destination
@@ -46,8 +47,20 @@ internal fun AgentChatUiState.dismissFilesDestination(): AgentChatUiState =
         this
     }
 
+/** Leaves [AppDestination.Mcp] for chat; any other destination is
+ *  preserved unchanged. */
+internal fun AgentChatUiState.dismissMcpDestination(): AgentChatUiState =
+    if (destination == AppDestination.Mcp) {
+        copy(destination = AppDestination.Chat)
+    } else {
+        this
+    }
+
 internal fun canNavigateToSessions(state: AgentChatUiState): Boolean =
     !state.connecting && !state.running && !state.sessionBusy
 
 internal fun canNavigateToProviders(state: AgentChatUiState): Boolean =
+    state.connected && canNavigateToSessions(state)
+
+internal fun canNavigateToMcp(state: AgentChatUiState): Boolean =
     state.connected && canNavigateToSessions(state)

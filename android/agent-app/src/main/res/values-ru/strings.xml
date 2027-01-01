@@ -272,4 +272,21 @@
     <string name="files_conflict_rename">Сохранить оба (переименовать)</string>
     <string name="files_picker_hint">Системный пикер Android 11+: корень хранилища, Download и Android/data выбрать нельзя, но подпапки вроде Download/my-repo выбираются.</string>
     <string name="files_error_generic">Ошибка файлов</string>
+
+    <string name="mcp_title">MCP-серверы</string>
+    <string name="mcp_empty">MCP-серверы не настроены.</string>
+    <string name="mcp_refresh">Обновить MCP-серверы</string>
+    <string name="mcp_retry">Повторить</string>
+    <string name="mcp_trust">Доверять</string>
+    <string name="mcp_error_generic">Не удалось загрузить MCP-серверы. Попробуйте ещё раз.</string>
+    <string name="mcp_status_disabled">Отключён</string>
+    <string name="mcp_status_untrusted">Не доверенный</string>
+    <string name="mcp_status_ready">Готов</string>
+    <string name="mcp_status_error">Ошибка</string>
+    <string name="mcp_status_pending_restart">Ожидает перезапуска</string>
+    <string name="mcp_warning_untrusted">Этот MCP-сервер не доверенный. Проверьте его перед доверием.</string>
+    <string name="mcp_warning_rug_pull">Этот MCP-сервер изменился после доверия. Проверьте новую версию перед повторным доверием.</string>
+    <string name="mcp_warning_other">Этот MCP-сервер сообщил о предупреждении.</string>
+    <string name="mcp_tool_denied">Запрещён</string>
+    <string name="mcp_tool_disabled">Отключён</string>
 </resources>

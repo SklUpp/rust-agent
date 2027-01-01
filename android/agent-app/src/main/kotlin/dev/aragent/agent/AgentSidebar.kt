@@ -45,8 +45,8 @@ private const val MAX_RECENT_SIDEBAR_SESSIONS = 3
 /**
  * Side navigation menu replacing the old three-dot status-bar menu.
  *
- * Content: Sessions (with a trailing new-session button), Providers and
- * Diagnostics. (Turn cancel lives on the composer Stop button only; it is
+ * Content: Sessions (with a trailing new-session button), Providers,
+ * MCP servers and Diagnostics. (Turn cancel lives on the composer Stop button only; it is
  * not duplicated in this menu.) Session info lives in the sessions sheet
  * row menu; models refresh from the model picker sheet. The two-mode
  * theme switch is pinned to the bottom of the drawer.
@@ -60,6 +60,7 @@ internal fun AgentSidebar(
     onProviders: () -> Unit,
     onDiagnostics: () -> Unit,
     onFiles: () -> Unit = {},
+    onMcp: () -> Unit = {},
     onNewSession: () -> Unit = {},
     onOpenRecentSession: (UiSession) -> Unit = {},
     onOpenSessionInfo: (UiSession) -> Unit = {},
@@ -165,6 +166,12 @@ internal fun AgentSidebar(
                     icon = AragentIcons.Outlined.Router,
                     enabled = canMutateSession,
                     onClick = onProviders,
+                )
+                ActionRow(
+                    label = stringResource(R.string.mcp_title),
+                    icon = AragentIcons.Outlined.ServerStack,
+                    enabled = canMutateSession,
+                    onClick = onMcp,
                 )
                 ActionRow(
                     label = stringResource(R.string.files_title),

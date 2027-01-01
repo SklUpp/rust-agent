@@ -268,6 +268,38 @@ private class RuntimeConfigRpcSupport(
         ) != null
     }
 
+    suspend fun mcpList(): JsonObject? =
+        configRpc("mcp.list", buildJsonObject {})
+
+    suspend fun setMcpEnabled(server: String, enabled: Boolean): Boolean {
+        if (server.isBlank()) return false
+        return configRpc(
+            "mcp.set_enabled",
+            buildJsonObject {
+                put("server", server)
+                put("enabled", enabled)
+            },
+        ) != null
+    }
+
+    suspend fun trustMcp(server: String, expectedHash: String): Boolean {
+        if (server.isBlank() || expectedHash.isBlank()) return false
+        return configRpc(
+            "mcp.trust",
+            buildJsonObject {
+                put("server", server)
+                put("expected_hash", expectedHash)
+            },
+        ) != null
+    }
+
+    suspend fun refreshMcp(server: String?): Boolean {
+        val params = buildJsonObject {
+            if (server != null) put("server", server)
+        }
+        return configRpc("mcp.refresh", params) != null
+    }
+
     /** Records user trust for the current project-hooks snapshot via
      *  the host `hooks.trust` RPC; true only on an `ok` envelope. */
     suspend fun trustProjectHooks(sessionId: String): Boolean {
@@ -916,6 +948,18 @@ internal class AndroidAgentRuntime(
 
     override suspend fun configSetRaw(text: String): JsonObject? =
         configRpcSupport.configSetRaw(text)
+
+    override suspend fun mcpList(): JsonObject? =
+        configRpcSupport.mcpList()
+
+    override suspend fun setMcpEnabled(server: String, enabled: Boolean): Boolean =
+        configRpcSupport.setMcpEnabled(server, enabled)
+
+    override suspend fun trustMcp(server: String, expectedHash: String): Boolean =
+        configRpcSupport.trustMcp(server, expectedHash)
+
+    override suspend fun refreshMcp(server: String?): Boolean =
+        configRpcSupport.refreshMcp(server)
 
     suspend fun setHooksEnabled(sessionId: String, enabled: Boolean): Boolean =
         configRpcSupport.setHooksEnabled(sessionId, enabled)
