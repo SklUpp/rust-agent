@@ -231,6 +231,10 @@ impl BashAwarePolicy {
 }
 
 impl Policy for BashAwarePolicy {
+	fn mode(&self) -> PermissionMode {
+		BashAwarePolicy::mode(self)
+	}
+
 	fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), String> {
 		*self
 			.mode

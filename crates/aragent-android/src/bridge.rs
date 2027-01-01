@@ -1564,6 +1564,17 @@ impl Bridge {
 		host.set_embeddings(embeddings);
 		host.set_skills(skills);
 		host.set_workspace_resolver(Some(manager));
+		// Host-global port (`None` workspace): per-session `.mcp.json`
+		// project servers are not bound because `SessionPorts` snapshots
+		// one host-wide `McpPort` per session; binding the initial
+		// workspace would leak its project servers into other sessions.
+		match crate::mcp_adapter::AndroidMcpPort::load(&config_paths.global, &config_root, None) {
+			Ok(port) => host.set_mcp(Some(Arc::new(port) as Arc<dyn aragent_engine::McpPort>)),
+			Err(error) => {
+				tracing::warn!(error = %error, "mcp host load failed; MCP disabled");
+				host.set_mcp(None);
+			},
+		}
 		let runtime = tokio::runtime::Builder::new_multi_thread()
 			.worker_threads(HOST_WORKER_THREADS)
 			.max_blocking_threads(HOST_MAX_BLOCKING_THREADS)

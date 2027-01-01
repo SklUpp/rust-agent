@@ -98,6 +98,24 @@ impl From<ConfigError> for McpHostError {
 	}
 }
 
+/// Global `config.toml` files normally carry no MCP tables; only hand
+/// MCP-bearing text to `parse_mcp_toml_full` so unrelated app sections
+/// are not interpreted as bare MCP server entries.
+fn global_config_has_mcp_sections(text: &str) -> bool {
+	text.lines().map(str::trim).any(|line| {
+		let Some(header) = line.strip_prefix('[') else {
+			return false;
+		};
+		let header = header.trim_start_matches('[');
+		header.starts_with("mcp]")
+			|| header.starts_with("mcp.")
+			|| header.starts_with("mcp_servers]")
+			|| header.starts_with("mcp_servers.")
+			|| header.starts_with("servers]")
+			|| header.starts_with("servers.")
+	})
+}
+
 /// Truncate a third-party error string for display/storage.
 fn bounded(mut message: String) -> String {
 	const MAX_CHARS: usize = 512;
@@ -580,10 +598,12 @@ impl McpHost {
 			let text = std::fs::read_to_string(global_config_path).map_err(|e| {
 				McpHostError::Io(bounded(format!("read {}: {e}", global_config_path.display())))
 			})?;
-			let parsed = parse_mcp_toml_full(&text)?;
-			global = parsed.budget;
-			for (id, config) in parsed.servers {
-				servers.insert(id.clone(), ServerState::new(id, config, ConfigSource::GlobalToml));
+			if global_config_has_mcp_sections(&text) {
+				let parsed = parse_mcp_toml_full(&text)?;
+				global = parsed.budget;
+				for (id, config) in parsed.servers {
+					servers.insert(id.clone(), ServerState::new(id, config, ConfigSource::GlobalToml));
+				}
 			}
 		}
 		if let Some(workspace) = workspace_root {
