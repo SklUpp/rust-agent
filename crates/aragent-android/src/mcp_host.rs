@@ -43,9 +43,10 @@ use std::{
 
 use aragent_mcp::{
 	ConfigError, ConfigTrust, ConnectOptions, ContentChunk, EnvTokenProvider, McpClient, McpError,
-	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, TokenProvider, ToolBudget,
-	ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy, clean_external_text,
-	exposed_tool_name, parse_mcp_json, parse_mcp_toml_full, server_snapshot_hash,
+	McpGlobalConfig, McpServerConfig, PinnedToolDescriptor, TaggedText, Taint, TokenProvider,
+	ToolBudget, ToolCallOutcome, ToolDescriptor, ToolPinStore, TrustVerdict, UrlPolicy,
+	clean_external_text, exposed_tool_name, parse_mcp_json, parse_mcp_toml_full,
+	server_snapshot_hash,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -174,6 +175,35 @@ pub struct McpWarningView {
 	pub hash:          Option<String>,
 	/// Approved hash (trusted config snapshot, or pinned descriptor).
 	pub expected_hash: Option<String>,
+}
+
+/// Host-level provenance view of an MCP server result. Mirrors
+/// `aragent_mcp::Taint` so adapters can enforce
+/// `Taint::may_enter_memory()` without depending on the crate in
+/// engine-facing DTOs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpTaintView {
+	/// Produced locally (only possible with a custom host tagger).
+	Trusted,
+	/// Returned by an external MCP server.
+	External {
+		/// Server that produced the content.
+		server: String,
+		/// `tool`, `resource`, or `resource-link`.
+		source: String,
+	},
+}
+
+impl From<&Taint> for McpTaintView {
+	fn from(taint: &Taint) -> Self {
+		match taint {
+			Taint::Trusted => Self::Trusted,
+			Taint::External { server, source } => {
+				Self::External { server: server.clone(), source: (*source).to_owned() }
+			},
+		}
+	}
 }
 
 /// Result of one [`McpHost::call`].
@@ -324,8 +354,11 @@ fn build_tool_states(
 			}
 		}
 		let unpinned = !pins.is_empty() && pins.get(&tool.raw_name).is_none();
-		let denied =
-			budget.check(&tool.raw_name, &tool.input_schema).is_err() || change.is_some() || unpinned;
+		let denied = budget
+			.check_descriptor(&tool.raw_name, &tool.input_schema, tool.output_schema.as_ref())
+			.is_err()
+			|| change.is_some()
+			|| unpinned;
 		if let Some(entry) = change {
 			changed.push(entry);
 		}
@@ -1319,5 +1352,58 @@ mod tests {
 		let error = McpHost::load(&global_path, &root.join("state"), None).unwrap_err();
 		assert!(!error.to_string().contains("leak-me-not-xyz"), "{error}");
 		assert!(matches!(error, McpHostError::Config(_)));
+	}
+
+	#[test]
+	fn call_view_preserves_taint_provenance() {
+		let outcome = ToolCallOutcome {
+			server: "srv".to_owned(),
+			raw_name: "read".to_owned(),
+			exposed_name: "mcp__srv__read".to_owned(),
+			content: vec![
+				ContentChunk::Text {
+					text: TaggedText {
+						text:             "hello".to_owned(),
+						taint:            Taint::External { server: "srv".to_owned(), source: "tool" },
+						removed_controls: 0,
+					},
+				},
+				ContentChunk::Image {
+					mime_type: "image/png".to_owned(),
+					data:      "AAAA".to_owned(),
+					taint:     Taint::External { server: "srv".to_owned(), source: "tool" },
+				},
+			],
+			structured_content: Some(json!({"ok": true})),
+			structured_taint: Taint::External { server: "srv".to_owned(), source: "tool" },
+			structured_removed_controls: 0,
+			is_error: false,
+		};
+		let view = call_view(outcome);
+		assert_eq!(view.structured_taint, McpTaintView::External {
+			server: "srv".to_owned(),
+			source: "tool".to_owned(),
+		});
+		assert_eq!(view.content[0].taint, McpTaintView::External {
+			server: "srv".to_owned(),
+			source: "tool".to_owned(),
+		});
+		assert!(
+			matches!(view.content[1].taint, McpTaintView::External { .. }),
+			"binary chunks must carry provenance too"
+		);
+	}
+
+	#[test]
+	fn output_schema_counts_toward_budget() {
+		let root = temp_root("output-budget");
+		let toml =
+			"[mcp]\nmax_schema_tokens = 16\n\n[mcp_servers.srv]\nurl = \"https://x.example/mcp\"\n";
+		let mut host = load_host(&root, toml);
+		let mut tool = descriptor("srv", "out", "small input", json!({"type": "object"}));
+		tool.output_schema = Some(json!({"properties": {"x": {"description": "y".repeat(400)}}}));
+		host.ingest("srv", &[tool]);
+		let view = &host.list_views()[0];
+		assert!(view.tools[0].denied, "output schema must count toward the budget");
 	}
 }
