@@ -20,6 +20,16 @@ use crate::url_validation::{UrlPolicy, validate_resolved_addrs, validate_url};
 /// client through an unbounded chain.
 pub const MAX_REDIRECT_HOPS: usize = 5;
 
+/// Connect timeout for the MCP HTTP client. A hostile or hung
+/// server must not hold the client (and the RPC driving it)
+/// forever.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Overall per-request timeout (including body read for ordinary
+/// responses; the SSE GET stream is consumed separately by rmcp
+/// with its own idle handling).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Redirect bounds + the SSRF policy applied to every hop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectPolicyConfig {
@@ -53,7 +63,8 @@ pub struct RedirectDecision {
 	pub action:                  RedirectAction,
 	/// True when the next request must not carry `Authorization` or
 	/// other sensitive headers (origin change or scheme downgrade).
-	/// reqwest enforces this when following; see the module docs.
+	/// Cross-origin redirects are refused outright, so this is
+	/// informational (see module docs).
 	pub strip_sensitive_headers: bool,
 }
 
@@ -95,9 +106,21 @@ pub fn decide_redirect(
 			strip_sensitive_headers: true,
 		};
 	}
+	if cross_origin(previous.last(), next) {
+		// Refuse cross-origin redirects entirely: reqwest strips
+		// only its built-in sensitive headers, while rmcp attaches
+		// `Mcp-Session-Id` per request. Forwarding that (or any
+		// custom credential header) to a different origin leaks
+		// session/credential material; there is no safe way to
+		// strip headers through the redirect policy hook.
+		return RedirectDecision {
+			action:                  RedirectAction::Error,
+			strip_sensitive_headers: true,
+		};
+	}
 	RedirectDecision {
 		action:                  RedirectAction::Follow,
-		strip_sensitive_headers: cross_origin(previous.last(), next),
+		strip_sensitive_headers: false,
 	}
 }
 
@@ -205,13 +228,23 @@ fn ensure_crypto_provider() {
 /// `pool_max_idle_per_host(0)` matches rmcp's own default client
 /// (avoids delayed-ACK stalls on unconsumed responses). DNS results
 /// are policy-validated (`ValidatingResolver`) on every hop.
+/// The client is explicitly proxy-free (`.no_proxy()`): reqwest's
+/// default system-proxy behaviour would connect to
+/// `HTTP(S)_PROXY`/`ALL_PROXY` instead of the target, bypassing
+/// the validating resolver entirely (only the proxy host would be
+/// resolved/checked, and the proxy would see all traffic).
+/// Bounded connect/request timeouts keep a hostile server from
+/// hanging the client forever.
 pub fn build_http_client(
 	redirect: &RedirectPolicyConfig,
 ) -> Result<reqwest::Client, reqwest::Error> {
 	ensure_crypto_provider();
 	reqwest::Client::builder()
+		.no_proxy()
 		.redirect(mcp_redirect_policy(redirect.clone()))
 		.dns_resolver(ValidatingResolver::new(redirect.url_policy.clone()))
+		.connect_timeout(CONNECT_TIMEOUT)
+		.timeout(REQUEST_TIMEOUT)
 		.pool_max_idle_per_host(0)
 		.build()
 }
@@ -239,10 +272,13 @@ mod tests {
 	}
 
 	#[test]
-	fn cross_origin_308_followed_with_stripping() {
+	fn cross_origin_308_refused() {
+		// A cross-origin redirect could forward rmcp's
+		// `Mcp-Session-Id` header (reqwest strips only its built-in
+		// sensitive list), so it is an error, not a follow.
 		let prev = vec![url("https://mcp.example.com/mcp")];
 		let decision = decide_redirect(308, &prev, &url("https://other.example.net/mcp"), &config());
-		assert_eq!(decision.action, RedirectAction::Follow);
+		assert_eq!(decision.action, RedirectAction::Error);
 		assert!(decision.strip_sensitive_headers);
 	}
 
@@ -280,7 +316,7 @@ mod tests {
 		};
 		let prev = vec![url("https://mcp.example.com/mcp")];
 		let decision = decide_redirect(307, &prev, &url("http://mcp.example.com/mcp"), &cfg);
-		assert_eq!(decision.action, RedirectAction::Follow);
+		assert_eq!(decision.action, RedirectAction::Error);
 		assert!(decision.strip_sensitive_headers);
 	}
 
@@ -351,5 +387,27 @@ mod tests {
 			Arc::new(FakeResolver { result: Err("nxdomain".to_owned()) }),
 		);
 		assert!(failing.resolve(name()).await.is_err());
+	}
+
+	#[test]
+	fn http_client_is_proxy_free_and_bounded() {
+		// System proxy env must not change resolution: the client is
+		// built with .no_proxy(), and the validating resolver still
+		// applies to direct connections. (Proxies are read once at
+		// builder time from the process env; this test only asserts
+		// the client builds with proxy env present.)
+		// SAFETY: uniquely-named test vars; restored below.
+		unsafe {
+			std::env::set_var("ARAGENT_MCP_TEST_HTTPS_PROXY", "http://127.0.0.1:9");
+			std::env::set_var("HTTPS_PROXY", "http://127.0.0.1:9");
+		}
+		let client = build_http_client(&RedirectPolicyConfig::default());
+		unsafe {
+			std::env::remove_var("ARAGENT_MCP_TEST_HTTPS_PROXY");
+			std::env::remove_var("HTTPS_PROXY");
+		}
+		assert!(client.is_ok());
+		assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(10));
+		assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(60));
 	}
 }

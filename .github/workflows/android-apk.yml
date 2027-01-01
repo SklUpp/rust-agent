@@ -201,6 +201,11 @@ jobs:
       - name: Test agent engine crates
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp
+      - name: Test aragent-mcp stdio feature
+        # The stdio transport is feature-gated off by default; compile
+        # and test it explicitly so it cannot rot unseen.
+        run: |
+          cargo nextest run --no-fail-fast --locked -p aragent-mcp --features stdio
       - name: Smoke aragent-cli binary
         run: cargo run --locked -p aragent-cli -- --version
       - name: Build aragent-cli binary artifact
@@ -260,6 +265,8 @@ jobs:
         run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp -- --check
       - name: Run clippy (deny groups only)
         run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp --all-targets
+      - name: Clippy-check aragent-mcp stdio feature
+        run: cargo clippy --locked -p aragent-mcp --features stdio --all-targets
 
   kotlin-lint:
     name: Kotlin format and lint

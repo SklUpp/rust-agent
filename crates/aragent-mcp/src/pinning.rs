@@ -126,18 +126,24 @@ impl ToolPinStore {
 		report
 	}
 
-	/// Call-time check for one tool: Err(report) when a pinned
-	/// descriptor changed. Unpinned tools pass (no baseline to
-	/// compare against); hosts that require pinning for every tool
-	/// should call `pin_all` after the first trusted listing.
+	/// Call-time check for one tool (fail-closed): Ok only when the
+	/// tool is pinned and its descriptor hash matches. Unpinned
+	/// tools are rejected as `added` (no trusted baseline exists
+	/// for them); hosts establish the baseline via `pin_all` after
+	/// the first trusted listing.
 	pub fn check_tool(&self, tool: &PinnedToolDescriptor) -> Result<(), RugPullReport> {
 		match self.pins.get(&tool.name) {
-			Some(pinned) if *pinned != tool.hash() => Err(RugPullReport {
+			Some(pinned) if *pinned == tool.hash() => Ok(()),
+			Some(_) => Err(RugPullReport {
 				added:   Vec::new(),
 				removed: Vec::new(),
 				changed: vec![tool.name.clone()],
 			}),
-			_ => Ok(()),
+			None => Err(RugPullReport {
+				added:   vec![tool.name.clone()],
+				removed: Vec::new(),
+				changed: Vec::new(),
+			}),
 		}
 	}
 }

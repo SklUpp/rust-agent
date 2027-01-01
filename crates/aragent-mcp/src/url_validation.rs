@@ -115,10 +115,13 @@ fn classify_ipv4(ip: Ipv4Addr) -> HostClass {
 		return HostClass::LinkLocal;
 	}
 	let o = ip.octets();
-	// 100.64.0.0/10 shared address space (CGNAT; also used for
-	// provider metadata), 192.0.0.0/24 protocol assignments,
-	// 198.18.0.0/15 benchmarking, 240.0.0.0/4 reserved.
-	if (o[0] == 100 && (64..=127).contains(&o[1]))
+	// 0.0.0.0/8 "this host on this network" (only 0.0.0.0 itself is
+	// is_unspecified; the rest is non-routable), 100.64.0.0/10 shared
+	// address space (CGNAT; also used for provider metadata),
+	// 192.0.0.0/24 protocol assignments, 198.18.0.0/15 benchmarking,
+	// 240.0.0.0/4 reserved.
+	if o[0] == 0
+		|| (o[0] == 100 && (64..=127).contains(&o[1]))
 		|| (o[0] == 192 && o[1] == 0 && o[2] == 0)
 		|| (o[0] == 198 && (18..=19).contains(&o[1]))
 		|| o[0] >= 240
@@ -173,9 +176,24 @@ fn classify_ipv6(ip: Ipv6Addr) -> HostClass {
 	if ip.is_unicast_link_local() {
 		return HostClass::LinkLocal;
 	}
-	// 100::/64 discard-only prefix.
 	let segments = ip.segments();
+	// 100::/64 discard-only prefix.
 	if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
+		return HostClass::NonRoutable;
+	}
+	// NAT64 well-known prefix 64:ff9b::/96: embeds an IPv4 endpoint in
+	// the low 32 bits; classify by the embedded address.
+	if segments[..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+		let ip = Ipv4Addr::new(
+			(segments[6] >> 8) as u8,
+			(segments[6] & 0xff) as u8,
+			(segments[7] >> 8) as u8,
+			(segments[7] & 0xff) as u8,
+		);
+		return classify_ipv4(ip);
+	}
+	// Teredo 2001::/32 tunneling prefix: never a direct MCP endpoint.
+	if segments[0] == 0x2001 && segments[1] == 0 {
 		return HostClass::NonRoutable;
 	}
 	HostClass::Public
@@ -242,7 +260,9 @@ fn check_ip_class(
 }
 
 fn check_hostname(host: &str, scheme: &str, policy: &UrlPolicy) -> Result<(), UrlValidationError> {
-	let host_lower = host.to_ascii_lowercase();
+	// Normalize the FQDN root dot (`localhost.`, `example.com.`):
+	// it must not bypass the loopback/metadata name checks below.
+	let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
 	if host_lower == "localhost" || host_lower.ends_with(".localhost") {
 		return if policy.allow_loopback {
 			Ok(())
@@ -420,6 +440,40 @@ mod tests {
 			Err(UrlValidationError::SingleLabelHostRejected)
 		);
 		assert!(check("not a url", &dev).is_err());
+	}
+
+	#[test]
+	fn trailing_dot_hosts_and_tunnel_ranges_classified() {
+		let dev = UrlPolicy::allow_loopback_dev();
+		let strict = UrlPolicy::default();
+		// Trailing-dot loopback/meta names take the same path.
+		assert_eq!(
+			check("http://localhost.:8000/mcp", &strict),
+			Err(UrlValidationError::LoopbackNotAllowed)
+		);
+		assert!(check("http://localhost.:8000/mcp", &dev).is_ok());
+		assert_eq!(
+			check("https://metadata.google.internal./mcp", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert!(check("https://mcp.example.com./mcp", &dev).is_ok());
+		// 0.0.0.0/8, NAT64 (embedded loopback/private), Teredo.
+		assert_eq!(
+			check("http://0.1.2.3:8000/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
+		assert_eq!(
+			check("https://[64:ff9b::a9fe:a9fe]/mcp", &dev),
+			Err(UrlValidationError::MetadataRejected)
+		);
+		assert_eq!(
+			check("https://[64:ff9b::c0a8:101]/mcp", &dev),
+			Err(UrlValidationError::PrivateAddressRejected)
+		);
+		assert_eq!(
+			check("https://[2001::1]/mcp", &dev),
+			Err(UrlValidationError::NonRoutableRejected)
+		);
 	}
 
 	#[test]

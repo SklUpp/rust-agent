@@ -176,7 +176,9 @@ impl std::fmt::Debug for McpServerConfig {
 			.field("name", &self.name)
 			.field("url", &redacted_url)
 			.field("command", &self.command)
-			.field("args", &self.args)
+			// Args are not printed: CLI arguments can carry secrets
+			// (e.g. `--api-key=…`); only the count is logged.
+			.field("args_count", &self.args.len())
 			.field("env_inherit", &self.env.inherit)
 			.field("env_value_keys", &self.env.values.keys().collect::<Vec<_>>())
 			.field("header_names", &self.headers.keys().collect::<Vec<_>>())
@@ -406,47 +408,47 @@ fn normalized_key(key: &str) -> String {
 		.collect()
 }
 
+/// Credential-bearing needles, matched against the separator-free,
+/// lowercased key (`DB_PASSWORD` → `dbpassword`, `X-Auth-Token` →
+/// `xauthtoken`). Any key *containing* one is rejected: passwords,
+/// tokens and credential headers exist to carry secrets, and reqwest
+/// forwards non-standard headers verbatim across redirects (its
+/// stripping covers only Authorization/Cookie/etc.), so plaintext
+/// config must never define them.
+const SECRET_NEEDLES: &[&str] = &[
+	"password",
+	"passwd",
+	"credential",
+	"secret",
+	"token",
+	"apikey",
+	"session",
+	"cookie",
+	"bearer",
+	"privatekey",
+];
+
 fn is_forbidden_key(key: &str) -> bool {
 	let normalized = normalized_key(key);
-	matches!(
-		normalized.as_str(),
-		"authorization"
-			| "proxyauthorization"
-			| "xauth"
-			| "xauthtoken"
-			| "bearer"
-			| "bearertoken"
-			| "idtoken"
-			| "token"
-			| "accesstoken"
-			| "authtoken"
-			| "refreshtoken"
-			| "apikey"
-			| "password"
-			| "passwd"
-			| "secret"
-			| "clientsecret"
-			| "cookie"
-			| "setcookie"
-			| "privatekey"
-	) || normalized.ends_with("apikey")
-		|| normalized.ends_with("token")
+	if SECRET_NEEDLES
+		.iter()
+		.any(|needle| normalized.contains(needle))
+	{
+		return true;
+	}
+	// `auth` as a substring covers authorization / x-auth-token /
+	// oauth-client etc. (A hypothetical inert key merely containing
+	// the letters, e.g. `author`, is collateral damage — acceptable
+	// in a credential scan.)
+	normalized.contains("auth")
 }
 
-/// Secret-like header names beyond exact keys: any `X-…` header
-/// mentioning auth/token/key/secret/credential, and any header
-/// containing those words. Such headers exist to carry credentials
-/// (which reqwest would forward verbatim across cross-origin
-/// redirects — only its built-in sensitive list is stripped), so
-/// plaintext config may never define them.
+/// Secret-like header names: same needle set as config keys.
+/// Custom credential headers (`Token-Foo`, `Api-Key-Foo`,
+/// `X-Password`, ...) are rejected — reqwest would forward them
+/// verbatim on cross-origin redirects.
 fn is_secret_like_header(name: &str) -> bool {
-	let normalized = normalized_key(name);
-	if normalized.starts_with('x') && normalized.len() > 1 {
-		return ["auth", "token", "key", "secret", "credential", "session"]
-			.iter()
-			.any(|needle| normalized.contains(needle));
-	}
-	normalized.contains("auth") || normalized.contains("credential") || normalized.contains("secret")
+	is_forbidden_key(name)
 }
 
 /// Reject any config key that would carry secret material. Runs on
@@ -707,7 +709,18 @@ mod tests {
 	fn rejects_userinfo_and_secret_like_headers() {
 		let userinfo = br#"{"mcpServers":{"s":{"url":"https://user:pass@x.example/mcp"}}}"#;
 		assert_eq!(parse_mcp_json(userinfo), Err(ConfigError::UrlUserinfoRejected));
-		for header in ["Proxy-Authorization", "X-Auth-Token", "X-Custom-Session", "Bearer"] {
+		for header in [
+			"Proxy-Authorization",
+			"X-Auth-Token",
+			"X-Custom-Session",
+			"Bearer",
+			"X-Password",
+			"Token-Foo",
+			"Api-Key-Foo",
+			"Cookie",
+			"X-Credential-Id",
+			"My-Secret",
+		] {
 			let doc = format!(
 				r#"{{"mcpServers":{{"s":{{"url":"https://x.example/mcp","headers":{{"{header}":"v"}}}}}}}}"#
 			);
@@ -817,7 +830,40 @@ mod tests {
 				"error must not echo secret values: {error}"
 			);
 		}
-		// token_env *names* and non-secret globals stay allowed.
+	}
+
+	#[test]
+	fn env_names_with_secret_substrings_rejected_and_legit_keys_pass() {
+		for name in
+			["DB_PASSWORD", "MYSQL_ROOT_PASSWORD", "REDIS_PASSWORD", "APP_SECRET", "GIT_TOKEN"]
+		{
+			let doc =
+				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":{{"{name}":"v"}}}}}}}}"#);
+			assert!(
+				matches!(parse_mcp_json(doc.as_bytes()), Err(ConfigError::SecretMaterial(_))),
+				"{name}"
+			);
+			let array_doc =
+				format!(r#"{{"mcpServers":{{"s":{{"command":"srv","env":["{name}"]}}}}}}"#);
+			assert!(
+				matches!(
+					parse_mcp_json(array_doc.as_bytes()),
+					Err(ConfigError::SecretMaterial(_) | ConfigError::InvalidEnvName)
+				),
+				"{name}"
+			);
+		}
+		// Legitimate keys/names pass (no over-broad rejection).
+		for ok in ["PATH", "HOME", "LOG_LEVEL", "LANG", "model", "url", "args", "X-Trace-Id"] {
+			assert!(!is_forbidden_key(ok), "{ok}");
+		}
+		let doc =
+			br#"{"mcpServers":{"s":{"command":"srv","env":{"LOG_LEVEL":"debug","PATH":"/usr/bin"}}}}"#;
+		assert!(parse_mcp_json(doc).is_ok());
+	}
+
+	#[test]
+	fn parses_full_toml_mcp_servers_with_budget() {
 		let ok = "[mcp]\nallow_local = false\n\n[mcp_servers.fs]\nurl = \
 		          \"https://x.example/mcp\"\ntoken_env = \"FS_TOKEN\"\n";
 		assert!(parse_mcp_toml_full(ok).is_ok());

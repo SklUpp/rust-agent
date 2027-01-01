@@ -124,30 +124,33 @@ impl ClientHandler for McpClientHandler {
 #[derive(Clone)]
 pub struct ConnectOptions {
 	/// SSRF policy for the server URL and redirect hops.
-	pub url_policy:           UrlPolicy,
+	pub url_policy:        UrlPolicy,
 	/// Maximum HTTP redirects a request may follow.
-	pub max_redirect_hops:    usize,
+	pub max_redirect_hops: usize,
 	/// Tool allow/deny + schema-token budget.
-	pub budget:               ToolBudget,
+	pub budget:            ToolBudget,
 	/// Tagger applied to all external content.
-	pub taint_tagger:         Arc<dyn TaintTagger>,
-	/// Optional config-trust registry consulted at connect when
-	/// `require_config_trust` is set.
-	pub config_trust:         Option<ConfigTrust>,
-	/// When true, connect fails unless the registry verdict for the
-	/// live config snapshot is [`TrustVerdict::Trusted`].
-	pub require_config_trust: bool,
+	pub taint_tagger:      Arc<dyn TaintTagger>,
+	/// Optional config-trust registry. When present, connect
+	/// always requires verdict [`TrustVerdict::Trusted`] for the
+	/// live config snapshot (unknown/changed configs are refused).
+	pub config_trust:      Option<ConfigTrust>,
+	/// Explicit dev opt-out: when true, config-trust checks are
+	/// skipped entirely even if `config_trust` is present. Default
+	/// false (trust enforced whenever a registry is supplied).
+	/// Only for local development against untrusted configs.
+	pub skip_config_trust: bool,
 }
 
 impl Default for ConnectOptions {
 	fn default() -> Self {
 		Self {
-			url_policy:           UrlPolicy::default(),
-			max_redirect_hops:    5,
-			budget:               ToolBudget::default(),
-			taint_tagger:         Arc::new(DefaultTaintTagger),
-			config_trust:         None,
-			require_config_trust: false,
+			url_policy:        UrlPolicy::default(),
+			max_redirect_hops: 5,
+			budget:            ToolBudget::default(),
+			taint_tagger:      Arc::new(DefaultTaintTagger),
+			config_trust:      None,
+			skip_config_trust: false,
 		}
 	}
 }
@@ -160,7 +163,7 @@ impl std::fmt::Debug for ConnectOptions {
 			.field("budget", &self.budget)
 			.field("taint_tagger", &"<tagger>")
 			.field("config_trust", &self.config_trust.as_ref().map(|_| "<registry>"))
-			.field("require_config_trust", &self.require_config_trust)
+			.field("skip_config_trust", &self.skip_config_trust)
 			.finish()
 	}
 }
@@ -183,6 +186,9 @@ pub struct ToolDescriptor {
 	pub input_schema:  Value,
 	/// Output JSON Schema, if any.
 	pub output_schema: Option<Value>,
+	/// Provenance: descriptor metadata is server-supplied external
+	/// content (`may_enter_memory()` is false).
+	pub taint:         Taint,
 }
 
 impl ToolDescriptor {
@@ -214,6 +220,8 @@ pub struct ResourceDescriptor {
 	pub mime_type:   Option<String>,
 	/// Size in bytes, if known.
 	pub size:        Option<u64>,
+	/// Provenance (server-supplied external metadata).
+	pub taint:       Taint,
 }
 
 /// One content chunk of a tool result, cleaned and taint-tagged.
@@ -331,6 +339,8 @@ pub struct ServerInfoView {
 	pub implementation_version: Option<String>,
 	/// Negotiated protocol version string.
 	pub protocol_version:       String,
+	/// Provenance (server-supplied discovery metadata).
+	pub taint:                  Taint,
 }
 
 /// Feature flags the server advertised.
@@ -381,30 +391,59 @@ fn preflight(config: &McpServerConfig, options: &ConnectOptions) -> Result<(), M
 			options.max_redirect_hops
 		)));
 	}
-	if options.require_config_trust {
-		let Some(trust) = &options.config_trust else {
-			return Err(McpError::Connect(
-				"config trust required but no trust registry configured".to_owned(),
-			));
-		};
-		let current = server_snapshot_hash(config);
-		match trust.verdict(&config.name, &current) {
-			TrustVerdict::Trusted => {},
-			TrustVerdict::Unknown => {
-				return Err(McpError::Connect(format!(
-					"server '{}' config is not trusted",
-					config.name
-				)));
-			},
-			TrustVerdict::Changed { .. } => {
-				return Err(McpError::Connect(format!(
-					"server '{}' config changed since approval",
-					config.name
-				)));
-			},
+	// Config trust is enforced whenever a registry is supplied
+	// (default-safe); `skip_config_trust` is the explicit dev
+	// opt-out for ephemeral/dev configs with no registry.
+	if !options.skip_config_trust {
+		if let Some(trust) = &options.config_trust {
+			let current = server_snapshot_hash(config);
+			match trust.verdict(&config.name, &current) {
+				TrustVerdict::Trusted => {},
+				TrustVerdict::Unknown => {
+					return Err(McpError::Connect(format!(
+						"server '{}' config is not trusted",
+						config.name
+					)));
+				},
+				TrustVerdict::Changed { .. } => {
+					return Err(McpError::Connect(format!(
+						"server '{}' config changed since approval",
+						config.name
+					)));
+				},
+			}
 		}
 	}
 	Ok(())
+}
+
+/// Build the exact environment passed to a stdio child: the
+/// config-named inherit list (values resolved from the host env
+/// via `lookup`) plus literal values — nothing else. The spawn
+/// path applies this after `env_clear()`, so parent secrets never
+/// leak. Pure (lookup injected) for testing.
+#[cfg(feature = "stdio")]
+fn build_stdio_command_env<F>(
+	env_spec: &crate::config::StdioEnv,
+	mut lookup: F,
+) -> Result<BTreeMap<String, String>, McpError>
+where
+	F: FnMut(&str) -> Option<String>,
+{
+	let mut out = BTreeMap::new();
+	for name in &env_spec.inherit {
+		let value = lookup(name).ok_or_else(|| {
+			McpError::Connect(format!(
+				"stdio env var '{}' is not set in the host environment",
+				short_name(name)
+			))
+		})?;
+		out.insert(name.clone(), value);
+	}
+	for (name, value) in &env_spec.values {
+		out.insert(name.clone(), value.clone());
+	}
+	Ok(out)
 }
 
 fn short_name(name: &str) -> String {
@@ -547,24 +586,17 @@ impl McpClient {
 			return Err(McpError::Connect("config has no 'command' for stdio transport".to_owned()));
 		};
 		let args = config.args.clone();
-		let env_spec = config.env.clone();
+		let env_values = build_stdio_command_env(&config.env, |name| std::env::var(name).ok())?;
 		let mut tokio_command = tokio::process::Command::new(command);
+		// Start from an empty environment: only the config-named
+		// inherit list and literal values reach the child.
+		// Without this the spawned server would inherit every host
+		// secret (API keys, tokens, SSH_AUTH_SOCK, ...).
+		tokio_command.env_clear();
+		for (name, value) in &env_values {
+			tokio_command.env(name, value);
+		}
 		tokio_command.args(&args);
-		for name in &env_spec.inherit {
-			// Names come from config; values from the host env only.
-			let value = std::env::var(name).map_err(|_| {
-				McpError::Connect(format!(
-					"stdio env var '{}' is not set in the host environment",
-					short_name(name)
-				))
-			})?;
-			tokio_command.env(name, value);
-		}
-		for (name, value) in &env_spec.values {
-			// Literal object-form values (secret-like keys rejected
-			// at config parse; never client bearer tokens).
-			tokio_command.env(name, value);
-		}
 		let transport = rmcp::transport::TokioChildProcess::new(tokio_command.configure(|_| {}))?;
 		let service = serve_with_auto(transport).await?;
 		Ok(Self::from_service(config, options, service))
@@ -634,6 +666,9 @@ impl McpClient {
 			implementation_title:   implementation.and_then(|i| i.title.as_ref().map(clean)),
 			implementation_version: implementation.map(|i| clean(&i.version)),
 			protocol_version:       clean_external_text(info.protocol_version.as_str()).text,
+			taint:                  self
+				.taint_tagger
+				.tag_external(&self.server_name, "discovery"),
 		})
 	}
 
@@ -684,6 +719,7 @@ impl McpClient {
 					.map(|d| clean_external_text(d).text),
 				input_schema,
 				output_schema,
+				taint: self.taint_tagger.tag_external(&self.server_name, "tool"),
 			};
 			let schema_tokens = estimate_value_tokens(&descriptor.input_schema)
 				+ descriptor
@@ -697,14 +733,17 @@ impl McpClient {
 		}
 		// Latch against the pin baseline (lock order: pins, latch).
 		{
-			let pins = lock(&self.pins);
-			if !pins.is_empty() {
-				let pinned: Vec<PinnedToolDescriptor> =
-					descriptors.iter().map(ToolDescriptor::pinned).collect();
-				let report = pins.verify(&pinned);
-				if !report.is_clean() {
-					*lock(&self.rug_pull_latch) = Some(report);
-				}
+			let pinned: Vec<PinnedToolDescriptor> =
+				descriptors.iter().map(ToolDescriptor::pinned).collect();
+			let report = lock(&self.pins).verify(&pinned);
+			// Latch any divergence vs the pin baseline — including
+			// "everything is added" when no baseline exists yet — so
+			// calls stay blocked until `pin_current_tools` or
+			// `reset_pins` establishes one. (On a fresh client the
+			// latch is informational; the call gate rejects unpinned
+			// tools regardless.)
+			if !report.is_clean() {
+				*lock(&self.rug_pull_latch) = Some(report);
 			}
 		}
 		*lock(&self.last_tools) = cache;
@@ -973,6 +1012,9 @@ impl McpClient {
 					.as_ref()
 					.map(|m| clean_external_text(m).text),
 				size:        resource.size,
+				taint:       self
+					.taint_tagger
+					.tag_external(&self.server_name, "resource"),
 			})
 			.collect())
 	}
@@ -1434,7 +1476,8 @@ mod tests {
 		// token_env configured but no provider: fail closed.
 		match McpClient::connect_http(&config, &ConnectOptions::default(), None).await {
 			Err(McpError::Token(crate::token::TokenError::TokenRequired)) => {},
-			other => panic!("expected TokenRequired, got {other:?}"),
+			Err(other) => panic!("expected TokenRequired, got {other:?}"),
+			Ok(_) => panic!("unexpectedly connected without a token"),
 		}
 		config.token_env = None;
 		config.enabled = false;
@@ -1450,10 +1493,56 @@ mod tests {
 			Err(McpError::Connect(_))
 		));
 		options.max_redirect_hops = 5;
-		options.require_config_trust = true;
+		// Registry present but server unknown/not trusted: refused
+		// before any network use (enforced even without an opt-in).
+		options.config_trust = Some(crate::config::ConfigTrust::new());
 		assert!(matches!(
 			McpClient::connect_http(&config, &options, None).await,
 			Err(McpError::Connect(_))
 		));
+		// Changed snapshot (recorded hash differs): also refused.
+		let mut trust = crate::config::ConfigTrust::new();
+		trust.record("mock", "stale-hash");
+		options.config_trust = Some(trust);
+		assert!(matches!(
+			McpClient::connect_http(&config, &options, None).await,
+			Err(McpError::Connect(_))
+		));
+		// Explicit dev opt-out skips the registry check; the next
+		// failure is the URL policy (default rejects plain http to a
+		// public host), proving preflight passed trust.
+		options.skip_config_trust = true;
+		config.url = Some("http://mcp.example.com/mcp".to_owned());
+		assert!(matches!(
+			McpClient::connect_http(&config, &options, None).await,
+			Err(McpError::Url(_))
+		));
+	}
+
+	#[cfg(feature = "stdio")]
+	#[tokio::test]
+	async fn stdio_child_env_is_cleared() {
+		// The connect path calls env_clear() before applying the
+		// config allowlist; verify the constructed command carries
+		// no inherited variables by inspecting via a pure helper.
+		let cleared = build_stdio_command_env(
+			&crate::config::StdioEnv {
+				inherit: vec!["ARAGENT_MCP_TEST_INHERIT".to_owned()],
+				values:  std::collections::BTreeMap::from([(
+					"LOG_LEVEL".to_owned(),
+					"debug".to_owned(),
+				)]),
+			},
+			|name| (name == "ARAGENT_MCP_TEST_INHERIT").then(|| "inherited-value".to_owned()),
+		)
+		.unwrap();
+		assert_eq!(
+			cleared.get("ARAGENT_MCP_TEST_INHERIT").map(String::as_str),
+			Some("inherited-value")
+		);
+		assert_eq!(cleared.get("LOG_LEVEL").map(String::as_str), Some("debug"));
+		// Parent secrets are absent: only allowlisted entries exist.
+		assert!(!cleared.contains_key("HOME"));
+		assert!(!cleared.contains_key("PATH"));
 	}
 }

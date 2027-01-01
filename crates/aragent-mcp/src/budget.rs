@@ -94,8 +94,10 @@ impl ToolBudget {
 		Ok(())
 	}
 
-	/// Allow/deny check for a call (schema size is a listing-stage
-	/// concern; by call time the tool was already exposed or not).
+	/// Allow/deny check for a call. The schema-token budget is
+	/// enforced separately at listing time
+	/// ([`Self::check_descriptor`]) and again at call time against
+	/// the cached listing estimate (`client::check_call_gate`).
 	pub fn check_callable(&self, raw_name: &str) -> Result<(), BudgetRejection> {
 		if self.deny_tools.iter().any(|t| t == raw_name) {
 			return Err(BudgetRejection::DenyListed);

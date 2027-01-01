@@ -16,6 +16,8 @@ pub enum TokenError {
 	ProviderFailed,
 	#[error("server requires a bearer token (token_env configured) but none was supplied")]
 	TokenRequired,
+	#[error("token provider returned an empty or whitespace-only token")]
+	EmptyToken,
 }
 
 /// A bearer token whose value is never printed, logged, or included
@@ -113,7 +115,11 @@ impl TokenProvider for CallbackTokenProvider {
 		server_name: &str,
 		_token_env: Option<&str>,
 	) -> Result<Option<SecretToken>, TokenError> {
-		(self.callback)(server_name).map(|opt| opt.map(SecretToken::new))
+		match (self.callback)(server_name)? {
+			Some(value) if value.trim().is_empty() => Err(TokenError::EmptyToken),
+			Some(value) => Ok(Some(SecretToken::new(value))),
+			None => Ok(None),
+		}
 	}
 }
 
@@ -170,6 +176,14 @@ mod tests {
 			.unwrap();
 		assert_eq!(token.expose(), "ks-token");
 		assert!(provider.token_for("other", None).unwrap().is_none());
+	}
+
+	#[test]
+	fn empty_callback_token_rejected() {
+		let provider = CallbackTokenProvider::new(|_| Ok(Some("  ".to_owned())));
+		assert_eq!(provider.token_for("srv", None), Err(TokenError::EmptyToken));
+		let provider = CallbackTokenProvider::new(|_| Ok(Some(String::new())));
+		assert_eq!(provider.token_for("srv", None), Err(TokenError::EmptyToken));
 	}
 
 	#[test]
