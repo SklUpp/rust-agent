@@ -1,6 +1,5 @@
 package dev.aragent.agent
 
-import android.security.keystore.ProviderException
 import dev.aragent.core.chatui.ChatModelOption
 import dev.aragent.core.chatui.effectiveThinkingLevels
 import dev.aragent.core.chatui.normalizeCustomThinkingLevel
@@ -12,6 +11,7 @@ import dev.aragent.core.routerui.RouterStatusSnapshot
 import dev.aragent.core.routerui.RouterUiState
 import java.io.IOException
 import java.security.GeneralSecurityException
+import java.security.ProviderException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
