@@ -1230,13 +1230,14 @@ enum ShellHookOutcome {
 /// — never argv — over a one-shot isolated exec) with bounded timeout
 /// and cancellation.
 pub struct ProjectHooks {
-	config:           HookFileConfig,
-	shell:            Arc<dyn Shell>,
-	workspace:        Arc<dyn Workspace>,
-	approval:         Arc<dyn ApprovalPort>,
-	soft_mode:        bool,
-	shell_timeout_ms: u64,
-	state:            Mutex<ProjectHookState>,
+	config:             HookFileConfig,
+	shell:              Arc<dyn Shell>,
+	workspace:          Arc<dyn Workspace>,
+	approval:           Arc<dyn ApprovalPort>,
+	soft_mode:          bool,
+	soft_double_remind: bool,
+	shell_timeout_ms:   u64,
+	state:              Mutex<ProjectHookState>,
 }
 
 impl ProjectHooks {
@@ -1293,6 +1294,128 @@ impl ProjectHooks {
 			.clone()
 			.filter(|name| !name.trim().is_empty())
 			.unwrap_or_else(|| format!("{event}#{index}"))
+	}
+
+	/// Primary file target of a call: the first FsRead/FsWrite
+	/// subject's canonical path. `None` for missing/non-file
+	/// targets (bash/exec, meta tools, scheme-less paths).
+	fn soft_target(tool: &str, arguments: &Value) -> Option<String> {
+		crate::policy::call_subjects(tool, arguments)
+			.into_iter()
+			.find_map(|subject| {
+				let file_capability = matches!(
+					subject.capability,
+					crate::policy::Capability::FsRead | crate::policy::Capability::FsWrite
+				);
+				if file_capability {
+					subject.canonical_path.filter(|path| !path.is_empty())
+				} else {
+					None
+				}
+			})
+	}
+
+	/// Canonical paths a call successfully writes (FsWrite
+	/// subjects); used for untouched-target detection.
+	fn written_paths(tool: &str, arguments: &Value) -> Vec<String> {
+		crate::policy::call_subjects(tool, arguments)
+			.into_iter()
+			.filter_map(|subject| {
+				if subject.capability == crate::policy::Capability::FsWrite {
+					subject.canonical_path.filter(|path| !path.is_empty())
+				} else {
+					None
+				}
+			})
+			.collect()
+	}
+
+	fn soft_remind_key(session_id: &str, rule_part: &str, target: Option<&str>) -> String {
+		format!("{session_id}\0{rule_part}\0{}", target.unwrap_or(""))
+	}
+
+	/// Record one double-remind emission attempt for a
+	/// rule+target in the current turn. Returns `true` when a
+	/// reminder may be emitted (count below the cap and the
+	/// target not touched since the previous reminder).
+	fn try_soft_remind(
+		state: &mut ProjectHookState,
+		session_id: &str,
+		rule_part: &str,
+		target: Option<String>,
+		call_id: &str,
+	) -> bool {
+		let key = Self::soft_remind_key(session_id, rule_part, target.as_deref());
+		let entry = state
+			.soft_reminds
+			.entry(key)
+			.or_insert_with(|| SoftRemindState {
+				count:        0,
+				target:       target.clone(),
+				touched:      false,
+				last_call_id: String::new(),
+			});
+		if entry.touched || entry.count >= MAX_SOFT_REMINDS {
+			return false;
+		}
+		entry.count += 1;
+		entry.last_call_id = call_id.to_string();
+		true
+	}
+
+	/// Drop this session's per-turn double-remind counts so the
+	/// next turn may remind again. Legacy single-shot state
+	/// (`soft_fired`) is untouched: it re-arms only via
+	/// [`SessionResetter::reset_session`].
+	pub fn on_turn_start(&self, session_id: &str) {
+		self.reset_turn_reminds(session_id);
+	}
+
+	fn reset_turn_reminds(&self, session_id: &str) {
+		if !self.soft_mode || !self.soft_double_remind {
+			return;
+		}
+		let prefix = format!("{session_id}\0");
+		self
+			.state
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.soft_reminds
+			.retain(|key, _| !key.starts_with(&prefix));
+	}
+
+	/// Mark tracked remind targets touched by a successful
+	/// later write in this turn. The call that delivered the
+	/// latest reminder is skipped: its execution predates
+	/// delivery of the hint in its tool result.
+	fn mark_soft_reminds_touched(
+		&self,
+		session_id: &str,
+		call_id: &str,
+		tool: &str,
+		arguments: &Value,
+	) {
+		if !self.soft_mode || !self.soft_double_remind {
+			return;
+		}
+		let written = Self::written_paths(tool, arguments);
+		if written.is_empty() {
+			return;
+		}
+		let prefix = format!("{session_id}\0");
+		let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+		for (key, remind) in &mut state.soft_reminds {
+			if !key.starts_with(&prefix) || remind.last_call_id == call_id {
+				continue;
+			}
+			if remind
+				.target
+				.as_ref()
+				.is_some_and(|target| written.contains(target))
+			{
+				remind.touched = true;
+			}
+		}
 	}
 
 	fn block_or_soft(
@@ -1548,7 +1671,8 @@ impl ProjectHooks {
 						.clone()
 						.filter(|reason| !reason.trim().is_empty())
 						.unwrap_or_else(|| "blocked by project hook".to_string());
-					let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+					let decision =
+						self.block_or_soft(session_id, call_id, &rule_key, reason, tool, arguments);
 					if matches!(decision, HookDecision::Block { .. }) {
 						return decision;
 					}
@@ -1559,7 +1683,8 @@ impl ProjectHooks {
 							.clone()
 							.filter(|reason| !reason.trim().is_empty())
 							.unwrap_or_else(|| "path matches project hook deny_glob".to_string());
-						let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+						let decision =
+							self.block_or_soft(session_id, call_id, &rule_key, reason, tool, arguments);
 						if matches!(decision, HookDecision::Block { .. }) {
 							return decision;
 						}
@@ -1571,7 +1696,8 @@ impl ProjectHooks {
 						.filter(|reason| !reason.trim().is_empty())
 						.unwrap_or_else(|| format!("project hook requires approval for {tool}"));
 					if self.soft_mode {
-						let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+						let decision =
+							self.block_or_soft(session_id, call_id, &rule_key, reason, tool, arguments);
 						if matches!(decision, HookDecision::Block { .. }) {
 							return decision;
 						}
@@ -1645,7 +1771,8 @@ impl ProjectHooks {
 							}
 						},
 						ShellHookOutcome::Block(reason) => {
-							let decision = self.block_or_soft(session_id, call_id, &rule_key, reason);
+							let decision =
+								self.block_or_soft(session_id, call_id, &rule_key, reason, tool, arguments);
 							if matches!(decision, HookDecision::Block { .. }) {
 								return decision;
 							}
@@ -1736,12 +1863,26 @@ impl ProjectHooks {
 						ShellHookOutcome::Block(reason) => {
 							hints.push(format!("[hook blocked] {reason}"));
 							if self.soft_mode {
-								self
-									.state
-									.lock()
-									.unwrap_or_else(PoisonError::into_inner)
-									.soft_fired
-									.insert(format!("{session_id}\0{rule_key}"));
+								let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+								if self.soft_double_remind {
+									let target = Self::soft_target(tool, arguments);
+									let key =
+										Self::soft_remind_key(session_id, &rule_key, target.as_deref());
+									let entry =
+										state
+											.soft_reminds
+											.entry(key)
+											.or_insert_with(|| SoftRemindState {
+												count:        0,
+												target:       target.clone(),
+												touched:      false,
+												last_call_id: String::new(),
+											});
+									entry.count = entry.count.saturating_add(1).min(MAX_SOFT_REMINDS);
+									entry.last_call_id = call_id.to_string();
+								} else {
+									state.soft_fired.insert(format!("{session_id}\0{rule_key}"));
+								}
 							}
 						},
 						ShellHookOutcome::Warn(message) => {
@@ -3168,6 +3309,259 @@ mod tests {
 				.as_deref()
 				.unwrap_or_default()
 				.contains("[hook hint] write is forbidden")
+		);
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_twice_max_per_turn_and_resets_on_turn_start() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(deny_write_hooks(), true, true, shell, workspace);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		for call_id in ["c1", "c2"] {
+			let content =
+				soft_call_content(&pipeline, "s1", "t1", call_id, "write", &arguments, &cancel).await;
+			assert!(content.contains("[hook hint] write is forbidden"), "{call_id}: {content}");
+		}
+		// Third attempt in the same turn stays silent (max_reminds = 2).
+		let content =
+			soft_call_content(&pipeline, "s1", "t1", "c3", "write", &arguments, &cancel).await;
+		assert_eq!(content, "ok");
+		// Per-turn state resets at the next turn start.
+		pipeline.on_turn_start(&TurnStartEvent {
+			session_id: "s1",
+			turn_id:    "t2",
+			model:      "m",
+		});
+		let content =
+			soft_call_content(&pipeline, "s1", "t2", "c4", "write", &arguments, &cancel).await;
+		assert!(content.contains("[hook hint] write is forbidden"), "{content}");
+		// Session reset (compaction/rewind) still re-arms as well.
+		pipeline.reset_session("s1");
+		let content =
+			soft_call_content(&pipeline, "s1", "t2", "c5", "write", &arguments, &cancel).await;
+		assert!(content.contains("[hook hint] write is forbidden"), "{content}");
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_suppressed_after_target_touched() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"name": "no-read",
+					"matcher": {"tool": "read"},
+					"action": {"type": "deny", "reason": "read is forbidden"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let read_args = json!({"path": "a.txt"});
+		let first = soft_call_content(&pipeline, "s1", "t1", "c1", "read", &read_args, &cancel).await;
+		assert!(first.contains("[hook hint] read is forbidden"), "{first}");
+		// A later successful write touches the untouched target.
+		let write =
+			soft_call_content(&pipeline, "s1", "t1", "c2", "write", &read_args, &cancel).await;
+		assert_eq!(write, "ok");
+		let second =
+			soft_call_content(&pipeline, "s1", "t1", "c3", "read", &read_args, &cancel).await;
+		assert_eq!(second, "ok", "touched target gets no second reminder");
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_non_file_target_falls_back_to_rule() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"name": "no-bash",
+					"matcher": {"tool": "bash"},
+					"action": {"type": "deny", "reason": "bash is forbidden"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"command": "ls"});
+		for call_id in ["c1", "c2"] {
+			let content =
+				soft_call_content(&pipeline, "s1", "t1", call_id, "bash", &arguments, &cancel).await;
+			assert!(content.contains("[hook hint] bash is forbidden"), "{call_id}: {content}");
+		}
+		let third = soft_call_content(&pipeline, "s1", "t1", "c3", "bash", &arguments, &cancel).await;
+		assert_eq!(third, "ok");
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_covers_shell_exit_and_ask_paths() {
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		// Shell exit 2 downgraded by soft mode.
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(2, String::new(), "blocked by script".to_string()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"name": "shell-guard",
+					"matcher": {"tool": "read"},
+					"action": {"type": "shell", "command": "sh .aragent/hooks/check.sh"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		for call_id in ["c1", "c2"] {
+			let content =
+				soft_call_content(&pipeline, "s1", "t1", call_id, "read", &arguments, &cancel).await;
+			assert!(content.contains("[hook hint] blocked by script"), "{call_id}: {content}");
+		}
+		let third = soft_call_content(&pipeline, "s1", "t1", "c3", "read", &arguments, &cancel).await;
+		assert_eq!(third, "ok");
+		// Ask in soft mode hints without consulting approval.
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"name": "ask-read",
+					"matcher": {"tool": "read"},
+					"action": {"type": "ask", "reason": "needs approval"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		for call_id in ["c1", "c2"] {
+			let content =
+				soft_call_content(&pipeline, "s1", "t1", call_id, "read", &arguments, &cancel).await;
+			assert!(content.contains("[hook hint] needs approval"), "{call_id}: {content}");
+		}
+		let third = soft_call_content(&pipeline, "s1", "t1", "c3", "read", &arguments, &cancel).await;
+		assert_eq!(third, "ok");
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_second_attempt_after_drained_denied_call() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{
+					"event": "PreToolUse",
+					"name": "no-read",
+					"matcher": {"tool": "read"},
+					"action": {"type": "deny", "reason": "read is forbidden"}
+				}]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let pipeline = HookPipeline::new().compose_with_project(project);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let arguments = json!({"path": "a.txt"});
+		// First attempt is denied downstream: its pending hint is
+		// drained without PostToolUse, consuming reminder one.
+		assert_eq!(
+			pipeline
+				.project_pre_tool("s1", "t1", "c1", "read", &arguments, &cancel)
+				.await,
+			HookDecision::Continue
+		);
+		pipeline.project_drain_pending_hints("s1", "c1");
+		let second =
+			soft_call_content(&pipeline, "s1", "t1", "c2", "read", &arguments, &cancel).await;
+		assert!(second.contains("[hook hint] read is forbidden"), "{second}");
+		let third = soft_call_content(&pipeline, "s1", "t1", "c3", "read", &arguments, &cancel).await;
+		assert_eq!(third, "ok");
+	}
+
+	#[tokio::test]
+	async fn soft_double_remind_session_hint_twice_per_turn() {
+		let workspace = Arc::new(FakeWorkspace::default());
+		let shell = Arc::new(FakeShell::with_exit(0, String::new(), String::new()));
+		let project = project_from_json_with_double(
+			json!({
+				"version": 1,
+				"hooks": [{ "event": "Stop", "action": {"type": "inject", "text": "stop-hint"} }]
+			}),
+			true,
+			true,
+			shell,
+			workspace,
+		);
+		let (_tx, cancel) = tokio::sync::watch::channel(false);
+		let request = || ModelRequest {
+			model:               "m".to_string(),
+			system_messages:     Vec::new(),
+			messages:            Arc::new(vec![
+				Message::user("first"),
+				Message::assistant("last", Vec::new()),
+			]),
+			first_user_override: None,
+			tools:               Arc::default(),
+			roster_fingerprint:  0,
+			thinking_level:      None,
+			max_output_tokens:   None,
+		};
+		for _ in 0..3 {
+			project.stop("s1", "t1", Some("completed"), &cancel).await;
+		}
+		let mut req = request();
+		project.prepare_request("s1", &mut req);
+		assert_eq!(req.messages[0].text, "first");
+		assert_eq!(
+			req.messages
+				.last()
+				.unwrap()
+				.text
+				.matches("stop-hint")
+				.count(),
+			2,
+			"at most two reminders per turn"
+		);
+		project.on_turn_start("s1");
+		project.stop("s1", "t2", Some("completed"), &cancel).await;
+		let mut req = request();
+		project.prepare_request("s1", &mut req);
+		assert_eq!(
+			req.messages
+				.last()
+				.unwrap()
+				.text
+				.matches("stop-hint")
+				.count(),
+			1,
+			"turn start re-arms the session hint"
 		);
 	}
 

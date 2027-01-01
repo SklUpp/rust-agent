@@ -1363,6 +1363,34 @@ mod tests {
 	}
 
 	#[test]
+	fn soft_double_remind_defaults_nextsession_forbid_and_round_trips() {
+		assert!(!AppConfig::default().hooks_soft_double_remind);
+		let meta = crate::config_meta::key_meta("hooks.soft_double_remind").expect("meta row");
+		assert_eq!(meta.scope, crate::config_meta::ApplyScope::NextSession);
+		assert_eq!(meta.project_policy, crate::config_meta::ProjectPolicy::Forbid);
+		// Global parse/apply round-trip.
+		let parsed = parse_config_text("[hooks]\nsoft_double_remind = true\n").expect("parse");
+		assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
+		assert_eq!(parsed.patch.hooks_soft_double_remind, Some(true));
+		let mut config = AppConfig::default();
+		config.apply_patch(&parsed.patch);
+		assert!(config.hooks_soft_double_remind);
+		assert_eq!(config.diff_keys(&AppConfig::default()), vec!["hooks.soft_double_remind"]);
+		let report = diff_configs(&AppConfig::default(), &config);
+		assert_eq!(report.next_session_keys, vec!["hooks.soft_double_remind"]);
+		// Template hint round-trips the default spelling.
+		let template = render_commented_template();
+		assert!(template.contains("# soft_double_remind = false"), "{template}");
+		// Project provenance: a cloned repo may not set it.
+		let mut project = parse_config_text("[hooks]\nsoft_double_remind = true\n")
+			.expect("parse")
+			.patch;
+		let warnings = sanitize_project_patch(&mut project);
+		assert!(warnings.iter().any(|w| w.key == "hooks.soft_double_remind"), "{warnings:?}");
+		assert_eq!(project.hooks_soft_double_remind, None);
+	}
+
+	#[test]
 	fn unknown_keys_warn_with_suggestion_and_salvage_keeps_rest() {
 		let text = "[execution]\nmax_step = 10\nstream_retries = \"wide\"\nmax_steps = 33\n";
 		let parsed = parse_config_text(text).expect("parse");
