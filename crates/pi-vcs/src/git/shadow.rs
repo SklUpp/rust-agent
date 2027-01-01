@@ -471,8 +471,11 @@ impl ShadowRepo {
 		let (cache, index_mtime) = self.load_cache();
 		let tracked = self.production_tracked_paths();
 		let started = Instant::now();
-		let mut rules: Vec<IgnoreRule> = Vec::new();
-		let exclude_rules = parse_gitignore(&limits.excludes.join("\n"), "");
+		let mut rules: Vec<IgnoreLayer> = Vec::new();
+		let exclude_rules: Vec<IgnoreLayer> =
+			compile_gitignore_lines(&self.workspace_root, limits.excludes.iter().map(String::as_str))
+				.into_iter()
+				.collect();
 		let mut candidates: Vec<Candidate> = Vec::new();
 		let mut stats = CaptureStats::default();
 		walk_workspace(
@@ -1030,13 +1033,13 @@ struct CacheEntry {
 	mode:  u32,
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct IgnoreRule {
-	pub(super) base:     String,
-	pub(super) pattern:  String,
-	pub(super) negated:  bool,
-	pub(super) dir_only: bool,
-	pub(super) anchored: bool,
+/// One directory-scoped set of compiled gitignore rules (`ignore`
+/// crate). Patterns are relative to [`Self::root`]; nested
+/// `.gitignore` files are separate layers checked deepest-first so
+/// deeper rules override outer ones, matching git.
+pub(super) struct IgnoreLayer {
+	root:    PathBuf,
+	matcher: ignore::gitignore::Gitignore,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1044,8 +1047,8 @@ fn walk_workspace(
 	root: &Path,
 	dir: &Path,
 	rel_dir: &str,
-	rules: &mut Vec<IgnoreRule>,
-	exclude_rules: &[IgnoreRule],
+	rules: &mut Vec<IgnoreLayer>,
+	exclude_rules: &[IgnoreLayer],
 	tracked: &BTreeSet<String>,
 	limits: &ShadowLimits,
 	started: Instant,
@@ -1069,13 +1072,10 @@ fn walk_workspace(
 				.ok()?;
 			Some(String::from_utf8_lossy(&text).into_owned())
 		});
-	if let Some(text) = &ignore_text {
-		let base = if rel_dir.is_empty() {
-			String::new()
-		} else {
-			format!("{rel_dir}/")
-		};
-		rules.extend(parse_gitignore(text, &base));
+	if let Some(text) = &ignore_text
+		&& let Some(layer) = compile_gitignore_lines(dir, text.lines())
+	{
+		rules.push(layer);
 	}
 	// Unreadable subdirectories are skipped (counted), never fatal:
 	// one concurrently-deleted dir must not abort the whole capture.
@@ -1119,12 +1119,12 @@ fn walk_workspace(
 		let file_type = metadata.file_type();
 		if name == ".aragent-tmp"
 			|| is_env_excluded(&name)
-			|| is_ignored(&rel, exclude_rules, file_type.is_dir())
+			|| is_ignored(&path, exclude_rules, file_type.is_dir())
 		{
 			continue;
 		}
 		if file_type.is_symlink() {
-			if !tracked.contains(&rel) && is_ignored(&rel, rules, false) {
+			if !tracked.contains(&rel) && is_ignored(&path, rules, false) {
 				continue;
 			}
 			match fs::canonicalize(&path) {
@@ -1157,7 +1157,7 @@ fn walk_workspace(
 			// captured (git tracks them despite `.gitignore`), so
 			// pruning is skipped while anything tracked remains
 			// below this directory.
-			if !has_tracked_under(&rel, tracked) && is_ignored(&rel, rules, true) {
+			if !has_tracked_under(&rel, tracked) && is_ignored(&path, rules, true) {
 				continue;
 			}
 			walk_workspace(
@@ -1178,7 +1178,7 @@ fn walk_workspace(
 			continue;
 		}
 		if is_hard_excluded(&rel, &name)
-			|| (!tracked.contains(&rel) && is_ignored(&rel, rules, false))
+			|| (!tracked.contains(&rel) && is_ignored(&path, rules, false))
 		{
 			continue;
 		}
@@ -1213,169 +1213,42 @@ fn relative_path(root: &Path, path: &Path) -> Option<String> {
 		.map(|relative| relative.replace('\\', "/"))
 }
 
-pub(super) fn parse_gitignore(text: &str, base: &str) -> Vec<IgnoreRule> {
-	let mut out = Vec::new();
-	for line in text.lines() {
-		let line = line.trim_end();
-		if line.is_empty() || line.starts_with('#') {
+/// Compile gitignore-style lines whose patterns are relative to
+/// `base_dir`. Parsing/globbing/negation/anchor semantics come from
+/// the workspace `ignore` crate (no hand-rolled gitignore parser);
+/// nested `.gitignore` files are separate layers.
+pub(super) fn compile_gitignore_lines<'a>(
+	base_dir: &Path,
+	lines: impl IntoIterator<Item = &'a str>,
+) -> Option<IgnoreLayer> {
+	let source = base_dir.join(".gitignore");
+	let mut builder = ignore::gitignore::GitignoreBuilder::new(base_dir);
+	for line in lines {
+		let _ = builder.add_line(Some(source.clone()), line.trim_end_matches('\r'));
+	}
+	let matcher = builder.build().ok()?;
+	if matcher.is_empty() {
+		return None;
+	}
+	Some(IgnoreLayer { root: base_dir.to_path_buf(), matcher })
+}
+
+/// Whether `path` (absolute, under the workspace root) is ignored by
+/// `layers`. Layers are ordered outermost-first; the deepest layer
+/// with a match wins (nested `.gitignore` overrides outer rules),
+/// and an ancestor directory match ignores the whole subtree.
+pub(super) fn is_ignored(path: &Path, layers: &[IgnoreLayer], is_dir: bool) -> bool {
+	for layer in layers.iter().rev() {
+		if !path.starts_with(&layer.root) {
 			continue;
 		}
-		// `\#` and `\!` escape a literal leading `#`/`!` instead
-		// of starting a comment or a negation.
-		let escaped_lead = line.starts_with("\\#") || line.starts_with("\\!");
-		let body = if escaped_lead { &line[1..] } else { line };
-		let (negated, mut pattern) = if escaped_lead {
-			(false, body)
-		} else {
-			match body.strip_prefix('!') {
-				Some(pattern) => (true, pattern),
-				None => (false, body),
-			}
-		};
-		let dir_only = pattern.ends_with('/');
-		pattern = pattern.trim_end_matches('/');
-		// A leading or embedded slash anchors the pattern to
-		// `base` (gitignore(5)); a trailing slash alone does not.
-		let anchored = pattern.starts_with('/') || pattern.contains('/');
-		pattern = pattern.trim_start_matches('/');
-		if pattern.is_empty() {
-			continue;
-		}
-		out.push(IgnoreRule {
-			base: base.to_owned(),
-			pattern: pattern.to_owned(),
-			negated,
-			dir_only,
-			anchored,
-		});
-	}
-	out
-}
-
-pub(super) fn is_ignored(rel: &str, rules: &[IgnoreRule], is_dir: bool) -> bool {
-	let mut ignored = false;
-	for rule in rules {
-		if rule_matches(rule, rel, is_dir) {
-			ignored = !rule.negated;
+		match layer.matcher.matched_path_or_any_parents(path, is_dir) {
+			ignore::Match::Ignore(_) => return true,
+			ignore::Match::Whitelist(_) => return false,
+			ignore::Match::None => {},
 		}
 	}
-	ignored
-}
-
-/// Whether any tracked path lives under directory `rel`. The BTreeSet
-/// range keeps this at O(log n) instead of scanning every tracked path
-/// for every directory visited.
-fn has_tracked_under(rel: &str, tracked: &BTreeSet<String>) -> bool {
-	let prefix = format!("{rel}/");
-	tracked
-		.range(prefix.clone()..)
-		.next()
-		.is_some_and(|path| path.starts_with(&prefix))
-}
-
-fn rule_matches(rule: &IgnoreRule, rel: &str, is_dir: bool) -> bool {
-	let local = if rule.base.is_empty() {
-		rel
-	} else {
-		let Some(local) = rel.strip_prefix(&rule.base) else {
-			return false;
-		};
-		local
-	};
-	if local.is_empty() {
-		return false;
-	}
-	let pattern = &rule.pattern;
-	let components: Vec<&str> = local.split('/').collect();
-	let last = components.len() - 1;
-	if pattern.contains('/') {
-		// Anchored to `base` by definition. Matching an ancestor
-		// prefix ignores the whole subtree below it; a `dir_only`
-		// pattern matches the final component only for a directory.
-		let mut prefix = String::new();
-		for (index, component) in components.iter().enumerate() {
-			if index > 0 {
-				prefix.push('/');
-			}
-			prefix.push_str(component);
-			if rule.dir_only && index == last && !is_dir {
-				continue;
-			}
-			// `foo/**` matches paths inside `foo`, not `foo` itself
-			// (git does not ignore the directory itself, so a
-			// `!foo/keep.txt` negation still works).
-			if index == last && pattern.ends_with("/**") {
-				continue;
-			}
-			if wildcard_match(pattern, &prefix) {
-				return true;
-			}
-		}
-		false
-	} else if rule.anchored {
-		// No slash remains in the pattern, but a leading slash
-		// anchored it: only the first component (at `base`) matches.
-		if rule.dir_only && !is_dir && components.len() == 1 {
-			return false;
-		}
-		wildcard_match(pattern, components[0])
-	} else {
-		components.iter().enumerate().any(|(index, component)| {
-			(!rule.dir_only || is_dir || index < last) && wildcard_match(pattern, component)
-		})
-	}
-}
-
-fn segment_match(pattern: &str, text: &str) -> bool {
-	let (pb, tb) = (pattern.as_bytes(), text.as_bytes());
-	let (mut p, mut t, mut star, mut mark) = (0usize, 0usize, None, 0usize);
-	while t < tb.len() {
-		if p < pb.len() && (pb[p] == b'?' || pb[p] == tb[t]) {
-			p += 1;
-			t += 1;
-		} else if p < pb.len() && pb[p] == b'*' {
-			star = Some(p);
-			p += 1;
-			mark = t;
-		} else if let Some(sp) = star {
-			p = sp + 1;
-			mark += 1;
-			t = mark;
-		} else {
-			return false;
-		}
-	}
-	while p < pb.len() && pb[p] == b'*' {
-		p += 1;
-	}
-	p == pb.len()
-}
-
-fn wildcard_match(pattern: &str, text: &str) -> bool {
-	let pat: Vec<&str> = pattern.split('/').collect();
-	let txt: Vec<&str> = text.split('/').collect();
-	let (mut p_idx, mut t_idx) = (0usize, 0usize);
-	let (mut star_p, mut star_t) = (None::<usize>, 0usize);
-	while t_idx < txt.len() {
-		if p_idx < pat.len() && pat[p_idx] == "**" {
-			star_p = Some(p_idx);
-			star_t = t_idx;
-			p_idx += 1;
-		} else if p_idx < pat.len() && segment_match(pat[p_idx], txt[t_idx]) {
-			p_idx += 1;
-			t_idx += 1;
-		} else if let Some(sp) = star_p {
-			p_idx = sp + 1;
-			star_t += 1;
-			t_idx = star_t;
-		} else {
-			return false;
-		}
-	}
-	while p_idx < pat.len() && pat[p_idx] == "**" {
-		p_idx += 1;
-	}
-	p_idx == pat.len()
+	false
 }
 
 fn is_env_excluded(name: &str) -> bool {
@@ -1989,21 +1862,32 @@ mod tests {
 
 	#[test]
 	fn gitignore_matcher_anchors_negation_and_dir_only() {
-		let rules = parse_gitignore("/foo\n*.log\n!important.log\nbuild/out\ndata/\n", "");
-		assert!(is_ignored("foo", &rules, false));
-		assert!(!is_ignored("sub/foo", &rules, false), "leading slash anchors to base");
-		assert!(is_ignored("sub/deep/x.log", &rules, false));
-		assert!(!is_ignored("important.log", &rules, false), "last matching rule wins");
-		assert!(!is_ignored("sub/important.log", &rules, false));
-		assert!(is_ignored("build/out/app.bin", &rules, false), "slash pattern covers subtree");
-		assert!(!is_ignored("x/build/out", &rules, false), "embedded slash anchors");
-		assert!(is_ignored("data", &rules, true));
-		assert!(!is_ignored("data", &rules, false), "dir_only must not match a file");
-		assert!(is_ignored("data/file.txt", &rules, false));
-		let nested = parse_gitignore("/secret.txt\n", "sub/");
-		assert!(is_ignored("sub/secret.txt", &nested, false));
-		assert!(!is_ignored("sub/inner/secret.txt", &nested, false), "anchored to sub/");
-		assert!(!is_ignored("secret.txt", &nested, false), "nested rules stay scoped");
+		let temp = tempfile::tempdir().unwrap();
+		let root = temp.path();
+		let text = "/foo\n*.log\n!important.log\nbuild/out\ndata/\n";
+		let rules: Vec<IgnoreLayer> = compile_gitignore_lines(root, text.lines())
+			.into_iter()
+			.collect();
+		assert!(is_ignored(&root.join("foo"), &rules, false));
+		assert!(!is_ignored(&root.join("sub/foo"), &rules, false), "leading slash anchors to base");
+		assert!(is_ignored(&root.join("sub/deep/x.log"), &rules, false));
+		assert!(!is_ignored(&root.join("important.log"), &rules, false), "last matching rule wins");
+		assert!(!is_ignored(&root.join("sub/important.log"), &rules, false));
+		assert!(
+			is_ignored(&root.join("build/out/app.bin"), &rules, false),
+			"slash pattern covers subtree"
+		);
+		assert!(!is_ignored(&root.join("x/build/out"), &rules, false), "embedded slash anchors");
+		assert!(is_ignored(&root.join("data"), &rules, true));
+		assert!(!is_ignored(&root.join("data"), &rules, false), "dir_only must not match a file");
+		assert!(is_ignored(&root.join("data/file.txt"), &rules, false));
+		let sub = root.join("sub");
+		let nested: Vec<IgnoreLayer> = compile_gitignore_lines(&sub, ["/secret.txt"].into_iter())
+			.into_iter()
+			.collect();
+		assert!(is_ignored(&sub.join("secret.txt"), &nested, false));
+		assert!(!is_ignored(&sub.join("inner/secret.txt"), &nested, false), "anchored to sub/");
+		assert!(!is_ignored(&root.join("secret.txt"), &nested, false), "nested rules stay scoped");
 	}
 
 	#[test]

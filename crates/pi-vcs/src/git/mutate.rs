@@ -17,7 +17,7 @@ use super::{
 	GitRepo,
 	cli::{COMMAND_TIMEOUT, OUTPUT_LIMIT_BYTES, TRUNCATION_MARKER, terminate_sync},
 	normalize_path,
-	shadow::IgnoreRule,
+	shadow::IgnoreLayer,
 };
 use crate::{
 	error::{Error, Result},
@@ -594,7 +594,7 @@ impl GitRepo {
 			{
 				continue;
 			}
-			let ignored = is_ignored(&rel, &ignores);
+			let ignored = is_ignored(&self.root().join(&rel), &ignores);
 			if (options.ignored_only && !ignored)
 				|| (!options.ignored_only && !options.include_ignored && ignored)
 			{
@@ -1241,7 +1241,7 @@ fn collect_stage_paths(root: &Path, files: &[String]) -> Result<BTreeSet<String>
 	}
 	Ok(candidates
 		.into_iter()
-		.filter(|path| !is_ignored(path, &ignores))
+		.filter(|path| !is_ignored(&root.join(path.as_str()), &ignores))
 		.collect())
 }
 
@@ -1829,35 +1829,35 @@ fn walk_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<()> {
 	Ok(())
 }
 
-fn load_ignore_patterns(root: &Path) -> Vec<IgnoreRule> {
+fn load_ignore_patterns(root: &Path) -> Vec<IgnoreLayer> {
 	let mut rules = Vec::new();
 	// `.git/info/exclude` has lower precedence than any
 	// `.gitignore`; deeper `.gitignore` files override
-	// shallower ones. Appending parents before children (and
-	// exclude before the root `.gitignore`) preserves that
-	// order, since the last matching rule wins.
+	// shallower ones. Layers are checked deepest-first, so
+	// exclude goes in before the root `.gitignore`.
 	if let Ok(bytes) = fs::read(root.join(".git/info/exclude")) {
-		rules.extend(super::shadow::parse_gitignore(&String::from_utf8_lossy(&bytes), ""));
+		let text = String::from_utf8_lossy(&bytes).into_owned();
+		if let Some(layer) = super::shadow::compile_gitignore_lines(root, text.lines()) {
+			rules.push(layer);
+		}
 	}
-	collect_ignore_rules(root, root, "", &mut rules);
+	collect_ignore_rules(root, root, &mut rules);
 	rules
 }
 
-/// Collect `.gitignore` rules from `dir` and every directory below
+/// Collect `.gitignore` layers from `dir` and every directory below
 /// it, each scoped to the directory that declared it, so a nested
 /// `.gitignore` protects (or exposes) only its own subtree. Nested
 /// repositories are a boundary, exactly as in `walk_files`.
-fn collect_ignore_rules(root: &Path, dir: &Path, rel_dir: &str, rules: &mut Vec<IgnoreRule>) {
+fn collect_ignore_rules(root: &Path, dir: &Path, rules: &mut Vec<IgnoreLayer>) {
 	let ignore_file = dir.join(".gitignore");
 	if fs::symlink_metadata(&ignore_file).is_ok_and(|meta| meta.file_type().is_file())
 		&& let Ok(bytes) = fs::read(&ignore_file)
 	{
-		let base = if rel_dir.is_empty() {
-			String::new()
-		} else {
-			format!("{rel_dir}/")
-		};
-		rules.extend(super::shadow::parse_gitignore(&String::from_utf8_lossy(&bytes), &base));
+		let text = String::from_utf8_lossy(&bytes).into_owned();
+		if let Some(layer) = super::shadow::compile_gitignore_lines(dir, text.lines()) {
+			rules.push(layer);
+		}
 	}
 	let Ok(entries) = fs::read_dir(dir) else {
 		return;
@@ -1873,24 +1873,18 @@ fn collect_ignore_rules(root: &Path, dir: &Path, rel_dir: &str, rules: &mut Vec<
 		if path == root.join(".git") || is_nested_repo(root, &path) {
 			continue;
 		}
-		let name = entry.file_name().to_string_lossy().into_owned();
-		let rel = if rel_dir.is_empty() {
-			name
-		} else {
-			format!("{rel_dir}/{name}")
-		};
 		// Git never re-includes paths inside an excluded directory, so
 		// a `.gitignore` inside an ignored directory (e.g. `!keep.txt`
 		// under a root `sub/` exclusion) must not be consulted — and
 		// an ignored subtree (target/, node_modules/) is skipped whole.
-		if super::shadow::is_ignored(&rel, rules, true) {
+		if super::shadow::is_ignored(&path, rules, true) {
 			continue;
 		}
-		collect_ignore_rules(root, &path, &rel, rules);
+		collect_ignore_rules(root, &path, rules);
 	}
 }
 
-fn is_ignored(path: &str, patterns: &[IgnoreRule]) -> bool {
+fn is_ignored(path: &Path, patterns: &[IgnoreLayer]) -> bool {
 	super::shadow::is_ignored(path, patterns, false)
 }
 
