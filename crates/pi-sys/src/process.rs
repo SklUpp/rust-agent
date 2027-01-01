@@ -484,3 +484,105 @@ pub fn drain_pipes_bounded(
 	let (stdout, stderr, _, _) = drain.into_buffers();
 	Ok((stdout, stderr, false))
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+	use std::{
+		process::Stdio,
+		sync::mpsc,
+		time::{Duration, Instant},
+	};
+
+	use super::configure_new_process_group_std;
+
+	/// `PR_SET_PDEATHSIG` on Linux fires when the *thread* that created
+	/// the child exits (prctl(2): the parent is the creating thread),
+	/// not only when the whole parent process exits. Spawn `sleep` from
+	/// a short-lived thread through the process-group helper: the child
+	/// must stay alive while that thread lives and die by `SIGKILL` once
+	/// the thread exits, even though this test process keeps running.
+	/// This is the hazard behind never spawning long-lived children
+	/// from ephemeral `spawn_blocking` threads.
+	#[test]
+	fn pdeathsig_kills_child_when_creating_thread_exits() {
+		let (pid_tx, pid_rx) = mpsc::channel::<i32>();
+		let (die_tx, die_rx) = mpsc::channel::<()>();
+		let creator = std::thread::spawn(move || {
+			let mut cmd = std::process::Command::new("sleep");
+			cmd.arg("30")
+				.stdin(Stdio::null())
+				.stdout(Stdio::null())
+				.stderr(Stdio::null());
+			configure_new_process_group_std(&mut cmd);
+			let child = cmd.spawn().expect("spawn sleep child");
+			let pid = i32::try_from(child.id()).expect("child pid fits i32");
+			// Dropping the handle neither waits nor kills; the test
+			// reaps the child itself via `waitpid`.
+			drop(child);
+			pid_tx.send(pid).expect("report child pid");
+			// Stay alive until the test confirms the child is running.
+			let _ = die_rx.recv();
+		});
+
+		let pid = pid_rx
+			.recv_timeout(Duration::from_secs(5))
+			.expect("creator thread reported the child pid");
+		assert!(child_still_running(pid), "child must live while its creator thread lives");
+
+		die_tx.send(()).expect("release the creator thread");
+		creator.join().expect("creator thread panicked");
+
+		let status = wait_for_exit(pid, Duration::from_secs(5));
+		assert!(
+			libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGKILL,
+			"child must die by SIGKILL when its creator thread exits, wait status {status:#x}"
+		);
+	}
+
+	/// `WNOHANG` probe: true while the child has neither exited nor been
+	/// reaped. Never reaps a running child.
+	fn child_still_running(pid: i32) -> bool {
+		let mut status: libc::c_int = 0;
+		// SAFETY: `pid` is our child; `waitpid` only writes the status word.
+		let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+		if waited == 0 {
+			return true;
+		}
+		// It exited here: reap it so the caller reports the true state.
+		if waited < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+			return child_still_running(pid);
+		}
+		false
+	}
+
+	/// Poll until `pid` exits (bounded by `bound`), returning its wait
+	/// status. On timeout the child is killed and reaped before panicking.
+	fn wait_for_exit(pid: i32, bound: Duration) -> libc::c_int {
+		let deadline = Instant::now() + bound;
+		loop {
+			let mut status: libc::c_int = 0;
+			// SAFETY: `pid` is our child; `waitpid` only writes the status word.
+			let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+			if waited == pid {
+				return status;
+			}
+			if waited < 0 {
+				let err = std::io::Error::last_os_error();
+				if err.kind() == std::io::ErrorKind::Interrupted {
+					continue;
+				}
+				panic!("waitpid({pid}) failed: {err}");
+			}
+			if Instant::now() >= deadline {
+				// SAFETY: plain integer arguments, no memory touched.
+				unsafe {
+					libc::kill(pid, libc::SIGKILL);
+					let mut reap: libc::c_int = 0;
+					libc::waitpid(pid, &mut reap, 0);
+				}
+				panic!("child {pid} survived its creator thread for {bound:?}");
+			}
+			std::thread::sleep(Duration::from_millis(10));
+		}
+	}
+}

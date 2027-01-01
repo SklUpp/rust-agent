@@ -191,21 +191,26 @@ impl Kernel {
 			.kill_on_drop(true);
 		#[cfg(unix)]
 		{
+			// Capture the parent pid before `pre_exec`: reading it from
+			// the forked child would race a parent that dies between
+			// fork and `prctl` (the child would record the reaper as
+			// its parent and never notice).
+			#[cfg(any(target_os = "linux", target_os = "android"))]
+			let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
 			// SAFETY: `setsid` + `PR_SET_PDEATHSIG(SIGKILL)` are
 			// async-signal-safe syscalls in the forked child before exec;
 			// they cannot affect the host. The kernel dies with the
 			// harness process instead of lingering as an orphan.
 			unsafe {
-				command.pre_exec(|| {
+				command.pre_exec(move || {
 					#[cfg(any(target_os = "linux", target_os = "android"))]
 					{
-						let parent = libc::getppid();
 						if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0)
 							< 0
 						{
 							return Err(std::io::Error::last_os_error());
 						}
-						if libc::getppid() != parent {
+						if libc::getppid() != parent_pid {
 							libc::_exit(128 + libc::SIGKILL);
 						}
 					}
@@ -1546,6 +1551,58 @@ done"#;
 		assert!(!done.load(Ordering::SeqCst));
 		drop(guard);
 		assert!(done.load(Ordering::SeqCst), "guard drop must flag done");
+	}
+
+	/// `PR_SET_PDEATHSIG` fires when the creating *thread* dies, and
+	/// Tokio blocking threads exit after ~10s idle. The kernel is
+	/// spawned from the async task (a long-lived runtime worker) —
+	/// never from `spawn_blocking` — so churning the blocking pool and
+	/// idling past its keep-alive must not kill it: it stays alive and
+	/// still executes a cell afterwards.
+	#[cfg(all(unix, target_os = "linux"))]
+	#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+	async fn kernel_survives_blocking_pool_idle_past_keep_alive() {
+		let env = test_env();
+		let mut kernel = Kernel::spawn_process(
+			EvalLanguage::Py,
+			&["sh".to_string(), "-c".to_string(), FAKE_WIRE_RAW.to_string()],
+			Path::new("."),
+			env,
+		)
+		.expect("fake kernel spawn");
+		let pid = kernel.pid().expect("kernel pid");
+
+		// Churn the blocking pool with a compute task spawned from this
+		// tokio task, then idle past the 10s blocking-thread keep-alive.
+		tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)))
+			.await
+			.expect("blocking compute task");
+		tokio::time::sleep(Duration::from_secs(11)).await;
+
+		assert!(kernel.is_alive(), "kernel died when an idle blocking thread exited");
+		assert!(pid_alive(pid), "kernel pid {pid} gone after blocking-pool idle");
+
+		let mut sink = String::new();
+		let env = HashMap::new();
+		let result = {
+			let on_chunk = |chunk: &str| sink.push_str(chunk);
+			kernel
+				.execute("ignored", KernelExecuteOptions {
+					run_id:        "run-survive".to_string(),
+					cwd:           Path::new("."),
+					env:           &env,
+					silent:        false,
+					store_history: false,
+					cancellation:  CancellationToken::new(),
+					on_chunk:      Some(Box::new(on_chunk)),
+					on_display:    None,
+				})
+				.await
+				.expect("execute after blocking-pool idle")
+		};
+		assert_eq!(result.status, KernelStatus::Ok, "{result:?}");
+		assert!(sink.contains("garbage-line"), "kernel stopped answering: {sink:?}");
+		kernel.shutdown().await;
 	}
 
 	/// Signal-0 existence probe: after the reap the pid is gone.

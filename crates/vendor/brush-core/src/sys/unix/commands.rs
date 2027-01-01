@@ -53,31 +53,37 @@ pub trait CommandFgControlExt {
 
 impl CommandFgControlExt for std::process::Command {
 	fn take_foreground(&mut self) {
+		// Capture the parent pid before `pre_exec`: reading it from the
+		// forked child would race a parent that dies between fork and
+		// `prctl` (the child would record the reaper as its parent).
+		let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
 		// SAFETY:
 		// This arranges for a provided function to run in the context of
 		// the forked process before it exec's the target command. In general,
 		// rust can't guarantee safety of code running in such a context.
 		unsafe {
-			self.pre_exec(pre_exec_take_foreground);
+			self.pre_exec(pre_exec_take_foreground(parent_pid));
 		}
 	}
 
 	fn lead_session(&mut self) {
+		let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
 		// SAFETY:
 		// This arranges for a provided function to run in the context of
 		// the forked process before it exec's the target command. In general,
 		// rust can't guarantee safety of code running in such a context.
 		unsafe {
-			self.pre_exec(pre_exec_lead_session);
+			self.pre_exec(pre_exec_lead_session(parent_pid));
 		}
 	}
 
 	fn arm_pdeathsig(&mut self) {
+		let parent_pid = i32::try_from(std::process::id()).unwrap_or(-1);
 		// SAFETY:
 		// Async-signal-safe `prctl`/`getppid` only; runs in the forked
 		// child before exec.
 		unsafe {
-			self.pre_exec(pre_exec_pdeathsig);
+			self.pre_exec(pre_exec_pdeathsig(parent_pid));
 		}
 	}
 }
@@ -117,57 +123,64 @@ impl CommandSessionExt for std::process::Command {
 /// (the agent's persistent shell carries no PDEATHSIG through setsid).
 /// Only async-signal-safe libc calls run in this forked child.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-unsafe fn set_pdeathsig() -> Result<(), std::io::Error> {
-	let parent = libc::getppid();
+unsafe fn set_pdeathsig(parent_pid: i32) -> Result<(), std::io::Error> {
 	if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong, 0, 0, 0) < 0 {
 		return Err(std::io::Error::last_os_error());
 	}
-	// Race: the parent may have died before `prctl` took effect.
-	if libc::getppid() != parent {
+	// Race: the parent may have died before `prctl` took effect. The
+	// expected parent pid was captured before the fork, so a reparent
+	// (to init or a subreaper) is visible here.
+	if libc::getppid() != parent_pid {
 		libc::_exit(128 + libc::SIGKILL);
 	}
 	Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-unsafe fn set_pdeathsig() -> Result<(), std::io::Error> {
+unsafe fn set_pdeathsig(_parent_pid: i32) -> Result<(), std::io::Error> {
 	Ok(())
 }
 
-fn pre_exec_pdeathsig() -> Result<(), std::io::Error> {
-	// SAFETY: async-signal-safe calls only; forked child context.
-	unsafe { set_pdeathsig() }
+fn pre_exec_pdeathsig(parent_pid: i32) -> impl FnMut() -> Result<(), std::io::Error> {
+	move || {
+		// SAFETY: async-signal-safe calls only; forked child context.
+		unsafe { set_pdeathsig(parent_pid) }
+	}
 }
 
-fn pre_exec_take_foreground() -> Result<(), std::io::Error> {
+fn pre_exec_take_foreground(parent_pid: i32) -> impl FnMut() -> Result<(), std::io::Error> {
 	use crate::sys;
 
-	// SAFETY: async-signal-safe calls only; forked child context.
-	unsafe { set_pdeathsig()? };
-	sys::terminal::move_self_to_foreground()?;
-	Ok(())
+	move || {
+		// SAFETY: async-signal-safe calls only; forked child context.
+		unsafe { set_pdeathsig(parent_pid)? };
+		sys::terminal::move_self_to_foreground()?;
+		Ok(())
+	}
 }
 
-fn pre_exec_lead_session() -> Result<(), std::io::Error> {
-	// SAFETY: async-signal-safe calls only; forked child context.
-	unsafe { set_pdeathsig()? };
-	if let Err(e) = nix::unistd::setsid() {
-		return Err(std::io::Error::other(format!("failed to become session leader: {e}")));
+fn pre_exec_lead_session(parent_pid: i32) -> impl FnMut() -> Result<(), std::io::Error> {
+	move || {
+		// SAFETY: async-signal-safe calls only; forked child context.
+		unsafe { set_pdeathsig(parent_pid)? };
+		if let Err(e) = nix::unistd::setsid() {
+			return Err(std::io::Error::other(format!("failed to become session leader: {e}")));
+		}
+
+		#[cfg(not(target_os = "macos"))]
+		let control = libc::TIOCSCTTY;
+		#[cfg(target_os = "macos")]
+		let control: u64 = libc::TIOCSCTTY.into();
+
+		// SAFETY:
+		// This is calling a libc function to set the controlling terminal.
+		let result = unsafe { libc::ioctl(0, control, 0) };
+		if result != 0 {
+			return Err(std::io::Error::other("failed to set controlling terminal"));
+		}
+
+		Ok(())
 	}
-
-	#[cfg(not(target_os = "macos"))]
-	let control = libc::TIOCSCTTY;
-	#[cfg(target_os = "macos")]
-	let control: u64 = libc::TIOCSCTTY.into();
-
-	// SAFETY:
-	// This is calling a libc function to set the controlling terminal.
-	let result = unsafe { libc::ioctl(0, control, 0) };
-	if result != 0 {
-		return Err(std::io::Error::other("failed to set controlling terminal"));
-	}
-
-	Ok(())
 }
 
 fn pre_exec_detach_session() -> Result<(), std::io::Error> {
