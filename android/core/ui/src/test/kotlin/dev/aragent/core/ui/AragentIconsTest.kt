@@ -157,8 +157,10 @@ class AragentIconsTest {
         target: Any?,
         prefix: String,
         out: MutableList<Pair<String, ImageVector>>,
+        visited: MutableSet<Class<*>> = mutableSetOf(),
     ) {
         val cls = target!!.javaClass
+        if (!visited.add(cls)) return
         for (method in cls.declaredMethods) {
             if (method.name.startsWith("get") &&
                 method.parameterCount == 0 &&
@@ -171,10 +173,11 @@ class AragentIconsTest {
             }
         }
         for (field in cls.declaredFields) {
-            if (field.type.name.startsWith(ARAGENT_ICONS_PREFIX)) {
+            if (field.name == "INSTANCE" || field.type == cls) continue
+            if (field.type.name.startsWith(ARAGENT_ICONS_PREFIX) && field.type !in visited) {
                 val nested = singletonInstance(field.type)
                 if (nested != null) {
-                    collectIcons(nested, prefix + field.type.simpleName + ".", out)
+                    collectIcons(nested, prefix + field.type.simpleName + ".", out, visited)
                 }
             }
         }

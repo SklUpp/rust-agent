@@ -698,7 +698,8 @@ fun TurnDigestHeaderRow(
                 // bottom strip reserves room for the time pill so it
                 // never overlaps the badges/chevron row.
                 .padding(
-                    horizontal = spacing.sm,
+                    start = spacing.sm,
+                    end = spacing.sm,
                     bottom = if (timePillLabel != null) spacing.lg else 0.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
