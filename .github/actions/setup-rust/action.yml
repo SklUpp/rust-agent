@@ -29,10 +29,6 @@ inputs:
     required: false
     default: ""
     description: Android NDK version to install (empty skips the NDK)
-  with-ndk-cache:
-    required: false
-    default: "false"
-    description: Cache the Android NDK before installing it when "true"
   versions-file:
     required: false
     default: ".github/versions.env"
@@ -96,12 +92,6 @@ runs:
       uses: taiki-e/install-action@v2.91.5
       with:
         tool: cargo-nextest
-    - name: Cache Android NDK ${{ inputs.ndk-version }}
-      if: inputs.with-ndk-cache == 'true'
-      uses: actions/cache@v6
-      with:
-        path: ${{ runner.tool_cache }}/ndk/${{ inputs.ndk-version }}
-        key: ${{ runner.os }}-ndk-${{ inputs.ndk-version }}-v1
     - name: Install NDK ${{ inputs.ndk-version }}
       if: inputs.ndk-version != ''
       uses: nttld/setup-ndk@v1.6.0
@@ -113,4 +103,3 @@ runs:
       with:
         key: ${{ inputs.cargo-cache-key }}
         cache-workspace-crates: ${{ inputs.cache-workspace-crates == 'true' }}
-        cache-on-failure: true

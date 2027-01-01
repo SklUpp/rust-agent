@@ -132,8 +132,8 @@ jobs:
           with-nextest: "true"
       - name: Test workspace crates
         run: |
-          # pi-shell runs SIGSTOP/kill pipeline tests with 5s deadlines;
-          # keep nextest concurrency modest so they are not starved.
+          # pi-shell runs SIGSTOP/kill pipeline tests; keep nextest
+          # concurrency modest so they are not starved.
           cargo nextest run --no-fail-fast --locked --test-threads=2 \
             -p pi-builtins -p pi-ast -p pi-vcs -p pi-shell
       - name: Test pi-ast android-grammars feature
@@ -200,6 +200,33 @@ jobs:
         # and test it explicitly so it cannot rot unseen.
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-mcp --features stdio
+
+  build-host-cli:
+    name: Build host aragent-cli binary
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          rustup-cache-suffix: x86_64
+          cargo-cache-key: host-cli-v1
+          cache-workspace-crates: "true"
       - name: Build and smoke aragent-cli binary artifact
         run: |
           set -euo pipefail
@@ -330,11 +357,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: router-android/go.sum
-      - name: Cache Android NDK ${{ env.NDK_VERSION }}
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
-          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -419,11 +441,6 @@ jobs:
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
-      - name: Cache Android NDK ${{ env.NDK_VERSION }}
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
-          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -599,11 +616,6 @@ jobs:
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
-      - name: Cache Android NDK ${{ env.NDK_VERSION }}
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
-          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -675,11 +687,6 @@ jobs:
             value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
           done < .github/versions.env
-      - name: Cache Android NDK ${{ env.NDK_VERSION }}
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.tool_cache }}/ndk/${{ env.NDK_VERSION }}
-          key: ${{ runner.os }}-ndk-${{ env.NDK_VERSION }}-v1
       - name: Install NDK ${{ env.NDK_VERSION }}
         uses: nttld/setup-ndk@v1
         id: setup-ndk
@@ -1312,13 +1319,11 @@ jobs:
             :core:router-ui:lintDebug \
             :core:json:lintDebug \
             :core:router-bridge:lintDebug
-  # Native Rust libs/binaries build in parallel with the other artifact
-  # producers instead of serially inside agent-apk (critical path).
-  # Both artifacts share one target directory and cargo cache, so building
-  # the CLI after the library reuses the compiled dependency graph instead
-  # of paying a cold Android build twice.
+  # The shipped .so stays on the APK critical path; the Termux CLI builds
+  # in a separate job with the thin-LTO `ci` profile so its fat-LTO link
+  # and mcp-stdio feature set do not serialize behind the library.
   build-android-rust:
-    name: Build Android Rust libs and aragent-cli
+    name: Build Android Rust lib
     needs: [changes]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1342,7 +1347,6 @@ jobs:
           rustup-cache-suffix: android
           cargo-cache-key: agent-android-v1
           cache-workspace-crates: "true"
-          with-ndk-cache: "true"
           ndk-version: ${{ env.NDK_VERSION }}
       - name: Build libaragent_android.so
         env:
@@ -1372,6 +1376,34 @@ jobs:
           name: android-aragent-lib
           path: dist-agent/libaragent_android.so
           if-no-files-found: error
+
+  build-android-cli:
+    name: Build aragent-cli for Android arm64
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Load shared toolchain versions
+        run: |
+          set -euo pipefail
+          while IFS='=' read -r key value || [ -n "$key" ]; do
+            case "$key" in ''|'#'*) continue ;; esac
+            value="${value%$'\r'}"
+            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
+            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
+          done < .github/versions.env
+      - name: Setup Rust toolchain
+        id: setup-rust
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: aarch64-linux-android
+          rustup-cache-suffix: android
+          cargo-cache-key: agent-android-cli-v1
+          cache-workspace-crates: "true"
+          ndk-version: ${{ env.NDK_VERSION }}
       - name: Build aragent-cli for Android arm64 (Termux local runs)
         env:
           NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
@@ -1386,13 +1418,15 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$AR_aarch64_linux_android"
           export TARGET_CC="$CC_aarch64_linux_android"
           export TARGET_AR="$AR_aarch64_linux_android"
-          cargo build --profile android-apk --locked -p aragent-cli --target aarch64-linux-android
-          test -s target/aarch64-linux-android/android-apk/aragent-cli
+          # `ci` profile is thin-LTO/codegen-units=16; the fat-LTO
+          # `android-apk` profile is reserved for the shipped .so.
+          cargo build --profile ci --locked -p aragent-cli --target aarch64-linux-android
+          test -s target/aarch64-linux-android/ci/aragent-cli
       - name: Upload aragent-cli (Android arm64)
         uses: actions/upload-artifact@v7
         with:
           name: aragent-cli-android-arm64
-          path: target/aarch64-linux-android/android-apk/aragent-cli
+          path: target/aarch64-linux-android/ci/aragent-cli
           if-no-files-found: error
 
   agent-apk:
