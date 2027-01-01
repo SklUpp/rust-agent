@@ -106,21 +106,11 @@ jobs:
           done
 
   rust-host-tests:
-    name: Rust host tests (${{ matrix.leg }})
+    name: Rust host tests
     needs: [changes]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - leg: a
-            crates: "-p pi-builtins -p pi-ast"
-            cache-key: host-shared-v1
-          - leg: b
-            crates: "-p pi-vcs -p pi-shell"
-            cache-key: host-shared-v1
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -137,14 +127,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           rustup-cache-suffix: x86_64
-          cargo-cache-key: ${{ matrix.cache-key }}
+          cargo-cache-key: host-shared-v1
           cache-workspace-crates: "true"
           with-nextest: "true"
       - name: Test workspace crates
         run: |
-          cargo nextest run --no-fail-fast --locked ${{ matrix.crates }}
+          cargo nextest run --no-fail-fast --locked \
+            -p pi-builtins -p pi-ast -p pi-vcs -p pi-shell
       - name: Test pi-ast android-grammars feature
-        if: matrix.leg == 'a'
         run: |
           cargo nextest run --no-fail-fast --locked \
             -p pi-ast --no-default-features --features android-grammars
@@ -208,10 +198,11 @@ jobs:
         # and test it explicitly so it cannot rot unseen.
         run: |
           cargo nextest run --no-fail-fast --locked -p aragent-mcp --features stdio
-      - name: Smoke aragent-cli binary
-        run: cargo run --locked -p aragent-cli -- --version
-      - name: Build aragent-cli binary artifact
-        run: cargo build --locked -p aragent-cli
+      - name: Build and smoke aragent-cli binary artifact
+        run: |
+          set -euo pipefail
+          cargo build --locked -p aragent-cli
+          ./target/debug/aragent-cli --version
       - name: Upload aragent-cli binary
         uses: actions/upload-artifact@v7
         with:
@@ -1186,12 +1177,12 @@ jobs:
           path: THIRD-PARTY-NOTICES.apk.txt
           if-no-files-found: error
 
-  kotlin-compile:
-    name: Kotlin compile (fail-fast)
+  android-unit-tests:
+    name: Android compile and JVM unit tests
     needs: [changes]
     if: needs.changes.outputs.kotlin == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
@@ -1206,14 +1197,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Cache Android SDK 37.1
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.1
-            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
-            ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
       - name: Accept SDK licenses and install platform 37.1
         run: |
           set -euo pipefail
@@ -1230,7 +1213,8 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
       - name: Restore Gradle cache
-        uses: actions/cache@v6
+        id: gradle-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.gradle/caches
@@ -1243,95 +1227,29 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-disabled: true
-      - name: Compile Kotlin modules
+      - name: Compile all Kotlin modules and run JVM unit tests
         run: |
           set -euo pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew --build-cache --parallel --stacktrace \
-            :core:ui:compileDebugKotlin \
-            :core:chat-ui:compileDebugKotlin \
-            :core:router-ui:compileDebugKotlin \
-            :core:json:compileDebugKotlin \
+          # --continue keeps reporting every module test if one module fails;
+          # one Gradle process reuses compiled core modules across all tests.
+          ./gradlew --build-cache --parallel --stacktrace --continue \
             :core:router-bridge:compileDebugKotlin \
-            :agent-app:compileDebugKotlin
-
-  android-unit-tests:
-    name: Android JVM unit tests (${{ matrix.label }})
-    needs: [changes]
-    if: needs.changes.outputs.kotlin == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: ui
-            module: ":core:ui:testDebugUnitTest"
-          - label: chat-ui
-            module: ":core:chat-ui:testDebugUnitTest"
-          - label: router-ui
-            module: ":core:router-ui:testDebugUnitTest"
-          - label: json
-            module: ":core:json:testDebugUnitTest"
-          - label: agent-app
-            module: ":agent-app:testDebugUnitTest"
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "21"
-      - name: Cache Android SDK 37.1
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.1
-            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
-            ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
-      - name: Accept SDK licenses and install platform 37.1
-        run: |
-          set -euo pipefail
-          if [ -d "$ANDROID_HOME/platforms/android-37.1" ] && [ -d "$ANDROID_HOME/build-tools/37.0.0" ]; then
-            echo "Android SDK 37.1 and build-tools 37.0.0 already present"
-            exit 0
-          fi
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | sort -V | tail -n 1)"
-          test -n "$SDKMANAGER"
-          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" --install "platforms;android-37.1" "build-tools;37.0.0"
-          sudo chown -R "$(id -u):$(id -g)" \
-            "$ANDROID_HOME/platforms/android-37.1" \
-            "$ANDROID_HOME/build-tools/37.0.0" \
-            "$ANDROID_HOME/licenses" || true
-      - name: Restore Gradle cache
-        uses: actions/cache@v6
+            :core:ui:testDebugUnitTest \
+            :core:chat-ui:testDebugUnitTest \
+            :core:router-ui:testDebugUnitTest \
+            :core:json:testDebugUnitTest \
+            :agent-app:testDebugUnitTest
+      - name: Save Gradle cache
+        if: success() && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.gradle/native
           key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/**/gradle.lockfile', 'android/gradle/libs.versions.toml', 'android/gradle.properties') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-disabled: true
-      - name: Run Android JVM unit tests
-        run: |
-          set -euo pipefail
-          chmod +x android/gradlew
-          cd android
-          ./gradlew --build-cache --parallel --stacktrace \
-            ${{ matrix.module }}
 
   android-lint:
     name: Android lint
@@ -1351,14 +1269,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Cache Android SDK 37.1
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.1
-            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
-            ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
       - name: Accept SDK licenses and install platform 37.1
         run: |
           set -euo pipefail
@@ -1375,7 +1285,8 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
       - name: Restore Gradle cache
-        uses: actions/cache@v6
+        id: gradle-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.gradle/caches
@@ -1401,11 +1312,14 @@ jobs:
             :core:router-bridge:lintDebug
   # Native Rust libs/binaries build in parallel with the other artifact
   # producers instead of serially inside agent-apk (critical path).
-  build-native-aragent:
-    name: Build libaragent_android.so
+  # Both artifacts share one target directory and cargo cache, so building
+  # the CLI after the library reuses the compiled dependency graph instead
+  # of paying a cold Android build twice.
+  build-android-rust:
+    name: Build Android Rust libs and aragent-cli
     needs: [changes]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -1456,34 +1370,6 @@ jobs:
           name: android-aragent-lib
           path: dist-agent/libaragent_android.so
           if-no-files-found: error
-
-  build-android-cli:
-    name: Build aragent-cli for Android arm64
-    needs: [changes]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - name: Load shared toolchain versions
-        run: |
-          set -euo pipefail
-          while IFS='=' read -r key value || [ -n "$key" ]; do
-            case "$key" in ''|'#'*) continue ;; esac
-            value="${value%$'\r'}"
-            value="${value%\"}"; value="${value#\"}"; value="${value%\'}"; value="${value#\'}"
-            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_ENV"
-          done < .github/versions.env
-      - name: Setup Rust toolchain
-        id: setup-rust
-        uses: ./.github/actions/setup-rust
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          target: aarch64-linux-android
-          rustup-cache-suffix: android
-          cargo-cache-key: agent-cli-android-v1
-          cache-workspace-crates: "true"
-          with-ndk-cache: "true"
-          ndk-version: ${{ env.NDK_VERSION }}
       - name: Build aragent-cli for Android arm64 (Termux local runs)
         env:
           NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
@@ -1512,7 +1398,7 @@ jobs:
     # Only artifact producers gate the APK build; test/lint jobs run
     # in parallel and still report independently (workflow stays red
     # if any of them fails).
-    needs: [changes, build-native-aragent, license-audit, router-android, build-native-python, build-native-qjs, build-native-git]
+    needs: [changes, build-android-rust, license-audit, router-android, build-native-python, build-native-qjs, build-native-git]
     if: >-
       always() &&
       needs.changes.result == 'success' &&
@@ -1539,14 +1425,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Cache Android SDK 37.1
-        uses: actions/cache@v6
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/platforms/android-37.1
-            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
-            ${{ env.ANDROID_HOME }}/licenses
-          key: ${{ runner.os }}-android-sdk-37.1-bt-37.0.0-v3
       - name: Accept SDK licenses and install platform 37.1
         run: |
           set -euo pipefail
@@ -1563,7 +1441,8 @@ jobs:
             "$ANDROID_HOME/build-tools/37.0.0" \
             "$ANDROID_HOME/licenses" || true
       - name: Restore Gradle cache
-        uses: actions/cache@v6
+        id: gradle-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.gradle/caches

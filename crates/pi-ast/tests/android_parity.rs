@@ -5,8 +5,8 @@
 //! `SupportLang` variant is available, resolves from its canonical name and
 //! a representative file name, and parses a minimal snippet without
 //! tree-sitter errors. These tests run on host under both the default
-//! features and `--no-default-features --features android-grammars` (CI leg
-//! `rust-host-tests (a)` in `.github/workflows/android-apk.yml`).
+//! features and `--no-default-features --features android-grammars` (CI job
+//! `rust-host-tests` in `.github/workflows/android-apk.yml`).
 
 use std::{collections::BTreeSet, path::Path};
 
