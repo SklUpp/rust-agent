@@ -633,6 +633,61 @@ async fn app_host_task_child_usage_preserved_when_parent_batch_cancelled() {
 }
 
 #[tokio::test]
+async fn app_host_task_nested_child_usage_reaches_parent_outcome() {
+	let sink_events = Arc::new(Mutex::new(Vec::new()));
+	let store = Arc::new(MemorySessionLog::default());
+	let grandchild_usage = ModelUsage {
+		input_tokens: Some(11),
+		output_tokens: Some(33),
+		cache_read_tokens: Some(22),
+		..ModelUsage::default()
+	};
+	let child_usage = ModelUsage {
+		input_tokens: Some(5),
+		output_tokens: Some(7),
+		cache_read_tokens: Some(2),
+		..ModelUsage::default()
+	};
+	let script = vec![
+		subagent_step(subagent_tool_response(
+			"c1",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "outer"}),
+		)),
+		subagent_step(subagent_tool_response(
+			"c2",
+			"task",
+			json!({"agent_type": "explorer", "prompt": "inner"}),
+		)),
+		subagent_step(scripted_response("grandchild report", Some(grandchild_usage))),
+		subagent_step(scripted_response("child report", Some(child_usage))),
+		subagent_step(text_response("parent done")),
+	];
+	let (host, _recorded) =
+		subagent_host(Arc::clone(&store), Arc::clone(&sink_events), script, subagent_config(4));
+	let _session_id = create_and_prompt(&host, "go", "m").await;
+	wait_for_completed(&sink_events, 1).await;
+	let events = stored_events(&store, &_session_id);
+	let synthetic: Vec<&ModelUsage> = events
+		.iter()
+		.filter_map(|event| match &event.kind {
+			EventKind::AssistantMessage { data, .. } if data.synthetic => data.usage.as_ref(),
+			_ => None,
+		})
+		.collect();
+	assert_eq!(synthetic.len(), 1, "one synthetic child-usage row on the root turn: {events:?}");
+	let usage = synthetic[0];
+	assert_eq!(
+		usage.input_tokens,
+		Some(16),
+		"child outcome includes grandchild journal usage: {usage:?}"
+	);
+	assert_eq!(usage.output_tokens, Some(40));
+	assert_eq!(usage.cache_read_tokens, Some(24));
+	host.shutdown().await;
+}
+
+#[tokio::test]
 async fn app_host_task_queue_policy_waits_for_cap_and_runs_both() {
 	let sink_events = Arc::new(Mutex::new(Vec::new()));
 	let store = Arc::new(MemorySessionLog::default());

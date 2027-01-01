@@ -2837,31 +2837,21 @@ async fn supervise_subagent(supervisor: SubagentSupervisor) -> Result<SubagentOu
 	}
 	let mut converted = match outcome {
 		Ok(outcome) => Ok(outcome),
-		Err(error) => {
-			let mut outcome = incomplete_outcome_from_state(&bridge_state, error);
-			// The child actor is stopped by now (joined/aborted above),
-			// so its journal can be reopened read-side to fold the usage
-			// the live bridge missed: synthetic rows never reach the
-			// sink, and a lost `TurnFinished` means no summary either.
-			// Any open failure — and a mid-corrupt journal, whose reopen
-			// yields only a valid-prefix fold that would under-report
-			// rows the bridge saw live — keeps the bridge usage.
-			if let Ok(opened) = session_log.open_writer(&child_id).await {
-				if !opened.corrupt {
-					if let Some(usage) = journal_usage(&opened.events) {
-						outcome.usage = Some(usage);
-					}
-				}
-			}
-			Ok(outcome)
-		},
+		Err(error) => Ok(incomplete_outcome_from_state(&bridge_state, error)),
 	};
-	// Propagate child-side external-content taint to the parent's
-	// `task` result so a subagent cannot launder fetched/MCP content
-	// past the memory gate.
+	// The child actor is stopped by now (joined/aborted above), so its
+	// journal can be reopened read-side. Journal usage covers synthetic
+	// accounting rows the live bridge never sees (nested subagent usage,
+	// pending-attempt billing) and compaction usage, so a depth-1
+	// summary alone must not replace it; the same reopen also propagates
+	// child-side external-content taint so a subagent cannot launder
+	// fetched/MCP content past the memory gate.
 	if let Ok(outcome) = converted.as_mut() {
 		if let Ok(opened) = session_log.open_writer(&child_id).await {
 			if !opened.corrupt {
+				if let Some(usage) = journal_usage(&opened.events) {
+					outcome.usage = Some(usage);
+				}
 				outcome.external_content =
 					crate::text_safety::events_contain_external_content(&opened.events);
 			}
