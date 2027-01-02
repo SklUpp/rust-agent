@@ -2175,8 +2175,14 @@ private const val CACHE_HIT_PERCENT_WHOLE = 100L
  *  null when both are zero (nothing to rate). */
 internal fun cacheHitRatePercent(stats: UiSessionStats): Int? {
     val cacheRead = stats.cacheReadTokens ?: 0L
-    val total = (stats.tokensIn ?: 0L) + cacheRead
-    return if (total > 0L) (cacheRead * CACHE_HIT_PERCENT_WHOLE / total).toInt() else null
+    val lastInput = stats.lastRequestTokensIn ?: 0L
+    val hasPair = stats.cacheReadTokens != null && stats.lastRequestTokensIn != null
+    val total = lastInput + cacheRead
+    return if (hasPair && total > 0L) {
+        (cacheRead * CACHE_HIT_PERCENT_WHOLE / total).toInt()
+    } else {
+        null
+    }
 }
 
 @Composable

@@ -2415,6 +2415,17 @@ private fun ChatContent(
             ) {
                 mutableStateOf(false)
             }
+            LaunchedEffect(state.sessionId, state.contextPercent) {
+                val percent = state.contextPercent
+                if (percent == null || !shouldShowCompactionBanner(percent)) {
+                    dismissedCompactionWarnKey = null
+                }
+            }
+            LaunchedEffect(state.sessionId, state.compactionFeedback) {
+                if (state.compactionFeedback == null) {
+                    dismissedCompactionFeedbackKey = null
+                }
+            }
             val statusDockVisible = state.queuedPrompts.isNotEmpty() ||
                 (state.retryWait != null && state.running && !state.cancelling) ||
                 (state.running &&
@@ -2542,11 +2553,6 @@ private fun ChatContent(
         }
         val contextPercent = state.contextPercent
         val compactionWarnKey = contextPercent?.let { "warn:$it" }
-        LaunchedEffect(state.sessionId, compactionWarnKey) {
-            if (contextPercent == null || !shouldShowCompactionBanner(contextPercent)) {
-                dismissedCompactionWarnKey = null
-            }
-        }
         val compactionBannerShouldShow =
             contextPercent != null && shouldShowCompactionBanner(contextPercent)
         val compactionBannerNotDismissed = dismissedCompactionWarnKey != compactionWarnKey
@@ -2634,9 +2640,6 @@ private fun ChatContent(
         }
         val compactionFeedback = state.compactionFeedback
         val compactionFeedbackKey = compactionFeedback?.let { "${it.tokensBefore}:${it.tokensAfter}" }
-        LaunchedEffect(state.sessionId, compactionFeedbackKey) {
-            if (compactionFeedbackKey == null) dismissedCompactionFeedbackKey = null
-        }
         if (compactionFeedback != null &&
             dismissedCompactionFeedbackKey != compactionFeedbackKey &&
             compactionFeedbackBannerVisible

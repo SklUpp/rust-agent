@@ -311,10 +311,14 @@ private fun FullViewActiveBody(
     if (markdown) {
         val spacing = LocalAragentSpacingTokens.current
         val scrollState = rememberScrollState()
+        val followThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
         LaunchedEffect(autoFollow, activeTab?.content) {
             if (!autoFollow) return@LaunchedEffect
-            snapshotFlow { scrollState.maxValue }.collect { max ->
-                if (max > 0) scrollState.animateScrollTo(max)
+            var following = true
+            snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (value, max) ->
+                if (max <= 0) return@collect
+                if (following && value < max) scrollState.animateScrollTo(max)
+                following = max - scrollState.value <= followThresholdPx
             }
         }
         val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -532,10 +536,15 @@ internal fun FullViewCodeBodyFromLines(
     val listState = rememberLazyListState()
     LaunchedEffect(autoFollow, content, lines.size) {
         if (!autoFollow || lines.isEmpty()) return@LaunchedEffect
-        snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->
-            if (count >= lines.size) {
-                listState.animateScrollToItem(lines.lastIndex)
-            }
+        var following = true
+        snapshotFlow {
+            listState.layoutInfo.totalItemsCount to
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1)
+        }.collect { (count, lastVisible) ->
+            if (count == 0) return@collect
+            val nearBottom = lastVisible < 0 || lastVisible >= count - 2
+            if (following && nearBottom) listState.animateScrollToItem(lines.lastIndex)
+            following = nearBottom
         }
     }
     val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow

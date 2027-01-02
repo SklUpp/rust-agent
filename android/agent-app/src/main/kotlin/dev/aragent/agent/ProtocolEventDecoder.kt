@@ -311,6 +311,7 @@ internal fun accumulateAssistantStats(
             // Cache read describes the latest request only; never sum it
             // across UI events.
             cacheReadTokens = usage.cacheReadTokens ?: next.cacheReadTokens,
+            lastRequestTokensIn = usage.inputTokens ?: next.lastRequestTokensIn,
             reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
             totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
             cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,

@@ -688,6 +688,8 @@ data class UiSessionStats(
     val tokensIn: Long? = null,
     val tokensOut: Long? = null,
     val cacheReadTokens: Long? = null,
+    /** Input tokens of the same last request that produced [cacheReadTokens]. */
+    val lastRequestTokensIn: Long? = null,
     val reasoningTokens: Long? = null,
     val totalTokens: Long? = null,
     val cost: Double? = null,
@@ -3299,6 +3301,7 @@ class AgentChatViewModel(
                         tokensIn = stats.tokensIn,
                         tokensOut = stats.tokensOut,
                         cacheReadTokens = stats.cacheReadTokens,
+                        lastRequestTokensIn = null,
                         reasoningTokens = stats.reasoningTokens,
                         totalTokens = stats.totalTokens,
                         cost = stats.cost,
@@ -5662,6 +5665,7 @@ class AgentChatViewModel(
                             // Latest request cache only; UI must never
                             // accumulate cacheRead across events.
                             cacheReadTokens = usage.cacheReadTokens ?: stats.cacheReadTokens,
+                            lastRequestTokensIn = usage.inputTokens ?: stats.lastRequestTokensIn,
                             reasoningTokens = addOptionalTokens(stats.reasoningTokens, usage.reasoningTokens),
                             totalTokens = addOptionalTokens(stats.totalTokens, usageTotalTokens(usage)),
                             cost = if (usage.cost != null) (stats.cost ?: 0.0) + usage.cost else stats.cost,

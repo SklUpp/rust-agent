@@ -1180,7 +1180,8 @@ internal fun buildTimelineRows(
             } else {
                 summarizeTurn(step.items)
             }
-            val footerSummary = stepSummary ?: ChatTurnSummary(turnId = turn.turnId)
+            val footerSummary = (stepSummary ?: ChatTurnSummary(turnId = turn.turnId))
+                .copy(turnId = turn.turnId)
             currentHeaderSummary = footerSummary
             merged.forEach { segment ->
                 val entry = segment.entry

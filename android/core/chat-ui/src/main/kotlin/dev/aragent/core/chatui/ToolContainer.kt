@@ -94,6 +94,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
@@ -1280,6 +1281,11 @@ private class ToolBoundedScrollConnection(
         val drained = minOf(kotlin.math.abs(available.y), remaining)
         edgeDrainedPx += drained
         return Offset(0f, drained * direction)
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        resetEdge()
+        return Velocity.Zero
     }
 }
 

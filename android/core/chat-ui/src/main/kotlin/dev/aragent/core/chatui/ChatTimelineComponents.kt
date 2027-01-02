@@ -214,7 +214,7 @@ fun UserMessageBubble(
                     ),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                UserMessageBody(
+                UserMessageBubbleContent(
                     message = message,
                     compact = compact,
                     textExpanded = textExpanded,
@@ -237,7 +237,7 @@ fun UserMessageBubble(
 
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
-private fun UserMessageBody(
+private fun BoxScope.UserMessageBubbleContent(
     message: ChatMessage,
     compact: Boolean,
     textExpanded: Boolean,
@@ -246,8 +246,42 @@ private fun UserMessageBody(
     onTextLayoutOverflow: (Boolean) -> Unit,
     stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
 ) {
+    val showExpand = compact && (textExpanded || textOverflow)
+    UserMessageBody(
+        message = message,
+        compact = compact,
+        textExpanded = textExpanded,
+        reserveExpandSpace = showExpand,
+        onTextLayoutOverflow = onTextLayoutOverflow,
+        stagedThumbnailDecoder = stagedThumbnailDecoder,
+    )
+    if (showExpand) {
+        UserMessageExpandButton(
+            expanded = textExpanded,
+            onToggle = onToggleExpanded,
+            modifier = Modifier.align(Alignment.BottomStart),
+        )
+    }
+}
+
+@Composable
+@Suppress("FunctionNaming", "LongParameterList")
+private fun UserMessageBody(
+    message: ChatMessage,
+    compact: Boolean,
+    textExpanded: Boolean,
+    reserveExpandSpace: Boolean,
+    onTextLayoutOverflow: (Boolean) -> Unit,
+    stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
+) {
+    val spacing = LocalAragentSpacingTokens.current
     Column(
-        verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
+        verticalArrangement = Arrangement.spacedBy(spacing.xs),
+        modifier = if (reserveExpandSpace) {
+            Modifier.padding(bottom = LocalAragentDimensTokens.current.touchTarget - spacing.sm)
+        } else {
+            Modifier
+        },
     ) {
         ChatAttachmentThumbnails(
             attachments = message.attachments,
@@ -258,8 +292,6 @@ private fun UserMessageBody(
                 userMessageCompactText(
                     text = message.text,
                     textExpanded = textExpanded,
-                    textOverflow = textOverflow,
-                    onToggleExpanded = onToggleExpanded,
                     onTextLayoutOverflow = onTextLayoutOverflow,
                 )
             } else {
@@ -289,14 +321,47 @@ private fun UserMessageTimestamp(createdAt: Long?) {
     )
 }
 
+/** Expand/collapse control embedded in the bubble's bottom-left corner. */
+@Composable
+@Suppress("FunctionNaming")
+private fun UserMessageExpandButton(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .padding(
+                start = LocalAragentSpacingTokens.current.xxs,
+                bottom = LocalAragentSpacingTokens.current.xxs,
+            )
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
+            .clickable(role = Role.Button, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (expanded) {
+                AragentIcons.Outlined.ExpandLess
+            } else {
+                AragentIcons.Outlined.ExpandMore
+            },
+            contentDescription = stringResource(
+                if (expanded) R.string.tool_show_less else R.string.chat_expand_more,
+            ),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+        )
+    }
+}
+
 /** Compact-variant body text: capped at 4 lines with an expand toggle
  *  shown while expanded or overflowing. */
 @Composable
 private fun userMessageCompactText(
     text: String,
     textExpanded: Boolean,
-    textOverflow: Boolean,
-    onToggleExpanded: () -> Unit,
     onTextLayoutOverflow: (Boolean) -> Unit,
 ) {
     Text(
@@ -305,24 +370,6 @@ private fun userMessageCompactText(
         maxLines = if (textExpanded) Int.MAX_VALUE else 4,
         onTextLayout = { onTextLayoutOverflow(it.hasVisualOverflow) },
     )
-    if (textExpanded || textOverflow) {
-        Icon(
-            imageVector = if (textExpanded) {
-                AragentIcons.Outlined.ExpandLess
-            } else {
-                AragentIcons.Outlined.ExpandMore
-            },
-            contentDescription = stringResource(
-                if (textExpanded) R.string.tool_show_less else R.string.chat_expand_more,
-            ),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(CircleShape)
-                .clickable(role = Role.Button) { onToggleExpanded() }
-                .padding(LocalAragentSpacingTokens.current.lg)
-                .size(LocalAragentDimensTokens.current.iconSmMd),
-        )
-    }
 }
 
 /** Whether the compact assistant status row carries anything visible:
