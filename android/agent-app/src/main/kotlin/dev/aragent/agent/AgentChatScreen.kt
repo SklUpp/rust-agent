@@ -1740,14 +1740,21 @@ private fun ChatContent(
                 )
             }
         }
-        val contextUsedTurnUsages = remember(state.turnSummaries) {
-            state.turnSummaries.map {
+        val displayedTurnSummaries = remember(feed.turns) {
+            feed.turns.mapNotNull { it.summary }.associateBy { it.turnId }
+        }
+        val contextUsedTurnUsages = remember(state.turnSummaries, displayedTurnSummaries) {
+            state.turnSummaries.map { summary ->
+                val displayed = displayedTurnSummaries[summary.turnId]
                 ContextTurnUsage(
-                    turnId = it.turnId,
-                    startedAt = it.startedAt ?: 0L,
-                    inputTokens = it.tokensIn,
-                    outputTokens = it.tokensOut,
-                    cacheReadTokens = it.cacheReadTokens,
+                    turnId = summary.turnId,
+                    startedAt = summary.startedAt ?: 0L,
+                    inputTokens = summary.tokensIn,
+                    outputTokens = summary.tokensOut,
+                    // Cache read is a property of the last request of the
+                    // turn; the engine turn summary is a cross-step sum and
+                    // must never feed the UI.
+                    cacheReadTokens = displayed?.cacheRead,
                 )
             }
         }

@@ -3242,6 +3242,13 @@ class AgentChatViewModel(
         // used/window when the engine snapshot carries no percent, so
         // a restored session does not stuck-null the status bar.
         val snapshotContext = contextUpdate(snapshot.context)
+        // Session stats from the engine carry cross-step cache sums; the
+        // UI shows only the latest request's cache read (same rule as the
+        // live accumulator and turn footer).
+        val restoredLastRequest = replay.timeline.asReversed()
+            .filterIsInstance<ChatTimelineItem.Message>()
+            .map { it.message }
+            .firstOrNull { it.role == "assistant" && (it.tokensIn != null || it.cacheRead != null) }
         _state.update { current ->
             // Restored model goes through the same selection as a
             // picker switch (ladder-resolved thinking level/custom
@@ -3307,8 +3314,8 @@ class AgentChatViewModel(
                         toolCalls = stats.toolCalls,
                         tokensIn = stats.tokensIn,
                         tokensOut = stats.tokensOut,
-                        cacheReadTokens = stats.cacheReadTokens,
-                        lastRequestTokensIn = null,
+                        cacheReadTokens = restoredLastRequest?.cacheRead,
+                        lastRequestTokensIn = restoredLastRequest?.tokensIn,
                         reasoningTokens = stats.reasoningTokens,
                         totalTokens = stats.totalTokens,
                         cost = stats.cost,
