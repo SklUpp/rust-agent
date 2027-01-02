@@ -224,7 +224,9 @@ fun UserMessageBubble(
                 onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
                 stagedThumbnailDecoder = stagedThumbnailDecoder,
             )
-            UserMessageTimestamp(createdAt = message.createdAt)
+            if (!showExpand) {
+                UserMessageTimestamp(createdAt = message.createdAt)
+            }
         }
         MessageActions(
             message = message,
@@ -294,6 +296,10 @@ private fun UserMessageCard(
                     .align(Alignment.BottomStart)
                     .padding(start = LocalAragentSpacingTokens.current.xs),
             )
+            UserMessageTimestamp(
+                createdAt = message.createdAt,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
     }
 }
@@ -340,7 +346,7 @@ private fun UserMessageBody(
 
 @Composable
 @Suppress("FunctionNaming")
-private fun UserMessageTimestamp(createdAt: Long?) {
+private fun UserMessageTimestamp(createdAt: Long?, modifier: Modifier = Modifier) {
     val messageTime = remember(createdAt) { formatChatTime(createdAt) } ?: return
     Text(
         text = messageTime,
@@ -348,7 +354,7 @@ private fun UserMessageTimestamp(createdAt: Long?) {
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = AragentAlpha.alpha60),
         maxLines = 1,
         softWrap = false,
-        modifier = Modifier.padding(
+        modifier = modifier.padding(
             top = LocalAragentSpacingTokens.current.xxs,
             end = LocalAragentSpacingTokens.current.xs,
         ),
