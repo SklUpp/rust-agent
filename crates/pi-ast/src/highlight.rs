@@ -111,7 +111,7 @@ pub fn highlight(language: SupportLang, source: &str) -> Option<Vec<(u32, u32, H
 			let Some(name) = query.capture_names().get(capture.index as usize) else {
 				continue;
 			};
-			let Some(kind) = HighlightKind::from_capture(name.as_str()) else {
+			let Some(kind) = HighlightKind::from_capture(*name) else {
 				continue;
 			};
 			let (Ok(start), Ok(end)) =

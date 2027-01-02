@@ -140,6 +140,10 @@ jobs:
         run: |
           cargo nextest run --no-fail-fast --locked --test-threads=2 \
             -p pi-ast --no-default-features --features android-grammars
+      - name: Test aragent-highlight standalone highlight-grammars
+        run: |
+          cargo nextest run --no-fail-fast --locked --test-threads=2 \
+            -p aragent-highlight --no-default-features
 
   agent-engine-tests:
     name: Agent engine host tests

@@ -346,7 +346,13 @@ class SyntaxHighlighterTest {
     @Test
     fun tokenCacheRejectsHashCollisionsAcrossDifferentSource() {
         val cache = SyntaxTokenCache(4)
-        val key = SyntaxCacheKey(SyntaxLanguage.Kotlin, "1234".hashCode(), 4, false)
+        val key = SyntaxCacheKey(
+            SyntaxLanguage.Kotlin,
+            "1234".hashCode(),
+            4,
+            false,
+            nativeAlias = "kotlin",
+        )
         val firstSpans = listOf(SyntaxSpan(0, 4, SyntaxTokenKind.Number))
         val secondSpans = listOf(SyntaxSpan(0, 4, SyntaxTokenKind.Keyword))
         cache.put(key, "1234", firstSpans)

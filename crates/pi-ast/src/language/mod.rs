@@ -363,7 +363,25 @@ const CORE_LANGS: &[SupportLang] = {
 #[cfg(any(feature = "full-grammars", feature = "android-grammars"))]
 const ALL_LANGS: &[SupportLang] = EVERY_LANGS;
 
-#[cfg(not(any(feature = "full-grammars", feature = "android-grammars")))]
+/// Highlight-only build: every core grammar plus the six extra grammars
+/// referenced by the bundled highlight queries (css/html/java/kotlin/sql/xml).
+#[cfg(all(
+	feature = "highlight-grammars",
+	not(any(feature = "full-grammars", feature = "android-grammars"))
+))]
+const ALL_LANGS: &[SupportLang] = {
+	use SupportLang::*;
+	&[
+		Bash, C, Cpp, Css, Go, Html, Java, JavaScript, Json, Kotlin, Markdown, Python, Rust, Sql,
+		Toml, Tsx, TypeScript, Xml, Yaml,
+	]
+};
+
+#[cfg(not(any(
+	feature = "full-grammars",
+	feature = "android-grammars",
+	feature = "highlight-grammars"
+)))]
 const ALL_LANGS: &[SupportLang] = CORE_LANGS;
 
 /// Semantic operation a backend may or may not provide for a language.

@@ -77,6 +77,7 @@ internal data class SyntaxCacheKey(
     val codeHash: Int,
     val codeLength: Int,
     val diffLines: Boolean,
+    val nativeAlias: String,
 )
 
 /**
@@ -171,7 +172,13 @@ object SyntaxHighlighter {
         val eligible = code.isNotEmpty() && !exceedsLimit(code)
         val supported = resolved != SyntaxLanguage.PlainText || effectiveDiff
         if (!eligible || !supported) return emptyList()
-        val key = SyntaxCacheKey(resolved, code.hashCode(), code.length, effectiveDiff)
+        val key = SyntaxCacheKey(
+            resolved,
+            code.hashCode(),
+            code.length,
+            effectiveDiff,
+            nativeAlias(resolved, language),
+        )
         return tokenCache.get(key, code) ?: run {
             val spans = tokenizeResolved(code, resolved, effectiveDiff, language)
             tokenCache.put(key, code, spans)
