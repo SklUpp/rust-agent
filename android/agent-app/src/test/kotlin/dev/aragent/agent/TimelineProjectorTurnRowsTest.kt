@@ -224,6 +224,28 @@ class TimelineProjectorTurnRowsTest {
     }
 
     @Test
+    fun toolOnlyStepsStillCloseWithFooters() {
+        val timeline = listOf(
+            stepUser(id = "u1", turnId = "turn-1"),
+            stepTool("t1", stepIndex = 1, turnId = "turn-1", name = "read"),
+            stepTool("t2", stepIndex = 2, turnId = "turn-1", name = "read"),
+        )
+        val rows = buildTimelineRows(timeline, running = false)
+        val order = rows.mapNotNull { row ->
+            when (row) {
+                is TimelineRow.TurnFooter -> "footer"
+                is TimelineRow.Entry -> when (val entry = row.entry) {
+                    is ChatTimelineItem.Message -> entry.message.id
+                    is ChatTimelineItem.Tool -> entry.tool.id
+                    else -> entry.key
+                }
+                else -> null
+            }
+        }
+        assertEquals(listOf("u1", "t1", "footer", "t2", "footer"), order)
+    }
+
+    @Test
     fun subagentProgressLinesReplaceShortIdWithArrivalTime() {
         val text = formatSubagentProgressLines(
             "[a1b2c3d4] read src/main.rs\n[b2c3d4e5] grep TODO\n",

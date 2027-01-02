@@ -457,6 +457,10 @@ struct DeltaCollector {
 	exact_fired:       Arc<AtomicBool>,
 	child_cancel:      Arc<watch::Sender<bool>>,
 	stream_attempt:    Arc<AtomicU32>,
+	/// 1-based LLM-request ordinal of the attempt currently streaming;
+	/// copied onto ephemeral delta events so live consumers can group
+	/// them into the same step as the durable assistant/tool rows.
+	step_index:        Arc<AtomicU32>,
 	/// Substantive emission (non-whitespace text or any tool-argument
 	/// delta): the only irreversible output that vetoes a retry.
 	attempt_emitted:   Arc<AtomicBool>,
@@ -553,6 +557,7 @@ impl DeltaCollector {
 			exact_fired: Arc::new(AtomicBool::new(false)),
 			child_cancel: Arc::new(child_cancel),
 			stream_attempt: Arc::new(AtomicU32::new(0)),
+			step_index: Arc::new(AtomicU32::new(0)),
 			attempt_emitted: Arc::new(AtomicBool::new(false)),
 			first_delta_at: Arc::new(Mutex::new(None)),
 			decode: Arc::new(Mutex::new(DecodeSpan::default())),
@@ -630,6 +635,7 @@ impl DeltaCollector {
 		let exact_fired = Arc::clone(&self.exact_fired);
 		let child_cancel = Arc::clone(&self.child_cancel);
 		let stream_attempt = Arc::clone(&self.stream_attempt);
+		let step_index = Arc::clone(&self.step_index);
 		let attempt_emitted = Arc::clone(&self.attempt_emitted);
 		let first_delta_at = Arc::clone(&self.first_delta_at);
 		let decode = Arc::clone(&self.decode);
@@ -718,6 +724,7 @@ impl DeltaCollector {
 							session_id: Arc::clone(&session_id),
 							turn_id: Arc::clone(&turn_id),
 							text,
+							step_index: step_index.load(Ordering::Relaxed),
 						});
 					}
 				},
@@ -738,6 +745,7 @@ impl DeltaCollector {
 							session_id: Arc::clone(&session_id),
 							turn_id: Arc::clone(&turn_id),
 							text,
+							step_index: step_index.load(Ordering::Relaxed),
 						});
 					}
 				},
@@ -769,11 +777,16 @@ impl DeltaCollector {
 							call_id: id.unwrap_or_default(),
 							name: name.unwrap_or_default(),
 							arguments_delta,
+							step_index: step_index.load(Ordering::Relaxed),
 						});
 					}
 				},
 			}
 		})
+	}
+
+	fn set_step_index(&self, step_index: u32) {
+		self.step_index.store(step_index, Ordering::Relaxed);
 	}
 
 	/// Resets per-attempt collector state; returns the attempt start.
@@ -1201,7 +1214,7 @@ impl SessionActor {
 					live.execution_retry_on_thinking_only,
 				)
 			};
-			state.begin_request();
+			collector.set_step_index(state.begin_request());
 			attempt_started_at = collector.begin_attempt();
 			// Per-attempt child cancel: the gateway sees this signal,
 			// a forwarder mirrors the outer cancel into it, and a

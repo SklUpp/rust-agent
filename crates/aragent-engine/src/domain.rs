@@ -1873,9 +1873,23 @@ pub enum AgentEvent {
 	#[serde(rename = "turn.started")]
 	TurnStarted { session_id: String, turn_id: TurnId },
 	#[serde(rename = "assistant.delta")]
-	AssistantDelta { session_id: Arc<str>, turn_id: Arc<str>, text: String },
+	AssistantDelta {
+		session_id: Arc<str>,
+		turn_id:    Arc<str>,
+		text:       String,
+		/// 1-based LLM-request ordinal within `turn_id` (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index: u32,
+	},
 	#[serde(rename = "assistant.reasoning_delta")]
-	AssistantReasoningDelta { session_id: Arc<str>, turn_id: Arc<str>, text: String },
+	AssistantReasoningDelta {
+		session_id: Arc<str>,
+		turn_id:    Arc<str>,
+		text:       String,
+		/// 1-based LLM-request ordinal within `turn_id` (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index: u32,
+	},
 	#[serde(rename = "assistant.message")]
 	AssistantMessage {
 		session_id: String,
@@ -1964,6 +1978,9 @@ pub enum AgentEvent {
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		name:            String,
 		arguments_delta: String,
+		/// 1-based LLM-request ordinal within `turn_id` (0 = legacy/absent).
+		#[serde(default, skip_serializing_if = "is_zero_u32")]
+		step_index:      u32,
 	},
 	/// Ephemeral (never journaled): the retry loop is about to sleep
 	/// `delay_ms` before retrying the step after a transient provider

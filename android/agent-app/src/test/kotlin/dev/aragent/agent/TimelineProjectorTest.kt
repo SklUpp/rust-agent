@@ -209,7 +209,9 @@ class TimelineProjectorTest {
         val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
         assertEquals(0L, summary.tokensIn)
         assertEquals(0L, summary.tokensOut)
-        assertEquals(0L, summary.cacheRead)
+        // Cache read is the last request's value (local 30), never the
+        // engine summary's aggregate (0 here).
+        assertEquals(30L, summary.cacheRead)
         assertEquals(0L, summary.requestDurationMs)
         assertEquals(0.0, summary.cost!!, 0.001)
         assertEquals(0L, summary.premiumRequests)
@@ -232,7 +234,9 @@ class TimelineProjectorTest {
         val summary = rows.filterIsInstance<TimelineRow.TurnFooter>().single().summary
         assertEquals(999L, summary.tokensIn)
         assertEquals(888L, summary.tokensOut)
-        assertEquals(777L, summary.cacheRead)
+        // Backend wins for aggregate fields, but cache read stays the
+        // last request's value (30), not the backend aggregate 777.
+        assertEquals(30L, summary.cacheRead)
         assertEquals(555L, summary.requestDurationMs)
         assertEquals(9.5, summary.cost!!, 0.001)
         assertEquals(7L, summary.premiumRequests)
@@ -555,7 +559,9 @@ class TimelineProjectorTest {
         val after = projector.projectFeed(timeline, running = true, summaries = listOf(summary))
         assertEquals(111L, after.turns[0].summary?.tokensIn)
         assertEquals(22L, after.turns[0].summary?.tokensOut)
-        assertEquals(33L, after.turns[0].summary?.cacheRead)
+        // feedTurn carries no per-request cache read, so the backend turn
+        // aggregate (33) must not leak into the footer.
+        assertNull(after.turns[0].summary?.cacheRead)
         assertNotSame(before.turns[0], after.turns[0])
         assertEquals(
             buildTimelineRows(timeline, running = true, summaries = listOf(summary)),

@@ -412,6 +412,11 @@ internal class ProtocolEventDecoder(
      *  ask so it does not wait forever without a renderable card. */
     private val onMalformedAsk: (requestId: String, sessionId: String?) -> Unit = { _, _ -> },
 ) {
+    /** Metadata-aware append callbacks (turn id + 1-based step ordinal).
+     *  When null, the legacy text-only callbacks are used. Set by the host
+     *  after construction so the constructor keeps its stable shape. */
+    var appendDeltaMeta: ((String, String, Int) -> Unit)? = null
+    var appendReasoningMeta: ((String, String, Int) -> Unit)? = null
     fun applyEvents(events: List<JsonObject>, batchEpoch: Long): Boolean {
         if (events.isEmpty()) return false
         val applier = BatchApplier(batchEpoch)
@@ -426,7 +431,11 @@ internal class ProtocolEventDecoder(
     private inner class BatchApplier(private val batchEpoch: Long) {
         private var acceptedAny = false
         private val deltaBuffer = StringBuilder()
+        private var deltaTurnId = ""
+        private var deltaStepIndex = 0
         private val reasoningBuffer = StringBuilder()
+        private var reasoningTurnId = ""
+        private var reasoningStepIndex = 0
         private val toolUpdates = ToolUpdateCoalescer { event ->
             val accepted = applyEvent(event)
             if (accepted) acceptedAny = true
@@ -469,25 +478,8 @@ internal class ProtocolEventDecoder(
 
         private fun dispatch(event: AgentEvent) {
             when (event) {
-                is AgentEvent.AssistantDelta -> {
-                    toolUpdates.flush()
-                    if (!canAcceptDelta(event.sessionId)) {
-                        flushDeltas()
-                        flushReasoning()
-                        return
-                    }
-                    acceptedAny = true
-                    flushReasoning()
-                    if (event.text.isNotEmpty()) deltaBuffer.append(event.text)
-                }
-                is AgentEvent.AssistantReasoningDelta -> {
-                    flushDeltas()
-                    toolUpdates.flush()
-                    if (canAcceptDelta(event.sessionId)) {
-                        acceptedAny = true
-                        if (event.text.isNotEmpty()) reasoningBuffer.append(event.text)
-                    }
-                }
+                is AgentEvent.AssistantDelta -> acceptDelta(event)
+                is AgentEvent.AssistantReasoningDelta -> acceptReasoning(event)
                 is AgentEvent.ToolUpdate -> {
                     flushDeltas()
                     flushReasoning()
@@ -499,6 +491,41 @@ internal class ProtocolEventDecoder(
                     if (applyEvent(event)) acceptedAny = true
                 }
             }
+        }
+
+        private fun acceptDelta(event: AgentEvent.AssistantDelta) {
+            toolUpdates.flush()
+            if (!canAcceptDelta(event.sessionId)) {
+                flushDeltas()
+                flushReasoning()
+                return
+            }
+            acceptedAny = true
+            flushReasoning()
+            if (event.text.isEmpty()) return
+            val stepChanged = event.turnId != deltaTurnId || event.stepIndex != deltaStepIndex
+            if (deltaBuffer.isNotEmpty() && stepChanged) flushDeltas()
+            if (deltaBuffer.isEmpty()) {
+                deltaTurnId = event.turnId
+                deltaStepIndex = event.stepIndex
+            }
+            deltaBuffer.append(event.text)
+        }
+
+        private fun acceptReasoning(event: AgentEvent.AssistantReasoningDelta) {
+            flushDeltas()
+            toolUpdates.flush()
+            if (!canAcceptDelta(event.sessionId)) return
+            acceptedAny = true
+            if (event.text.isEmpty()) return
+            val stepChanged = event.turnId != reasoningTurnId ||
+                event.stepIndex != reasoningStepIndex
+            if (reasoningBuffer.isNotEmpty() && stepChanged) flushReasoning()
+            if (reasoningBuffer.isEmpty()) {
+                reasoningTurnId = event.turnId
+                reasoningStepIndex = event.stepIndex
+            }
+            reasoningBuffer.append(event.text)
         }
 
         private fun staleBatch(event: AgentEvent): Boolean {
@@ -521,15 +548,25 @@ internal class ProtocolEventDecoder(
         private fun flushDeltas() {
             if (deltaBuffer.isEmpty()) return
             val text = deltaBuffer.toString()
+            val turnId = deltaTurnId
+            val stepIndex = deltaStepIndex
             deltaBuffer.setLength(0)
-            appendDelta(text)
+            deltaTurnId = ""
+            deltaStepIndex = 0
+            val meta = appendDeltaMeta
+            if (meta != null) meta(text, turnId, stepIndex) else appendDelta(text)
         }
 
         private fun flushReasoning() {
             if (reasoningBuffer.isEmpty()) return
             val text = reasoningBuffer.toString()
+            val turnId = reasoningTurnId
+            val stepIndex = reasoningStepIndex
             reasoningBuffer.setLength(0)
-            appendReasoning(text)
+            reasoningTurnId = ""
+            reasoningStepIndex = 0
+            val meta = appendReasoningMeta
+            if (meta != null) meta(text, turnId, stepIndex) else appendReasoning(text)
         }
 
         private fun flushAllStreaming() {

@@ -158,7 +158,9 @@ internal class TimelineProjector(
                     // and the footer never falls back to aggregate
                     // engine usage; emission still skips them as blank.
                     if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
-                        if (item.usage == null) return@forEachIndexed
+                        if (item.usage == null && item.toolCalls.isEmpty()) {
+                            return@forEachIndexed
+                        }
                     }
                     val id = "event-$seq-$index"
                     val usage = item.usage?.let { u ->
@@ -1206,7 +1208,7 @@ internal fun buildTimelineRows(
             }
             flushRun()
             val emitFooter = !(active && lastStep) &&
-                (step.hasAssistantRequest() || onlyStep)
+                (onlyStep || step.hasStepRequest())
             appendStepFooter(rows, step, footerSummary, emitFooter)
         }
         // Trailing compaction notices follow the last step footer so the
@@ -1233,11 +1235,16 @@ private fun appendStepFooter(
     )
 }
 
-private fun Step.hasAssistantRequest(): Boolean =
-    items.any { entry ->
-        val message = (entry as? ChatTimelineItem.Message)?.message
-        message != null && message.isAssistantTurnMessage()
+/** Any step that owns model/tool work (even when the model returned
+ *  tool calls with no visible assistant text) closes with its footer. */
+private fun Step.hasStepRequest(): Boolean = items.any { entry ->
+    when (entry) {
+        is ChatTimelineItem.Tool -> true
+        is ChatTimelineItem.Message -> entry.message.role == "user" ||
+            entry.message.isAssistantTurnMessage()
+        else -> false
     }
+}
 
 /**
  * Flat-timeline entry point: projects [timeline] into turns and derives
@@ -1458,7 +1465,9 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
             hasAssistant = hasAssistant,
             tokensIn = if (multiStep) lastRequestTokensIn else engine.tokensIn,
             tokensOut = if (multiStep) lastRequestTokensOut else engine.tokensOut,
-            cacheRead = if (multiStep) lastRequestCacheRead else engine.cacheReadTokens,
+            // Cache read always describes the last single LLM request,
+            // never the engine's cross-step aggregate.
+            cacheRead = lastRequestCacheRead,
             // Summed durations/speeds never describe one request; when
             // the final request omitted timing, leave speed hidden.
             requestDurationMs = if (multiStep) lastRequestDurationMs else engine.durationMs,

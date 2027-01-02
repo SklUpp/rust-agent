@@ -16,28 +16,38 @@ import java.util.UUID
 
 internal enum class VisualDeltaKind { Text, Reasoning }
 
-internal data class VisualDeltaChunk(val kind: VisualDeltaKind, val text: String)
+internal data class VisualDeltaChunk(
+    val kind: VisualDeltaKind,
+    val text: String,
+    val turnId: String = "",
+    val stepIndex: Int = 0,
+)
 
 /** Ordered, adjacent-merged accumulator of pending visual deltas. */
 internal class VisualDeltaBuffer {
     private val chunks = ArrayDeque<VisualDeltaChunk>()
 
-    fun appendText(delta: String) {
+    fun appendText(delta: String, turnId: String = "", stepIndex: Int = 0) {
         if (delta.isEmpty()) return
-        append(VisualDeltaKind.Text, delta)
+        append(VisualDeltaKind.Text, delta, turnId, stepIndex)
     }
 
-    fun appendReasoning(delta: String) {
+    fun appendReasoning(delta: String, turnId: String = "", stepIndex: Int = 0) {
         if (delta.isEmpty()) return
-        append(VisualDeltaKind.Reasoning, delta)
+        append(VisualDeltaKind.Reasoning, delta, turnId, stepIndex)
     }
 
-    private fun append(kind: VisualDeltaKind, delta: String) {
+    private fun append(kind: VisualDeltaKind, delta: String, turnId: String, stepIndex: Int) {
         val last = chunks.lastOrNull()
-        if (last != null && last.kind == kind) {
+        if (last == null) {
+            chunks.addLast(VisualDeltaChunk(kind, delta, turnId, stepIndex))
+            return
+        }
+        val sameRun = last.kind == kind && last.turnId == turnId && last.stepIndex == stepIndex
+        if (sameRun) {
             chunks[chunks.lastIndex] = last.copy(text = last.text + delta)
         } else {
-            chunks.addLast(VisualDeltaChunk(kind, delta))
+            chunks.addLast(VisualDeltaChunk(kind, delta, turnId, stepIndex))
         }
     }
 
@@ -84,8 +94,33 @@ internal fun applyVisualDeltas(
                 newId = newId,
             )
         }
-        currentTimeline = result.first
-        currentId = result.second
+        val rows = result.first
+        val id = result.second
+        currentTimeline = if (chunk.turnId.isBlank() && chunk.stepIndex <= 0) {
+            rows
+        } else {
+            val index = rows.indexOfLast {
+                it is ChatTimelineItem.Message && it.message.id == id
+            }
+            if (index < 0) {
+                rows
+            } else {
+                val entry = rows[index] as ChatTimelineItem.Message
+                rows.toMutableList().also { updated ->
+                    updated[index] = entry.copy(
+                        message = entry.message.copy(
+                            turnId = chunk.turnId.ifBlank { entry.message.turnId },
+                            stepIndex = if (chunk.stepIndex > 0) {
+                                chunk.stepIndex
+                            } else {
+                                entry.message.stepIndex
+                            },
+                        ),
+                    )
+                }
+            }
+        }
+        currentId = id
     }
     return currentTimeline to (currentId ?: "")
 }

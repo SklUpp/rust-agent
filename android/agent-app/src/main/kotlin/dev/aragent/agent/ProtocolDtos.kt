@@ -399,7 +399,8 @@ sealed class AgentEvent {
     data class AssistantDelta(
         @SerialName("session_id") val sessionId: String,
         @SerialName("turn_id") val turnId: String,
-        val text: String
+        val text: String,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable
@@ -407,7 +408,8 @@ sealed class AgentEvent {
     data class AssistantReasoningDelta(
         @SerialName("session_id") val sessionId: String,
         @SerialName("turn_id") val turnId: String,
-        val text: String
+        val text: String,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable
@@ -467,7 +469,8 @@ sealed class AgentEvent {
         val attempt: Int = 0,
         @SerialName("call_id") val callId: String = "",
         val name: String = "",
-        @SerialName("arguments_delta") val argumentsDelta: String
+        @SerialName("arguments_delta") val argumentsDelta: String,
+        @SerialName("step_index") val stepIndex: Int = 0
     ) : AgentEvent()
 
     @Serializable

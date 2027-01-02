@@ -770,10 +770,12 @@ mod tests {
 			session_id: "s-1".into(),
 			turn_id:    "t-1".into(),
 			text:       "plan".to_string(),
+			step_index: 3,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&delta)).expect("parse event");
 		assert_eq!(value["type"], "assistant.reasoning_delta");
 		assert_eq!(value["text"], "plan");
+		assert_eq!(value["step_index"], 3);
 
 		let tool = AgentEvent::ToolResult {
 			session_id:          "s-1".to_string(),
@@ -832,6 +834,7 @@ mod tests {
 			call_id:         "call-3".to_string(),
 			name:            "write".to_string(),
 			arguments_delta: "{\"content\":\"he".to_string(),
+			step_index:      2,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&args_delta)).expect("parse event");
 		assert_eq!(value["type"], "tool.arguments_delta");
@@ -841,6 +844,7 @@ mod tests {
 		assert_eq!(value["call_id"], "call-3");
 		assert_eq!(value["name"], "write");
 		assert_eq!(value["arguments_delta"], "{\"content\":\"he");
+		assert_eq!(value["step_index"], 2);
 		// Absent identity renders as absent (no fabricated empty keys).
 		let bare = AgentEvent::ToolArgumentsDelta {
 			session_id:      "s-1".into(),
@@ -850,6 +854,7 @@ mod tests {
 			call_id:         String::new(),
 			name:            String::new(),
 			arguments_delta: "{".to_string(),
+			step_index:      0,
 		};
 		let value: Value = serde_json::from_str(&encode_event(&bare)).expect("parse event");
 		assert!(value.get("slot").is_none());

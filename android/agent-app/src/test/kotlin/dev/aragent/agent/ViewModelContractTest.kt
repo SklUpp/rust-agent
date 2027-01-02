@@ -831,7 +831,9 @@ class ViewModelContractTest {
         ).filterIsInstance<TimelineRow.TurnFooter>().single().summary
         assertEquals(999L, backendFooter.tokensIn)
         assertEquals(888L, backendFooter.tokensOut)
-        assertEquals(777L, backendFooter.cacheRead)
+        // Cache read always describes the last request; the backend
+        // summary aggregate (777) never reaches the footer.
+        assertEquals(30L, backendFooter.cacheRead)
         assertEquals(44L, backendFooter.requestDurationMs)
         assertEquals(33L, backendFooter.generationMs)
         assertEquals(0.75, backendFooter.cost!!, 0.0)

@@ -1742,7 +1742,14 @@ class AgentChatViewModel(
         isStaleBatch = { epoch, sessionId -> rewindController.isStaleBatch(epoch, sessionId) },
         applyEvent = { applyEvent(it) },
         onMalformedAsk = { requestId, sessionId -> handleMalformedAsk(requestId, sessionId) },
-    )
+    ).also { decoder ->
+        decoder.appendDeltaMeta = { text, turnId, stepIndex ->
+            appendAssistantDelta(text, turnId, stepIndex)
+        }
+        decoder.appendReasoningMeta = { text, turnId, stepIndex ->
+            appendAssistantReasoning(text, turnId, stepIndex)
+        }
+    }
 
     private fun saveCurrentDraft() = draftStore.saveCurrent(_state.value)
 
@@ -4869,15 +4876,15 @@ class AgentChatViewModel(
         return true
     }
 
-    private fun appendAssistantDelta(delta: String) {
+    private fun appendAssistantDelta(delta: String, turnId: String = "", stepIndex: Int = 0) {
         if (delta.isEmpty()) return
-        visualDeltas.appendText(delta)
+        visualDeltas.appendText(delta, turnId, stepIndex)
         scheduleVisualFlush()
     }
 
-    private fun appendAssistantReasoning(delta: String) {
+    private fun appendAssistantReasoning(delta: String, turnId: String = "", stepIndex: Int = 0) {
         if (delta.isEmpty()) return
-        visualDeltas.appendReasoning(delta)
+        visualDeltas.appendReasoning(delta, turnId, stepIndex)
         scheduleVisualFlush()
     }
 
@@ -4983,12 +4990,16 @@ class AgentChatViewModel(
             }
             is AgentEvent.AssistantDelta -> {
                 if (canAcceptAssistantDelta(event.sessionId)) {
-                    if (event.text.isNotEmpty()) appendAssistantDelta(event.text)
+                    if (event.text.isNotEmpty()) {
+                        appendAssistantDelta(event.text, event.turnId, event.stepIndex)
+                    }
                 }
             }
             is AgentEvent.AssistantReasoningDelta -> {
                 if (canAcceptAssistantDelta(event.sessionId)) {
-                    if (event.text.isNotEmpty()) appendAssistantReasoning(event.text)
+                    if (event.text.isNotEmpty()) {
+                        appendAssistantReasoning(event.text, event.turnId, event.stepIndex)
+                    }
                 }
             }
             is AgentEvent.UserMessage -> {
@@ -5108,6 +5119,13 @@ class AgentChatViewModel(
                 val fallbackMessageId = UUID.randomUUID().toString()
                 val fallbackTs = nowMs()
                 val nextContext = contextUpdate(decoded.context)
+                // Tool-call-only requests have no visible text/reasoning,
+                // yet stay as hidden step rows so the projector can count
+                // the LLM request and close its step with a footer.
+                val materializeAssistantRow = text.isNotEmpty() ||
+                    !reasoning.isNullOrEmpty() ||
+                    usage != null ||
+                    decoded.toolCalls.isNotEmpty()
                 _state.update { state ->
                     var timeline = state.timeline
                     var timelineChanged = false
@@ -5147,13 +5165,13 @@ class AgentChatViewModel(
                             )
                             timeline = updated
                             timelineChanged = true
-                        } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
+                        } else if (materializeAssistantRow) {
                             timeline = timeline + ChatTimelineItem.Message(
                                 assistantChatMessage(fallbackMessageId, decoded, usage, fallbackTs),
                             )
                             timelineChanged = true
                         }
-                    } else if (text.isNotEmpty() || !reasoning.isNullOrEmpty()) {
+                    } else if (materializeAssistantRow) {
                         timeline = timeline + ChatTimelineItem.Message(
                             assistantChatMessage(fallbackMessageId, decoded, usage, fallbackTs),
                         )
@@ -5189,6 +5207,10 @@ class AgentChatViewModel(
                 val eventSummary = event.argsSummary
                 val startedAt = event.ts?.takeIf { it > 0L } ?: nowMs()
                 _state.update { state ->
+                    val existing = state.timeline
+                        .filterIsInstance<ChatTimelineItem.Tool>()
+                        .firstOrNull { it.tool.id == callId }
+                        ?.tool
                     val tool = ToolRun(
                         id = callId,
                         name = name,
@@ -5200,8 +5222,9 @@ class AgentChatViewModel(
                         truncated = false,
                         createdAt = startedAt,
                         startedAt = startedAt,
-                        stepIndex = event.stepIndex,
-                        turnId = liveTurnId,
+                        stepIndex = event.stepIndex.takeIf { it > 0 }
+                            ?: existing?.stepIndex ?: 0,
+                        turnId = liveTurnId.ifBlank { existing?.turnId.orEmpty() },
                     )
                     state.copy(timeline = upsertTool(state.timeline, tool))
                 }
@@ -5311,6 +5334,9 @@ class AgentChatViewModel(
                                             tool.copy(
                                                 name = name ?: tool.name,
                                                 argsPreview = preview,
+                                                turnId = turnId.ifBlank { tool.turnId },
+                                                stepIndex = event.stepIndex.takeIf { it > 0 }
+                                                    ?: tool.stepIndex,
                                             ),
                                         )
                                     } else {
@@ -5337,7 +5363,8 @@ class AgentChatViewModel(
                                 running = true,
                                 createdAt = now,
                                 startedAt = now,
-                                turnId = turnId,
+                                turnId = turnId.ifBlank { liveTurnId },
+                                stepIndex = event.stepIndex,
                             )
                             state.copy(timeline = state.timeline + ChatTimelineItem.Tool(tool))
                         }

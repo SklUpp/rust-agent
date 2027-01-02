@@ -99,6 +99,37 @@ class ProtocolEventDecoderTest {
     }
 
     @Test
+    fun deltaMetadataFlushesOnStepChangeAndCarriesStepIndex() {
+        val flushed = mutableListOf<Triple<String, String, Int>>()
+        val decoder = ProtocolEventDecoder(
+            canAcceptDelta = { true },
+            appendDelta = {},
+            appendReasoning = {},
+            isStaleBatch = { _, _ -> false },
+            applyEvent = { true },
+        )
+        decoder.appendDeltaMeta = { text, turnId, stepIndex ->
+            flushed += Triple(text, turnId, stepIndex)
+        }
+        val applied = decoder.applyEvents(
+            listOf(
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"a"}"""),
+                obj("""{"type":"assistant.delta","session_id":"s1","turn_id":"t1","text":"b"}"""),
+                obj(
+                    """{"type":"assistant.delta","session_id":"s1","turn_id":"t1",""" +
+                        """"step_index":2,"text":"c"}""",
+                ),
+            ),
+            batchEpoch = 1,
+        )
+        assertTrue(applied)
+        assertEquals(
+            listOf(Triple("ab", "t1", 0), Triple("c", "t1", 2)),
+            flushed,
+        )
+    }
+
+    @Test
     fun deltaFenceRequiresActiveRunningStartedSession() {
         assertTrue(deltaFenceAccepts("s1", "s1", running = true, activeTurnStarted = true))
         assertFalse(deltaFenceAccepts("s2", "s1", running = true, activeTurnStarted = true))
