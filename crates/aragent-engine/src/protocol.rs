@@ -777,6 +777,16 @@ mod tests {
 		assert_eq!(value["text"], "plan");
 		assert_eq!(value["step_index"], 3);
 
+		let text_delta = AgentEvent::AssistantDelta {
+			session_id: "s-1".into(),
+			turn_id:    "t-1".into(),
+			text:       "hi".to_string(),
+			step_index: 0,
+		};
+		let value: Value = serde_json::from_str(&encode_event(&text_delta)).expect("parse event");
+		assert_eq!(value["type"], "assistant.delta");
+		assert!(value.get("step_index").is_none(), "zero step_index omitted");
+
 		let tool = AgentEvent::ToolResult {
 			session_id:          "s-1".to_string(),
 			seq:                 3,
