@@ -14,7 +14,7 @@
 
 use std::{
 	collections::HashMap,
-	sync::{LazyLock, Mutex},
+	sync::{Arc, LazyLock, Mutex},
 };
 
 use ast_grep_core::tree_sitter::LanguageExt;
@@ -47,10 +47,10 @@ impl HighlightKind {
 	}
 }
 
-static QUERY_CACHE: LazyLock<Mutex<HashMap<SupportLang, Query>>> =
+static QUERY_CACHE: LazyLock<Mutex<HashMap<SupportLang, Arc<Query>>>> =
 	LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn query_cache() -> &'static Mutex<HashMap<SupportLang, Query>> {
+fn query_cache() -> &'static Mutex<HashMap<SupportLang, Arc<Query>>> {
 	&QUERY_CACHE
 }
 
@@ -92,20 +92,23 @@ pub fn highlight(language: SupportLang, source: &str) -> Option<Vec<(u32, u32, H
 	parser.set_language(&ts_language).ok()?;
 	let tree = parser.parse(source, None)?;
 
-	let mut cache = query_cache()
-		.lock()
-		.unwrap_or_else(std::sync::PoisonError::into_inner);
-	let query = match cache.entry(language) {
-		std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-		std::collections::hash_map::Entry::Vacant(entry) => {
-			let compiled = Query::new(&ts_language, source_text).ok()?;
-			entry.insert(compiled)
-		},
+	let query = {
+		let mut cache = query_cache()
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		match cache.entry(language) {
+			std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+			std::collections::hash_map::Entry::Vacant(entry) => {
+				let compiled = Arc::new(Query::new(&ts_language, source_text).ok()?);
+				entry.insert(Arc::clone(&compiled));
+				compiled
+			},
+		}
 	};
 
 	let mut cursor = QueryCursor::new();
 	let mut spans: Vec<(u32, u32, HighlightKind)> = Vec::new();
-	let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
+	let mut matches = cursor.matches(&query, tree.root_node(), source.as_bytes());
 	while let Some(query_match) = matches.next() {
 		for capture in query_match.captures {
 			let Some(name) = query.capture_names().get(capture.index as usize) else {
