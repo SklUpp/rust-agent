@@ -135,6 +135,7 @@
     <string name="chat_status_stopped">Остановлено</string>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d действие</item><item quantity="few">%1$d действия</item><item quantity="many">%1$d действий</item><item quantity="other">%1$d действия</item></plurals>
     <string name="turn_digest_group_explored">Изучено</string>
+    <string name="turn_digest_done">Выполнено</string>
     <string name="turn_digest_group_ran">Выполнено</string>
     <string name="turn_digest_group_edited">Изменено</string>
     <string name="turn_digest_group_web_searches">Веб-поиск</string>
@@ -148,6 +149,11 @@
     <plurals name="turn_digest_group_ran_count"><item quantity="one">%1$d команда</item><item quantity="few">%1$d команды</item><item quantity="many">%1$d команд</item><item quantity="other">%1$d команды</item></plurals>
     <plurals name="turn_digest_group_edited_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
     <plurals name="turn_digest_group_fetched_count"><item quantity="one">%1$d страница</item><item quantity="few">%1$d страницы</item><item quantity="many">%1$d страниц</item><item quantity="other">%1$d страницы</item></plurals>
+    <plurals name="turn_digest_group_web_searches_count"><item quantity="one">%1$d веб-поиск</item><item quantity="few">%1$d веб-поиска</item><item quantity="many">%1$d веб-поисков</item><item quantity="other">%1$d веб-поиска</item></plurals>
+    <plurals name="turn_digest_group_subagents_count"><item quantity="one">%1$d субагент</item><item quantity="few">%1$d субагента</item><item quantity="many">%1$d субагентов</item><item quantity="other">%1$d субагента</item></plurals>
+    <plurals name="turn_digest_group_memory_count"><item quantity="one">%1$d вызов памяти</item><item quantity="few">%1$d вызова памяти</item><item quantity="many">%1$d вызовов памяти</item><item quantity="other">%1$d вызова памяти</item></plurals>
+    <plurals name="turn_digest_group_todo_count"><item quantity="one">%1$d обновление задач</item><item quantity="few">%1$d обновления задач</item><item quantity="many">%1$d обновлений задач</item><item quantity="other">%1$d обновления задач</item></plurals>
+    <plurals name="turn_digest_group_asked_count"><item quantity="one">%1$d вопрос</item><item quantity="few">%1$d вопроса</item><item quantity="many">%1$d вопросов</item><item quantity="other">%1$d вопроса</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d файл</item><item quantity="few">%1$d файла</item><item quantity="many">%1$d файлов</item><item quantity="other">%1$d файла</item></plurals>
     <plurals name="tool_write_lines_count"><item quantity="one">%1$d строка</item><item quantity="few">%1$d строки</item><item quantity="many">%1$d строк</item><item quantity="other">%1$d строки</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d совпадение</item><item quantity="few">%1$d совпадения</item><item quantity="many">%1$d совпадений</item><item quantity="other">%1$d совпадения</item></plurals>

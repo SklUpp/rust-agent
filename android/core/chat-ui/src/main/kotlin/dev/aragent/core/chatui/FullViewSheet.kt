@@ -28,12 +28,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -182,6 +184,7 @@ internal fun FullViewSheet(
             wrap = wrap,
             inputBlock = inputBlock,
             showTabs = config.showTabs,
+            autoFollow = config.taskCurrentTool != null,
             onSelectTab = { selectedTab = it },
         )
     }
@@ -202,6 +205,7 @@ private fun FullViewDialogContent(
     wrap: Boolean,
     inputBlock: FullViewBlock?,
     showTabs: Boolean,
+    autoFollow: Boolean,
     onSelectTab: (Int) -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -245,6 +249,7 @@ private fun FullViewDialogContent(
                         activeLines = activeLines,
                         markdown = markdown,
                         wrap = wrap,
+                        autoFollow = autoFollow,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -294,17 +299,24 @@ private fun FullViewHeaderActions(
 
 /** Active tab body: rendered markdown or a numbered code/diff list. */
 @Composable
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongParameterList")
 private fun FullViewActiveBody(
     activeTab: FullViewTab?,
     activeLines: List<String>,
     markdown: Boolean,
     wrap: Boolean,
+    autoFollow: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (markdown) {
         val spacing = LocalAragentSpacingTokens.current
         val scrollState = rememberScrollState()
+        LaunchedEffect(autoFollow, activeTab?.content) {
+            if (!autoFollow) return@LaunchedEffect
+            snapshotFlow { scrollState.maxValue }.collect { max ->
+                if (max > 0) scrollState.animateScrollTo(max)
+            }
+        }
         val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
         // SelectionContainer parity with the code body: text in the
         // sheet stays selectable/copyable in both render modes.
@@ -328,6 +340,7 @@ private fun FullViewActiveBody(
         }
     } else {
         FullViewCodeBodyFromLines(
+            autoFollow = autoFollow,
             lines = activeLines,
             content = activeTab?.content.orEmpty(),
             language = if (activeTab?.isDiff == true) {
@@ -502,6 +515,7 @@ internal fun FullViewCodeBodyFromLines(
     startLine: Int,
     isDiff: Boolean,
     wrap: Boolean,
+    autoFollow: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -516,6 +530,14 @@ internal fun FullViewCodeBodyFromLines(
     val gutterWidth = rememberFullViewGutterWidth(startLine, lines.size)
     val hScroll = rememberScrollState()
     val listState = rememberLazyListState()
+    LaunchedEffect(autoFollow, content, lines.size) {
+        if (!autoFollow || lines.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.totalItemsCount }.collect { count ->
+            if (count >= lines.size) {
+                listState.animateScrollToItem(lines.lastIndex)
+            }
+        }
+    }
     val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
     val nowrapContentWidth = rememberFullViewNowrapWidth(lines, gutterWidth, wrap)
     Box(

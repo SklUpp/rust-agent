@@ -85,6 +85,7 @@ import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.rememberReduceMotion
 
 /** Design standard §4: Send ↔ Stop crossfade/scale budget. */
@@ -122,12 +123,12 @@ internal fun imeDismissEdge(wasVisible: Boolean, isVisible: Boolean): Boolean =
     wasVisible && !isVisible
 
 /** Painted send/stop chip inside the 48dp touch target. The attach
- *  (`+`) button paints the same 40dp tonal circle so both row-end
+ *  (`+`) button paints the same 44dp tonal circle so both row-end
  *  controls share one visual size, one centering rule, and one edge
- *  inset: (48-40)/2 = 4dp inside the touch target. The row's own
- *  horizontal inset keeps the 40dp circles clear of the panel edges,
+ *  inset: (48-44)/2 = 2dp inside the touch target. The row's own
+ *  horizontal inset keeps the 44dp circles clear of the panel edges,
  *  while the 48dp [IconButton] target still owns the touch area. */
-internal val COMPOSER_SEND_VISUAL_SIZE = 40.dp
+internal val COMPOSER_SEND_VISUAL_SIZE = 44.dp
 
 /** Symmetric inset of the painted control circle inside the touch
  *  target: (touch − visual) / 2 on each side. */
@@ -211,6 +212,7 @@ fun ChatComposerCore(
     }
     val action = composerAction(streaming, aborting, draft, hasAttachments)
     val steerSend = composerSendUsesPrimaryContainer(streaming, action)
+    val statusColors = LocalStatusColors.current
     val animMs = if (reduceMotion) 0 else SEND_STOP_ANIM_MS
     // The editor keeps a local TextFieldValue so selection ties to the
     // field; the VM draft stays the source of truth for the text. Local
@@ -356,7 +358,7 @@ fun ChatComposerCore(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.Bottom,
+                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
                 ) {
                     if (onAttachClick != null || onAttachFileClick != null) {
@@ -426,8 +428,7 @@ fun ChatComposerCore(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget)
-                                    .padding(vertical = LocalAragentSpacingTokens.current.sm),
+                                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
                                 verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
                             ) {
                                 Box(modifier = Modifier.weight(1f)) {
@@ -445,7 +446,7 @@ fun ChatComposerCore(
                             }
                         },
                     )
-                    // 40dp painted chip centered in the 48dp touch
+                    // 44dp painted chip centered in the 48dp touch
                     // target. No padding on the IconButton: padding
                     // after `size(48)` shrinks the content box
                     // asymmetrically and shoves the chip off-center
@@ -456,6 +457,8 @@ fun ChatComposerCore(
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.surfaceContainerHighest
+                        action == ComposerAction.Stop ->
+                            statusColors.warningContainer
                         !enabled && action == ComposerAction.Send && !canSend ->
                             MaterialTheme.colorScheme.surfaceContainerHighest
                         steerSend -> MaterialTheme.colorScheme.primaryContainer
@@ -464,6 +467,8 @@ fun ChatComposerCore(
                     val actionTint = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.onSurfaceVariant
+                        action == ComposerAction.Stop ->
+                            statusColors.onWarningContainer
                         !enabled && action == ComposerAction.Send && !canSend ->
                             LocalAragentColors.current.disabled
                         steerSend -> MaterialTheme.colorScheme.onPrimaryContainer
@@ -511,7 +516,7 @@ fun ChatComposerCore(
                             ) { state ->
                                 when (state) {
                                     ComposerAction.Cancelling -> CircularProgressIndicator(
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                                         strokeWidth = 2.dp,
                                         color = actionTint,
                                     )
@@ -519,7 +524,7 @@ fun ChatComposerCore(
                                         AragentIcons.Outlined.Stop,
                                         contentDescription = stringResource(R.string.stop_turn),
                                         tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                                     )
                                     ComposerAction.Send -> Icon(
                                         Icons.AutoMirrored.Rounded.Send,
@@ -527,7 +532,7 @@ fun ChatComposerCore(
                                             if (streaming) R.string.steer_message else R.string.send,
                                         ),
                                         tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
+                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                                     )
                                 }
                             }
@@ -660,7 +665,7 @@ private fun ComposerImportMenu(
     val attachTint =
         if (enabled) MaterialTheme.colorScheme.onSurface else LocalAragentColors.current.disabled
     Box {
-        // Same painted-circle treatment as the send chip: a 40dp
+        // Same painted-circle treatment as the send chip: a 44dp
         // tonal circle centered in the 48dp touch target, so `+` and
         // send align to the text line and share the edge inset.
         IconButton(
@@ -680,7 +685,7 @@ private fun ComposerImportMenu(
                     imageVector = AragentIcons.Outlined.Plus,
                     contentDescription = stringResource(R.string.attach),
                     tint = attachTint,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMdLg),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                 )
             }
         }

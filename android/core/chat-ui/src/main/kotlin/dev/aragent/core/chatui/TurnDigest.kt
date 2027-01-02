@@ -560,6 +560,7 @@ private fun Modifier.digestGroupStripe(
     val spacingPx = with(LocalDensity.current) {
         LocalAragentSpacingTokens.current.md.toPx()
     }
+    val checkpointMask = MaterialTheme.colorScheme.surface
     val pulse = rememberStripePulse(active)
     return drawBehind {
         val widthPx = stripeWidth.toPx().coerceAtMost(size.width)
@@ -585,7 +586,11 @@ private fun Modifier.digestGroupStripe(
             close()
         }
         val color = lerp(idleColor, activeColor, pulse.idleBlend.value)
-        drawPath(path, color.copy(alpha = color.alpha * pulse.alpha.value))
+        val painted = color.copy(alpha = color.alpha * pulse.alpha.value)
+        drawPath(path, painted)
+        val dotCenter = Offset(x + widthPx / 2f, 28.dp.toPx())
+        drawCircle(checkpointMask, radius = 5.dp.toPx(), center = dotCenter)
+        drawCircle(painted, radius = 2.8.dp.toPx(), center = dotCenter)
     }
 }
 
@@ -636,7 +641,6 @@ fun TurnDigestHeaderRow(
     )
     val statusColors = LocalStatusColors.current
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
     val measurer = rememberTextMeasurer()
     val resources = LocalContext.current.resources
     val digestSemiBold = normalizedFontWeight(
@@ -647,11 +651,13 @@ fun TurnDigestHeaderRow(
         .tnum
     val verbColor = MaterialTheme.colorScheme.onSurfaceVariant
     val detailColor = MaterialTheme.colorScheme.onSurface
-    val textSpec = remember(textStyle, verbColor, detailColor, measurer, resources) {
+    val headingLabels = digestHeadingLabels()
+    val textSpec = remember(textStyle, verbColor, detailColor, headingLabels, measurer, resources) {
         DigestGroupTextSpec(
             style = textStyle,
             verbColor = verbColor,
             detailColor = detailColor,
+            headingLabels = headingLabels,
             measure = { text -> measureDigestText(measurer, text, textStyle) },
             overflowLabel = { ops -> resources.getString(R.string.turn_digest_overflow, ops) },
         )
@@ -659,18 +665,12 @@ fun TurnDigestHeaderRow(
     val expandStateDescription = stringResource(
         if (expanded) R.string.tool_collapse_details else R.string.tool_expand_details,
     )
-    // Aggregate time restored as a small pill embedded in the header
-    // contour's bottom-right edge (left of the chevron column):
-    // visible in both collapsed and expanded states because the
-    // header row always renders. The digest rows are separate
-    // LazyColumn items in the host, so the contour wraps this header
-    // row; expanded rows render below it outside the contour.
-    // Running groups tick via the shared ticker (derivedStateOf, so
-    // only this label recomposes per tick); the pill is static (no
-    // animation), and its colors are theme tokens.
+    // Aggregate time lives inline in the header row (no separate
+    // bordered pill/overlay), so it stays visible collapsed and
+    // expanded without reserving a bottom strip.
     val ticker = LocalTickerMs.current
     val tickEnabled = remember(tools) { aggregateElapsedTickEnabled(tools) }
-    val timePillLabel: String? by remember(tools, digest, tickEnabled) {
+    val timeLabel: String? by remember(tools, digest, tickEnabled) {
         derivedStateOf {
             val nowMs = if (tickEnabled) {
                 ticker.value.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -685,23 +685,16 @@ fun TurnDigestHeaderRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(start = spacing.md, end = spacing.sm)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, contourShape)
-            .clip(contourShape),
+            .clip(contourShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = dimens.touchTarget)
+                .heightIn(min = 44.dp)
                 .clickable(onClick = onToggle)
                 .semantics { stateDescription = expandStateDescription }
-                // Inner horizontal inset inside the contour; the
-                // bottom strip reserves room for the time pill so it
-                // never overlaps the badges/chevron row.
-                .padding(
-                    start = spacing.sm,
-                    end = spacing.sm,
-                    bottom = if (timePillLabel != null) spacing.lg else 0.dp,
-                ),
+                .padding(horizontal = spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(spacing.xs),
         ) {
@@ -752,6 +745,15 @@ fun TurnDigestHeaderRow(
                     description = skippedBadgeDescription,
                 )
             }
+            timeLabel?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.tnum,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             // Group chevron reads at onSurface brightness; nested card
             // chevrons keep onSurfaceVariant, so they read dimmer.
             MaterialTheme(
@@ -762,37 +764,6 @@ fun TurnDigestHeaderRow(
                 ChevronGlyph(expanded = expanded)
             }
         }
-        timePillLabel?.let { label ->
-            // Draw-only overlay (no pointer input): clicks still
-            // reach the header toggle underneath.
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(
-                        end = dimens.touchTarget + spacing.xs,
-                        bottom = spacing.xxs,
-                    ),
-            ) {
-                DigestTimePill(label = label)
-            }
-        }
-    }
-}
-
-/** Aggregate time pill on the digest header contour: the shared meta
- *  pill visuals ringed by the contour outline color so it reads as
- *  embedded in the contour border. Non-clickable text. */
-@Composable
-@Suppress("FunctionNaming")
-private fun DigestTimePill(label: String) {
-    val spacing = LocalAragentSpacingTokens.current
-    val shape = RoundedCornerShape(spacing.dense)
-    Box(
-        modifier = Modifier
-            .clip(shape)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
-    ) {
-        ToolMetaPill(spec = MetaPillSegment(text = label))
     }
 }
 
@@ -821,7 +792,48 @@ private fun DigestCountBadge(
     )
 }
 
-private const val DIGEST_GROUP_SEPARATOR = " · "
+private const val DIGEST_GROUP_SEPARATOR = " │ "
+private const val DIGEST_INLINE_SEPARATOR = ", "
+
+private enum class DigestSemanticHeading {
+    Done,
+    Edited,
+    WebSearches,
+    Fetched,
+    Subagents,
+    Memory,
+    Todo,
+    Asked,
+}
+
+private fun digestSemanticHeading(kind: DigestGroupKind): DigestSemanticHeading = when (kind) {
+    DigestGroupKind.Explored, DigestGroupKind.Ran -> DigestSemanticHeading.Done
+    DigestGroupKind.Edited -> DigestSemanticHeading.Edited
+    DigestGroupKind.WebSearches -> DigestSemanticHeading.WebSearches
+    DigestGroupKind.Fetched -> DigestSemanticHeading.Fetched
+    DigestGroupKind.Subagents -> DigestSemanticHeading.Subagents
+    DigestGroupKind.Memory -> DigestSemanticHeading.Memory
+    DigestGroupKind.Todo -> DigestSemanticHeading.Todo
+    DigestGroupKind.Asked -> DigestSemanticHeading.Asked
+}
+
+private data class DigestSummaryBucket(
+    val heading: DigestSemanticHeading,
+    val entries: List<DigestGroupEntry>,
+    val ops: Int,
+)
+
+private fun digestSummaryBuckets(entries: List<DigestGroupEntry>): List<DigestSummaryBucket> {
+    val byHeading = entries.groupBy { digestSemanticHeading(it.kind) }
+    return DigestSemanticHeading.entries.mapNotNull { heading ->
+        val bucketEntries = byHeading[heading] ?: return@mapNotNull null
+        DigestSummaryBucket(
+            heading = heading,
+            entries = bucketEntries,
+            ops = bucketEntries.sumOf { it.ops },
+        )
+    }
+}
 
 /** Text styling and measuring closures shared by the group summary
  *  composable so its parameter list stays small. */
@@ -829,13 +841,18 @@ private data class DigestGroupTextSpec(
     val style: TextStyle,
     val verbColor: Color,
     val detailColor: Color,
+    val headingLabels: Map<DigestSemanticHeading, String>,
     val measure: (AnnotatedString) -> Int,
     val overflowLabel: (Int) -> String,
 )
 
-/** Measured single-line semantic summary: measures each whole category
- *  label, the separator and the `+K` badge with the spec's measurer,
- *  then renders only the longest whole-category prefix that fits. */
+private data class DigestBucketSelection(
+    val visible: List<DigestSummaryBucket>,
+    val overflowOps: Int,
+)
+
+/** Measured single-line semantic summary: measures each whole heading
+ *  bucket and renders the longest prefix that fits. */
 @Composable
 private fun digestGroupSummaryText(
     entries: List<DigestGroupEntry>,
@@ -860,8 +877,7 @@ private fun digestGroupSummaryText(
     }
 }
 
-/** Measure every whole category label, separator and `+K` badge with
- *  [DigestGroupTextSpec.measure] and build the fitted summary text. */
+/** Measure every semantic heading bucket and build the fitted summary. */
 private fun buildDigestGroupSummaryText(
     entries: List<DigestGroupEntry>,
     entryLabels: List<DigestGroupLabel>,
@@ -869,21 +885,20 @@ private fun buildDigestGroupSummaryText(
     availablePx: Int,
 ): AnnotatedString {
     val labelByEntry = entries.zip(entryLabels).toMap()
-    val annotatedByEntry = entryLabels.map { label ->
-        digestGroupAnnotated(label, spec.verbColor, spec.detailColor)
+    val buckets = digestSummaryBuckets(entries)
+    val bucketAnnotated = buckets.map { bucket ->
+        digestBucketAnnotated(bucket, labelByEntry, spec)
     }
-    val labelWidths = entries.indices.associate { index ->
-        entries[index] to spec.measure(annotatedByEntry[index])
-    }
+    val bucketWidths = bucketAnnotated.map(spec.measure)
     val separatorWidth = spec.measure(
         buildAnnotatedString {
             withStyle(SpanStyle(color = spec.verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
         },
     )
-    val selection = selectDigestGroups(
-        entries = entries,
+    val selection = selectDigestBuckets(
+        buckets = buckets,
+        widths = bucketWidths,
         availableWidthPx = availablePx,
-        labelWidthPx = { entry -> labelWidths.getValue(entry) },
         separatorWidthPx = separatorWidth,
         overflowWidthPx = { ops ->
             spec.measure(
@@ -895,41 +910,86 @@ private fun buildDigestGroupSummaryText(
             )
         },
     )
+    val visibleAnnotated = selection.visible.map { bucket ->
+        bucketAnnotated[buckets.indexOf(bucket)]
+    }
     return digestGroupSummaryAnnotated(
-        selection = selection,
-        labelByEntry = labelByEntry,
-        verbColor = spec.verbColor,
+        visibleAnnotated = visibleAnnotated,
+        overflowOps = selection.overflowOps,
+        separatorColor = spec.verbColor,
         detailColor = spec.detailColor,
         overflowLabel = spec.overflowLabel,
     )
 }
 
-/** Localized parts of one semantic group label: [verb] renders at the
- *  dim tool-name tone, [detail] (count + unit) at normal brightness. */
+@Suppress("ReturnCount")
+private fun selectDigestBuckets(
+    buckets: List<DigestSummaryBucket>,
+    widths: List<Int>,
+    availableWidthPx: Int,
+    separatorWidthPx: Int,
+    overflowWidthPx: (Int) -> Int,
+): DigestBucketSelection {
+    if (buckets.isEmpty()) return DigestBucketSelection(emptyList(), 0)
+    val available = availableWidthPx.coerceAtLeast(0)
+    fun rowWidth(count: Int): Int {
+        var sum = 0
+        for (index in 0 until count) sum += widths[index]
+        return if (count <= 0) sum else sum + separatorWidthPx * (count - 1)
+    }
+    if (rowWidth(buckets.size) <= available) {
+        return DigestBucketSelection(buckets, 0)
+    }
+    var visibleCount = buckets.size - 1
+    while (visibleCount >= 0) {
+        val hiddenOps = buckets.drop(visibleCount).sumOf { it.ops }
+        if (hiddenOps > 0) {
+            val overflowWidth = overflowWidthPx(hiddenOps)
+            val total = if (visibleCount == 0) {
+                overflowWidth
+            } else {
+                rowWidth(visibleCount) + separatorWidthPx + overflowWidth
+            }
+            if (total <= available) {
+                return DigestBucketSelection(buckets.take(visibleCount), hiddenOps)
+            }
+        }
+        visibleCount--
+    }
+    return DigestBucketSelection(emptyList(), buckets.sumOf { it.ops })
+}
+
+@Composable
+private fun digestHeadingLabels(): Map<DigestSemanticHeading, String> {
+    val done = stringResource(R.string.turn_digest_done)
+    val edited = stringResource(R.string.turn_digest_group_edited)
+    val web = stringResource(R.string.turn_digest_group_web_searches)
+    val fetched = stringResource(R.string.turn_digest_group_fetched)
+    val subagents = stringResource(R.string.turn_digest_group_subagents)
+    val memory = stringResource(R.string.turn_digest_group_memory)
+    val todo = stringResource(R.string.turn_digest_group_todo)
+    val asked = stringResource(R.string.turn_digest_group_asked)
+    return remember(done, edited, web, fetched, subagents, memory, todo, asked) {
+        mapOf(
+            DigestSemanticHeading.Done to done,
+            DigestSemanticHeading.Edited to edited,
+            DigestSemanticHeading.WebSearches to web,
+            DigestSemanticHeading.Fetched to fetched,
+            DigestSemanticHeading.Subagents to subagents,
+            DigestSemanticHeading.Memory to memory,
+            DigestSemanticHeading.Todo to todo,
+            DigestSemanticHeading.Asked to asked,
+        )
+    }
+}
+
+/** Detail part of one semantic category label (count + unit). */
 @Immutable
-private data class DigestGroupLabel(val verb: String, val detail: String)
+private data class DigestGroupLabel(val detail: String)
 
 @Composable
 private fun digestGroupLabel(kind: DigestGroupKind, count: Int): DigestGroupLabel =
-    DigestGroupLabel(
-        verb = digestGroupVerbLabel(kind),
-        detail = digestGroupDetailLabel(kind, count),
-    )
-
-@Composable
-private fun digestGroupVerbLabel(kind: DigestGroupKind): String = stringResource(
-    when (kind) {
-        DigestGroupKind.Explored -> R.string.turn_digest_group_explored
-        DigestGroupKind.Ran -> R.string.turn_digest_group_ran
-        DigestGroupKind.Edited -> R.string.turn_digest_group_edited
-        DigestGroupKind.WebSearches -> R.string.turn_digest_group_web_searches
-        DigestGroupKind.Fetched -> R.string.turn_digest_group_fetched
-        DigestGroupKind.Subagents -> R.string.turn_digest_group_subagents
-        DigestGroupKind.Memory -> R.string.turn_digest_group_memory
-        DigestGroupKind.Todo -> R.string.turn_digest_group_todo
-        DigestGroupKind.Asked -> R.string.turn_digest_group_asked
-    },
-)
+    DigestGroupLabel(detail = digestGroupDetailLabel(kind, count))
 
 @Composable
 private fun digestGroupDetailLabel(kind: DigestGroupKind, count: Int): String = when (kind) {
@@ -945,44 +1005,59 @@ private fun digestGroupDetailLabel(kind: DigestGroupKind, count: Int): String = 
     DigestGroupKind.Fetched -> pluralStringResource(
         R.plurals.turn_digest_group_fetched_count, count, count,
     )
-    DigestGroupKind.WebSearches,
-    DigestGroupKind.Subagents,
-    DigestGroupKind.Memory,
-    DigestGroupKind.Todo,
-    DigestGroupKind.Asked -> stringResource(R.string.turn_digest_group_count, count)
+    DigestGroupKind.WebSearches -> pluralStringResource(
+        R.plurals.turn_digest_group_web_searches_count, count, count,
+    )
+    DigestGroupKind.Subagents -> pluralStringResource(
+        R.plurals.turn_digest_group_subagents_count, count, count,
+    )
+    DigestGroupKind.Memory -> pluralStringResource(
+        R.plurals.turn_digest_group_memory_count, count, count,
+    )
+    DigestGroupKind.Todo -> pluralStringResource(
+        R.plurals.turn_digest_group_todo_count, count, count,
+    )
+    DigestGroupKind.Asked -> pluralStringResource(
+        R.plurals.turn_digest_group_asked_count, count, count,
+    )
 }
 
-private fun digestGroupAnnotated(
-    label: DigestGroupLabel,
-    verbColor: Color,
-    detailColor: Color,
+private fun digestBucketAnnotated(
+    bucket: DigestSummaryBucket,
+    labelByEntry: Map<DigestGroupEntry, DigestGroupLabel>,
+    spec: DigestGroupTextSpec,
 ): AnnotatedString = buildAnnotatedString {
-    withStyle(SpanStyle(color = verbColor)) { append(label.verb) }
+    withStyle(SpanStyle(color = spec.verbColor)) {
+        append(spec.headingLabels.getValue(bucket.heading))
+    }
     append(" ")
-    withStyle(SpanStyle(color = detailColor)) { append(label.detail) }
+    bucket.entries.forEachIndexed { index, entry ->
+        if (index > 0) {
+            withStyle(SpanStyle(color = spec.detailColor)) { append(DIGEST_INLINE_SEPARATOR) }
+        }
+        val label = labelByEntry.getValue(entry)
+        withStyle(SpanStyle(color = spec.detailColor)) { append(label.detail) }
+    }
 }
 
 private fun digestGroupSummaryAnnotated(
-    selection: DigestGroupSelection,
-    labelByEntry: Map<DigestGroupEntry, DigestGroupLabel>,
-    verbColor: Color,
+    visibleAnnotated: List<AnnotatedString>,
+    overflowOps: Int,
+    separatorColor: Color,
     detailColor: Color,
     overflowLabel: (Int) -> String,
 ): AnnotatedString = buildAnnotatedString {
-    selection.visible.forEachIndexed { index, entry ->
+    visibleAnnotated.forEachIndexed { index, text ->
         if (index > 0) {
-            withStyle(SpanStyle(color = verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
+            withStyle(SpanStyle(color = separatorColor)) { append(DIGEST_GROUP_SEPARATOR) }
         }
-        val label = labelByEntry.getValue(entry)
-        withStyle(SpanStyle(color = verbColor)) { append(label.verb) }
-        append(" ")
-        withStyle(SpanStyle(color = detailColor)) { append(label.detail) }
+        append(text)
     }
-    if (selection.overflowOps > 0) {
-        if (selection.visible.isNotEmpty()) {
-            withStyle(SpanStyle(color = verbColor)) { append(DIGEST_GROUP_SEPARATOR) }
+    if (overflowOps > 0) {
+        if (visibleAnnotated.isNotEmpty()) {
+            withStyle(SpanStyle(color = separatorColor)) { append(DIGEST_GROUP_SEPARATOR) }
         }
-        withStyle(SpanStyle(color = detailColor)) { append(overflowLabel(selection.overflowOps)) }
+        withStyle(SpanStyle(color = detailColor)) { append(overflowLabel(overflowOps)) }
     }
 }
 

@@ -134,6 +134,7 @@
     <string name="tool_truncated">Truncated</string>
     <string name="chat_status_stopped">Stopped</string>
     <plurals name="turn_digest_actions_count"><item quantity="one">%1$d action</item><item quantity="other">%1$d actions</item></plurals>
+    <string name="turn_digest_done">Done</string>
     <string name="turn_digest_group_explored">Explored</string>
     <string name="turn_digest_group_ran">Ran</string>
     <string name="turn_digest_group_edited">Edited</string>
@@ -148,6 +149,11 @@
     <plurals name="turn_digest_group_ran_count"><item quantity="one">%1$d command</item><item quantity="other">%1$d commands</item></plurals>
     <plurals name="turn_digest_group_edited_count"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
     <plurals name="turn_digest_group_fetched_count"><item quantity="one">%1$d page</item><item quantity="other">%1$d pages</item></plurals>
+    <plurals name="turn_digest_group_web_searches_count"><item quantity="one">%1$d web search</item><item quantity="other">%1$d web searches</item></plurals>
+    <plurals name="turn_digest_group_subagents_count"><item quantity="one">%1$d subagent</item><item quantity="other">%1$d subagents</item></plurals>
+    <plurals name="turn_digest_group_memory_count"><item quantity="one">%1$d memory call</item><item quantity="other">%1$d memory calls</item></plurals>
+    <plurals name="turn_digest_group_todo_count"><item quantity="one">%1$d todo update</item><item quantity="other">%1$d todo updates</item></plurals>
+    <plurals name="turn_digest_group_asked_count"><item quantity="one">%1$d question</item><item quantity="other">%1$d questions</item></plurals>
     <plurals name="tool_read_files_count"><item quantity="one">%1$d file</item><item quantity="other">%1$d files</item></plurals>
     <plurals name="tool_write_lines_count"><item quantity="one">%1$d line</item><item quantity="other">%1$d lines</item></plurals>
     <plurals name="tool_grep_matches_count"><item quantity="one">%1$d match</item><item quantity="other">%1$d matches</item></plurals>

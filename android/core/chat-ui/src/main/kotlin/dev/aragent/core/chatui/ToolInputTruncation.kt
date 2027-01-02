@@ -12,7 +12,20 @@ internal enum class ToolInputTruncation {
 }
 
 private const val MIN_TRUNCATE_FIT_MIDDLE = 4
-private val HEAD_PRIORITY_TOOLS = setOf("bash", "shell", "eval", "think", "task", "todo")
+private val HEAD_PRIORITY_TOOLS = setOf(
+    "bash",
+    "shell",
+    "eval",
+    "think",
+    "task",
+    "todo",
+    "glob",
+    "find",
+    "grep",
+    "ast_grep",
+    "web_search",
+    "web_fetch",
+)
 
 /** The project's per-tool header-input truncation rule. */
 internal fun toolInputTruncation(toolName: String): ToolInputTruncation {

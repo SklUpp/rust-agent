@@ -1,6 +1,12 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -45,6 +51,9 @@ internal fun composerIndicatorState(statusKind: ChatStatusKind): ComposerIndicat
     ChatStatusKind.Paused -> ComposerIndicatorState.Waiting
     ChatStatusKind.Unreachable -> ComposerIndicatorState.Error
 }
+
+/** Status-dock show/hide animation budget (attached above the editor). */
+private const val STATUS_DOCK_ANIM_MS = 180
 
 /** One queued steer prompt shown by [SteerMiniBar]. */
 data class ComposerQueuedPrompt(
@@ -206,12 +215,13 @@ private fun QueuedPromptChip(
  * [queuedRow] is the optional steer/queued-prompts slot above the editor.
  */
 @Composable
-@Suppress("FunctionNaming")
+@Suppress("FunctionNaming", "LongParameterList")
 fun ComposerPanel(
     modifier: Modifier = Modifier,
     applyImePadding: Boolean = true,
     statusRow: @Composable () -> Unit,
     queuedRow: @Composable () -> Unit = {},
+    queuedVisible: Boolean = false,
     editorRow: @Composable () -> Unit,
 ) {
     Surface(
@@ -227,7 +237,19 @@ fun ComposerPanel(
                 .fillMaxWidth()
                 .animateContentSize(),
         ) {
-            queuedRow()
+            AnimatedVisibility(
+                visible = queuedVisible,
+                enter = expandVertically(
+                    animationSpec = tween(STATUS_DOCK_ANIM_MS),
+                    expandFrom = Alignment.Bottom,
+                ) + fadeIn(tween(STATUS_DOCK_ANIM_MS)),
+                exit = shrinkVertically(
+                    animationSpec = tween(STATUS_DOCK_ANIM_MS),
+                    shrinkTowards = Alignment.Bottom,
+                ) + fadeOut(tween(STATUS_DOCK_ANIM_MS)),
+            ) {
+                queuedRow()
+            }
             editorRow()
             statusRow()
         }

@@ -8,6 +8,9 @@ import dev.aragent.core.chatui.ChatTurnSummary
 import dev.aragent.core.chatui.Step
 import dev.aragent.core.chatui.ToolRun
 import dev.aragent.core.chatui.Turn
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -149,8 +152,13 @@ internal class TimelineProjector(
                     val role = item.role
                     val text = item.text
                     val thinking = item.thinking
+                    // Usage-bearing empty assistant steps (tool-call
+                    // turns with no visible text/reasoning) stay in the
+                    // projection so turn summaries count every request
+                    // and the footer never falls back to aggregate
+                    // engine usage; emission still skips them as blank.
                     if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
-                        return@forEachIndexed
+                        if (item.usage == null) return@forEachIndexed
                     }
                     val id = "event-$seq-$index"
                     val usage = item.usage?.let { u ->
@@ -941,7 +949,9 @@ private fun mergeThinkingMessages(messages: List<ChatMessage>): ChatMessage {
         streaming = messages.any { it.streaming },
         tokensIn = sumLong { it.tokensIn },
         tokensOut = sumLong { it.tokensOut },
-        cacheRead = sumLong { it.cacheRead },
+        // Cache read is a property of the last request only; merging
+        // display segments must never sum it.
+        cacheRead = messages.last().cacheRead,
         durationMs = sumLong { it.durationMs },
         generationMs = sumLong { it.generationMs },
         tokensPerSecond = null,
@@ -1114,8 +1124,11 @@ private fun groupSteps(turnId: String, entries: List<ChatTimelineItem>): List<St
  * standalone [TimelineRow.Entry] card. Runs never merge across
  * assistant text, thinking entries, compaction notices or turn
  * boundaries, so each turn's tools stay in its own segment and
- * messages keep chronological order around them. A turn's footer is
- * emitted after its last entry once inactive.
+ * messages keep chronological order around them. Every model request
+ * step (assistant call/response) owns one footer: parallel tool calls
+ * of one request share it, while separate sequential requests are
+ * separated by their own footers (the latest active step waits until
+ * the turn settles).
  */
 internal fun buildTimelineRows(
     turns: List<Turn>,
@@ -1125,22 +1138,22 @@ internal fun buildTimelineRows(
     val rows = ArrayList<TimelineRow>()
     turns.forEachIndexed { turnIndex, turn ->
         val active = running && turnIndex == turns.lastIndex
+        val onlyStep = turn.steps.size == 1
         val mergedByStep = turn.steps.map { step ->
             step to mergeConsecutiveThinking(step.items)
-        }
-        val segmentTools = turn.steps.flatMap { step ->
-            step.items.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool }
         }
         turn.userMessage?.let { message ->
             rows += TimelineRow.Entry(ChatTimelineItem.Message(message))
         }
         // Mid-turn compaction notices stay at their chronological position;
         // only notices trailing every non-compaction entry of the turn defer
-        // past the footer (so the footer closes the turn before the change).
+        // past the last step footer (so the footer closes the request before
+        // the change).
         val mergedEntries = mergedByStep.flatMap { (_, merged) -> merged }
         val trailingStart = mergedEntries.indexOfLast { !it.entry.isCompactionEntry() } + 1
         var seenEntries = 0
         var pendingRun = ArrayList<Pair<ChatTimelineItem.Tool, List<String>>>()
+        var currentHeaderSummary: ChatTurnSummary? = null
         fun flushRun() {
             if (pendingRun.isEmpty()) return
             if (pendingRun.size == 1) {
@@ -1151,7 +1164,7 @@ internal fun buildTimelineRows(
                 val runKey = tools.first().id
                 rows += TimelineRow.TurnDigestHeader(
                     turnKey = runKey,
-                    summary = turn.summary ?: ChatTurnSummary(),
+                    summary = currentHeaderSummary ?: ChatTurnSummary(),
                     tools = tools,
                 )
                 tools.forEach { tool ->
@@ -1160,50 +1173,70 @@ internal fun buildTimelineRows(
             }
             pendingRun = ArrayList()
         }
-        mergedEntries.forEach { segment ->
-            val entry = segment.entry
-            val parts = segment.thinkingParts
-            val position = seenEntries++
-            when {
-                entry.isCompactionEntry() -> {
-                    flushRun()
-                    if (position < trailingStart) {
-                        rows += TimelineRow.Entry(entry)
+        mergedByStep.forEachIndexed { stepIndex, (step, merged) ->
+            val lastStep = stepIndex == turn.steps.lastIndex
+            val stepSummary = if (onlyStep) {
+                turn.summary ?: summarizeTurn(step.items)
+            } else {
+                summarizeTurn(step.items)
+            }
+            val footerSummary = stepSummary ?: ChatTurnSummary(turnId = turn.turnId)
+            currentHeaderSummary = footerSummary
+            merged.forEach { segment ->
+                val entry = segment.entry
+                val parts = segment.thinkingParts
+                val position = seenEntries++
+                when {
+                    entry.isCompactionEntry() -> {
+                        flushRun()
+                        if (position < trailingStart) {
+                            rows += TimelineRow.Entry(entry)
+                        }
                     }
-                }
-                entry is ChatTimelineItem.Tool ->
-                    pendingRun.add(entry to parts)
-                else -> {
-                    flushRun()
-                    if (!entry.isBlankAssistantEmission(parts)) {
-                        rows += TimelineRow.Entry(entry, thinkingParts = parts)
+                    entry is ChatTimelineItem.Tool ->
+                        pendingRun.add(entry to parts)
+                    else -> {
+                        flushRun()
+                        if (!entry.isBlankAssistantEmission(parts)) {
+                            rows += TimelineRow.Entry(entry, thinkingParts = parts)
+                        }
                     }
                 }
             }
+            flushRun()
+            val emitFooter = !(active && lastStep) &&
+                (step.hasAssistantRequest() || onlyStep)
+            appendStepFooter(rows, step, footerSummary, emitFooter)
         }
-        flushRun()
-        if (!active) {
-            turn.summary?.let { summary ->
-                val lastEntryKey = turn.steps.lastOrNull()
-                    ?.items?.lastOrNull { !it.isCompactionEntry() }?.key
-                    ?: turn.userMessage?.let { ChatTimelineItem.Message(it).key }
-                    ?: ""
-                rows += TimelineRow.TurnFooter(
-                    lastEntryKey,
-                    summary,
-                    tools = segmentTools,
-                )
-            }
-        }
-        // Trailing compaction notices follow the turn footer so the reader
-        // sees "turn finished -> compaction -> next"; mid-turn notices
-        // were already emitted chronologically above.
+        // Trailing compaction notices follow the last step footer so the
+        // reader sees "request finished -> compaction -> next".
         mergedEntries.drop(trailingStart).forEach { segment ->
             rows += TimelineRow.Entry(segment.entry)
         }
     }
     return insertModelDividers(rows)
 }
+
+private fun appendStepFooter(
+    rows: MutableList<TimelineRow>,
+    step: Step,
+    summary: ChatTurnSummary,
+    emit: Boolean,
+) {
+    if (!emit) return
+    val lastEntryKey = step.items.lastOrNull { !it.isCompactionEntry() }?.key ?: step.key
+    rows += TimelineRow.TurnFooter(
+        lastEntryKey,
+        summary,
+        tools = step.items.filterIsInstance<ChatTimelineItem.Tool>().map { it.tool },
+    )
+}
+
+private fun Step.hasAssistantRequest(): Boolean =
+    items.any { entry ->
+        val message = (entry as? ChatTimelineItem.Message)?.message
+        message != null && message.isAssistantTurnMessage()
+    }
 
 /**
  * Flat-timeline entry point: projects [timeline] into turns and derives
@@ -1403,6 +1436,9 @@ private fun summarizeTurn(entries: List<ChatTimelineItem>, backend: UiTurnSummar
     // multi-step turns use the last assistant request's metrics (engine
     // summary only covers fields that request did not report). The
     // journaled TurnSummary keeps its aggregate usage for session stats.
+    // Multi-step means multiple LLM requests (assistant usage steps),
+    // never the turn's tool-call count: one assistant step may execute
+    // many tools, while each assistant message is one request.
     val multiStep = assistantRequests > 1
     // Timed throughput needs both numerator and span from the same
     // request; a half-reported pair must not suppress the legacy path.
@@ -1476,6 +1512,27 @@ private fun localOutcome(
 
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =
     role != "user" && role != "status" && role != "cancel" && role != "compaction"
+
+private val SUBAGENT_PROGRESS_PREFIX = Regex("""^\[[0-9a-fA-F]{6,}\]\s*""")
+
+/** Replaces the engine's `[short-id] ` prefix on subagent progress lines
+ *  with the local arrival time, so the streaming task window shows when
+ *  each child tool line arrived instead of an opaque session hash. */
+internal fun formatSubagentProgressLines(text: String, timeMs: Long): String {
+    if (!SUBAGENT_PROGRESS_PREFIX.containsMatchIn(text)) return text
+    val trailingNewline = text.endsWith("\n")
+    val formatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+        .withZone(ZoneId.systemDefault())
+    val label = formatter.format(Instant.ofEpochMilli(timeMs))
+    val out = text.lineSequence().joinToString("\n") { line ->
+        if (SUBAGENT_PROGRESS_PREFIX.containsMatchIn(line)) {
+            line.replaceFirst(SUBAGENT_PROGRESS_PREFIX, "[$label] ")
+        } else {
+            line
+        }
+    }
+    return if (trailingNewline) "$out\n" else out
+}
 
 /** Floating-todo-bar row parsed from the latest `todo` tool with state. */
 internal data class TodoUiItem(

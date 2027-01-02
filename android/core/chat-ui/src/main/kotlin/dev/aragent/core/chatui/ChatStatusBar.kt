@@ -140,7 +140,7 @@ internal fun ChatMenuOptionRow(
 }
 
 /** Minimum height of the one-line status bar. */
-internal val ChatStatusBarMinHeight = 40.dp
+internal val ChatStatusBarMinHeight = 48.dp
 
 /** Minimum height of the bar's tap areas (model chip, thinking
  *  level, and permission pill): a full-height target instead of the
@@ -149,7 +149,7 @@ internal val ChatStatusBarTouchMinHeight = 48.dp
 
 /** Fixed width of the status-indicator slot: the indicator owns this
  *  space and never overlays the model chip text. */
-internal val ChatStatusBarIndicatorSlotWidth = 24.dp
+internal val ChatStatusBarIndicatorSlotWidth = 48.dp
 
 /** Working-state dot pulse half-period (alpha/scale breathe). */
 private const val WORKING_PULSE_MS = 700
@@ -198,8 +198,8 @@ fun ChatStatusBar(
             .fillMaxWidth()
             .heightIn(min = ChatStatusBarMinHeight)
             .padding(
-                horizontal = LocalAragentSpacingTokens.current.lg,
-                vertical = LocalAragentSpacingTokens.current.xs,
+                horizontal = LocalAragentSpacingTokens.current.sm,
+                vertical = LocalAragentSpacingTokens.current.xxs,
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.sm),
@@ -209,7 +209,7 @@ fun ChatStatusBar(
         Box(
             modifier = Modifier.size(
                 width = ChatStatusBarIndicatorSlotWidth,
-                height = LocalAragentDimensTokens.current.iconMd,
+                height = ChatStatusBarTouchMinHeight,
             ),
             contentAlignment = Alignment.Center,
         ) {
@@ -229,7 +229,7 @@ fun ChatStatusBar(
                     )
                     Box(
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(28.dp)
                             .graphicsLayer {
                                 alpha = pulse
                                 scaleX = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
@@ -244,7 +244,7 @@ fun ChatStatusBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(13.dp)
                                 .background(color = statusColors.warning, shape = CircleShape),
                         )
                     }
@@ -253,13 +253,13 @@ fun ChatStatusBar(
                     imageVector = AragentIcons.Outlined.Pause,
                     contentDescription = statusDescription,
                     tint = statusColors.warning,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    modifier = Modifier.size(28.dp),
                 )
                 ComposerIndicatorState.Error -> Icon(
                     imageVector = AragentIcons.Outlined.ErrorOutline,
                     contentDescription = statusDescription,
                     tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }
@@ -313,7 +313,7 @@ private fun ThinkingLevelSegment(
         ) {
             Box(
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(36.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
@@ -344,7 +344,7 @@ private fun ThinkingLevelSegment(
         ) {
             Box(
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(36.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
@@ -442,7 +442,7 @@ private fun ModelZone(
     ) {
         Box(
             modifier = Modifier
-                .height(34.dp)
+                .height(36.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
                 .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             contentAlignment = Alignment.Center,
@@ -481,17 +481,11 @@ private fun PermissionModePill(
     var showPermissionMenu by remember { mutableStateOf(false) }
     val description = permissionModeLabel(permissionMode)
     val statusColors = LocalStatusColors.current
-    val (pillColor, pillTint) = when (permissionModeTone(permissionMode)) {
-        PermissionModeTone.Danger ->
-            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        PermissionModeTone.Warning ->
-            statusColors.warningContainer to statusColors.onWarningContainer
-        PermissionModeTone.Primary ->
-            MaterialTheme.colorScheme.primaryContainer to
-                MaterialTheme.colorScheme.onPrimaryContainer
-        PermissionModeTone.Neutral ->
-            MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurface
-    }
+    // Uniform amber permission control: the stop action borrows the
+    // same warning tone, so the two high-stakes controls read as one
+    // family across the status bar and composer.
+    val pillColor = statusColors.warningContainer
+    val pillTint = statusColors.onWarningContainer
     Box {
         Box(
             modifier = Modifier
@@ -510,7 +504,7 @@ private fun PermissionModePill(
         ) {
             Box(
                 modifier = Modifier
-                    .height(34.dp)
+                    .height(36.dp)
                     .background(pillColor, CircleShape)
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
                 contentAlignment = Alignment.Center,
@@ -519,7 +513,7 @@ private fun PermissionModePill(
                     imageVector = AragentIcons.Outlined.Security,
                     contentDescription = null,
                     tint = pillTint,
-                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
                 )
             }
         }

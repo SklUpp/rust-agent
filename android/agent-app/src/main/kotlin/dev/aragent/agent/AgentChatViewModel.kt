@@ -5213,7 +5213,7 @@ class AgentChatViewModel(
                 // order) is what makes this safe if updates for
                 // concurrent calls interleave.
                 val callId = event.callId.takeIf { it.isNotBlank() } ?: return false
-                val text = event.text
+                val text = formatSubagentProgressLines(event.text, nowMs())
                 if (text.isEmpty()) return false
                 _state.update { state ->
                     val index = state.timeline.indexOfFirst {
@@ -5659,7 +5659,9 @@ class AgentChatViewModel(
                         stats.copy(
                             tokensIn = addOptionalTokens(stats.tokensIn, usage.inputTokens),
                             tokensOut = addOptionalTokens(stats.tokensOut, usage.outputTokens),
-                            cacheReadTokens = addOptionalTokens(stats.cacheReadTokens, usage.cacheReadTokens),
+                            // Latest request cache only; UI must never
+                            // accumulate cacheRead across events.
+                            cacheReadTokens = usage.cacheReadTokens ?: stats.cacheReadTokens,
                             reasoningTokens = addOptionalTokens(stats.reasoningTokens, usage.reasoningTokens),
                             totalTokens = addOptionalTokens(stats.totalTokens, usageTotalTokens(usage)),
                             cost = if (usage.cost != null) (stats.cost ?: 0.0) + usage.cost else stats.cost,

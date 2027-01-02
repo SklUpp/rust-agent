@@ -308,7 +308,9 @@ internal fun accumulateAssistantStats(
         next = next.copy(
             tokensIn = addOptionalTokens(next.tokensIn, usage.inputTokens),
             tokensOut = addOptionalTokens(next.tokensOut, usage.outputTokens),
-            cacheReadTokens = addOptionalTokens(next.cacheReadTokens, usage.cacheReadTokens),
+            // Cache read describes the latest request only; never sum it
+            // across UI events.
+            cacheReadTokens = usage.cacheReadTokens ?: next.cacheReadTokens,
             reasoningTokens = addOptionalTokens(next.reasoningTokens, usage.reasoningTokens),
             totalTokens = addOptionalTokens(next.totalTokens, usageTotalTokens(usage)),
             cost = if (usage.cost != null) (next.cost ?: 0.0) + usage.cost else next.cost,

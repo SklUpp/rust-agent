@@ -170,7 +170,7 @@ class RowsGroupingTest {
                 ),
                 ChatTimelineItem.Tool(ToolRun(id = "t4", name = "read", args = "{}", stepIndex = 2)),
                 ChatTimelineItem.Message(
-                    ChatMessage(id = "a3", role = "assistant", text = "text3", stepIndex = 2),
+                    ChatMessage(id = "a3", role = "assistant", text = "text3", stepIndex = 3),
                 ),
             ),
             running = false,
@@ -194,12 +194,15 @@ class RowsGroupingTest {
         val lastDigestToolIndex = rows.indexOfLast { it is TimelineRow.DigestTool }
         assertTrue(textIndex("a1") >= 0 && headerIndex == textIndex("a1") + 1)
         assertTrue(firstToolIndex == headerIndex + 1)
-        assertTrue(textIndex("a2") == lastDigestToolIndex + 1)
+        // Step 1 ends with its own footer before step 2's assistant text.
+        assertTrue(textIndex("a2") == lastDigestToolIndex + 2)
         val t4Index = rows.indexOfFirst {
             it is TimelineRow.Entry && (it.entry as? ChatTimelineItem.Tool)?.tool?.id == "t4"
         }
         assertTrue(t4Index == textIndex("a2") + 1)
-        assertTrue(textIndex("a3") == t4Index + 1)
+        // Step 2's footer separates t4 from step 3's final assistant text.
+        assertTrue(textIndex("a3") == t4Index + 2)
+        assertEquals(3, rows.count { it is TimelineRow.TurnFooter })
     }
 
     @Test

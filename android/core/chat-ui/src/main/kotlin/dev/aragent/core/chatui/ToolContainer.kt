@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -26,7 +25,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -67,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
@@ -118,13 +115,13 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 
-/** Height ceiling for the expanded input compartment (~120dp): long
+/** Height ceiling for the expanded input compartment (~180dp): long
  *  commands/args scroll inside it and hand the gesture back to the feed
  *  at the boundaries. */
-internal val TOOL_INPUT_MAX_HEIGHT: Dp = 120.dp
+internal val TOOL_INPUT_MAX_HEIGHT: Dp = 180.dp
 
-/** Height ceiling for the expanded output compartment (~220-240dp). */
-internal val TOOL_OUTPUT_MAX_HEIGHT: Dp = 232.dp
+/** Height ceiling for the expanded output compartment (~360dp). */
+internal val TOOL_OUTPUT_MAX_HEIGHT: Dp = 360.dp
 
 internal val TOOL_CONTAINER_CORNER: Dp = 8.dp
 
@@ -136,8 +133,14 @@ private const val TOOL_SCROLLBAR_FADE_TWEEN_MS = 300
 
 private val TOOL_SCROLLBAR_WIDTH: Dp = 2.dp
 
-/** Wrap toggle fade duration while scrolling. */
-private const val TOOL_WRAP_SCROLL_FADE_MS = 200
+/** Extra distance inside a scrollable tool body before the gesture
+ *  hands off to the outer feed; avoids a fling accidentally leaving the
+ *  block just after reaching its edge. */
+private val TOOL_NESTED_SCROLL_HANDOFF = 64.dp
+
+/** Ignore tiny scrollable remainders (rounding/one-pixel overflow) when
+ *  deciding whether the bottom fade belongs to a real overflow. */
+private val TOOL_SCROLL_FADE_MIN_OVERFLOW = 2.dp
 
 /** Task current-tool sample cadence: updates are throttled to 250-300ms. */
 internal const val TASK_TOOL_THROTTLE_MS = 280L
@@ -145,8 +148,6 @@ internal const val TASK_TOOL_THROTTLE_MS = 280L
 private const val TASK_PILL_FADE_MS = 150
 
 private val TASK_PILL_CORNER_RADIUS: Dp = 6.dp
-
-private val TOOL_WRAP_CORNER_RADIUS: Dp = 6.dp
 
 private val TOOL_SPINNER_STROKE_WIDTH: Dp = 1.5.dp
 
@@ -161,12 +162,7 @@ private const val TOOL_SCROLLBAR_TRACK_ALPHA = 0.55f
 /** 10dp activity indicator segment inside the live task pill. */
 private val TASK_ACTIVITY_INDICATOR_SIZE: Dp = 10.dp
 
-/** Painted wrap chip inside the 48dp hit area. */
-private val TOOL_WRAP_BUTTON_VISUAL_SIZE: Dp = 28.dp
-
-private val TOOL_WRAP_ICON_SIZE: Dp = 14.dp
-
-/** Muted alpha for the OFF wrap chip (container, border and glyph). */
+/** Muted alpha for the OFF wrap icon in the expanded header. */
 private const val TOOL_WRAP_OFF_ALPHA = 0.55f
 
 /** Min line length for the floating Wrap button. */
@@ -175,6 +171,10 @@ internal const val TOOL_WRAP_LONG_LINE_MIN_CHARS = 64
 /** Maximum share of the header width the tool name may occupy before
  *  ellipsizing; keeps room for input and meta pills on 360dp. */
 private const val TOOL_HEADER_TITLE_MAX_FRACTION = 0.45f
+
+/** Header hit target: slightly tighter than 48dp so stacked collapsed
+ *  tool cards read compactly while preserving a comfortable touch zone. */
+private val TOOL_HEADER_CONTROL_SIZE: Dp = 44.dp
 
 /** Syntax shade alphas: keyword 100%, string/number 72%, comment 48%. */
 private const val SYNTAX_STRING_ALPHA = 0.72f
@@ -563,6 +563,9 @@ internal fun ToolContainer(
                 onDrillClick = onDrillClick,
                 hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
                 onHeaderExpand = onHeaderExpand,
+                showWrapToggle = expanded && showOutputWrapButton,
+                wrap = outputWrap,
+                onToggleWrap = { outputWrap = !outputWrap },
                 running = running,
             )
             if (expanded) {
@@ -583,7 +586,7 @@ internal fun ToolContainer(
                     ToolOutputCompartment(
                         wrap = outputWrap,
                         showWrapButton = showOutputWrapButton,
-                        onToggleWrap = { outputWrap = !outputWrap },
+                        running = running,
                         onOverflowChange = { overflow ->
                             if (overflow != measuredOutputOverflow) {
                                 measuredOutputOverflow = overflow
@@ -660,6 +663,9 @@ private fun ToolHeader(
     onDrillClick: (() -> Unit)?,
     hasExpandAction: Boolean,
     onHeaderExpand: (() -> Unit)?,
+    showWrapToggle: Boolean = false,
+    wrap: Boolean = true,
+    onToggleWrap: (() -> Unit)? = null,
     running: Boolean,
 ) {
     val spacing = LocalAragentSpacingTokens.current
@@ -684,8 +690,7 @@ private fun ToolHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .heightIn(min = dimens.touchTarget)
+            .heightIn(min = TOOL_HEADER_CONTROL_SIZE)
             .clip(RoundedCornerShape(TOOL_CONTAINER_CORNER))
             .combinedClickable(
                 onClick = toggleWithHaptic,
@@ -721,12 +726,33 @@ private fun ToolHeader(
         } else {
             Spacer(modifier = Modifier.weight(1f))
         }
+        // Wrap toggle lives in the expanded header; hidden while collapsed
+        // or when the body has no long lines.
+        if (showWrapToggle && onToggleWrap != null) {
+            IconButton(
+                onClick = onToggleWrap,
+                modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
+            ) {
+                Icon(
+                    imageVector = AragentIcons.Outlined.WrapText,
+                    contentDescription = stringResource(R.string.diff_wrap_toggle),
+                    tint = if (wrap) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                            alpha = TOOL_WRAP_OFF_ALPHA,
+                        )
+                    },
+                    modifier = Modifier.size(dimens.iconSm),
+                )
+            }
+        }
         // FullView sits before the trailing meta pills so showing it
         // never shifts the time pill away from the chevron.
         if (layout.showExpandArrow && hasExpandAction && onHeaderExpand != null) {
             IconButton(
                 onClick = onHeaderExpand,
-                modifier = Modifier.size(dimens.touchTarget),
+                modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
             ) {
                 Icon(
                     imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
@@ -755,7 +781,7 @@ private fun ToolHeader(
                 if (showDrill) {
                     IconButton(
                         onClick = { onDrillClick?.invoke() },
-                        modifier = Modifier.size(dimens.touchTarget),
+                        modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
                     ) {
                         Icon(
                             imageVector = AragentIcons.Outlined.CallSplit,
@@ -776,7 +802,7 @@ private fun ToolHeader(
         IconButton(
             onClick = toggleWithHaptic,
             modifier = Modifier
-                .size(dimens.touchTarget)
+                .size(TOOL_HEADER_CONTROL_SIZE)
                 .semantics { contentDescription = expandDescription },
         ) {
             ChevronGlyph(expanded = expanded)
@@ -986,12 +1012,16 @@ private fun ToolInputCompartment(
 private fun ToolOutputCompartment(
     wrap: Boolean,
     showWrapButton: Boolean,
-    onToggleWrap: () -> Unit,
+    running: Boolean,
     onOverflowChange: (Boolean) -> Unit,
     content: @Composable (Boolean) -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val reduceMotion = rememberReduceMotion()
+    // Without a wrap toggle the output always wraps: horizontal
+    // scrolling and its scrollbar only exist when the toggle can turn
+    // wrapping off (glob/multi-read/one-line errors never show a stray
+    // scrollbar dot).
+    val effectiveWrap = wrap || !showWrapButton
     // Tonal output body inside the shared input+output assembly frame.
     Box(
         modifier = Modifier
@@ -1000,16 +1030,12 @@ private fun ToolOutputCompartment(
     ) {
         ToolScrollableContent(
             maxHeight = TOOL_OUTPUT_MAX_HEIGHT,
-            wrap = wrap,
+            wrap = effectiveWrap,
+            autoFollow = running,
             bottomFadeColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            // Right reserve keeps text clear of the wrap chip.
             contentPadding = PaddingValues(
                 start = spacing.md,
-                end = if (showWrapButton) {
-                    spacing.md + TOOL_WRAP_BUTTON_VISUAL_SIZE + spacing.xs
-                } else {
-                    spacing.md
-                },
+                end = spacing.md,
                 // Small gap below the input divider (8dp): scrolled
                 // content fades under the divider via the top fade
                 // in ToolScrollableContent instead of a large inset.
@@ -1017,67 +1043,8 @@ private fun ToolOutputCompartment(
                 bottom = spacing.sm,
             ),
             onOverflowChange = onOverflowChange,
-            overlay = { scrolling ->
-                if (!showWrapButton) return@ToolScrollableContent
-                val wrapAlpha by animateFloatAsState(
-                    targetValue = if (scrolling) 0f else 1f,
-                    animationSpec = tween(if (reduceMotion) 0 else TOOL_WRAP_SCROLL_FADE_MS),
-                    label = "toolWrapFade",
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = spacing.xxs, end = spacing.xxs)
-                        .alpha(wrapAlpha),
-                ) {
-                    ToolWrapButton(wrap = wrap, onToggle = onToggleWrap, enabled = wrapAlpha > 0.5f)
-                }
-            },
         ) {
-            content(wrap)
-        }
-    }
-}
-
-@Composable
-private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit, enabled: Boolean = true) {
-    val dimens = LocalAragentDimensTokens.current
-    val shape = RoundedCornerShape(TOOL_WRAP_CORNER_RADIUS)
-    // 28dp chip in the 48dp hit area; ON full fill, OFF 55% muted.
-    val container = if (wrap) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = TOOL_WRAP_OFF_ALPHA)
-    }
-    val borderColor = if (wrap) {
-        Color.Transparent
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = TOOL_WRAP_OFF_ALPHA)
-    }
-    val tint = if (wrap) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = TOOL_WRAP_OFF_ALPHA)
-    }
-    IconButton(
-        onClick = onToggle,
-        enabled = enabled,
-        modifier = Modifier.size(dimens.touchTarget),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(TOOL_WRAP_BUTTON_VISUAL_SIZE)
-                .clip(shape)
-                .background(container, shape)
-                .border(1.dp, borderColor, shape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = AragentIcons.Outlined.WrapText,
-                contentDescription = stringResource(R.string.diff_wrap_toggle),
-                tint = tint,
-                modifier = Modifier.size(TOOL_WRAP_ICON_SIZE),
-            )
+            content(effectiveWrap)
         }
     }
 }
@@ -1087,23 +1054,49 @@ private fun ToolWrapButton(wrap: Boolean, onToggle: () -> Unit, enabled: Boolean
 private fun ToolScrollableContent(
     maxHeight: Dp,
     wrap: Boolean,
+    autoFollow: Boolean = false,
     modifier: Modifier = Modifier,
     bottomFadeColor: Color? = null,
     topFadeColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     onOverflowChange: ((Boolean) -> Unit)? = null,
-    overlay: @Composable BoxScope.(Boolean) -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val verticalState = rememberScrollState()
     val horizontalState = rememberScrollState()
-    val connection = remember(verticalState) { ToolBoundedScrollConnection(verticalState) }
+    val followTail = remember { mutableStateOf(autoFollow) }
+    val density = LocalDensity.current
+    val handoffPx = with(density) { TOOL_NESTED_SCROLL_HANDOFF.toPx() }
+    val fadeClearancePx = with(density) { TOOL_SCROLL_FADE_MIN_OVERFLOW.toPx() }.toInt()
+    val connection = remember(verticalState, handoffPx) {
+        ToolBoundedScrollConnection(
+            scrollState = verticalState,
+            handoffThresholdPx = handoffPx,
+            onUserScrollAway = { followTail.value = false },
+        )
+    }
     val fade = rememberScrollbarFade(verticalState, horizontalState)
     val barColor = MaterialTheme.colorScheme.onSurfaceVariant
-    LaunchedEffect(verticalState.maxValue, horizontalState.maxValue) {
-        onOverflowChange?.invoke(verticalState.maxValue > 0 || horizontalState.maxValue > 0)
+    LaunchedEffect(verticalState.maxValue, horizontalState.maxValue, wrap) {
+        onOverflowChange?.invoke(
+            verticalState.maxValue > 0 || (!wrap && horizontalState.maxValue > 0),
+        )
     }
-    val scrolling = verticalState.isScrollInProgress || horizontalState.isScrollInProgress
+    LaunchedEffect(autoFollow) {
+        if (autoFollow) followTail.value = true
+    }
+    LaunchedEffect(followTail.value, verticalState) {
+        if (!followTail.value) return@LaunchedEffect
+        snapshotFlow { verticalState.maxValue to verticalState.value }
+            .collect { (maxValue, value) ->
+                if (followTail.value && maxValue > 0 && value < maxValue) {
+                    // Animated follow keeps streaming growth soft and
+                    // is cancelled by the surrounding effect as soon as
+                    // the user scrolls back toward history.
+                    verticalState.animateScrollTo(maxValue)
+                }
+            }
+    }
     val fadeColor = bottomFadeColor ?: MaterialTheme.colorScheme.background
     val topFade = topFadeColor ?: fadeColor
     val direction = LocalLayoutDirection.current
@@ -1143,7 +1136,9 @@ private fun ToolScrollableContent(
                     }
                     // Bottom fade while forward-scrollable (draw-only);
                     // independent of the scrollbar fade alpha below.
-                    if (scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)) {
+                    if (verticalState.maxValue > fadeClearancePx &&
+                        scrollCanShowBottomFade(verticalState.value, verticalState.maxValue)
+                    ) {
                         val fadeHeightPx = TOOL_SCROLL_BOTTOM_FADE_HEIGHT.toPx()
                         val fadeTop = (size.height - fadeHeightPx).coerceAtLeast(0f)
                         drawRect(
@@ -1178,7 +1173,7 @@ private fun ToolScrollableContent(
                         )
                     }
                     val maxH = horizontalState.maxValue
-                    if (maxH > 0 && size.width > 0f) {
+                    if (!wrap && maxH > 0 && size.width > 0f) {
                         val viewport = size.width
                         val total = maxH + viewport
                         val thumb = (viewport * viewport / total)
@@ -1226,28 +1221,65 @@ private fun ToolScrollableContent(
                 }
             }
         }
-        overlay.invoke(this, scrolling)
     }
 }
 
 private class ToolBoundedScrollConnection(
     private val scrollState: ScrollState,
+    private val handoffThresholdPx: Float = 0f,
+    private val onUserScrollAway: () -> Unit = {},
 ) : NestedScrollConnection {
+    private var edgeDirection = 0
+    private var edgeDrainedPx = 0f
+
+    private fun resetEdge() {
+        edgeDirection = 0
+        edgeDrainedPx = 0f
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source == NestedScrollSource.UserInput &&
+            available.y > 0f &&
+            scrollState.maxValue > 0
+        ) {
+            onUserScrollAway()
+        }
+        return Offset.Zero
+    }
+
+    @Suppress("ReturnCount")
     override fun onPostScroll(
         consumed: Offset,
         available: Offset,
         source: NestedScrollSource,
-    ): Offset = if (source == NestedScrollSource.UserInput) {
-        Offset(
-            0f,
-            nestedScrollConsumeY(
-                availableY = available.y,
-                scrollValue = scrollState.value,
-                scrollMaxValue = scrollState.maxValue,
-            ),
+    ): Offset {
+        if (source != NestedScrollSource.UserInput && source != NestedScrollSource.Fling) {
+            return Offset.Zero
+        }
+        if (scrollState.maxValue <= 0) {
+            resetEdge()
+            return Offset.Zero
+        }
+        val interior = nestedScrollConsumeY(
+            availableY = available.y,
+            scrollValue = scrollState.value,
+            scrollMaxValue = scrollState.maxValue,
         )
-    } else {
-        Offset.Zero
+        if (interior != 0f) {
+            resetEdge()
+            return Offset(0f, interior)
+        }
+        if (available.y == 0f) return Offset.Zero
+        val direction = if (available.y > 0f) 1 else -1
+        if (direction != edgeDirection) {
+            edgeDirection = direction
+            edgeDrainedPx = 0f
+        }
+        val remaining = (handoffThresholdPx - edgeDrainedPx).coerceAtLeast(0f)
+        if (remaining <= 0f) return Offset.Zero
+        val drained = minOf(kotlin.math.abs(available.y), remaining)
+        edgeDrainedPx += drained
+        return Offset(0f, drained * direction)
     }
 }
 

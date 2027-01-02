@@ -963,8 +963,8 @@ internal fun UnifiedBlockCard(
     ) {
         Box(
             modifier = Modifier.padding(
-                top = if (compactHeader) 0.dp else spacing.sm,
-                bottom = if (compactHeader || expanded) 0.dp else spacing.sm,
+                top = if (compactHeader) 0.dp else spacing.xs,
+                bottom = if (compactHeader || expanded) 0.dp else spacing.xs,
             ),
         ) {
             headerRow()
@@ -1892,13 +1892,14 @@ fun ToolExecutionCard(
                     }
                 }
                 presentation.grepGroups.isNotEmpty() -> {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = if (wrap) Modifier.fillMaxWidth() else Modifier) {
                         GrepGroupsView(
                             groups = presentation.grepGroups,
                             trailer = presentation.grepTrailer,
                             query = presentation.grepQuery,
                             color = syntax.output,
                             searchPath = presentation.grepPath,
+                            wrap = wrap,
                         )
                         val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
                         if (totalMatches > TOOL_INLINE_MATCH_CAP) {
@@ -3069,12 +3070,14 @@ private fun MemoryDisplayView(
  *  columns per match (gutter + weighted code) so wrapped
  *  continuations align under the code, not the gutter. */
 @Composable
+@Suppress("FunctionNaming", "LongMethod", "CyclomaticComplexMethod", "LongParameterList")
 private fun GrepGroupsView(
     groups: List<GrepFileGroup>,
     trailer: List<String>,
     query: String?,
     color: Color,
     searchPath: String? = null,
+    wrap: Boolean = true,
 ) {
     val syntax = LocalToolSyntaxColors.current
     val semiBold = normalizedFontWeight(FontWeight.SemiBold, systemFontWeightAdjustment())
@@ -3100,7 +3103,9 @@ private fun GrepGroupsView(
         grepGutterWidthDp(digitWidthDp, maxChars)
     }
     var renderedMatches = 0
-    Column(modifier = Modifier.fillMaxWidth()) {
+    val widthModifier = Modifier.fillMaxWidth()
+    val columnModifier = if (wrap) Modifier.fillMaxWidth() else Modifier.width(IntrinsicSize.Max)
+    Column(modifier = columnModifier) {
         groups.forEachIndexed { groupIndex, group ->
             if (renderedMatches >= TOOL_INLINE_MATCH_CAP) return@forEachIndexed
             val hideHeader = shouldHideGrepGroupHeader(groups.size, group.file, searchPath)
@@ -3108,7 +3113,8 @@ private fun GrepGroupsView(
             if (!hideHeader) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .then(widthModifier)
+                        .clip(MaterialTheme.shapes.small)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable { groupOpen = !groupOpen }
                         .padding(vertical = LocalAragentSpacingTokens.current.sm),
@@ -3126,8 +3132,9 @@ private fun GrepGroupsView(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = semiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                        overflow = if (wrap) TextOverflow.Ellipsis else TextOverflow.Clip,
+                        softWrap = false,
+                        modifier = if (wrap) Modifier.weight(1f) else Modifier,
                     )
                     ChevronGlyph(expanded = groupOpen)
                 }
@@ -3145,7 +3152,7 @@ private fun GrepGroupsView(
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = widthModifier) {
                     Text(
                         text = gutterText,
                         style = AragentMono.label,
@@ -3159,8 +3166,8 @@ private fun GrepGroupsView(
                         text = annotated,
                         style = AragentMono.label,
                         color = color,
-                        softWrap = true,
-                        modifier = Modifier.weight(1f),
+                        softWrap = wrap,
+                        modifier = if (wrap) Modifier.weight(1f) else Modifier,
                     )
                 }
             }
@@ -3173,8 +3180,8 @@ private fun GrepGroupsView(
                 text = line,
                 style = AragentMono.label,
                 color = syntax.gutter,
-                softWrap = true,
-                modifier = Modifier.fillMaxWidth(),
+                softWrap = wrap,
+                modifier = widthModifier,
             )
         }
     }

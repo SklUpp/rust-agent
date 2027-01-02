@@ -59,6 +59,7 @@ class ProtocolEventDecoderStatsTest {
         assertEquals(2L, second.toolCalls)
         assertEquals(15L, second.tokensIn)
         assertEquals(5L, second.tokensOut)
+        assertEquals(7L, second.cacheReadTokens)
         assertEquals(27L, second.totalTokens)
         assertEquals(0.25, second.cost!!, 0.0)
         assertEquals(2L, second.premiumRequests)
@@ -97,7 +98,8 @@ class ProtocolEventDecoderStatsTest {
         )
         assertEquals(10L, second.tokensIn)
         assertNull(second.tokensOut)
-        assertEquals(10L, second.cacheReadTokens)
+        // UI never sums cache reads: the latest reported value wins.
+        assertEquals(3L, second.cacheReadTokens)
         assertEquals(20L, second.totalTokens)
     }
 }

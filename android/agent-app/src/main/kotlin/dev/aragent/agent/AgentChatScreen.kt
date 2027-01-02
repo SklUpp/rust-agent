@@ -98,6 +98,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.RectangleShape
@@ -983,10 +984,6 @@ fun AgentChatScreen(
                                     "${option.provider}/${option.modelId}" == state.model
                             }
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                val retryWait = state.retryWait
-                                if (retryWait != null && state.running && !state.cancelling) {
-                                    retryWaitStatusRow(wait = retryWait)
-                                }
                                 ChatStatusBar(
                                     model = modelPillText,
                                     statusKind = statusKind,
@@ -1990,6 +1987,13 @@ private fun ChatContent(
                 }
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.fillMaxWidth(),
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.compositeOver(
+                MaterialTheme.colorScheme.surface,
+            ),
+        )
         Box(modifier = Modifier.fillMaxWidth()) {
             ContextUsedPopup(
                 expanded = contextUsedExpanded,
@@ -2316,31 +2320,24 @@ private fun ChatContent(
             }
             }
             // TopBar scrim appears only once the feed can scroll back to
-            // older rows: hairline plus a 10dp fade from the scrim token.
+            // older rows (10dp fade below the always-opaque top-bar divider).
             if (listState.canScrollBackward) {
-                Column(modifier = Modifier.align(Alignment.TopCenter)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(TOPBAR_SCROLL_SCRIM_HEIGHT)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.scrim.copy(
-                                            alpha = AragentAlpha.alpha45,
-                                        ),
-                                        Color.Transparent,
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(TOPBAR_SCROLL_SCRIM_HEIGHT)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.scrim.copy(
+                                        alpha = AragentAlpha.alpha45,
                                     ),
+                                    Color.Transparent,
                                 ),
                             ),
-                    )
-                }
+                        ),
+                )
             }
             // Draw-only bottom scrim while forward content exists.
             if (listState.canScrollForward) {
@@ -2406,10 +2403,43 @@ private fun ChatContent(
             }
             }
             }
-            // Bottom dock (ATT-44 4.2): banners sit in layout flow
-            // under the feed (was a full-size overlay Box), capped by
-            // BOTTOM_DOCK_MAX_HEIGHT; the Jump FAB above stays an
-            // overlay inside the feed Box.
+        }
+        // Bottom dock (ATT-44 4.2): banners, steer prompts and status
+            // rows ride a slot attached above the editor inside
+            // ComposerPanel; AnimatedVisibility there hides the slot
+            // downward at the input boundary.
+            var statusInterruptedDismissed by remember(
+                state.sessionId,
+                state.sessionInfo.interruptedCalls,
+                state.sessionInfo.interruptedTurns,
+            ) {
+                mutableStateOf(false)
+            }
+            val statusDockVisible = state.queuedPrompts.isNotEmpty() ||
+                (state.retryWait != null && state.running && !state.cancelling) ||
+                (state.running &&
+                    todoItems.any {
+                        it.status == "in_progress" || it.status == "pending" ||
+                            it.status == "blocked"
+                    } &&
+                    !todoItems.all {
+                        it.status == "completed" || it.status == "abandoned" ||
+                            it.status == "skipped"
+                    }) ||
+                ((state.connected || state.connecting) && error != null) ||
+                state.sessionInfo.corrupt ||
+                state.rateLimitDeadlineMs != null ||
+                ((state.sessionInfo.interruptedCalls > 0 || state.sessionInfo.interruptedTurns > 0) &&
+                    !statusInterruptedDismissed) ||
+                state.hookWarnings.isNotEmpty() || state.hookPendingNextSession ||
+                (state.contextPercent?.let { percent ->
+                    shouldShowCompactionBanner(percent) &&
+                        dismissedCompactionWarnKey != "warn:$percent"
+                } == true) ||
+                (state.compactionFeedback?.let { feedback ->
+                    dismissedCompactionFeedbackKey != "${feedback.tokensBefore}:${feedback.tokensAfter}"
+                } == true)
+            val statusDockContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2433,14 +2463,9 @@ private fun ChatContent(
         val corruptBannerVisible = state.sessionInfo.corrupt && !errorBannerVisible
         val rateLimitBannerVisible = state.rateLimitDeadlineMs != null &&
             !errorBannerVisible && !corruptBannerVisible
-        var interruptedDismissed by remember(
-            state.sessionId,
-            state.sessionInfo.interruptedCalls,
-            state.sessionInfo.interruptedTurns,
-        ) { mutableStateOf(false) }
         val interruptedBannerVisible =
             (state.sessionInfo.interruptedCalls > 0 || state.sessionInfo.interruptedTurns > 0) &&
-                !interruptedDismissed && !errorBannerVisible && !corruptBannerVisible &&
+                !statusInterruptedDismissed && !errorBannerVisible && !corruptBannerVisible &&
                 !rateLimitBannerVisible
         val hookBannerVisible =
             (state.hookWarnings.isNotEmpty() || state.hookPendingNextSession) &&
@@ -2459,6 +2484,18 @@ private fun ChatContent(
             } == true &&
                 !errorBannerVisible && !corruptBannerVisible && !rateLimitBannerVisible &&
                 !interruptedBannerVisible && !hookBannerVisible && !contextWarnBannerVisible
+        val retryWait = state.retryWait
+        if (retryWait != null && state.running && !state.cancelling) {
+            retryWaitStatusRow(wait = retryWait)
+        }
+        SteerMiniBar(
+            prompts = state.queuedPrompts.map {
+                ComposerQueuedPrompt(promptId = it.promptId, text = it.text)
+            },
+            onDrop = { promptId ->
+                viewModel.dropQueuedPrompt(promptId, restoreToDraft = false)
+            },
+        )
         if (state.running && hasActiveTodo && !allTodoDone) {
             TodoFloatingBar(
                 items = todoItems,
@@ -2484,7 +2521,7 @@ private fun ChatContent(
         if (interruptedBannerVisible) {
             InterruptedBanner(
                 state = state,
-                onDismiss = { interruptedDismissed = true },
+                onDismiss = { statusInterruptedDismissed = true },
             )
         }
         if (corruptBannerVisible) {
@@ -2600,8 +2637,7 @@ private fun ChatContent(
         LaunchedEffect(state.sessionId, compactionFeedbackKey) {
             if (compactionFeedbackKey == null) dismissedCompactionFeedbackKey = null
         }
-        if (
-            compactionFeedback != null &&
+        if (compactionFeedback != null &&
             dismissedCompactionFeedbackKey != compactionFeedbackKey &&
             compactionFeedbackBannerVisible
         ) {
@@ -2829,16 +2865,8 @@ private fun ChatContent(
         ComposerPanel(
             applyImePadding = false,
             statusRow = statusBar,
-            queuedRow = {
-                SteerMiniBar(
-                    prompts = state.queuedPrompts.map {
-                        ComposerQueuedPrompt(promptId = it.promptId, text = it.text)
-                    },
-                    onDrop = { promptId ->
-                        viewModel.dropQueuedPrompt(promptId, restoreToDraft = false)
-                    },
-                )
-            },
+            queuedRow = statusDockContent,
+            queuedVisible = statusDockVisible,
         ) {
             ChatComposerCore(
                 draft = state.input,

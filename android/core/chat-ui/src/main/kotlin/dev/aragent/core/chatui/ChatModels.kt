@@ -319,9 +319,10 @@ sealed interface ChatTimelineItem {
     }
 }
 
-/** One turn of the chat feed: the user prompt, its ordered steps, and
- *  the settled footer summary (null while the turn is active or has no
- *  summary). Turn boundaries follow per-user-message segmentation. */
+/** One turn of the chat feed: the user prompt, its ordered model-request
+ *  steps, and the settled turn summary (null while the turn is active or
+ *  has no summary). Feed rows emit one footer per step; turn boundaries
+ *  still follow per-user-message segmentation. */
 @Immutable
 data class Turn(
     val turnId: String,

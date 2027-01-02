@@ -11,10 +11,9 @@ class ChatStatusBarSlotTest {
 
     @Test
     fun indicatorOwnsFixedSlotSeparateFromModelChip() {
-        assertEquals(24f, ChatStatusBarIndicatorSlotWidth.value, 0.001f)
-        assertTrue(ChatStatusBarIndicatorSlotWidth < ChatStatusBarTouchMinHeight)
-        assertTrue(ChatStatusBarMinHeight <= ChatStatusBarTouchMinHeight)
-        assertEquals(40f, ChatStatusBarMinHeight.value, 0.001f)
+        assertEquals(48f, ChatStatusBarIndicatorSlotWidth.value, 0.001f)
+        assertTrue(ChatStatusBarIndicatorSlotWidth <= ChatStatusBarTouchMinHeight)
+        assertEquals(48f, ChatStatusBarMinHeight.value, 0.001f)
         assertEquals(48f, ChatStatusBarTouchMinHeight.value, 0.001f)
     }
 
@@ -111,12 +110,12 @@ class ChatStatusBarSlotTest {
 
     @Test
     fun composerControlsShareOneVisualCircleInsideTouchTarget() {
-        assertEquals(40f, COMPOSER_SEND_VISUAL_SIZE.value, 0.001f)
-        // 48dp touch target minus the 40dp painted circle leaves a
-        // 4dp inset on every side for both `+` and send; the panel's
+        assertEquals(44f, COMPOSER_SEND_VISUAL_SIZE.value, 0.001f)
+        // 48dp touch target minus the 44dp painted circle leaves a
+        // 2dp inset on every side for both `+` and send; the panel's
         // horizontal padding keeps the circle off the block edge.
         assertEquals(
-            4f,
+            2f,
             composerControlVisualInset(48.dp, COMPOSER_SEND_VISUAL_SIZE).value,
             0.001f,
         )

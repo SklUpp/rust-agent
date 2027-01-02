@@ -435,10 +435,11 @@ class TimelineProjectorTest {
         )
         val turns = buildTurns(timeline, running = false)
         assertEquals(listOf(1, 2), turns.single().steps.map { it.index })
-        val toolIds = buildTimelineRows(turns, running = false)
-            .filterIsInstance<TimelineRow.DigestTool>()
-            .map { it.tool.id }
+        val rows = buildTimelineRows(turns, running = false)
+        val toolIds = rows.filterIsInstance<TimelineRow.Entry>()
+            .mapNotNull { (it.entry as? ChatTimelineItem.Tool)?.tool?.id }
         assertEquals(listOf("todo1", "todo2"), toolIds)
+        assertTrue(rows.none { it is TimelineRow.TurnDigestHeader || it is TimelineRow.DigestTool })
     }
 
     @Test

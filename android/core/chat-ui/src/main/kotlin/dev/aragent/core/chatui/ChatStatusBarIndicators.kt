@@ -73,7 +73,7 @@ internal fun IdleStatusIndicator(description: String) {
     )
     Box(
         modifier = Modifier
-            .size(13.dp)
+            .size(24.dp)
             .graphicsLayer {
                 val haloScale = idleHaloScale(breath)
                 scaleX = haloScale
@@ -90,7 +90,7 @@ internal fun IdleStatusIndicator(description: String) {
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size(11.dp)
                 .background(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     shape = CircleShape,

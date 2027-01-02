@@ -158,9 +158,9 @@ private val USER_BUBBLE_SHAPE = RoundedCornerShape(
 
 @Composable
 private fun userBubbleFill(isActionTargeted: Boolean): Color = if (isActionTargeted) {
-    MaterialTheme.colorScheme.surfaceContainerHigh
+    MaterialTheme.colorScheme.primaryContainer
 } else {
-    MaterialTheme.colorScheme.surfaceContainerLow
+    MaterialTheme.colorScheme.surfaceContainerHighest
 }
 
 @OptIn(ExperimentalFoundationApi::class)
