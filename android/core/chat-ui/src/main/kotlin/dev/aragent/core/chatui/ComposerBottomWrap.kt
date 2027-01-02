@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 
 private const val WRAP_SLACK = 8
+private const val LINE_BOUNDARY_EPSILON = 0.001f
 
 /** Geometry of the composer's overlaid bottom controls, in pixels/sp. */
 internal data class ComposerWrapMetrics(
@@ -64,7 +65,11 @@ private fun firstNarrowLineIndex(
     val minHeight = metrics.minFieldHeightPx.coerceIn(0, maxHeight)
     val viewportHeight = fullLayout.size.height.coerceIn(minHeight, maxHeight)
     val controlsTop = (viewportHeight - metrics.controlsHeightPx).coerceAtLeast(0)
-    return (controlsTop / lineHeight).toInt().coerceAtLeast(0)
+    // Small epsilon keeps an exact line boundary (controlsTop == n*lineHeight)
+    // from rounding down to the previous full-width line.
+    return kotlin.math.floor(controlsTop / lineHeight + LINE_BOUNDARY_EPSILON)
+        .toInt()
+        .coerceAtLeast(0)
 }
 
 private class WrapResult(

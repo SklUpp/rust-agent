@@ -305,6 +305,7 @@ fun ChatComposerCore(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .padding(vertical = LocalAragentSpacingTokens.current.xs)
             .then(if (fullscreen) Modifier.nestedScroll(fullscreenBlocker) else Modifier),
     ) {
         if (showFullscreenHandle) {
@@ -398,19 +399,35 @@ fun ChatComposerCore(
                         (fullTextLayout?.lineCount ?: 1) > 1
                     val leftInset = if (hasAttach) dimens.touchTarget + spacing.xs else 0.dp
                     val rightInset = dimens.touchTarget + spacing.xs
+                    val controlsHeightPx = with(density) { dimens.touchTarget.roundToPx() }
+                    val lineHeightPx = fullTextLayout
+                        ?.takeIf { it.lineCount > 0 }
+                        ?.let { (it.getLineBottom(0) - it.getLineTop(0)).coerceAtLeast(1f) }
+                        ?: 0f
+                    // Overlay mode reserves one full-width line above the
+                    // bottom control strip: the first line stays full width
+                    // and only lines that actually reach the buttons narrow.
+                    val overlayMinHeightPx = (if (fullscreen) {
+                        with(density) {
+                            minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight).roundToPx()
+                        }
+                    } else {
+                        controlsHeightPx + kotlin.math.ceil(lineHeightPx).toInt()
+                    }).coerceAtLeast(controlsHeightPx)
+                    val fieldMinHeight = with(density) {
+                        if (fullscreen || inputSpansFullWidth) {
+                            overlayMinHeightPx.toDp()
+                        } else {
+                            dimens.touchTarget
+                        }
+                    }
                     val wrapMetrics = ComposerWrapMetrics(
                         narrowWidthPx = with(density) {
                             (maxWidth - leftInset - rightInset).coerceAtLeast(0.dp).roundToPx()
                         },
-                        minFieldHeightPx = with(density) {
-                            (if (fullscreen) {
-                                minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
-                            } else {
-                                dimens.touchTarget
-                            }).roundToPx()
-                        },
+                        minFieldHeightPx = overlayMinHeightPx,
                         maxFieldHeightPx = with(density) { fieldMaxHeight.roundToPx() },
-                        controlsHeightPx = with(density) { dimens.touchTarget.roundToPx() },
+                        controlsHeightPx = controlsHeightPx,
                         leftIndent = with(density) { leftInset.toSp() },
                     )
                     val expandedTransformation = remember(
@@ -456,11 +473,7 @@ fun ChatComposerCore(
                             visualTransformation = expandedTransformation,
                             modifier = fieldModifier
                                 .heightIn(
-                                    min = if (fullscreen) {
-                                        minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
-                                    } else {
-                                        Dp.Unspecified
-                                    },
+                                    min = fieldMinHeight,
                                     max = fieldMaxHeight,
                                 )
                                 .onPreviewKeyEvent { event ->
@@ -486,7 +499,7 @@ fun ChatComposerCore(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = dimens.touchTarget),
+                                        .heightIn(min = fieldMinHeight),
                                     verticalAlignment = if (fullscreen || inputSpansFullWidth) {
                                         Alignment.Top
                                     } else {

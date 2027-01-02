@@ -598,7 +598,7 @@ private fun Modifier.digestGroupStripe(
         val color = lerp(idleColor, activeColor, pulse.idleBlend.value)
         val painted = color.copy(alpha = color.alpha * pulse.alpha.value)
         drawPath(path, painted)
-        val dotCenter = Offset(x + widthPx / 2f, 28.dp.toPx())
+        val dotCenter = Offset(x + widthPx / 2f, size.height / 2f)
         drawCircle(checkpointMask, radius = 5.dp.toPx(), center = dotCenter)
         val dotRadius = CHECKPOINT_DOT_RADIUS.toPx() +
             if (active) CHECKPOINT_DOT_PULSE.toPx() * pulse.alpha.value else 0f

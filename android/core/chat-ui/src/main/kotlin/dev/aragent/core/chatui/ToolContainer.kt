@@ -180,6 +180,11 @@ private const val TOOL_HEADER_TITLE_MAX_FRACTION = 0.45f
  *  tool cards read compactly while preserving a comfortable touch zone. */
 private val TOOL_HEADER_CONTROL_SIZE: Dp = 44.dp
 
+/** Collapsed tool rows inside an actions list use a shorter header so
+ *  consecutive tools (for example bash followed by edit) do not leave a
+ *  large gap between their one-line headers. */
+private val TOOL_HEADER_COMPACT_SIZE: Dp = 36.dp
+
 /** Syntax shade alphas: keyword 100%, string/number 72%, comment 48%. */
 private const val SYNTAX_STRING_ALPHA = 0.72f
 private const val SYNTAX_NUMBER_ALPHA = 0.72f
@@ -676,6 +681,11 @@ private fun ToolHeader(
     val dimens = LocalAragentDimensTokens.current
     val haptic = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotion()
+    val headerControlSize = if (!expanded && LocalInActionsList.current) {
+        TOOL_HEADER_COMPACT_SIZE
+    } else {
+        TOOL_HEADER_CONTROL_SIZE
+    }
     val wrapTint by animateFloatAsState(
         targetValue = if (wrap) 1f else TOOL_WRAP_OFF_ALPHA,
         animationSpec = motionTween(
@@ -704,7 +714,7 @@ private fun ToolHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TOOL_HEADER_CONTROL_SIZE)
+            .heightIn(min = headerControlSize)
             .clip(RoundedCornerShape(TOOL_CONTAINER_CORNER))
             .combinedClickable(
                 onClick = toggleWithHaptic,
@@ -745,7 +755,7 @@ private fun ToolHeader(
         if (showWrapToggle && onToggleWrap != null) {
             IconButton(
                 onClick = onToggleWrap,
-                modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
+                modifier = Modifier.size(headerControlSize),
             ) {
                 Icon(
                     imageVector = AragentIcons.Outlined.WrapText,
@@ -760,7 +770,7 @@ private fun ToolHeader(
         if (layout.showExpandArrow && hasExpandAction && onHeaderExpand != null) {
             IconButton(
                 onClick = onHeaderExpand,
-                modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
+                modifier = Modifier.size(headerControlSize),
             ) {
                 Icon(
                     imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
@@ -789,7 +799,7 @@ private fun ToolHeader(
                 if (showDrill) {
                     IconButton(
                         onClick = { onDrillClick?.invoke() },
-                        modifier = Modifier.size(TOOL_HEADER_CONTROL_SIZE),
+                        modifier = Modifier.size(headerControlSize),
                     ) {
                         Icon(
                             imageVector = AragentIcons.Outlined.CallSplit,
@@ -810,7 +820,7 @@ private fun ToolHeader(
         IconButton(
             onClick = toggleWithHaptic,
             modifier = Modifier
-                .size(TOOL_HEADER_CONTROL_SIZE)
+                .size(headerControlSize)
                 .semantics { contentDescription = expandDescription },
         ) {
             ChevronGlyph(expanded = expanded)

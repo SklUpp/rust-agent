@@ -2230,7 +2230,7 @@ private fun ChatContent(
                                 top = if (previousExpanded) {
                                     LocalAragentSpacingTokens.current.sm
                                 } else {
-                                    LocalAragentSpacingTokens.current.xs
+                                    LocalAragentSpacingTokens.current.xxs
                                 },
                             )
                         }
