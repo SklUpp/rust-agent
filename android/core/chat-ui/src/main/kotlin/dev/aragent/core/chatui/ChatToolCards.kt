@@ -1529,8 +1529,8 @@ fun ToolExecutionCard(
     val hasMultiFiles = hasReadSections || isWriteMulti || isMultiEdit || isMultiGrep
     var expandedMultiFiles by rememberSaveable(
         tool.id + "-multifiles",
-        saver = listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }),
-    ) { mutableStateOf(emptySet()) }
+        stateSaver = listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf<Set<Int>>(emptySet()) }
     val toggleMultiFile: (Int) -> Unit = { index ->
         expandedMultiFiles = if (index in expandedMultiFiles) {
             expandedMultiFiles - index

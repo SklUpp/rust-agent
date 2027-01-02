@@ -585,6 +585,9 @@ private fun Modifier.digestGroupStripe(
     }
     val checkpointMask = MaterialTheme.colorScheme.surface
     val pulse = rememberStripePulse(active)
+    val headerCenterPx = with(LocalDensity.current) {
+        TOOL_HEADER_COMPACT_SIZE.toPx() / 2f
+    }
     return drawBehind {
         val widthPx = stripeWidth.toPx().coerceAtMost(size.width)
         if (widthPx <= 0f || size.height <= 0f) return@drawBehind
@@ -601,9 +604,7 @@ private fun Modifier.digestGroupStripe(
         // Checkpoint dot anchors to the tool header's vertical center,
         // not the whole expanded block's center: it stays put when the
         // body opens below the header.
-        val checkpointCenterY = with(LocalDensity.current) {
-            TOOL_HEADER_COMPACT_SIZE.toPx() / 2f
-        }.coerceAtMost(size.height)
+        val checkpointCenterY = headerCenterPx.coerceAtMost(size.height)
         val dotCenter = Offset(x + widthPx / 2f, checkpointCenterY)
         drawCircle(checkpointMask, radius = 5.dp.toPx(), center = dotCenter)
         val dotRadius = CHECKPOINT_DOT_RADIUS.toPx() +
