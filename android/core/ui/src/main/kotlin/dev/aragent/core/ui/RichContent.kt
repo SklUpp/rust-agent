@@ -136,7 +136,7 @@ fun MarkdownText(
         return
     }
     LaunchedEffect(blocks.size, blockLimit) { onTruncated(blocks.size > blockLimit) }
-    val visibleBlocks = if (blocks.size > blockLimit) blocks.take(blockLimit) else blocks
+    val visibleBlocks = blocks.take(blockLimit)
     // Selection is scoped per text block inside each branch below (code fences
     // via CodeBlockCard's own container): a whole-turn SelectionContainer made
     // handle drags traverse every Text in the turn and lagged severely.
@@ -239,38 +239,15 @@ fun MarkdownText(
                         selectable = selectable,
                     )
                 }
+                is MarkdownBlock.IndentedCode -> {
+                    CodeBlockCard(
+                        code = block.code,
+                        language = "",
+                        selectable = selectable,
+                    )
+                }
                 is MarkdownBlock.Blockquote -> {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.height(IntrinsicSize.Min),
-                        ) {
-                            LeftStripe(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                verticalInset = 0.dp,
-                                rounded = false,
-                            )
-                            MaybeSelectableContainer(selectable = selectable) {
-                                InlineMarkdownText(
-                                    text = rememberInlineMarkdown(
-                                        block.text,
-                                        inlineCodeBg,
-                                        inlineCodeFg,
-                                        fontWeightAdjustment,
-                                        linkColor,
-                                    ),
-                                    codeBg = inlineCodeBg,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    ),
-                                    modifier = Modifier.padding(horizontal = LocalAragentSpacingTokens.current.sm, vertical = LocalAragentSpacingTokens.current.xs),
-                                )
-                            }
-                        }
-                    }
+                    markdownBlockquote(block = block, selectable = selectable)
                 }
                 is MarkdownBlock.Table -> {
                     TableBlock(
@@ -287,6 +264,38 @@ fun MarkdownText(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun markdownBlockquote(
+    block: MarkdownBlock.Blockquote,
+    selectable: Boolean,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.height(IntrinsicSize.Min),
+        ) {
+            LeftStripe(
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                verticalInset = 0.dp,
+                rounded = false,
+            )
+            MarkdownText(
+                text = block.text,
+                selectable = selectable,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(
+                        horizontal = LocalAragentSpacingTokens.current.sm,
+                        vertical = LocalAragentSpacingTokens.current.xs,
+                    ),
+            )
         }
     }
 }

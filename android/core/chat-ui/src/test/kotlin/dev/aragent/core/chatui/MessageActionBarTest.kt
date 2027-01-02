@@ -80,6 +80,8 @@ class MessageActionBarTest {
         assertEquals("    \n    bold", markdownToPlainText(indented))
         val fence = "  ```kotlin\n  val x = 1\n  ```"
         assertEquals("val x = 1", markdownToPlainText(fence))
+        val tabbed = "  ```text\n\tx\n  ```"
+        assertEquals("  x", markdownToPlainText(tabbed))
     }
 
     @Test

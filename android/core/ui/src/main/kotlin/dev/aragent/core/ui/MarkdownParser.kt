@@ -5,6 +5,8 @@ sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class Bullet(val prefix: String, val text: String) : MarkdownBlock
     data class CodeFence(val language: String, val code: String) : MarkdownBlock
+    /** CommonMark 4-space indented code block (no info string, no fence). */
+    data class IndentedCode(val code: String) : MarkdownBlock
     data class Blockquote(val text: String) : MarkdownBlock
     data class Table(val header: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data object Divider : MarkdownBlock
@@ -25,6 +27,7 @@ private val markdownHeading = Regex("""^(#{1,6})\s+(.+)$""")
 private val markdownBullet = Regex("""^([-*+•]|\d+\.)\s+(.+)$""")
 
 private const val MIN_FENCE_LENGTH = 3
+private const val INDENTED_CODE_COLUMNS = 4
 
 /** Fence opener at the start of [trimmed]: `` ` `` or `~` repeated at
  *  least [MIN_FENCE_LENGTH] times. Returns `(char, runLength)` or null. */
@@ -43,7 +46,9 @@ private fun fenceOpener(trimmed: String): Pair<Char, Int>? {
 
 private fun startsOtherMarkdownBlock(line: String): Boolean {
     val trimmed = line.trimStart()
-    return (leadingFenceIndent(line) <= MARKDOWN_MAX_FENCE_INDENT && fenceOpener(trimmed) != null) ||
+    val (indent, fenceStart) = fenceIndentColumns(line, 0, line.length)
+    val fenceText = line.substring(fenceStart)
+    return (indent <= MARKDOWN_MAX_FENCE_INDENT && fenceOpener(fenceText) != null) ||
         markdownHeadingMarker.containsMatchIn(trimmed) ||
         markdownHorizontalRule.matches(trimmed.trimEnd()) ||
         trimmed.startsWith(">") ||
@@ -73,14 +78,15 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
     while (idx < lines.size) {
         val rawLine = lines[idx]
         val trimmed = rawLine.trimStart()
-        val indent = leadingFenceIndent(rawLine)
-        val fence = if (indent <= MARKDOWN_MAX_FENCE_INDENT) fenceOpener(trimmed) else null
+        val (indent, fenceStart) = fenceIndentColumns(rawLine, 0, rawLine.length)
+        val fenceText = rawLine.substring(fenceStart)
+        val fence = if (indent <= MARKDOWN_MAX_FENCE_INDENT) fenceOpener(fenceText) else null
         // A closer carries no info string: a longer fenced line with a
         // language (````markdown inside ```) is content, not a closer.
         val fenceMatches = fence != null &&
             fence.first == fenceChar &&
             fence.second >= fenceLength &&
-            trimmed.substring(fence.second).isBlank()
+            fenceText.substring(fence.second).isBlank()
         if (fence != null && (!inFence || fenceMatches)) {
             if (!inFence) {
                 flushParagraph()
@@ -88,7 +94,7 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
                 fenceChar = fence.first
                 fenceLength = fence.second
                 fenceIndent = indent
-                fenceLang = trimmed.substring(fence.second).trim()
+                fenceLang = fenceText.substring(fence.second).trim()
                 fenceBuf.clear()
             } else {
                 blocks += MarkdownBlock.CodeFence(
@@ -113,6 +119,28 @@ fun parseMarkdownBlocks(input: String): List<MarkdownBlock> {
         if (rawLine.isBlank()) {
             flushParagraph()
             idx++
+            continue
+        }
+        if (paragraphBuf.isEmpty() && indent >= INDENTED_CODE_COLUMNS) {
+            val codeLines = mutableListOf<String>()
+            while (idx < lines.size) {
+                val candidate = lines[idx]
+                if (candidate.isBlank()) {
+                    codeLines += ""
+                    idx++
+                    continue
+                }
+                val (candidateIndent, _) = fenceIndentColumns(candidate, 0, candidate.length)
+                if (candidateIndent < INDENTED_CODE_COLUMNS) break
+                codeLines += stripFenceIndent(candidate, INDENTED_CODE_COLUMNS)
+                idx++
+            }
+            while (codeLines.isNotEmpty() && codeLines.last().isEmpty()) {
+                codeLines.removeAt(codeLines.lastIndex)
+            }
+            if (codeLines.isNotEmpty()) {
+                blocks += MarkdownBlock.IndentedCode(codeLines.joinToString("\n"))
+            }
             continue
         }
         val headingMatch = markdownHeading.matchEntire(trimmed)

@@ -60,6 +60,34 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun fenceStripsColumnsAcrossTabs() {
+        // Opening fence at column 2 strips 2 columns from a tab-indented
+        // content line; the tab advances to column 4 and leaves 2 spaces.
+        val markdown = "  ```text\n\tx\n  ```"
+        val fence = parseMarkdownBlocks(markdown).single() as MarkdownBlock.CodeFence
+        assertEquals("  x", fence.code)
+    }
+
+    @Test
+    fun indentedCodeParsesToCodeBlock() {
+        val markdown = "    a\n\n    b\ntext"
+        val blocks = parseMarkdownBlocks(markdown)
+        assertEquals(MarkdownBlock.IndentedCode("a\n\nb"), blocks[0])
+        assertEquals(MarkdownBlock.Paragraph("text"), blocks[1])
+    }
+
+    @Test
+    fun blockquoteKeepsNestedFenceMarkdown() {
+        val markdown = "> ```kotlin\n> val x = 1\n> ```"
+        val blocks = parseMarkdownBlocks(markdown)
+        val quote = blocks.single() as MarkdownBlock.Blockquote
+        assertEquals("```kotlin\nval x = 1\n```", quote.text)
+        val nested = parseMarkdownBlocks(quote.text).single() as MarkdownBlock.CodeFence
+        assertEquals("kotlin", nested.language)
+        assertEquals("val x = 1", nested.code)
+    }
+
+    @Test
     fun longerClosingFenceStillCloses() {
         val markdown = "```kotlin\nx\n````"
         val blocks = parseMarkdownBlocks(markdown)

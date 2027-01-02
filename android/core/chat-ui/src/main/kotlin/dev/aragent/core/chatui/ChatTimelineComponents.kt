@@ -778,10 +778,11 @@ private data class MarkdownFenceMarker(
 private fun markdownFenceMarker(rawLine: String): MarkdownFenceMarker? {
     var indent = 0
     var first = 0
-    while (first < rawLine.length && rawLine[first].isWhitespace()) {
-        indent = when (rawLine[first]) {
-            '\t' -> indent + (MARKDOWN_TAB_STOP - indent % MARKDOWN_TAB_STOP)
-            else -> indent + 1
+    while (first < rawLine.length) {
+        when (rawLine[first]) {
+            ' ' -> indent++
+            '\t' -> indent += MARKDOWN_TAB_STOP - indent % MARKDOWN_TAB_STOP
+            else -> break
         }
         first++
     }
@@ -798,10 +799,28 @@ private fun markdownFenceMarker(rawLine: String): MarkdownFenceMarker? {
     }
 }
 
-private fun stripMarkdownFenceIndent(rawLine: String, maxSpaces: Int): String {
-    var remove = 0
-    while (remove < maxSpaces && remove < rawLine.length && rawLine[remove] == ' ') remove++
-    return rawLine.substring(remove)
+private fun stripMarkdownFenceIndent(rawLine: String, maxColumns: Int): String {
+    var columns = 0
+    var index = 0
+    while (index < rawLine.length && columns < maxColumns) {
+        when (rawLine[index]) {
+            ' ' -> {
+                columns++
+                index++
+            }
+            '\t' -> {
+                val next = columns + (MARKDOWN_TAB_STOP - columns % MARKDOWN_TAB_STOP)
+                if (next <= maxColumns) {
+                    columns = next
+                    index++
+                } else {
+                    return " ".repeat(next - maxColumns) + rawLine.substring(index + 1)
+                }
+            }
+            else -> break
+        }
+    }
+    return rawLine.substring(index)
 }
 
 private fun markdownPlainLine(rawLine: String): String {
