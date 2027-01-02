@@ -246,6 +246,25 @@ class TimelineProjectorTurnRowsTest {
     }
 
     @Test
+    fun usageBearingEmptyAssistantStepsStillCloseWithFooters() {
+        val timeline = listOf(
+            stepUser(id = "u1", turnId = "turn-1"),
+            stepAssistant("a1", text = "", stepIndex = 1, turnId = "turn-1").copy(
+                message = stepAssistant("a1", text = "", stepIndex = 1, turnId = "turn-1")
+                    .message.copy(tokensIn = 10L),
+            ),
+            stepAssistant("a2", text = "", stepIndex = 2, turnId = "turn-1").copy(
+                message = stepAssistant("a2", text = "", stepIndex = 2, turnId = "turn-1")
+                    .message.copy(tokensIn = 20L),
+            ),
+        )
+        val rows = buildTimelineRows(timeline, running = false)
+        val footers = rows.filterIsInstance<TimelineRow.TurnFooter>()
+        assertEquals(2, footers.size)
+        assertEquals(listOf(10L, 20L), footers.map { it.summary.tokensIn })
+    }
+
+    @Test
     fun subagentProgressLinesReplaceShortIdWithArrivalTime() {
         val text = formatSubagentProgressLines(
             "[a1b2c3d4] read src/main.rs\n[b2c3d4e5] grep TODO\n",

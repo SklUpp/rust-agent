@@ -152,15 +152,19 @@ internal class TimelineProjector(
                     val role = item.role
                     val text = item.text
                     val thinking = item.thinking
-                    // Usage-bearing empty assistant steps (tool-call
-                    // turns with no visible text/reasoning) stay in the
-                    // projection so turn summaries count every request
-                    // and the footer never falls back to aggregate
-                    // engine usage; emission still skips them as blank.
-                    if (role == "assistant" && text.isEmpty() && thinking.isEmpty()) {
-                        if (item.usage == null && item.toolCalls.isEmpty()) {
-                            return@forEachIndexed
-                        }
+                    // Only model-returned steps are steps: rows with text,
+                    // reasoning, usage or tool calls stay in the projection
+                    // (hidden ones still close with a footer). A blank
+                    // usage-less row is a failed/empty attempt, not a step.
+                    if (isBlankAssistantAttempt(
+                            role = role,
+                            text = text,
+                            thinking = thinking,
+                            hasUsage = item.usage != null,
+                            hasToolCalls = item.toolCalls.isNotEmpty(),
+                        )
+                    ) {
+                        return@forEachIndexed
                     }
                     val id = "event-$seq-$index"
                     val usage = item.usage?.let { u ->
@@ -1518,6 +1522,17 @@ private fun localOutcome(
     hasInterrupted -> ChatTurnOutcome.Interrupted
     hasCancelled -> ChatTurnOutcome.Cancelled
     else -> ChatTurnOutcome.Completed
+}
+
+private fun isBlankAssistantAttempt(
+    role: String,
+    text: String,
+    thinking: String,
+    hasUsage: Boolean,
+    hasToolCalls: Boolean,
+): Boolean {
+    if (role != "assistant" || text.isNotEmpty() || thinking.isNotEmpty()) return false
+    return !hasUsage && !hasToolCalls
 }
 
 private fun ChatMessage.isAssistantTurnMessage(): Boolean =

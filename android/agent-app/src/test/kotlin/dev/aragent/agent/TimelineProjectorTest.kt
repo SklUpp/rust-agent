@@ -20,7 +20,8 @@ class TimelineProjectorTest {
         val result = projector.mapTimelineItems(
             items = listOf(
                 TimelineItem.Message(seq = 1, ts = 10, turnId = "t", role = "user", text = "hi"),
-                // Empty assistant bubble: skipped (seq still advances watermark).
+                // Blank usage-less assistant: a failed/empty attempt, not
+                // a model-returned step (seq still advances watermark).
                 TimelineItem.Message(seq = 2, ts = 11, turnId = "t", role = "assistant", text = ""),
                 TimelineItem.Tool(
                     seq = 3, ts = 12, turnId = "t", callId = "c1", name = "bash",

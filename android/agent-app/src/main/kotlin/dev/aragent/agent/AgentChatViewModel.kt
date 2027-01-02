@@ -5119,9 +5119,9 @@ class AgentChatViewModel(
                 val fallbackMessageId = UUID.randomUUID().toString()
                 val fallbackTs = nowMs()
                 val nextContext = contextUpdate(decoded.context)
-                // Tool-call-only requests have no visible text/reasoning,
-                // yet stay as hidden step rows so the projector can count
-                // the LLM request and close its step with a footer.
+                // Only model-returned steps materialize: text, reasoning,
+                // usage or tool calls. Blank usage-less attempts do not
+                // create a step or a footer.
                 val materializeAssistantRow = text.isNotEmpty() ||
                     !reasoning.isNullOrEmpty() ||
                     usage != null ||
