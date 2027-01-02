@@ -1,6 +1,8 @@
 package dev.aragent.core.chatui
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComposerPanelTest {
@@ -27,5 +29,13 @@ class ComposerPanelTest {
     fun inlineCapAppliesOnEveryScreenHeight() {
         assertEquals(280f, composerFieldMaxHeight(expanded = false, screenHeightDp = 320).value, 0.001f)
         assertEquals(280f, composerFieldMaxHeight(expanded = false, screenHeightDp = 1200).value, 0.001f)
+    }
+
+    @Test
+    fun composerOverflowMovesWholeEditorToStackedLayout() {
+        assertFalse(composerInputOverflows(fullscreen = false, draft = "short", narrowLineCount = 1))
+        assertTrue(composerInputOverflows(fullscreen = false, draft = "short\n", narrowLineCount = 1))
+        assertTrue(composerInputOverflows(fullscreen = false, draft = "long", narrowLineCount = 2))
+        assertTrue(composerInputOverflows(fullscreen = true, draft = "short", narrowLineCount = 1))
     }
 }
