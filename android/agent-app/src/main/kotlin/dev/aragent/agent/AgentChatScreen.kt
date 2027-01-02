@@ -2228,19 +2228,10 @@ private fun ChatContent(
                     // expanded predecessor comes from its own body.
                     val rowModifier = when {
                         previousRow == null -> Modifier
-                        sameDigestGroup -> {
-                            val previousExpanded = previousRow.isExpandedDigestRow(
-                                openToolIds,
-                                expandedDigestKeys,
-                            )
-                            Modifier.padding(
-                                top = if (previousExpanded) {
-                                    LocalAragentSpacingTokens.current.sm
-                                } else {
-                                    LocalAragentSpacingTokens.current.xxs
-                                },
-                            )
-                        }
+                        // Constant gap: expansion of a predecessor must
+                        // never change the next row's top inset.
+                        sameDigestGroup ->
+                            Modifier.padding(top = LocalAragentSpacingTokens.current.xxs)
                         isTurnStart ->
                             Modifier.padding(top = LocalAragentSpacingTokens.current.sm)
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
@@ -2303,6 +2294,7 @@ private fun ChatContent(
                             forcedExpandedToolIds = openToolIds,
                             groupRunning = digestHeadByKey[row.turnKey]?.tools?.any { it.running }
                                 ?: row.tool.running,
+                            isFirstInGroup = (previousRow as? TimelineRow.DigestTool)?.turnKey != row.turnKey,
                             isLastInGroup = digestHeadByKey[row.turnKey]?.tools?.lastOrNull()?.id == row.tool.id,
                             groupToolCount = digestHeadByKey[row.turnKey]?.tools?.size ?: 0,
                             onCollapseGroup = {
@@ -3631,17 +3623,6 @@ private fun ModelChangeDivider(model: String) {
             color = MaterialTheme.colorScheme.outlineVariant,
         )
     }
-}
-
-/** True when this row is an expanded digest neighbor: a digest tool
- *  card opened individually or a digest header whose run is expanded. */
-private fun TimelineRow.isExpandedDigestRow(
-    openToolIds: Set<String>,
-    expandedDigestKeys: Set<String>,
-): Boolean = when (this) {
-    is TimelineRow.DigestTool -> tool.id in openToolIds
-    is TimelineRow.TurnDigestHeader -> turnKey in expandedDigestKeys
-    else -> false
 }
 
 private fun TimelineRow.digestGroupKey(): String? = when (this) {

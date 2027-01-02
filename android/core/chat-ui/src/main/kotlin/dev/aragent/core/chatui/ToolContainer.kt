@@ -119,13 +119,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 
-/** Height ceiling for the expanded input compartment (~180dp): long
- *  commands/args scroll inside it and hand the gesture back to the feed
- *  at the boundaries. */
-internal val TOOL_INPUT_MAX_HEIGHT: Dp = 180.dp
+/** Height ceiling for the expanded input compartment (~240dp): long
+ *  commands/args scroll inside it; edge overscroll stays inside. */
+internal val TOOL_INPUT_MAX_HEIGHT: Dp = 240.dp
 
-/** Height ceiling for the expanded output compartment (~360dp). */
-internal val TOOL_OUTPUT_MAX_HEIGHT: Dp = 360.dp
+/** Height ceiling for the expanded output compartment (~480dp). */
+internal val TOOL_OUTPUT_MAX_HEIGHT: Dp = 480.dp
 
 internal val TOOL_CONTAINER_CORNER: Dp = 8.dp
 
@@ -136,11 +135,6 @@ internal const val TOOL_SCROLLBAR_FADE_MS = 800L
 private const val TOOL_SCROLLBAR_FADE_TWEEN_MS = 300
 
 private val TOOL_SCROLLBAR_WIDTH: Dp = 2.dp
-
-/** Extra distance inside a scrollable tool body before the gesture
- *  hands off to the outer feed; avoids a fling accidentally leaving the
- *  block just after reaching its edge. */
-private val TOOL_NESTED_SCROLL_HANDOFF = 64.dp
 
 /** Ignore tiny scrollable remainders (rounding/one-pixel overflow) when
  *  deciding whether the bottom fade belongs to a real overflow. */
@@ -183,7 +177,7 @@ private val TOOL_HEADER_CONTROL_SIZE: Dp = 44.dp
 /** Collapsed tool rows inside an actions list use a shorter header so
  *  consecutive tools (for example bash followed by edit) do not leave a
  *  large gap between their one-line headers. */
-private val TOOL_HEADER_COMPACT_SIZE: Dp = 36.dp
+internal val TOOL_HEADER_COMPACT_SIZE: Dp = 36.dp
 
 /** Syntax shade alphas: keyword 100%, string/number 72%, comment 48%. */
 private const val SYNTAX_STRING_ALPHA = 0.72f
@@ -255,24 +249,6 @@ internal fun metaPillWidthPx(
         0f
     }
     return horizontalPaddingPx * 2f + iconPart + textWidthPx
-}
-
-/**
- * Pure bounded-scroll consume/yield decision for the nested-scroll
- * connection: a vertical gesture is consumed only when the body can
- * actually scroll (maxValue > 0) in the gesture's direction; otherwise
- * the delta yields to the outer feed LazyColumn so short blocks never
- * intercept.
- */
-internal fun nestedScrollConsumeY(
-    availableY: Float,
-    scrollValue: Int,
-    scrollMaxValue: Int,
-): Float = when {
-    scrollMaxValue <= 0 -> 0f
-    availableY > 0f && scrollValue > 0 -> availableY
-    availableY < 0f && scrollValue < scrollMaxValue -> availableY
-    else -> 0f
 }
 
 /** Whether a completed output is predicted to overflow the output
@@ -524,6 +500,7 @@ internal fun ToolContainer(
     hasHeaderExpandAction: Boolean = false,
     onHeaderExpand: (() -> Unit)? = null,
     inputContent: (@Composable () -> Unit)? = null,
+    showOutput: Boolean = true,
     outputContent: @Composable (Boolean) -> Unit = { _ -> },
     initialOutputWrap: Boolean = true,
     showOutputWrapButton: Boolean = false,
@@ -572,7 +549,7 @@ internal fun ToolContainer(
                 onDrillClick = onDrillClick,
                 hasExpandAction = hasHeaderExpandAction && onHeaderExpand != null,
                 onHeaderExpand = onHeaderExpand,
-                showWrapToggle = expanded && showOutputWrapButton,
+                showWrapToggle = expanded && showOutput && showOutputWrapButton,
                 wrap = outputWrap,
                 onToggleWrap = { outputWrap = !outputWrap },
                 running = running,
@@ -587,23 +564,29 @@ internal fun ToolContainer(
                         .border(1.dp, assemblyOutline, assemblyShape),
                 ) {
                     if (inputContent != null) {
-                        ToolInputCompartment(compactBottom = compactInputBottom) {
+                        ToolInputCompartment(
+                            compactBottom = compactInputBottom || !showOutput,
+                        ) {
                             inputContent()
                         }
-                        HorizontalDivider(color = assemblyOutline, thickness = 1.dp)
+                        if (showOutput) {
+                            HorizontalDivider(color = assemblyOutline, thickness = 1.dp)
+                        }
                     }
-                    ToolOutputCompartment(
-                        wrap = outputWrap,
-                        showWrapButton = showOutputWrapButton,
-                        running = running,
-                        onOverflowChange = { overflow ->
-                            if (overflow != measuredOutputOverflow) {
-                                measuredOutputOverflow = overflow
-                                onOutputOverflowChange(overflow)
-                            }
-                        },
-                        content = outputContent,
-                    )
+                    if (showOutput) {
+                        ToolOutputCompartment(
+                            wrap = outputWrap,
+                            showWrapButton = showOutputWrapButton,
+                            running = running,
+                            onOverflowChange = { overflow ->
+                                if (overflow != measuredOutputOverflow) {
+                                    measuredOutputOverflow = overflow
+                                    onOutputOverflowChange(overflow)
+                                }
+                            },
+                            content = outputContent,
+                        )
+                    }
                 }
             }
         }
@@ -681,7 +664,9 @@ private fun ToolHeader(
     val dimens = LocalAragentDimensTokens.current
     val haptic = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotion()
-    val headerControlSize = if (!expanded && LocalInActionsList.current) {
+    // Header height never depends on expansion state: toggling must
+    // not change its vertical rhythm or shift the row above/below.
+    val headerControlSize = if (LocalInActionsList.current) {
         TOOL_HEADER_COMPACT_SIZE
     } else {
         TOOL_HEADER_CONTROL_SIZE
@@ -802,7 +787,7 @@ private fun ToolHeader(
                         modifier = Modifier.size(headerControlSize),
                     ) {
                         Icon(
-                            imageVector = AragentIcons.Outlined.CallSplit,
+                            imageVector = AragentIcons.AutoMirrored.Outlined.OpenInNew,
                             contentDescription = drillContentDescription,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(dimens.iconSm),
@@ -1086,12 +1071,10 @@ private fun ToolScrollableContent(
     val horizontalState = rememberScrollState()
     val followTail = remember { mutableStateOf(autoFollow) }
     val density = LocalDensity.current
-    val handoffPx = with(density) { TOOL_NESTED_SCROLL_HANDOFF.toPx() }
     val fadeClearancePx = with(density) { TOOL_SCROLL_FADE_MIN_OVERFLOW.toPx() }.toInt()
-    val connection = remember(verticalState, handoffPx) {
+    val connection = remember(verticalState) {
         ToolBoundedScrollConnection(
             scrollState = verticalState,
-            handoffThresholdPx = handoffPx,
             onUserScrollAway = { followTail.value = false },
         )
     }
@@ -1244,19 +1227,16 @@ private fun ToolScrollableContent(
     }
 }
 
+/**
+ * Inner-scroll isolation: while the bounded body can scroll, every
+ * leftover scroll/fling delta (including edge overscroll) is consumed
+ * here and never handed to the outer feed. Non-scrollable bodies keep
+ * returning zero so drags anywhere else in the card still scroll chat.
+ */
 private class ToolBoundedScrollConnection(
     private val scrollState: ScrollState,
-    private val handoffThresholdPx: Float = 0f,
     private val onUserScrollAway: () -> Unit = {},
 ) : NestedScrollConnection {
-    private var edgeDirection = 0
-    private var edgeDrainedPx = 0f
-
-    private fun resetEdge() {
-        edgeDirection = 0
-        edgeDrainedPx = 0f
-    }
-
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         if (source == NestedScrollSource.UserInput &&
             available.y > 0f &&
@@ -1267,44 +1247,24 @@ private class ToolBoundedScrollConnection(
         return Offset.Zero
     }
 
-    @Suppress("ReturnCount")
     override fun onPostScroll(
         consumed: Offset,
         available: Offset,
         source: NestedScrollSource,
     ): Offset {
-        if (source != NestedScrollSource.UserInput && source != NestedScrollSource.Fling) {
+        val scrollSource = source == NestedScrollSource.UserInput ||
+            source == NestedScrollSource.Fling
+        if (!scrollSource || scrollState.maxValue <= 0 || available.y == 0f) {
             return Offset.Zero
         }
-        if (scrollState.maxValue <= 0) {
-            resetEdge()
-            return Offset.Zero
-        }
-        val interior = nestedScrollConsumeY(
-            availableY = available.y,
-            scrollValue = scrollState.value,
-            scrollMaxValue = scrollState.maxValue,
-        )
-        if (interior != 0f) {
-            resetEdge()
-            return Offset(0f, interior)
-        }
-        if (available.y == 0f) return Offset.Zero
-        val direction = if (available.y > 0f) 1 else -1
-        if (direction != edgeDirection) {
-            edgeDirection = direction
-            edgeDrainedPx = 0f
-        }
-        val remaining = (handoffThresholdPx - edgeDrainedPx).coerceAtLeast(0f)
-        if (remaining <= 0f) return Offset.Zero
-        val drained = minOf(kotlin.math.abs(available.y), remaining)
-        edgeDrainedPx += drained
-        return Offset(0f, drained * direction)
+        // Cut overscroll and drift right at this window's edge.
+        return Offset(0f, available.y)
     }
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-        resetEdge()
-        return Velocity.Zero
+        if (scrollState.maxValue <= 0) return Velocity.Zero
+        // Swallow remaining fling velocity so inertia never spills to chat.
+        return available
     }
 }
 

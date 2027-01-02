@@ -227,31 +227,6 @@ class ToolContainerTest {
         assertTrue(fullViewTopFadeVisible(firstVisibleItemIndex = 1, firstVisibleItemScrollOffset = 0))
     }
 
-    // ---- nested scroll consume/yield decision ----
-
-    @Test
-    fun nestedScrollYieldsWhenBodyCannotScroll() {
-        // maxValue == 0: short block never intercepts the feed gesture.
-        assertEquals(0f, nestedScrollConsumeY(availableY = 30f, scrollValue = 0, scrollMaxValue = 0), 0f)
-        assertEquals(0f, nestedScrollConsumeY(availableY = -30f, scrollValue = 0, scrollMaxValue = 0), 0f)
-    }
-
-    @Test
-    fun nestedScrollYieldsAtScrollBoundaries() {
-        // Positive y = finger down = scroll toward offset 0; at top it yields.
-        assertEquals(0f, nestedScrollConsumeY(availableY = 20f, scrollValue = 0, scrollMaxValue = 100), 0f)
-        // Negative y = finger up = scroll toward max; at bottom it yields.
-        assertEquals(0f, nestedScrollConsumeY(availableY = -20f, scrollValue = 100, scrollMaxValue = 100), 0f)
-    }
-
-    @Test
-    fun nestedScrollConsumesWhenBodyCanMoveTowardGesture() {
-        assertEquals(20f, nestedScrollConsumeY(availableY = 20f, scrollValue = 40, scrollMaxValue = 100), 0f)
-        assertEquals(-20f, nestedScrollConsumeY(availableY = -20f, scrollValue = 40, scrollMaxValue = 100), 0f)
-        // Partial remaining range is still consumed only in that direction.
-        assertEquals(20f, nestedScrollConsumeY(availableY = 20f, scrollValue = 1, scrollMaxValue = 100), 0f)
-    }
-
     // ---- expand toggle ordering (USER_INSPECTING before flip) ----
 
     @Test

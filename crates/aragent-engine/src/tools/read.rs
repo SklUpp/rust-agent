@@ -1233,22 +1233,27 @@ impl ReadTool {
 					if let Some(note) = &one.note {
 						notes.push(note.clone());
 					}
-					pieces.push(MultiPiece {
-						content:  one.content,
-						line_map: one.line_map,
-						snapshot: one.snapshot,
-					});
-					displays.push(one.display);
+					let display = one.display;
+					let mut line_map = one.line_map;
+					line_map.insert(0, None);
+					let content = if one.content.is_empty() {
+						format!("── {display} ──")
+					} else {
+						format!("── {display} ──\n{}", one.content)
+					};
+					pieces.push(MultiPiece { content, line_map, snapshot: one.snapshot });
+					displays.push(display);
 				},
 				Err(error) => {
 					let message = format!("Could not read {}: {}", target.raw, error.message);
 					warnings.push(message.clone());
+					let display = target.display_spec();
 					pieces.push(MultiPiece {
-						content:  format!("[{message}]"),
-						line_map: vec![None],
+						content:  format!("── {display} ──\n[{message}]"),
+						line_map: vec![None, None],
 						snapshot: None,
 					});
-					displays.push(target.display_spec());
+					displays.push(display);
 					if first_error.is_none() {
 						first_error = Some(error);
 					}
@@ -1940,10 +1945,10 @@ mod tests {
 		let a_tag = compute_file_hash("one\ntwo\n");
 		let b_tag = compute_file_hash("alpha\nbeta\n");
 		let notice = "Note: interpreted as 2 paths: a.txt, b.txt";
-		let a_piece = format!("[a.txt#{a_tag}]\none\ntwo\n");
-		let b_piece = format!("[b.txt#{b_tag}]\nalpha\nbeta\n");
+		let a_piece = format!("── a.txt ──\n[a.txt#{a_tag}]\none\ntwo\n");
+		let b_piece = format!("── b.txt ──\n[b.txt#{b_tag}]\nalpha\nbeta\n");
 		let full = format!("{notice}\n\n{a_piece}\n\n{b_piece}");
-		let keep = format!("{notice}\n\n{a_piece}\n\n[b.txt#{b_tag}]");
+		let keep = format!("{notice}\n\n{a_piece}\n\n── b.txt ──\n[b.txt#{b_tag}]");
 		assert!(full.starts_with(&keep), "fixture prefix");
 		ctx.limits.max_output_bytes = keep.len();
 		let result = ReadTool

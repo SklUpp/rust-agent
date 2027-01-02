@@ -16,7 +16,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -78,12 +77,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
@@ -174,15 +170,6 @@ internal fun composerSendUsesPrimaryContainer(
     streaming: Boolean,
     action: ComposerAction,
 ): Boolean = streaming && action == ComposerAction.Send
-
-/** Overflow is binary: a draft that fits between the side controls stays
- *  inline; anything that wraps, contains a newline, or is in fullscreen
- *  moves the entire editor above a controls-only row. */
-internal fun composerInputOverflows(
-    fullscreen: Boolean,
-    draft: String,
-    narrowLineCount: Int,
-): Boolean = fullscreen || draft.contains('\n') || narrowLineCount > 1
 
 @Composable
 @Suppress("LongParameterList", "LongMethod", "CyclomaticComplexMethod", "FunctionNaming")
@@ -377,8 +364,7 @@ fun ChatComposerCore(
             ) {
                 val spacing = LocalAragentSpacingTokens.current
                 val dimens = LocalAragentDimensTokens.current
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val density = LocalDensity.current
+                Box(modifier = Modifier.fillMaxWidth()) {
                     val inputTextStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = if (enabled) {
                             MaterialTheme.colorScheme.onSurface
@@ -386,33 +372,9 @@ fun ChatComposerCore(
                             LocalAragentColors.current.disabled
                         },
                     )
-                    val textMeasurer = rememberTextMeasurer()
                     val hasAttach = onAttachClick != null || onAttachFileClick != null
                     val leftInset = if (hasAttach) dimens.touchTarget + spacing.xs else 0.dp
                     val rightInset = dimens.touchTarget + spacing.xs
-                    val narrowWidthPx = with(density) {
-                        (maxWidth - leftInset - rightInset).coerceAtLeast(0.dp).roundToPx()
-                    }.coerceAtLeast(1)
-                    // Measure at the inline width between the side controls:
-                    // one line means the field stays inline; any wrap or
-                    // newline moves the whole editor above a controls-only row.
-                    val narrowTextLayout = remember(draft, narrowWidthPx, inputTextStyle) {
-                        if (draft.isEmpty()) {
-                            null
-                        } else {
-                            textMeasurer.measure(
-                                text = AnnotatedString(draft),
-                                style = inputTextStyle,
-                                softWrap = true,
-                                constraints = Constraints(maxWidth = narrowWidthPx),
-                            )
-                        }
-                    }
-                    val inputOverflows = composerInputOverflows(
-                        fullscreen = fullscreen,
-                        draft = draft,
-                        narrowLineCount = narrowTextLayout?.lineCount ?: 1,
-                    )
                     val fieldMinHeight = if (fullscreen) {
                         minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
                     } else {
@@ -435,9 +397,10 @@ fun ChatComposerCore(
                                 if (updated.text != draft) onDraftChange(updated.text)
                             },
                             enabled = enabled,
-                            // Borderless field: fits inline between the side
-                            // controls; overflow moves the whole editor above
-                            // a controls-only row so no text sits under buttons.
+                            // One stable call site in every mode: text grows
+                            // inside the always-inline field between the side
+                            // buttons, so focus/IME never jump and layout never
+                            // switches between stacked and inline.
                             modifier = fieldModifier
                                 .heightIn(
                                     min = fieldMinHeight,
@@ -466,8 +429,9 @@ fun ChatComposerCore(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = fieldMinHeight),
-                                    verticalAlignment = if (fullscreen || inputOverflows) {
+                                        .heightIn(min = fieldMinHeight)
+                                        .padding(vertical = spacing.xs),
+                                    verticalAlignment = if (fullscreen) {
                                         Alignment.Top
                                     } else {
                                         Alignment.CenterVertically
@@ -576,34 +540,28 @@ fun ChatComposerCore(
                             }
                         }
                     }
-                    if (inputOverflows) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            fieldSlot(Modifier.fillMaxWidth())
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = if (fullscreen) {
-                                    Alignment.Top
-                                } else {
-                                    Alignment.CenterVertically
-                                },
-                            ) {
-                                attachSlot()
-                                Spacer(Modifier.weight(1f))
-                                actionSlot()
-                            }
-                        }
-                    } else {
+                    // One stable box owns the editor and the overlaid side
+                    // controls. Text always keeps the left/right control
+                    // insets and only grows vertically; controls pin to the
+                    // bottom without reserving a phantom extra row.
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        fieldSlot(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = leftInset,
+                                    end = rightInset,
+                                ),
+                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = if (fullscreen) {
-                                Alignment.Top
-                            } else {
-                                Alignment.CenterVertically
-                            },
-                            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .heightIn(min = dimens.touchTarget),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             attachSlot()
-                            fieldSlot(Modifier.weight(1f))
+                            Spacer(Modifier.weight(1f))
                             actionSlot()
                         }
                     }

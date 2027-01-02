@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +72,8 @@ private const val FULLVIEW_ASCII_LIMIT = 128
 private const val FULLVIEW_MEASURE_CANDIDATES = 3
 private const val FULLVIEW_WIDE_GLYPH_WEIGHT = 2
 private val FULLVIEW_TAB_INDICATOR_HEIGHT = 3.dp
+private val FULLVIEW_TAB_WIDTH = 132.dp
+private val FULLVIEW_TAB_HEIGHT = 40.dp
 internal const val FULLVIEW_MARKDOWN_LANGUAGE = "markdown"
 
 /**
@@ -89,6 +92,9 @@ internal data class FullViewTab(
     val startLine: Int = 1,
     val isDiff: Boolean = false,
     val defaultWrap: Boolean = true,
+    /** Per-tab input block rendered above this tab's output; null
+     *  falls back to [FullViewConfig.inputBlock]. */
+    val inputBlock: FullViewBlock? = null,
 )
 
 /** Optional full-view extras folded into one config so the sheet
@@ -140,7 +146,7 @@ internal fun FullViewSheet(
     val activePath = activeTab?.fullPath?.takeIf { it.isNotBlank() } ?: activeTab?.title.orEmpty()
     val headerTitle = fullViewHeaderTitle(toolTitle, activePath)
     val markdown = activeTab?.language == FULLVIEW_MARKDOWN_LANGUAGE
-    val inputBlock = config.inputBlock
+    val inputBlock = activeTab?.inputBlock ?: config.inputBlock
     var wrap by rememberSaveable(
         activeIndex,
         activeTab?.defaultWrap,
@@ -404,13 +410,21 @@ private fun FullViewTabItem(
     onSelect: () -> Unit,
 ) {
     val spacing = LocalAragentSpacingTokens.current
-    val dimens = LocalAragentDimensTokens.current
     val indicatorColor = if (selected) MaterialTheme.colorScheme.onSurface else Color.Transparent
-    Column(
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val labelColor = if (selected) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val labelPath = tab.fullPath.ifBlank { tab.title }
+    Box(
         modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .heightIn(min = dimens.touchTarget)
-            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+            .width(FULLVIEW_TAB_WIDTH)
+            .height(FULLVIEW_TAB_HEIGHT)
+            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
             .semantics {
                 this.selected = selected
             }
@@ -426,20 +440,35 @@ private fun FullViewTabItem(
                 }
             }
             .padding(horizontal = spacing.sm),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Text(
-            text = tab.title,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            softWrap = false,
-        )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxWidthPx = with(density) { maxWidth.toPx() }.toInt()
+            val shown = remember(labelPath, maxWidthPx, labelStyle, measurer) {
+                if (labelPath.isEmpty() || maxWidthPx <= 0) {
+                    labelPath
+                } else {
+                    fun fits(candidate: String): Boolean =
+                        measurer.measure(
+                            text = AnnotatedString(candidate),
+                            style = labelStyle,
+                            overflow = TextOverflow.Clip,
+                            softWrap = false,
+                            maxLines = 1,
+                            constraints = Constraints(),
+                        ).size.width <= maxWidthPx
+                    segmentStartTruncateKeepingExtension(labelPath, ::fits)
+                }
+            }
+            Text(
+                text = shown,
+                style = labelStyle,
+                color = labelColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+        }
     }
 }
 

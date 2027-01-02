@@ -581,7 +581,7 @@ private fun Modifier.digestGroupStripe(
     val stripeWidth = CHAT_GUIDE_WIDTH
     val cornerRadius = LocalAragentDimensTokens.current.stripeRailCornerRadius
     val spacingPx = with(LocalDensity.current) {
-        LocalAragentSpacingTokens.current.md.toPx()
+        LocalAragentSpacingTokens.current.xxs.toPx()
     }
     val checkpointMask = MaterialTheme.colorScheme.surface
     val pulse = rememberStripePulse(active)
@@ -598,7 +598,13 @@ private fun Modifier.digestGroupStripe(
         val color = lerp(idleColor, activeColor, pulse.idleBlend.value)
         val painted = color.copy(alpha = color.alpha * pulse.alpha.value)
         drawPath(path, painted)
-        val dotCenter = Offset(x + widthPx / 2f, size.height / 2f)
+        // Checkpoint dot anchors to the tool header's vertical center,
+        // not the whole expanded block's center: it stays put when the
+        // body opens below the header.
+        val checkpointCenterY = with(LocalDensity.current) {
+            TOOL_HEADER_COMPACT_SIZE.toPx() / 2f
+        }.coerceAtMost(size.height)
+        val dotCenter = Offset(x + widthPx / 2f, checkpointCenterY)
         drawCircle(checkpointMask, radius = 5.dp.toPx(), center = dotCenter)
         val dotRadius = CHECKPOINT_DOT_RADIUS.toPx() +
             if (active) CHECKPOINT_DOT_PULSE.toPx() * pulse.alpha.value else 0f
@@ -696,7 +702,6 @@ fun TurnDigestHeaderRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = spacing.md, end = spacing.sm)
             .clip(contourShape)
             .background(MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
@@ -1127,6 +1132,7 @@ private const val DIGEST_COLLAPSE_MIN_TOOL_COUNT = 8
  * [ToolExecutionCard]; no group fold wraps this row.
  */
 @Composable
+@Suppress("FunctionNaming", "LongParameterList")
 fun DigestToolRow(
     tool: ToolRun,
     forcedExpandedToolIds: Set<String>,
@@ -1134,6 +1140,7 @@ fun DigestToolRow(
     /** Whole-group active state (any tool in the run running):
      *  the group stripe takes this single color for every row. */
     groupRunning: Boolean,
+    isFirstInGroup: Boolean = false,
     isLastInGroup: Boolean = false,
     modifier: Modifier = Modifier,
     /** Whole-group size; ≥8 rows in an expanded group render the compact
@@ -1164,9 +1171,9 @@ fun DigestToolRow(
                     activeColor = stripeColors.listActive,
                     idleColor = stripeColors.listIdle,
                     active = groupRunning,
-                    extendTop = true,
+                    extendTop = !isFirstInGroup,
                     extendBottom = !isLastInGroup,
-                    roundTop = false,
+                    roundTop = isFirstInGroup,
                     roundBottom = isLastInGroup,
                 )
                 .padding(start = LocalAragentSpacingTokens.current.md, end = LocalAragentSpacingTokens.current.sm),

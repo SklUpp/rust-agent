@@ -198,6 +198,24 @@ internal fun fullViewEditTabs(
     )
 }
 
+/** Attach a compact per-tab input block (the tab's full path) to
+ *  multi-file tabs so the full view shows both the tab strip and the
+ *  active file's input above its output. Tabs that already declare
+ *  their own block are left untouched. Pure. */
+internal fun fullViewTabsWithPathInput(tabs: List<FullViewTab>): List<FullViewTab> =
+    tabs.map { tab ->
+        if (tab.inputBlock != null || tab.fullPath.isBlank()) {
+            tab
+        } else {
+            tab.copy(
+                inputBlock = FullViewBlock(
+                    content = fullViewNormalizedContent(tab.fullPath),
+                    defaultWrap = true,
+                ),
+            )
+        }
+    }
+
 /** Active tab clamped to the tab range (null for an empty sheet). */
 internal fun fullViewActiveTab(tabs: List<FullViewTab>, active: Int): FullViewTab? {
     if (tabs.isEmpty()) return null

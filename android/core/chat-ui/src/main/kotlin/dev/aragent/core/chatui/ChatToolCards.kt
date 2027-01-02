@@ -75,6 +75,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.ContentScale
@@ -685,7 +686,14 @@ internal fun splitFullTextSections(text: String): List<Pair<String?, List<String
     } else {
         emptyList()
     }
-    val sections = separatorSections.ifEmpty { headerSections }
+    val sections = separatorSections.ifEmpty { headerSections }.map { (title, lines) ->
+        val first = lines.firstOrNull()?.trim()
+        if (title != null && first != null && SNAPSHOT_LINE_REGEX.matches(first)) {
+            title to lines.drop(1)
+        } else {
+            title to lines
+        }
+    }
     val single = trimBlankEdges(body.lines)
     return when {
         sections.isNotEmpty() -> sections
@@ -1504,6 +1512,32 @@ fun ToolExecutionCard(
     val readSections = remember(presentation.primaryText, readTargetLines) {
         if (readTargetLines.size > 1) splitFullTextSections(presentation.primaryText) else emptyList()
     }
+    val readFileEntries = remember(readTargetLines, readSections) {
+        readTargetLines.mapIndexed { index, target ->
+            val exact = readSections.firstOrNull { (title, _) -> title == target }
+                ?: readSections.firstOrNull { (title, _) ->
+                    title != null && readTargetBasePath(title) == readTargetBasePath(target)
+                }
+                ?: readSections.getOrNull(index)
+            ReadFileSection(target = target, lines = exact?.second.orEmpty())
+        }
+    }
+    val hasReadSections = isRead && readTargetLines.size > 1 &&
+        readSections.any { it.first != null } && readFileEntries.any { it.lines.isNotEmpty() }
+    val isMultiEdit = useMultiEdit && presentation.editFiles.size > 1
+    val isMultiGrep = presentation.grepGroups.size > 1
+    val hasMultiFiles = hasReadSections || isWriteMulti || isMultiEdit || isMultiGrep
+    var expandedMultiFiles by rememberSaveable(
+        tool.id + "-multifiles",
+        saver = listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(emptySet()) }
+    val toggleMultiFile: (Int) -> Unit = { index ->
+        expandedMultiFiles = if (index in expandedMultiFiles) {
+            expandedMultiFiles - index
+        } else {
+            expandedMultiFiles + index
+        }
+    }
     fun readTargetLength(target: String): Int? = readSections.firstOrNull { (title, _) ->
         title == target || (title != null && readTargetBasePath(title) == readTargetBasePath(target))
     }?.second?.size
@@ -1634,7 +1668,67 @@ fun ToolExecutionCard(
     }
     var readFullTab by rememberSaveable(tool.id + "-readtab") { mutableStateOf(0) }
     var outputOverflowMeasured by remember(tool.id) { mutableStateOf(false) }
-    val inputContent: (@Composable () -> Unit)? = when {
+    val inputContent: (@Composable () -> Unit)? = if (hasMultiFiles) {
+        ({
+            Column(modifier = Modifier.fillMaxWidth()) {
+                when {
+                    hasReadSections -> readFileEntries.forEachIndexed { index, item ->
+                        val displayPath = toolReadTargetPath(item.target)
+                            .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                        val range = toolReadTargetRange(item.target)
+                        multiFileInputRow(
+                            row = MultiFileRow(
+                                path = displayPath,
+                                range = range,
+                                countLabel = item.lines.takeIf { it.isNotEmpty() }
+                                    ?.let { lineCountLabel(it.size) },
+                            ),
+                            expanded = index in expandedMultiFiles,
+                            onToggle = { toggleMultiFile(index) },
+                        )
+                    }
+                    isWriteMulti -> presentation.writeFiles.forEachIndexed { index, file ->
+                        val displayPath = file.path
+                            .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                        multiFileInputRow(
+                            row = MultiFileRow(
+                                path = displayPath,
+                                countLabel = splitVerbatimLines(file.content)
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.let { lineCountLabel(it.size) },
+                            ),
+                            expanded = index in expandedMultiFiles,
+                            onToggle = { toggleMultiFile(index) },
+                        )
+                    }
+                    isMultiEdit -> presentation.editFiles.forEachIndexed { index, file ->
+                        val displayPath = file.path
+                            .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                        multiFileInputRow(
+                            row = MultiFileRow(
+                                path = displayPath,
+                                countLabel = formatDiffStats(file.stats),
+                            ),
+                            expanded = index in expandedMultiFiles,
+                            onToggle = { toggleMultiFile(index) },
+                        )
+                    }
+                    isMultiGrep -> presentation.grepGroups.forEachIndexed { index, group ->
+                        val displayPath = group.file
+                            .withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+                        multiFileInputRow(
+                            row = MultiFileRow(
+                                path = displayPath,
+                                countLabel = lineCountLabel(group.matches.size),
+                            ),
+                            expanded = index in expandedMultiFiles,
+                            onToggle = { toggleMultiFile(index) },
+                        )
+                    }
+                }
+            }
+        })
+    } else when {
         expandedInputLabel.isNullOrBlank() -> null
         isEditFamily || isWriteCard || isRead -> ({
             Text(
@@ -1692,7 +1786,10 @@ fun ToolExecutionCard(
         else -> null
     }
     val expandedOutputContent: @Composable (Boolean) -> Unit = { wrap ->
-        if (!hasOutput) {
+        if (hasMultiFiles && expandedMultiFiles.isEmpty()) {
+            // Multi-file tools keep the output compartment closed until
+            // at least one file row is expanded.
+        } else if (!hasOutput) {
             // Owner plan: empty body + warnings renders warnings
             // directly, no "No output" placeholder + divider.
             if (presentation.warnings.lines.isNotEmpty() && !tool.running) {
@@ -1773,7 +1870,7 @@ fun ToolExecutionCard(
                             }
                     }
                 }
-                failed -> {
+                failed && !hasReadSections -> {
                     Text(
                         text = errorText.ifEmpty { " " },
                         style = AragentMono.label,
@@ -1792,10 +1889,13 @@ fun ToolExecutionCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    presentation.editFiles.forEachIndexed { fileIndex, file ->
+                    val visibleEditFiles = presentation.editFiles.withIndex()
+                        .filter { !isMultiEdit || it.index in expandedMultiFiles }
+                    visibleEditFiles.forEachIndexed { visibleIndex, entry ->
+                        val file = entry.value
                         val fileLines = file.diffLines
                         val fileLineNumbers = remember(fileLines) { diffLineNumbers(fileLines.orEmpty()) }
-                        if (fileIndex > 0) {
+                        if (visibleIndex > 0) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1892,15 +1992,41 @@ fun ToolExecutionCard(
                     }
                 }
                 presentation.grepGroups.isNotEmpty() -> {
+                    val shownGrepGroups = if (isMultiGrep) {
+                        presentation.grepGroups.withIndex()
+                            .filter { it.index in expandedMultiFiles }
+                            .map { it.value }
+                    } else {
+                        presentation.grepGroups
+                    }
                     Column(modifier = if (wrap) Modifier.fillMaxWidth() else Modifier) {
-                        GrepGroupsView(
-                            groups = presentation.grepGroups,
-                            trailer = presentation.grepTrailer,
-                            query = presentation.grepQuery,
-                            color = syntax.output,
-                            searchPath = presentation.grepPath,
-                            wrap = wrap,
-                        )
+                        if (isMultiGrep) {
+                            shownGrepGroups.forEachIndexed { groupIndex, group ->
+                                key(group.file) {
+                                    GrepGroupsView(
+                                        groups = listOf(group),
+                                        trailer = if (groupIndex == shownGrepGroups.lastIndex) {
+                                            presentation.grepTrailer
+                                        } else {
+                                            emptyList()
+                                        },
+                                        query = presentation.grepQuery,
+                                        color = syntax.output,
+                                        searchPath = presentation.grepPath,
+                                        wrap = wrap,
+                                    )
+                                }
+                            }
+                        } else {
+                            GrepGroupsView(
+                                groups = shownGrepGroups,
+                                trailer = presentation.grepTrailer,
+                                query = presentation.grepQuery,
+                                color = syntax.output,
+                                searchPath = presentation.grepPath,
+                                wrap = wrap,
+                            )
+                        }
                         val totalMatches = presentation.grepGroups.sumOf { it.matches.size }
                         if (totalMatches > TOOL_INLINE_MATCH_CAP) {
                             TruncatedFooter(
@@ -1918,6 +2044,25 @@ fun ToolExecutionCard(
                                     }
                                 },
                             )
+                        }
+                    }
+                }
+                hasReadSections -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        readFileEntries.forEachIndexed { index, item ->
+                            if (index !in expandedMultiFiles) return@forEachIndexed
+                            val showSeparator = (0 until index).any { it in expandedMultiFiles }
+                            key(index) {
+                                multiReadFileOutput(
+                                    item = item,
+                                    wrap = wrap,
+                                    showSeparator = showSeparator,
+                                    onOpenFull = {
+                                        readFullTab = readFullViewTabIndex(readSections, item.target)
+                                        showReadFull = true
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -2052,9 +2197,13 @@ fun ToolExecutionCard(
                     )
                 }
                 isWriteMulti -> {
+                    val visibleWriteFiles = presentation.writeFiles.withIndex()
+                        .filter { it.index in expandedMultiFiles }
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        presentation.writeFiles.forEachIndexed { fileIndex, file ->
-                            if (fileIndex > 0) {
+                        visibleWriteFiles.forEachIndexed { visibleIndex, entry ->
+                            val fileIndex = entry.index
+                            val file = entry.value
+                            if (visibleIndex > 0) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2302,7 +2451,6 @@ fun ToolExecutionCard(
     val drillChildId = remember(canonicalToolName, tool.detailsJson) {
         if (canonicalToolName == "task") tool.childSessionId() else null
     }
-    val isTask = isTaskTool(canonicalToolName)
     // `task` never opens the generic full view (Step 2.6): its only
     // presentation is the native task card + child-session drill-in.
     // With a child id the header expand opens that session directly;
@@ -2315,10 +2463,8 @@ fun ToolExecutionCard(
             !presentation.diffLines.isNullOrEmpty() ||
             presentation.grepGroups.isNotEmpty() ||
             outputFullText.isNotBlank())
-    val taskHeaderExpandAction = isTask && drillChildId != null && openChildSession != null
     val onHeaderExpand: () -> Unit = {
         when {
-            taskHeaderExpandAction -> openChildSession(drillChildId, tool.taskRoleLabel())
             useMultiEdit -> multiDiffPath = presentation.editFiles.firstOrNull()?.path
             isEditFamily -> diffDialogPath = singleEditPath
             isWriteMulti -> writeFullPath = presentation.writeFiles.firstOrNull()?.path
@@ -2354,8 +2500,7 @@ fun ToolExecutionCard(
             ),
             isSingleLineError = (failed || denied) &&
                 errorExcerptLines(errorText.ifBlank { tool.output }, maxLines = 2).size <= 1,
-            excludedToolOutput = canonicalToolName in setOf("glob", "find") ||
-                (canonicalToolName == "read" && presentation.readTargets.size > 1),
+            excludedToolOutput = canonicalToolName in setOf("glob", "find", "task"),
         )
     }
     // `:outline` reads: compact input bottom padding.
@@ -2444,9 +2589,10 @@ fun ToolExecutionCard(
             compactInputBottom = isOutlineRead,
             truncated = tool.truncated,
             outputTabCount = outputTabs,
-            hasHeaderExpandAction = hasHeaderExpandAction || taskHeaderExpandAction,
+            hasHeaderExpandAction = hasHeaderExpandAction,
             onHeaderExpand = onHeaderExpand,
             inputContent = inputContent,
+            showOutput = !hasMultiFiles || expandedMultiFiles.isNotEmpty(),
             outputContent = { wrap -> expandedOutputContent(wrap) },
             showOutputWrapButton = showOutputWrapButton,
             onOutputOverflowChange = { outputOverflowMeasured = it },
@@ -2511,7 +2657,7 @@ fun ToolExecutionCard(
             )
             FullViewSheet(
                 toolTitle = displayName,
-                tabs = fullViewEditTabs(files, LocalWorkspaceRoot.current),
+                tabs = fullViewTabsWithPathInput(fullViewEditTabs(files, LocalWorkspaceRoot.current)),
                 initialTab = initial,
                 config = FullViewConfig(
                     inputBlock = fullViewInputBlock,
@@ -2546,7 +2692,7 @@ fun ToolExecutionCard(
             }
             FullViewSheet(
                 toolTitle = displayName,
-                tabs = tabs,
+                tabs = fullViewTabsWithPathInput(tabs),
                 initialTab = 0,
                 config = FullViewConfig(
                     inputBlock = fullViewInputBlock,
@@ -2645,7 +2791,7 @@ fun ToolExecutionCard(
             val initial = files.indexOfFirst { it.path == path }.coerceAtLeast(0)
             FullViewSheet(
                 toolTitle = displayName,
-                tabs = fullViewWriteTabs(files, LocalWorkspaceRoot.current),
+                tabs = fullViewTabsWithPathInput(fullViewWriteTabs(files, LocalWorkspaceRoot.current)),
                 initialTab = initial,
                 config = FullViewConfig(
                     inputBlock = fullViewInputBlock,
@@ -2699,14 +2845,15 @@ fun ToolExecutionCard(
                     ),
                 )
             }
-            val initialReadTab = if (tabs.size > 1) {
-                readFullTab.coerceIn(0, tabs.lastIndex)
+            val finalTabs = if (tabs.size > 1) fullViewTabsWithPathInput(tabs) else tabs
+            val initialReadTab = if (finalTabs.size > 1) {
+                readFullTab.coerceIn(0, finalTabs.lastIndex)
             } else {
                 0
             }
             FullViewSheet(
                 toolTitle = displayName,
-                tabs = tabs,
+                tabs = finalTabs,
                 initialTab = initialReadTab,
                 config = FullViewConfig(
                     inputBlock = fullViewInputBlock,
@@ -2755,6 +2902,177 @@ fun ToolExecutionCard(
     }
 }
 
+
+private data class ReadFileSection(val target: String, val lines: List<String>)
+
+private data class MultiFileRow(
+    val path: String,
+    val range: String? = null,
+    val countLabel: String? = null,
+)
+
+/** One collapsed file row of a multi-file tool input: full relative path,
+ *  optional range/count metadata, and a chevron that toggles its output. */
+@Composable
+private fun multiFileInputRow(
+    row: MultiFileRow,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val syntax = LocalToolSyntaxColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = TOOL_HEADER_COMPACT_SIZE)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(onClick = onToggle)
+            .padding(start = spacing.xs, end = spacing.xxs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Icon(
+            imageVector = fileTypeIcon(row.path),
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(dimens.iconSm),
+        )
+        StartTruncatingPathText(
+            path = row.path,
+            modifier = Modifier.weight(1f),
+        )
+        if (!row.range.isNullOrBlank()) {
+            Text(
+                text = row.range,
+                style = AragentMono.label.tnum,
+                color = syntax.meta,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        if (!row.countLabel.isNullOrBlank()) {
+            AragentPill(text = row.countLabel)
+        }
+        Box(
+            modifier = Modifier.size(TOOL_HEADER_COMPACT_SIZE),
+            contentAlignment = Alignment.Center,
+        ) {
+            ChevronGlyph(expanded = expanded)
+        }
+    }
+}
+
+@Composable
+private fun multiReadFileHeader(displayPath: String, range: String?) {
+    val spacing = LocalAragentSpacingTokens.current
+    val dimens = LocalAragentDimensTokens.current
+    val syntax = LocalToolSyntaxColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+    ) {
+        Icon(
+            imageVector = fileTypeIcon(displayPath),
+            contentDescription = null,
+            tint = Color.Unspecified,
+            modifier = Modifier.size(dimens.iconSm),
+        )
+        StartTruncatingPathText(
+            path = displayPath,
+            modifier = Modifier.weight(1f),
+        )
+        if (!range.isNullOrBlank()) {
+            Text(
+                text = range,
+                style = AragentMono.label.tnum,
+                color = syntax.meta,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+@Suppress("LongParameterList")
+private fun multiReadFileLines(
+    target: String,
+    rawPath: String,
+    lines: List<String>,
+    wrap: Boolean,
+    onOpenFull: () -> Unit,
+) {
+    val syntax = LocalToolSyntaxColors.current
+    val startLine = toolReadStartLine(toolReadTargetRange(target))
+    val gutterWidth = rememberLineNumberGutterWidth(startLine + lines.size - 1)
+    val hideGutter = readShouldHideGutter(target, lines)
+    val highlighted = rememberHighlightedLines(
+        code = lines.joinToString("\n"),
+        language = rawPath,
+    )
+    val visibleLines = remember(lines) { lines.take(EXPANDED_LINE_CAP) }
+    visibleLines.forEachIndexed { lineIndex, line ->
+        ToolGutterLine(
+            number = (startLine + lineIndex).toString(),
+            text = line,
+            gutterWidth = gutterWidth,
+            wrap = wrap,
+            color = syntax.output,
+            highlighted = highlighted.getOrNull(lineIndex),
+            showGutter = !hideGutter,
+        )
+    }
+    if (lines.size > EXPANDED_LINE_CAP) {
+        TruncatedFooter(
+            label = stringResource(
+                R.string.tool_truncated_more_lines,
+                lines.size - EXPANDED_LINE_CAP,
+                EXPANDED_LINE_CAP,
+                lines.size,
+            ),
+            onOpen = onOpenFull,
+        )
+    }
+}
+
+/** Output body of one expanded multi-read file: path label, numbered
+ *  lines, and a truncated-footer link into the full-view tab. */
+@Composable
+@Suppress("LongParameterList")
+private fun multiReadFileOutput(
+    item: ReadFileSection,
+    wrap: Boolean,
+    showSeparator: Boolean,
+    onOpenFull: () -> Unit,
+) {
+    val spacing = LocalAragentSpacingTokens.current
+    val rawPath = toolReadTargetPath(item.target)
+    val displayPath = rawPath.withoutWorkspaceRoot(LocalWorkspaceRoot.current)
+    val range = toolReadTargetRange(item.target)
+    val lines = item.lines
+    if (showSeparator) {
+        Spacer(modifier = Modifier.height(spacing.sm))
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = AragentAlpha.alpha50),
+            thickness = 1.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(modifier = Modifier.height(spacing.sm))
+    }
+    multiReadFileHeader(displayPath = displayPath, range = range)
+    multiReadFileLines(
+        target = item.target,
+        rawPath = rawPath,
+        lines = lines,
+        wrap = wrap,
+        onOpenFull = onOpenFull,
+    )
+}
 
 /** Fade-in duration for expanded fold content (§4). */
 private const val FOLD_FADE_DURATION_MS = 100
