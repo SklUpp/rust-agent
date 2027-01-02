@@ -1,10 +1,14 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.modelDisplayName
@@ -183,6 +188,9 @@ fun ChatStatusBar(
 ) {
     val statusColors = LocalStatusColors.current
     val indicatorState = composerIndicatorState(statusKind)
+    val reduceMotion = rememberReduceMotion()
+    val indicatorEnterMs = if (reduceMotion) 0 else AragentMotion.SHORT2_MS
+    val indicatorExitMs = if (reduceMotion) 0 else AragentMotion.SHORT1_MS
     val statusDescription = stringResource(
         when (statusKind) {
             ChatStatusKind.Ready -> R.string.chat_status_ready
@@ -213,54 +221,76 @@ fun ChatStatusBar(
             ),
             contentAlignment = Alignment.Center,
         ) {
-            when (indicatorState) {
-                ComposerIndicatorState.Idle -> IdleStatusIndicator(statusDescription)
-                ComposerIndicatorState.Working -> {
-                    val reduceMotion = rememberReduceMotion()
-                    val transition = rememberInfiniteTransition(label = "workingPulse")
-                    val pulse by transition.animateFloat(
-                        initialValue = if (reduceMotion) 1f else WORKING_PULSE_MIN_ALPHA,
-                        targetValue = if (reduceMotion) 1f else WORKING_PULSE_MAX_ALPHA,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(durationMillis = WORKING_PULSE_MS),
-                            repeatMode = RepeatMode.Reverse,
+            AnimatedContent(
+                targetState = indicatorState,
+                transitionSpec = {
+                    fadeIn(
+                        tween(
+                            durationMillis = indicatorEnterMs,
+                            easing = AragentMotion.standard,
                         ),
-                        label = "workingPulseAlpha",
+                    ) togetherWith fadeOut(
+                        tween(
+                            durationMillis = indicatorExitMs,
+                            easing = AragentMotion.emphAccel,
+                        ),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .graphicsLayer {
-                                alpha = pulse
-                                scaleX = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
-                                scaleY = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
-                            }
-                            .background(
-                                color = statusColors.warning.copy(alpha = 0.22f),
-                                shape = CircleShape,
+                },
+                label = "statusIndicator",
+            ) { state ->
+                when (state) {
+                    ComposerIndicatorState.Idle -> IdleStatusIndicator(statusDescription)
+                    ComposerIndicatorState.Working -> {
+                        val pulse = if (reduceMotion) {
+                            1f
+                        } else {
+                            val transition = rememberInfiniteTransition(label = "workingPulse")
+                            val animated by transition.animateFloat(
+                                initialValue = WORKING_PULSE_MIN_ALPHA,
+                                targetValue = WORKING_PULSE_MAX_ALPHA,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = WORKING_PULSE_MS),
+                                    repeatMode = RepeatMode.Reverse,
+                                ),
+                                label = "workingPulseAlpha",
                             )
-                            .semantics { contentDescription = statusDescription },
-                        contentAlignment = Alignment.Center,
-                    ) {
+                            animated
+                        }
                         Box(
                             modifier = Modifier
-                                .size(13.dp)
-                                .background(color = statusColors.warning, shape = CircleShape),
-                        )
+                                .size(28.dp)
+                                .graphicsLayer {
+                                    alpha = pulse
+                                    scaleX = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
+                                    scaleY = WORKING_PULSE_MIN_SCALE + WORKING_PULSE_SCALE_SPAN * pulse
+                                }
+                                .background(
+                                    color = statusColors.warning.copy(alpha = 0.22f),
+                                    shape = CircleShape,
+                                )
+                                .semantics { contentDescription = statusDescription },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .background(color = statusColors.warning, shape = CircleShape),
+                            )
+                        }
                     }
+                    ComposerIndicatorState.Waiting -> Icon(
+                        imageVector = AragentIcons.Outlined.Pause,
+                        contentDescription = statusDescription,
+                        tint = statusColors.warning,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    ComposerIndicatorState.Error -> Icon(
+                        imageVector = AragentIcons.Outlined.ErrorOutline,
+                        contentDescription = statusDescription,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
-                ComposerIndicatorState.Waiting -> Icon(
-                    imageVector = AragentIcons.Outlined.Pause,
-                    contentDescription = statusDescription,
-                    tint = statusColors.warning,
-                    modifier = Modifier.size(28.dp),
-                )
-                ComposerIndicatorState.Error -> Icon(
-                    imageVector = AragentIcons.Outlined.ErrorOutline,
-                    contentDescription = statusDescription,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(28.dp),
-                )
             }
         }
         val resolvedThinkingLevel = resolveCurrentThinkingLevel(

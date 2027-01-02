@@ -1,6 +1,10 @@
 package dev.aragent.core.ui
 
+import android.content.ContentResolver
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -10,8 +14,12 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -207,25 +215,60 @@ val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 val LocalAragentColors = staticCompositionLocalOf { DarkExtended }
 val LocalAragentStripeColors = staticCompositionLocalOf { DarkStripeColors }
 
+/** One settings observer is installed by [AragentTheme]; call sites read this. */
+private val LocalReduceMotion = staticCompositionLocalOf { false }
+
 /**
  * System Reduce Motion flag (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`).
- * Public so `:core:chat-ui` surfaces share the same motion gate; any read
- * failure falls back to motion enabled (`false`).
+ * Published by [AragentTheme]; outside the theme it defaults to motion
+ * enabled (`false`).
  */
 @Composable
-fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        try {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
+fun rememberReduceMotion(): Boolean = LocalReduceMotion.current
+
+@Composable
+private fun rememberSystemReduceMotion(): Boolean {
+    val resolver = LocalContext.current.contentResolver
+    var reduceMotion by remember(resolver) {
+        mutableStateOf(readReduceMotion(resolver))
+    }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduceMotion = readReduceMotion(resolver)
+            }
+        }
+        val registered = try {
+            resolver.registerContentObserver(
+                Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                false,
+                observer,
+            )
+            true
         } catch (_: Exception) {
             false
         }
+        onDispose {
+            if (registered) {
+                try {
+                    resolver.unregisterContentObserver(observer)
+                } catch (_: Exception) {
+                    // Teardown races with a dying provider; nothing to recover.
+                }
+            }
+        }
     }
+    return reduceMotion
+}
+
+private fun readReduceMotion(resolver: ContentResolver): Boolean = try {
+    Settings.Global.getFloat(
+        resolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f,
+    ) == 0f
+} catch (_: Exception) {
+    false
 }
 
 /** Named alpha steps for token colours; replaces ad-hoc `copy(alpha = …)` literals. */
@@ -571,7 +614,9 @@ fun AragentTheme(
     // styles declare adjustment-compensated weights so the platform-added
     // adjustment lands them back on their intended faces (0 = unchanged).
     val typography = AragentTypography.withNormalizedFontWeights(systemFontWeightAdjustment())
+    val reduceMotion = rememberSystemReduceMotion()
     CompositionLocalProvider(
+        LocalReduceMotion provides reduceMotion,
         LocalStatusColors provides statusColors,
         LocalAragentColors provides extended,
         LocalAragentStripeColors provides providedStripeColors,

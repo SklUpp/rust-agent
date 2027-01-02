@@ -42,6 +42,7 @@ private const val IDLE_HALO_MIN_ALPHA = 0.12f
 private const val IDLE_HALO_MAX_ALPHA = 0.28f
 private const val IDLE_HALO_MIN_SCALE = 0.92f
 private const val IDLE_HALO_MAX_SCALE = 1.15f
+private const val IDLE_HALO_STATIC_BREATH = 0.5f
 
 /** Halo alpha for a normalized breath value in [0,1] (clamped). */
 internal fun idleHaloAlpha(breath: Float): Float =
@@ -61,16 +62,21 @@ internal fun idleHaloScale(breath: Float): Float =
 @Suppress("FunctionNaming")
 internal fun IdleStatusIndicator(description: String) {
     val reduceMotion = rememberReduceMotion()
-    val transition = rememberInfiniteTransition(label = "idleBreath")
-    val breath by transition.animateFloat(
-        initialValue = if (reduceMotion) 0.5f else 0f,
-        targetValue = if (reduceMotion) 0.5f else 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = IDLE_HALO_BREATH_MS),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "idleHaloBreath",
-    )
+    val breath = if (reduceMotion) {
+        IDLE_HALO_STATIC_BREATH
+    } else {
+        val transition = rememberInfiniteTransition(label = "idleBreath")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = IDLE_HALO_BREATH_MS),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "idleHaloBreath",
+        )
+        animated
+    }
     Box(
         modifier = Modifier
             .size(24.dp)

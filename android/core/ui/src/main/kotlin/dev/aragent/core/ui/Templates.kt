@@ -1,8 +1,16 @@
 package dev.aragent.core.ui
 import android.content.ClipData
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -51,6 +59,9 @@ import kotlinx.coroutines.launch
 
 /** Dialog open fade duration (ms); zero under Reduce Motion. */
 private const val FULL_SCREEN_OPEN_FADE_MS = 100
+
+/** Copy-to-check glyph swap duration (ms); zero under Reduce Motion. */
+private const val COPY_GLYPH_SWAP_MS = 120
 
 /** Full-screen dialog shell: title row (weight-1 title, optional subtitle,
  *  [headerActions], close) over a divider, with [content] filling the rest
@@ -225,6 +236,8 @@ fun AragentCopyButton(
     val copiedState = rememberCopiedState(text, resetDelayMs)
     val copyText = rememberClipboardCopy()
     val hapticFeedback = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
+    val swapMs = if (reduceMotion) 0 else COPY_GLYPH_SWAP_MS
     val copyDescription = contentDescription ?: stringResource(R.string.copy)
     val copiedDesc = copiedDescription ?: stringResource(R.string.copied)
     val onCopy = {
@@ -233,10 +246,13 @@ fun AragentCopyButton(
             hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
         }
     }
-    val copyIcon = if (copiedState.copied) {
-        AragentIcons.Outlined.Check
-    } else {
-        AragentIcons.Outlined.ContentCopy
+    val copySwapTransition: AnimatedContentTransitionScope<Boolean>.() -> ContentTransform = {
+        (fadeIn(tween(swapMs, easing = AragentMotion.standard)) +
+            scaleIn(tween(swapMs, easing = AragentMotion.standard), initialScale = 0.88f))
+            .togetherWith(
+                fadeOut(tween(swapMs, easing = AragentMotion.standard)) +
+                    scaleOut(tween(swapMs, easing = AragentMotion.standard), targetScale = 0.88f),
+            )
     }
     when (variant) {
         AragentCopyButtonVariant.Icon -> IconButton(
@@ -244,18 +260,28 @@ fun AragentCopyButton(
             enabled = enabled,
             modifier = modifier.size(LocalAragentDimensTokens.current.touchTarget),
         ) {
-            Icon(
-                imageVector = copyIcon,
-                contentDescription = if (copiedState.copied) copiedDesc else copyDescription,
-                // Unspecified while disabled so IconButton's disabled
-                // content color still dims the glyph.
-                tint = when {
-                    tint != null -> tint
-                    enabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                    else -> Color.Unspecified
-                },
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
-            )
+            AnimatedContent(
+                targetState = copiedState.copied,
+                transitionSpec = copySwapTransition,
+                label = "copyGlyph",
+            ) { copied ->
+                Icon(
+                    imageVector = if (copied) {
+                        AragentIcons.Outlined.Check
+                    } else {
+                        AragentIcons.Outlined.ContentCopy
+                    },
+                    contentDescription = if (copied) copiedDesc else copyDescription,
+                    // Unspecified while disabled so IconButton's disabled
+                    // content color still dims the glyph.
+                    tint = when {
+                        tint != null -> tint
+                        enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> Color.Unspecified
+                    },
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconMd),
+                )
+            }
         }
         AragentCopyButtonVariant.Text -> TextButton(
             onClick = onCopy,
@@ -267,16 +293,26 @@ fun AragentCopyButton(
             },
             modifier = modifier,
         ) {
-            Icon(
-                imageVector = copyIcon,
-                contentDescription = if (copiedState.copied) {
-                    copiedDescription
-                } else {
-                    contentDescription
-                },
-                tint = tint ?: Color.Unspecified,
-                modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
-            )
+            AnimatedContent(
+                targetState = copiedState.copied,
+                transitionSpec = copySwapTransition,
+                label = "copyGlyph",
+            ) { copied ->
+                Icon(
+                    imageVector = if (copied) {
+                        AragentIcons.Outlined.Check
+                    } else {
+                        AragentIcons.Outlined.ContentCopy
+                    },
+                    contentDescription = if (copied) {
+                        copiedDescription
+                    } else {
+                        contentDescription
+                    },
+                    tint = tint ?: Color.Unspecified,
+                    modifier = Modifier.size(LocalAragentDimensTokens.current.iconSm),
+                )
+            }
             Spacer(Modifier.width(LocalAragentSpacingTokens.current.xs))
             Text(
                 text = if (copiedState.copied) {

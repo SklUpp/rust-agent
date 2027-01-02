@@ -118,6 +118,7 @@ import dev.aragent.core.ui.LeftStripe
 import dev.aragent.core.ui.AragentAlertDialog
 import dev.aragent.core.ui.stripeAwareShape
 import dev.aragent.core.ui.normalizedFontWeight
+import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.systemFontWeightAdjustment
 
 /**
@@ -758,6 +759,7 @@ internal fun AskCard(
     val questionTabState = rememberScrollState()
     val collapseThresholdPx = rememberPromptCollapseThresholdPx()
     val fontWeightAdjustment = systemFontWeightAdjustment()
+    val reduceMotion = rememberReduceMotion()
     val bodyVisible = askCardBodyVisible(modal, expanded)
     val recommendedSuffix = stringResource(R.string.ask_recommended_suffix)
     val allAnswered = ask.questions.all { question ->
@@ -796,7 +798,12 @@ internal fun AskCard(
         answerScope.launch {
             syncingFromScroll.value = true
             try {
-                questionListState.animateScrollTo(target ?: index * ASK_QUESTION_SCROLL_STEP_PX)
+                val targetPx = target ?: index * ASK_QUESTION_SCROLL_STEP_PX
+                if (reduceMotion) {
+                    questionListState.scrollTo(targetPx)
+                } else {
+                    questionListState.animateScrollTo(targetPx)
+                }
             } finally {
                 syncingFromScroll.value = false
                 // Re-sync once: a scroll emission landing exactly on
@@ -2176,9 +2183,8 @@ private const val CACHE_HIT_PERCENT_WHOLE = 100L
 internal fun cacheHitRatePercent(stats: UiSessionStats): Int? {
     val cacheRead = stats.cacheReadTokens ?: 0L
     val lastInput = stats.lastRequestTokensIn ?: 0L
-    val hasPair = stats.cacheReadTokens != null && stats.lastRequestTokensIn != null
     val total = lastInput + cacheRead
-    return if (hasPair && total > 0L) {
+    return if (stats.lastRequestTokensIn != null && total > 0L) {
         (cacheRead * CACHE_HIT_PERCENT_WHOLE / total).toInt()
     } else {
         null

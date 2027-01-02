@@ -1,13 +1,16 @@
 package dev.aragent.core.chatui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -16,7 +19,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +56,7 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.AragentAlpha
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.ui.BlockRole
 import dev.aragent.core.ui.BlockSlot
 import dev.aragent.core.ui.MarkdownText
@@ -67,7 +70,9 @@ import dev.aragent.core.ui.tnum
 import dev.aragent.core.ui.LocalBlockMaxHeight
 import dev.aragent.core.ui.ScrollableBlockBody
 import dev.aragent.core.ui.LocalAragentStripeColors
+import dev.aragent.core.ui.motionTween
 import dev.aragent.core.ui.pulsingVerticalStripeRail
+import dev.aragent.core.ui.rememberReduceMotion
 
 // Thinking renders on the shared block template (see ThinkingBlock):
 // collapsed = one plain-text Thought line; expanded = lazily composed
@@ -157,6 +162,10 @@ private val USER_BUBBLE_SHAPE = RoundedCornerShape(
     bottomStart = 12.dp,
 )
 
+/** Expand/collapse disc that straddles the bubble's bottom contour. */
+private val USER_BUBBLE_EXPAND_SIZE = 36.dp
+private val USER_BUBBLE_EXPAND_HALF = 18.dp
+
 @Composable
 private fun userBubbleFill(isActionTargeted: Boolean): Color = if (isActionTargeted) {
     MaterialTheme.colorScheme.primaryContainer
@@ -181,6 +190,8 @@ fun UserMessageBubble(
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val compact = menuActions != null
     val haptic = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
+    val showExpand = compact && (textExpanded || textOverflow)
     // Mockup user bubble (variant A): L2 surface fill, no border,
     // 12dp corners with a 3dp tail at bottom-end; width by text,
     // right-aligned, capped at 88% of the row width. The 48dp
@@ -194,37 +205,25 @@ fun UserMessageBubble(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xs),
         ) {
-            Box(
-                modifier = Modifier
-                    .widthIn(max = maxBubbleWidth)
-                    .heightIn(min = 48.dp)
-                    .clip(USER_BUBBLE_SHAPE)
-                    .background(userBubbleColor, USER_BUBBLE_SHAPE)
-                    .combinedClickable(
-                        onClick = {
-                            if (textExpanded || textOverflow) textExpanded = !textExpanded
-                        },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (menuActions != null) menuExpanded = true else onContextRequest(message)
-                        },
-                    )
-                    .padding(
-                        horizontal = LocalAragentSpacingTokens.current.md,
-                        vertical = LocalAragentSpacingTokens.current.sm,
-                    ),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                UserMessageBubbleContent(
-                    message = message,
-                    compact = compact,
-                    textExpanded = textExpanded,
-                    textOverflow = textOverflow,
-                    onToggleExpanded = { textExpanded = !textExpanded },
-                    onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
-                    stagedThumbnailDecoder = stagedThumbnailDecoder,
-                )
-            }
+            UserMessageCard(
+                message = message,
+                maxBubbleWidth = maxBubbleWidth,
+                compact = compact,
+                showExpand = showExpand,
+                textExpanded = textExpanded,
+                userBubbleColor = userBubbleColor,
+                reduceMotion = reduceMotion,
+                onBubbleClick = {
+                    if (textExpanded || textOverflow) textExpanded = !textExpanded
+                },
+                onBubbleLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (menuActions != null) menuExpanded = true else onContextRequest(message)
+                },
+                onToggleExpand = { textExpanded = !textExpanded },
+                onTextLayoutOverflow = { if (!textExpanded) textOverflow = it },
+                stagedThumbnailDecoder = stagedThumbnailDecoder,
+            )
             UserMessageTimestamp(createdAt = message.createdAt)
         }
         MessageActions(
@@ -238,30 +237,64 @@ fun UserMessageBubble(
 
 @Composable
 @Suppress("FunctionNaming", "LongParameterList")
-private fun BoxScope.UserMessageBubbleContent(
+private fun UserMessageCard(
     message: ChatMessage,
+    maxBubbleWidth: androidx.compose.ui.unit.Dp,
     compact: Boolean,
+    showExpand: Boolean,
     textExpanded: Boolean,
-    textOverflow: Boolean,
-    onToggleExpanded: () -> Unit,
+    userBubbleColor: Color,
+    reduceMotion: Boolean,
+    onBubbleClick: () -> Unit,
+    onBubbleLongClick: () -> Unit,
+    onToggleExpand: () -> Unit,
     onTextLayoutOverflow: (Boolean) -> Unit,
     stagedThumbnailDecoder: ((String) -> androidx.compose.ui.graphics.ImageBitmap?)?,
 ) {
-    val showExpand = compact && (textExpanded || textOverflow)
-    UserMessageBody(
-        message = message,
-        compact = compact,
-        textExpanded = textExpanded,
-        reserveExpandSpace = showExpand,
-        onTextLayoutOverflow = onTextLayoutOverflow,
-        stagedThumbnailDecoder = stagedThumbnailDecoder,
-    )
-    if (showExpand) {
-        UserMessageExpandButton(
-            expanded = textExpanded,
-            onToggle = onToggleExpanded,
-            modifier = Modifier.align(Alignment.BottomStart),
-        )
+    Box(modifier = Modifier.widthIn(max = maxBubbleWidth)) {
+        Box(
+            modifier = Modifier
+                .padding(
+                    bottom = if (showExpand) USER_BUBBLE_EXPAND_HALF else 0.dp,
+                )
+                .heightIn(min = 48.dp)
+                .clip(USER_BUBBLE_SHAPE)
+                .background(userBubbleColor, USER_BUBBLE_SHAPE)
+                .combinedClickable(
+                    onClick = onBubbleClick,
+                    onLongClick = onBubbleLongClick,
+                )
+                .padding(
+                    horizontal = LocalAragentSpacingTokens.current.md,
+                    vertical = LocalAragentSpacingTokens.current.sm,
+                )
+                .animateContentSize(
+                    animationSpec = motionTween(
+                        reduceMotion = reduceMotion,
+                        durationMillis = AragentMotion.SHORT3_MS,
+                        easing = AragentMotion.standard,
+                    ),
+                ),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            UserMessageBody(
+                message = message,
+                compact = compact,
+                textExpanded = textExpanded,
+                reserveExpandSpace = showExpand,
+                onTextLayoutOverflow = onTextLayoutOverflow,
+                stagedThumbnailDecoder = stagedThumbnailDecoder,
+            )
+        }
+        if (showExpand) {
+            UserMessageExpandButton(
+                expanded = textExpanded,
+                onToggle = onToggleExpand,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = LocalAragentSpacingTokens.current.xs),
+            )
+        }
     }
 }
 
@@ -279,7 +312,7 @@ private fun UserMessageBody(
     Column(
         verticalArrangement = Arrangement.spacedBy(spacing.xs),
         modifier = if (reserveExpandSpace) {
-            Modifier.padding(bottom = LocalAragentDimensTokens.current.touchTarget - spacing.sm)
+            Modifier.padding(bottom = spacing.md)
         } else {
             Modifier
         },
@@ -330,29 +363,37 @@ private fun UserMessageExpandButton(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val reduceMotion = rememberReduceMotion()
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = motionTween(
+            reduceMotion = reduceMotion,
+            durationMillis = AragentMotion.SHORT2_MS,
+            easing = AragentMotion.standard,
+        ),
+        label = "userBubbleExpandRotation",
+    )
+    val haptic = LocalHapticFeedback.current
     Box(
         modifier = modifier
-            .padding(
-                start = LocalAragentSpacingTokens.current.xxs,
-                bottom = LocalAragentSpacingTokens.current.xxs,
-            )
-            .size(36.dp)
+            .size(USER_BUBBLE_EXPAND_SIZE)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
-            .clickable(role = Role.Button, onClick = onToggle),
+            .clickable(role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = if (expanded) {
-                AragentIcons.Outlined.ExpandLess
-            } else {
-                AragentIcons.Outlined.ExpandMore
-            },
+            imageVector = AragentIcons.Outlined.ExpandMore,
             contentDescription = stringResource(
                 if (expanded) R.string.tool_show_less else R.string.chat_expand_more,
             ),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(LocalAragentDimensTokens.current.iconSmMd),
+            modifier = Modifier
+                .size(LocalAragentDimensTokens.current.iconSmMd)
+                .graphicsLayer { rotationZ = rotation },
         )
     }
 }

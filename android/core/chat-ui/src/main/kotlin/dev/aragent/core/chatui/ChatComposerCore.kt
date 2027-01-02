@@ -2,6 +2,7 @@ package dev.aragent.core.chatui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -87,9 +88,11 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentColors
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.motionTween
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.rememberReduceMotion
 
@@ -100,6 +103,8 @@ private const val SEND_STOP_ANIM_MS = 120
 private val DRAG_HANDLE_WIDTH = 32.dp
 private val DRAG_HANDLE_HEIGHT = 4.dp
 private val DRAG_HANDLE_DRAG_THRESHOLD = 24.dp
+private const val HANDLE_COLLAPSED_ALPHA = 0.4f
+private const val HANDLE_EXPANDED_ALPHA = 0.75f
 
 /** Inline input height ceiling before the fullscreen handle appears. */
 internal val ComposerInputMaxHeight = 280.dp
@@ -678,6 +683,7 @@ private fun ComposerFullscreenHandle(
     )
     val density = LocalDensity.current
     val hapticFeedback = LocalHapticFeedback.current
+    val handleAlpha = rememberComposerHandleAlpha(expanded)
     val dragThreshold = with(density) { DRAG_HANDLE_DRAG_THRESHOLD.toPx() }
     val currentExpanded by rememberUpdatedState(expanded)
     val currentToggle by rememberUpdatedState(onToggle)
@@ -718,11 +724,26 @@ private fun ComposerFullscreenHandle(
             modifier = Modifier
                 .size(width = DRAG_HANDLE_WIDTH, height = DRAG_HANDLE_HEIGHT)
                 .background(
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = handleAlpha),
                     shape = RoundedCornerShape(DRAG_HANDLE_HEIGHT / 2),
                 ),
         )
     }
+}
+
+@Composable
+private fun rememberComposerHandleAlpha(expanded: Boolean): Float {
+    val reduceMotion = rememberReduceMotion()
+    val alpha by animateFloatAsState(
+        targetValue = if (expanded) HANDLE_EXPANDED_ALPHA else HANDLE_COLLAPSED_ALPHA,
+        animationSpec = motionTween(
+            reduceMotion = reduceMotion,
+            durationMillis = AragentMotion.SHORT2_MS,
+            easing = AragentMotion.standard,
+        ),
+        label = "composerHandleAlpha",
+    )
+    return alpha
 }
 
 /** `+` import affordance: one menu item per available attachment source. */

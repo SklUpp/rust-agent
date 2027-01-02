@@ -149,6 +149,7 @@ import dev.aragent.core.chatui.DiffLinesView
 import dev.aragent.core.chatui.SteerMiniBar
 import dev.aragent.core.chatui.ChatTimelineItem
 import dev.aragent.core.chatui.ChatTurnFooter
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.chatui.LocalOpenChildSession
 import dev.aragent.core.chatui.LocalWorkspaceRoot
 import dev.aragent.core.chatui.LocalTickerMs
@@ -1284,6 +1285,7 @@ private fun ChatContent(
     otherSheetOpen: Boolean = false,
 ) {
     val listState = rememberLazyListState()
+    val reduceMotion = rememberReduceMotion()
     // Context Used popup and compact confirmation stay hoisted per
     // session so neither resets on unrelated recomposition.
     var contextUsedExpanded by remember(state.sessionId) { mutableStateOf(false) }
@@ -1481,7 +1483,11 @@ private fun ChatContent(
         }
         try {
             programmaticScrollGuard.withProgrammaticScroll {
-                listState.animateScrollToItem(index)
+                if (reduceMotion) {
+                    listState.scrollToItem(index)
+                } else {
+                    listState.animateScrollToItem(index)
+                }
             }
         } catch (cancelled: CancellationException) {
             // User drag/FAB interrupt cancels only the animation while
@@ -2232,7 +2238,19 @@ private fun ChatContent(
                             Modifier.padding(top = LocalAragentSpacingTokens.current.sm)
                         else -> Modifier.padding(top = LocalAragentSpacingTokens.current.xs)
                     }
-                    Column(modifier = rowModifier) {
+                    val animatedRowModifier = if (reduceMotion) {
+                        rowModifier
+                    } else {
+                        rowModifier.animateItem(
+                            fadeInSpec = tween(
+                                durationMillis = AragentMotion.SHORT2_MS,
+                                easing = AragentMotion.emphDecel,
+                            ),
+                            placementSpec = null,
+                            fadeOutSpec = null,
+                        )
+                    }
+                    Column(modifier = animatedRowModifier) {
                     // No horizontal line between turns (owner instruction);
                     // the isTurnStart top inset above is the only separation.
                     when (row) {
@@ -2364,12 +2382,13 @@ private fun ChatContent(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = LocalAragentSpacingTokens.current.sm),
             ) {
+            val jumpToLatestMs = if (reduceMotion) 0 else JUMP_TO_LATEST_ANIMATION_MS
             AnimatedVisibility(
                 visible = showJumpToLatest && turnRows.isNotEmpty(),
-                enter = fadeIn(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
-                    scaleIn(tween(JUMP_TO_LATEST_ANIMATION_MS), initialScale = JUMP_TO_LATEST_SCALE),
-                exit = fadeOut(tween(JUMP_TO_LATEST_ANIMATION_MS)) +
-                    scaleOut(tween(JUMP_TO_LATEST_ANIMATION_MS), targetScale = JUMP_TO_LATEST_SCALE),
+                enter = fadeIn(tween(jumpToLatestMs)) +
+                    scaleIn(tween(jumpToLatestMs), initialScale = JUMP_TO_LATEST_SCALE),
+                exit = fadeOut(tween(jumpToLatestMs)) +
+                    scaleOut(tween(jumpToLatestMs), targetScale = JUMP_TO_LATEST_SCALE),
             ) {
                 SmallFloatingActionButton(
                     shape = CircleShape,
@@ -2389,7 +2408,11 @@ private fun ChatContent(
                             val lastIndex = displayedRows.lastIndex
                             attachScope.launch {
                                 programmaticScrollGuard.withProgrammaticScroll {
-                                    listState.animateScrollToItem(lastIndex, Int.MAX_VALUE)
+                                    if (reduceMotion) {
+                                        listState.scrollToItem(lastIndex, Int.MAX_VALUE)
+                                    } else {
+                                        listState.animateScrollToItem(lastIndex, Int.MAX_VALUE)
+                                    }
                                 }
                             }
                         }

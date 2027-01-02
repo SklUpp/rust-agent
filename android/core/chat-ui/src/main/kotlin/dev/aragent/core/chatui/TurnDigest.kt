@@ -63,6 +63,9 @@ import dev.aragent.core.ui.tnum
  *  thought rail): one guide axis for every nested row. */
 internal val CHAT_GUIDE_WIDTH = 1.5.dp
 
+private val CHECKPOINT_DOT_RADIUS = 2.8.dp
+private val CHECKPOINT_DOT_PULSE = 1.2.dp
+
 /**
  * Pure per-turn verb aggregation for the inline digest row. [durationMs]
  * is the caller-supplied turn duration when known (> 0); otherwise the
@@ -546,6 +549,25 @@ private fun rememberDigestLabels(): DigestLabels {
  * invisible), with corner rounding only at the true group ends.
  * RTL-aware start edge.
  */
+private fun buildDigestGuidePath(bounds: Rect, tl: Float, bl: Float): Path = Path().apply {
+    val x = bounds.left
+    val top = bounds.top
+    val bottom = bounds.bottom
+    val widthPx = bounds.width
+    val tr = tl
+    val br = bl
+    moveTo(x + tl, top)
+    lineTo(x + widthPx - tr, top)
+    if (tr > 0f) arcTo(Rect(x + widthPx - 2f * tr, top, x + widthPx, top + 2f * tr), -90f, 90f, false)
+    lineTo(x + widthPx, bottom - br)
+    if (br > 0f) arcTo(Rect(x + widthPx - 2f * br, bottom - 2f * br, x + widthPx, bottom), 0f, 90f, false)
+    lineTo(x + bl, bottom)
+    if (bl > 0f) arcTo(Rect(x, bottom - 2f * bl, x + 2f * bl, bottom), 90f, 90f, false)
+    lineTo(x, top + tl)
+    if (tl > 0f) arcTo(Rect(x, top, x + 2f * tl, top + 2f * tl), 180f, 90f, false)
+    close()
+}
+
 @Composable
 private fun Modifier.digestGroupStripe(
     activeColor: Color,
@@ -570,28 +592,17 @@ private fun Modifier.digestGroupStripe(
         val x = if (layoutDirection == LayoutDirection.Rtl) size.width - widthPx else 0f
         val top = if (extendTop) -spacingPx else 0f
         val bottom = size.height + if (extendBottom) spacingPx else 0f
-        val path = Path().apply {
-            val tl = if (roundTop) radiusPx else 0f
-            val tr = tl
-            val bl = if (roundBottom) radiusPx else 0f
-            val br = bl
-            moveTo(x + tl, top)
-            lineTo(x + widthPx - tr, top)
-            if (tr > 0f) arcTo(Rect(x + widthPx - 2f * tr, top, x + widthPx, top + 2f * tr), -90f, 90f, false)
-            lineTo(x + widthPx, bottom - br)
-            if (br > 0f) arcTo(Rect(x + widthPx - 2f * br, bottom - 2f * br, x + widthPx, bottom), 0f, 90f, false)
-            lineTo(x + bl, bottom)
-            if (bl > 0f) arcTo(Rect(x, bottom - 2f * bl, x + 2f * bl, bottom), 90f, 90f, false)
-            lineTo(x, top + tl)
-            if (tl > 0f) arcTo(Rect(x, top, x + 2f * tl, top + 2f * tl), 180f, 90f, false)
-            close()
-        }
+        val tl = if (roundTop) radiusPx else 0f
+        val bl = if (roundBottom) radiusPx else 0f
+        val path = buildDigestGuidePath(Rect(x, top, x + widthPx, bottom), tl, bl)
         val color = lerp(idleColor, activeColor, pulse.idleBlend.value)
         val painted = color.copy(alpha = color.alpha * pulse.alpha.value)
         drawPath(path, painted)
         val dotCenter = Offset(x + widthPx / 2f, 28.dp.toPx())
         drawCircle(checkpointMask, radius = 5.dp.toPx(), center = dotCenter)
-        drawCircle(painted, radius = 2.8.dp.toPx(), center = dotCenter)
+        val dotRadius = CHECKPOINT_DOT_RADIUS.toPx() +
+            if (active) CHECKPOINT_DOT_PULSE.toPx() * pulse.alpha.value else 0f
+        drawCircle(painted, radius = dotRadius, center = dotCenter)
     }
 }
 

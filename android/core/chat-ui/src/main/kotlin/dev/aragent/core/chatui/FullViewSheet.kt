@@ -64,6 +64,7 @@ import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.LocalStatusColors
 import dev.aragent.core.ui.MarkdownText
+import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.tnum
 
 private const val FULLVIEW_ASCII_LIMIT = 128
@@ -311,13 +312,20 @@ private fun FullViewActiveBody(
     if (markdown) {
         val spacing = LocalAragentSpacingTokens.current
         val scrollState = rememberScrollState()
+        val reduceMotion = rememberReduceMotion()
         val followThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
-        LaunchedEffect(autoFollow, activeTab?.content) {
+        LaunchedEffect(autoFollow, activeTab?.content, reduceMotion) {
             if (!autoFollow) return@LaunchedEffect
             var following = true
             snapshotFlow { scrollState.value to scrollState.maxValue }.collect { (value, max) ->
                 if (max <= 0) return@collect
-                if (following && value < max) scrollState.animateScrollTo(max)
+                if (following && value < max) {
+                    if (reduceMotion) {
+                        scrollState.scrollTo(max)
+                    } else {
+                        scrollState.animateScrollTo(max)
+                    }
+                }
                 following = max - scrollState.value <= followThresholdPx
             }
         }
@@ -522,19 +530,13 @@ internal fun FullViewCodeBodyFromLines(
     autoFollow: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    val spacing = LocalAragentSpacingTokens.current
-    // Callers pass the already-resolved language (diff path for diff
-    // bodies, tab language/path otherwise) and raw content.
-    val bodyText = remember(content) { content }
-    val highlightedLines = rememberHighlightedLines(
-        code = bodyText,
-        language = language,
-        diffLines = isDiff,
-    )
+    // Callers pass the already-resolved language and raw content.
+    val highlightedLines = rememberHighlightedLines(code = content, language = language, diffLines = isDiff)
     val gutterWidth = rememberFullViewGutterWidth(startLine, lines.size)
     val hScroll = rememberScrollState()
     val listState = rememberLazyListState()
-    LaunchedEffect(autoFollow, content, lines.size) {
+    val reduceMotion = rememberReduceMotion()
+    LaunchedEffect(autoFollow, content, lines.size, reduceMotion) {
         if (!autoFollow || lines.isEmpty()) return@LaunchedEffect
         var following = true
         snapshotFlow {
@@ -543,19 +545,19 @@ internal fun FullViewCodeBodyFromLines(
         }.collect { (count, lastVisible) ->
             if (count == 0) return@collect
             val nearBottom = lastVisible < 0 || lastVisible >= count - 2
-            if (following && nearBottom) listState.animateScrollToItem(lines.lastIndex)
+            if (following && nearBottom) {
+                val target = lines.lastIndex
+                if (reduceMotion) listState.scrollToItem(target) else listState.animateScrollToItem(target)
+            }
             following = nearBottom
         }
     }
-    val topFadeColor = MaterialTheme.colorScheme.surfaceContainerLow
     val nowrapContentWidth = rememberFullViewNowrapWidth(lines, gutterWidth, wrap)
     Box(
         modifier = modifier
             .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll))
-            // Top fade (draw-only): scrolled rows darken into the
-            // output body's top edge, mirroring the bottom fade
-            // pattern of the tool-card bodies.
-            .scrollTopFade(topFadeColor) {
+            // Top fade: scrolled rows darken into the body's top edge.
+            .scrollTopFade(MaterialTheme.colorScheme.surfaceContainerLow) {
                 fullViewTopFadeVisible(
                     listState.firstVisibleItemIndex,
                     listState.firstVisibleItemScrollOffset,
@@ -567,7 +569,7 @@ internal fun FullViewCodeBodyFromLines(
                 state = listState,
                 modifier = Modifier
                     .then(if (wrap) Modifier.fillMaxWidth() else Modifier.width(nowrapContentWidth))
-                    .padding(horizontal = spacing.md),
+                    .padding(horizontal = LocalAragentSpacingTokens.current.md),
             ) {
                 itemsIndexed(
                     items = lines,
@@ -583,7 +585,7 @@ internal fun FullViewCodeBodyFromLines(
                 }
             }
         }
-	}
+    }
 }
 
 @Composable

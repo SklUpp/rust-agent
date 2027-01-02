@@ -41,8 +41,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
+import dev.aragent.core.ui.rememberReduceMotion
 
 /** Four-state indicator mapping from the chat status kind. */
 internal fun composerIndicatorState(statusKind: ChatStatusKind): ComposerIndicatorState = when (statusKind) {
@@ -224,6 +226,8 @@ fun ComposerPanel(
     queuedVisible: Boolean = false,
     editorRow: @Composable () -> Unit,
 ) {
+    val reduceMotion = rememberReduceMotion()
+    val dockDuration = if (reduceMotion) 0 else STATUS_DOCK_ANIM_MS
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -235,18 +239,39 @@ fun ComposerPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .animateContentSize(),
+                .animateContentSize(
+                    animationSpec = tween(
+                        durationMillis = dockDuration,
+                        easing = AragentMotion.emphDecel,
+                    ),
+                ),
         ) {
             AnimatedVisibility(
                 visible = queuedVisible,
                 enter = expandVertically(
-                    animationSpec = tween(STATUS_DOCK_ANIM_MS),
+                    animationSpec = tween(
+                        durationMillis = dockDuration,
+                        easing = AragentMotion.emphDecel,
+                    ),
                     expandFrom = Alignment.Bottom,
-                ) + fadeIn(tween(STATUS_DOCK_ANIM_MS)),
+                ) + fadeIn(
+                    tween(
+                        durationMillis = dockDuration,
+                        easing = AragentMotion.emphDecel,
+                    ),
+                ),
                 exit = shrinkVertically(
-                    animationSpec = tween(STATUS_DOCK_ANIM_MS),
+                    animationSpec = tween(
+                        durationMillis = dockDuration,
+                        easing = AragentMotion.emphAccel,
+                    ),
                     shrinkTowards = Alignment.Bottom,
-                ) + fadeOut(tween(STATUS_DOCK_ANIM_MS)),
+                ) + fadeOut(
+                    tween(
+                        durationMillis = dockDuration,
+                        easing = AragentMotion.emphAccel,
+                    ),
+                ),
             ) {
                 queuedRow()
             }

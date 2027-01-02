@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -98,6 +99,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
 import dev.aragent.core.ui.AragentMono
+import dev.aragent.core.ui.AragentMotion
 import dev.aragent.core.ui.LocalAragentDimensTokens
 import dev.aragent.core.ui.LocalAragentSpacingTokens
 import dev.aragent.core.ui.LocalAragentStripeColors
@@ -106,6 +108,7 @@ import dev.aragent.core.ui.SyntaxHighlighter
 import dev.aragent.core.ui.SyntaxPalette
 import dev.aragent.core.ui.formatCompactCount
 import dev.aragent.core.ui.formatContextPercent
+import dev.aragent.core.ui.motionTween
 import dev.aragent.core.ui.normalizedFontWeight
 import dev.aragent.core.ui.rememberReduceMotion
 import dev.aragent.core.ui.splitLines
@@ -569,7 +572,7 @@ internal fun ToolContainer(
                 onToggleWrap = { outputWrap = !outputWrap },
                 running = running,
             )
-            if (expanded) {
+            FoldVisibility(visible = expanded) {
                 val assemblyShape = RoundedCornerShape(TOOL_CONTAINER_CORNER)
                 val assemblyOutline = MaterialTheme.colorScheme.outlineVariant
                 Column(
@@ -672,6 +675,16 @@ private fun ToolHeader(
     val spacing = LocalAragentSpacingTokens.current
     val dimens = LocalAragentDimensTokens.current
     val haptic = LocalHapticFeedback.current
+    val reduceMotion = rememberReduceMotion()
+    val wrapTint by animateFloatAsState(
+        targetValue = if (wrap) 1f else TOOL_WRAP_OFF_ALPHA,
+        animationSpec = motionTween(
+            reduceMotion = reduceMotion,
+            durationMillis = AragentMotion.SHORT2_MS,
+            easing = AragentMotion.standard,
+        ),
+        label = "toolWrapTint",
+    )
     val toggleWithHaptic: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.Confirm)
         onToggle()
@@ -737,13 +750,7 @@ private fun ToolHeader(
                 Icon(
                     imageVector = AragentIcons.Outlined.WrapText,
                     contentDescription = stringResource(R.string.diff_wrap_toggle),
-                    tint = if (wrap) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                            alpha = TOOL_WRAP_OFF_ALPHA,
-                        )
-                    },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = wrapTint),
                     modifier = Modifier.size(dimens.iconSm),
                 )
             }
@@ -911,6 +918,8 @@ internal fun FullViewHeaderMeta(
 private fun TaskActivityPill(currentTool: String) {
     val spacing = LocalAragentSpacingTokens.current
     val shape = RoundedCornerShape(TASK_PILL_CORNER_RADIUS)
+    val reduceMotion = rememberReduceMotion()
+    val fadeDuration = if (reduceMotion) 0 else TASK_PILL_FADE_MS
     Row(
         modifier = Modifier
             .clip(shape)
@@ -923,7 +932,7 @@ private fun TaskActivityPill(currentTool: String) {
         AnimatedContent(
             targetState = currentTool,
             transitionSpec = {
-                fadeIn(tween(TASK_PILL_FADE_MS)) togetherWith fadeOut(tween(TASK_PILL_FADE_MS))
+                fadeIn(tween(fadeDuration)) togetherWith fadeOut(tween(fadeDuration))
             },
             label = "taskCurrentTool",
         ) { tool ->
