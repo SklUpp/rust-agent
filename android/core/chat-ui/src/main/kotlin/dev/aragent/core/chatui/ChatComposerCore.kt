@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -76,8 +77,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -356,104 +359,109 @@ fun ChatComposerCore(
                     .fillMaxWidth()
                     .padding(horizontal = LocalAragentSpacingTokens.current.sm),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LocalAragentSpacingTokens.current.xxs),
-                ) {
-                    if (onAttachClick != null || onAttachFileClick != null) {
-                        ComposerImportMenu(
-                            enabled = enabled,
-                            onAttachImage = onAttachClick,
-                            onAttachFile = onAttachFileClick,
-                        )
-                    }
-                    BasicTextField(
-                        value = fieldValue,
-                        onValueChange = { updated ->
-                            rawFieldValue = updated
-                            if (updated.text != draft) onDraftChange(updated.text)
-                        },
-                        enabled = enabled,
-                        // Borderless field between attach and send: the
-                        // unframed panel owns the fill, the field owns only
-                        // the middle of the editor row. Enter inserts a
-                        // newline; Ctrl+Enter submits from a hardware
-                        // keyboard, the send button covers touch/IME.
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(
-                                min = if (fullscreen) {
-                                    minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
-                                } else {
-                                    Dp.Unspecified
-                                },
-                                max = fieldMaxHeight,
-                            )
-                            .onPreviewKeyEvent { event ->
-                                val primary = event.key == Key.Enter ||
-                                    event.key == Key.NumPadEnter
-                                if (
-                                    event.type == KeyEventType.KeyDown &&
-                                    event.isCtrlPressed &&
-                                    primary
-                                ) {
-                                    submitDraft()
-                                    true
-                                } else {
-                                    false
-                                }
-                            },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = if (enabled) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                LocalAragentColors.current.disabled
-                            },
-                        ),
-                        onTextLayout = { result ->
-                            fieldHasHiddenContent = !fullscreen && result.didOverflowHeight
-                        },
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
-                        decorationBox = { innerTextField ->
-                            // Center-aligned in the 48dp minimum slot:
-                            // the single-line text (and the placeholder
-                            // sharing its Box) then centers exactly on
-                            // the attach/send icon centers, which sit in
-                            // 48dp Bottom-aligned slots of one-line
-                            // height. Symmetric vertical padding keeps
-                            // that centering; Bottom alignment here was
-                            // the old half-line offset the buttons
-                            // compensated with an ad-hoc bottom pad.
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = LocalAragentDimensTokens.current.touchTarget),
-                                verticalAlignment = if (fullscreen) Alignment.Top else Alignment.CenterVertically,
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
-                                        Text(
-                                            text = composerSteerPlaceholder(placeholder, streaming),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            }
+                val spacing = LocalAragentSpacingTokens.current
+                val dimens = LocalAragentDimensTokens.current
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val density = LocalDensity.current
+                    val inputTextStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = if (enabled) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            LocalAragentColors.current.disabled
                         },
                     )
-                    // 44dp painted chip centered in the 48dp touch
-                    // target. No padding on the IconButton: padding
-                    // after `size(48)` shrinks the content box
-                    // asymmetrically and shoves the chip off-center
-                    // (the old bottom-pad hack); centering comes from
-                    // the button itself, and the glyphs use the
-                    // larger icon size so they sit well inside the
-                    // circle instead of touching its edge.
+                    val textMeasurer = rememberTextMeasurer()
+                    val controlsWidth = if (onAttachClick != null || onAttachFileClick != null) {
+                        dimens.touchTarget * 2 + spacing.xxs * 2
+                    } else {
+                        dimens.touchTarget + spacing.xxs
+                    }
+                    val narrowWidthPx = with(density) {
+                        (maxWidth - controlsWidth).coerceAtLeast(0.dp).toPx()
+                    }
+                    val inputSpansFullWidth = fullscreen || draft.contains('\n') ||
+                        (draft.isNotEmpty() && textMeasurer.measure(
+                            text = AnnotatedString(draft),
+                            style = inputTextStyle,
+                            softWrap = false,
+                            maxLines = 1,
+                        ).size.width > narrowWidthPx)
+                    val attachSlot: @Composable () -> Unit = {
+                        if (onAttachClick != null || onAttachFileClick != null) {
+                            ComposerImportMenu(
+                                enabled = enabled,
+                                onAttachImage = onAttachClick,
+                                onAttachFile = onAttachFileClick,
+                            )
+                        }
+                    }
+                    val fieldSlot: @Composable (Modifier) -> Unit = { fieldModifier ->
+                        BasicTextField(
+                            value = fieldValue,
+                            onValueChange = { updated ->
+                                rawFieldValue = updated
+                                if (updated.text != draft) onDraftChange(updated.text)
+                            },
+                            enabled = enabled,
+                            // Borderless field: single-line stays between the
+                            // attach/send controls; once the draft would wrap
+                            // or overflow, it expands over both controls and
+                            // the buttons move to a dedicated bottom row.
+                            modifier = fieldModifier
+                                .heightIn(
+                                    min = if (fullscreen) {
+                                        minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
+                                    } else {
+                                        Dp.Unspecified
+                                    },
+                                    max = fieldMaxHeight,
+                                )
+                                .onPreviewKeyEvent { event ->
+                                    val primary = event.key == Key.Enter ||
+                                        event.key == Key.NumPadEnter
+                                    if (
+                                        event.type == KeyEventType.KeyDown &&
+                                        event.isCtrlPressed &&
+                                        primary
+                                    ) {
+                                        submitDraft()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                            textStyle = inputTextStyle,
+                            onTextLayout = { result ->
+                                fieldHasHiddenContent = !fullscreen && result.didOverflowHeight
+                            },
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
+                            decorationBox = { innerTextField ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = dimens.touchTarget),
+                                    verticalAlignment = if (fullscreen) {
+                                        Alignment.Top
+                                    } else {
+                                        Alignment.CenterVertically
+                                    },
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        if (fieldValue.text.isEmpty() && placeholder.isNotBlank()) {
+                                            Text(
+                                                text = composerSteerPlaceholder(placeholder, streaming),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            },
+                        )
+                    }
                     val actionContainer = when {
                         action == ComposerAction.Cancelling ->
                             MaterialTheme.colorScheme.surfaceContainerHighest
@@ -474,68 +482,98 @@ fun ChatComposerCore(
                         steerSend -> MaterialTheme.colorScheme.onPrimaryContainer
                         else -> MaterialTheme.colorScheme.onSurface
                     }
-                    IconButton(
-                        onClick = when (action) {
-                            ComposerAction.Cancelling -> ({})
-                            ComposerAction.Stop -> abortWithHaptic
-                            ComposerAction.Send -> submitDraft
-                        },
-                        enabled = when (action) {
-                            ComposerAction.Cancelling -> false
-                            ComposerAction.Stop -> enabled
-                            ComposerAction.Send -> canSend
-                        },
-                        modifier = Modifier
-                            .size(LocalAragentDimensTokens.current.touchTarget)
-                            .clip(CircleShape)
-                            .then(
-                                if (action == ComposerAction.Cancelling) {
-                                    Modifier.semantics {
-                                        contentDescription = cancellingDescription
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    ) {
-                        Box(
+                    val actionSlot: @Composable () -> Unit = {
+                        IconButton(
+                            onClick = when (action) {
+                                ComposerAction.Cancelling -> ({})
+                                ComposerAction.Stop -> abortWithHaptic
+                                ComposerAction.Send -> submitDraft
+                            },
+                            enabled = when (action) {
+                                ComposerAction.Cancelling -> false
+                                ComposerAction.Stop -> enabled
+                                ComposerAction.Send -> canSend
+                            },
                             modifier = Modifier
-                                .size(COMPOSER_SEND_VISUAL_SIZE)
-                                .background(actionContainer, CircleShape),
-                            contentAlignment = Alignment.Center,
+                                .size(dimens.touchTarget)
+                                .clip(CircleShape)
+                                .then(
+                                    if (action == ComposerAction.Cancelling) {
+                                        Modifier.semantics {
+                                            contentDescription = cancellingDescription
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
-                            AnimatedContent(
-                                targetState = action,
-                                transitionSpec = {
-                                    (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
-                                        .togetherWith(
-                                            fadeOut(tween(animMs)) + scaleOut(tween(animMs), targetScale = 0.88f),
+                            Box(
+                                modifier = Modifier
+                                    .size(COMPOSER_SEND_VISUAL_SIZE)
+                                    .background(actionContainer, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AnimatedContent(
+                                    targetState = action,
+                                    transitionSpec = {
+                                        (fadeIn(tween(animMs)) + scaleIn(tween(animMs), initialScale = 0.88f))
+                                            .togetherWith(
+                                                fadeOut(tween(animMs)) +
+                                                    scaleOut(tween(animMs), targetScale = 0.88f),
+                                            )
+                                    },
+                                    label = "composerAction",
+                                ) { state ->
+                                    when (state) {
+                                        ComposerAction.Cancelling -> CircularProgressIndicator(
+                                            modifier = Modifier.size(dimens.iconLg),
+                                            strokeWidth = 2.dp,
+                                            color = actionTint,
                                         )
-                                },
-                                label = "composerAction",
-                            ) { state ->
-                                when (state) {
-                                    ComposerAction.Cancelling -> CircularProgressIndicator(
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
-                                        strokeWidth = 2.dp,
-                                        color = actionTint,
-                                    )
-                                    ComposerAction.Stop -> Icon(
-                                        AragentIcons.Outlined.Stop,
-                                        contentDescription = stringResource(R.string.stop_turn),
-                                        tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
-                                    )
-                                    ComposerAction.Send -> Icon(
-                                        Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = stringResource(
-                                            if (streaming) R.string.steer_message else R.string.send,
-                                        ),
-                                        tint = actionTint,
-                                        modifier = Modifier.size(LocalAragentDimensTokens.current.iconLg),
-                                    )
+                                        ComposerAction.Stop -> Icon(
+                                            AragentIcons.Outlined.Stop,
+                                            contentDescription = stringResource(R.string.stop_turn),
+                                            tint = actionTint,
+                                            modifier = Modifier.size(dimens.iconLg),
+                                        )
+                                        ComposerAction.Send -> Icon(
+                                            Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = stringResource(
+                                                if (streaming) R.string.steer_message else R.string.send,
+                                            ),
+                                            tint = actionTint,
+                                            modifier = Modifier.size(dimens.iconLg),
+                                        )
+                                    }
                                 }
                             }
+                        }
+                    }
+                    if (inputSpansFullWidth) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            fieldSlot(Modifier.fillMaxWidth())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                attachSlot()
+                                Spacer(modifier = Modifier.weight(1f))
+                                actionSlot()
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = if (fullscreen) {
+                                Alignment.Top
+                            } else {
+                                Alignment.CenterVertically
+                            },
+                            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+                        ) {
+                            attachSlot()
+                            fieldSlot(Modifier.weight(1f))
+                            actionSlot()
                         }
                     }
                 }
