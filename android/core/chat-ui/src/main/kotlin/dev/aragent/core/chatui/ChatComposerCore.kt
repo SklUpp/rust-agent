@@ -80,8 +80,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aragent.core.ui.AragentIcons
@@ -371,21 +373,60 @@ fun ChatComposerCore(
                         },
                     )
                     val textMeasurer = rememberTextMeasurer()
-                    val controlsWidth = if (onAttachClick != null || onAttachFileClick != null) {
-                        dimens.touchTarget * 2 + spacing.xxs * 2
-                    } else {
-                        dimens.touchTarget + spacing.xxs
+                    val hasAttach = onAttachClick != null || onAttachFileClick != null
+                    val fullWidthPx = with(density) {
+                        maxWidth.roundToPx().coerceAtLeast(1)
                     }
-                    val narrowWidthPx = with(density) {
-                        (maxWidth - controlsWidth).coerceAtLeast(0.dp).toPx()
+                    val fullTextLayout = remember(draft, fullWidthPx, inputTextStyle) {
+                        if (draft.isEmpty()) {
+                            null
+                        } else {
+                            textMeasurer.measure(
+                                text = AnnotatedString(draft),
+                                style = inputTextStyle,
+                                softWrap = true,
+                                constraints = Constraints(maxWidth = fullWidthPx),
+                            )
+                        }
                     }
                     val inputSpansFullWidth = fullscreen || draft.contains('\n') ||
-                        (draft.isNotEmpty() && textMeasurer.measure(
-                            text = AnnotatedString(draft),
-                            style = inputTextStyle,
-                            softWrap = false,
-                            maxLines = 1,
-                        ).size.width > narrowWidthPx)
+                        (fullTextLayout?.lineCount ?: 1) > 1
+                    val leftInset = if (hasAttach) dimens.touchTarget + spacing.xs else 0.dp
+                    val rightInset = dimens.touchTarget + spacing.xs
+                    val wrapMetrics = ComposerWrapMetrics(
+                        narrowWidthPx = with(density) {
+                            (maxWidth - leftInset - rightInset).coerceAtLeast(0.dp).roundToPx()
+                        },
+                        minFieldHeightPx = with(density) {
+                            (if (fullscreen) {
+                                minOf(EXPANDED_INPUT_MIN_HEIGHT, fieldMaxHeight)
+                            } else {
+                                dimens.touchTarget
+                            }).roundToPx()
+                        },
+                        maxFieldHeightPx = with(density) { fieldMaxHeight.roundToPx() },
+                        controlsHeightPx = with(density) { dimens.touchTarget.roundToPx() },
+                        leftIndent = with(density) { leftInset.toSp() },
+                    )
+                    val expandedTransformation = remember(
+                        draft,
+                        fullTextLayout,
+                        inputSpansFullWidth,
+                        wrapMetrics,
+                        inputTextStyle,
+                    ) {
+                        if (!inputSpansFullWidth || fullTextLayout == null) {
+                            VisualTransformation.None
+                        } else {
+                            composerExpandedWrap(
+                                originalText = draft,
+                                fullLayout = fullTextLayout,
+                                textMeasurer = textMeasurer,
+                                style = inputTextStyle,
+                                metrics = wrapMetrics,
+                            )
+                        }
+                    }
                     val attachSlot: @Composable () -> Unit = {
                         if (onAttachClick != null || onAttachFileClick != null) {
                             ComposerImportMenu(
@@ -404,9 +445,10 @@ fun ChatComposerCore(
                             },
                             enabled = enabled,
                             // Borderless field: single-line stays between the
-                            // attach/send controls; once the draft would wrap
-                            // or overflow, it expands over both controls and
-                            // the buttons move to a dedicated bottom row.
+                            // attach/send controls; multi-line drafts use the
+                            // full width while the overlaid bottom controls
+                            // narrow only the lines that intersect them.
+                            visualTransformation = expandedTransformation,
                             modifier = fieldModifier
                                 .heightIn(
                                     min = if (fullscreen) {
@@ -440,7 +482,7 @@ fun ChatComposerCore(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = dimens.touchTarget),
-                                    verticalAlignment = if (fullscreen) {
+                                    verticalAlignment = if (fullscreen || inputSpansFullWidth) {
                                         Alignment.Top
                                     } else {
                                         Alignment.CenterVertically
@@ -550,14 +592,12 @@ fun ChatComposerCore(
                         }
                     }
                     if (inputSpansFullWidth) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
                             fieldSlot(Modifier.fillMaxWidth())
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Box(modifier = Modifier.align(Alignment.BottomStart)) {
                                 attachSlot()
-                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            Box(modifier = Modifier.align(Alignment.BottomEnd)) {
                                 actionSlot()
                             }
                         }
