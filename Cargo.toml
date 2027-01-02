@@ -2,6 +2,7 @@
 members = [
    "crates/aragent-engine",
    "crates/aragent-android",
+   "crates/aragent-highlight",
    "crates/aragent-cli",
    "crates/aragent-mcp",
    "crates/pi-ast",

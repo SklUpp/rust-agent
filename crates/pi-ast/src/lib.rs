@@ -1,4 +1,6 @@
 pub mod block;
+#[cfg(feature = "highlight-grammars")]
+pub mod highlight;
 pub mod language;
 pub mod map;
 pub mod ops;

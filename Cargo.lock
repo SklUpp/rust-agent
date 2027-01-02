@@ -172,6 +172,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aragent-highlight"
+version = "0.2.0-dev.1"
+dependencies = [
+ "jni",
+ "pi-ast",
+ "serde_json",
+]
+
+[[package]]
 name = "aragent-mcp"
 version = "0.2.0-dev.1"
 dependencies = [

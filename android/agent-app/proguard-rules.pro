@@ -1,5 +1,6 @@
 # JNI entry points are resolved by symbol name.
 -keep class dev.aragent.agent.AgentNative { *; }
+-keep class dev.aragent.core.ui.SyntaxNative { *; }
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }

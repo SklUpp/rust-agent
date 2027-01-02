@@ -135,7 +135,7 @@ jobs:
           # pi-shell runs SIGSTOP/kill pipeline tests; keep nextest
           # concurrency modest so they are not starved.
           cargo nextest run --no-fail-fast --locked --test-threads=2 \
-            -p pi-builtins -p pi-ast -p pi-vcs -p pi-shell
+            -p pi-builtins -p pi-ast -p aragent-highlight -p pi-vcs -p pi-shell
       - name: Test pi-ast android-grammars feature
         run: |
           cargo nextest run --no-fail-fast --locked --test-threads=2 \
@@ -284,9 +284,9 @@ jobs:
       - name: Install rustfmt and clippy
         run: rustup component add rustfmt clippy --toolchain "$RUST_TOOLCHAIN"
       - name: Check Rust formatting
-        run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp -- --check
+        run: cargo fmt -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp -p aragent-highlight -- --check
       - name: Run clippy (deny groups only)
-        run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp --all-targets
+        run: cargo clippy --locked -p aragent-engine -p aragent-android -p aragent-cli -p aragent-mcp -p aragent-highlight --all-targets
       - name: Clippy-check aragent-mcp stdio feature
         run: cargo clippy --locked -p aragent-mcp --features stdio --all-targets
 
@@ -1326,7 +1326,7 @@ jobs:
     name: Build Android Rust lib
     needs: [changes]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - name: Load shared toolchain versions
@@ -1348,7 +1348,7 @@ jobs:
           cargo-cache-key: agent-android-v1
           cache-workspace-crates: "true"
           ndk-version: ${{ env.NDK_VERSION }}
-      - name: Build libaragent_android.so
+      - name: Build Android Rust libs (.so)
         env:
           NDK_HOME: ${{ steps.setup-rust.outputs.ndk-path }}
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
@@ -1370,11 +1370,30 @@ jobs:
           "$TOOLCHAIN/llvm-strip" dist-agent/libaragent_android.so
           .github/scripts/check-16kb-elf.sh \
             "$TOOLCHAIN/llvm-readelf" dist-agent/libaragent_android.so
+          # Second build in the same job/target dir: shared dependency
+          # artifacts from the build above are reused, only pi-ast (with
+          # the highlight-grammars feature set) and aragent-highlight
+          # recompile, so libaragent_highlight.so stays slim instead of
+          # linking every grammar via feature unification.
+          cargo build --profile android-apk --locked -p aragent-highlight --target aarch64-linux-android
+          BIN="target/aarch64-linux-android/android-apk/libaragent_highlight.so"
+          test -s "$BIN"
+          mkdir -p dist-highlight
+          cp "$BIN" dist-highlight/libaragent_highlight.so
+          "$TOOLCHAIN/llvm-strip" dist-highlight/libaragent_highlight.so
+          .github/scripts/check-16kb-elf.sh \
+            "$TOOLCHAIN/llvm-readelf" dist-highlight/libaragent_highlight.so
       - name: Upload libaragent_android.so
         uses: actions/upload-artifact@v7
         with:
           name: android-aragent-lib
           path: dist-agent/libaragent_android.so
+          if-no-files-found: error
+      - name: Upload libaragent_highlight.so
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-highlight-lib
+          path: dist-highlight/libaragent_highlight.so
           if-no-files-found: error
 
   build-android-cli:
@@ -1496,6 +1515,11 @@ jobs:
         with:
           name: android-aragent-lib
           path: dist-agent
+      - name: Download libaragent_highlight.so
+        uses: actions/download-artifact@v8
+        with:
+          name: android-highlight-lib
+          path: native-highlight-libs
       - name: Download librouter.so
         uses: actions/download-artifact@v8
         with:
@@ -1538,6 +1562,8 @@ jobs:
           jnilibs="android/agent-app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$jnilibs"
           cp dist-agent/libaragent_android.so "$jnilibs/libaragent_android.so"
+          cp native-highlight-libs/libaragent_highlight.so "$jnilibs/libaragent_highlight.so"
+          test -s "$jnilibs/libaragent_highlight.so"
           cp native-libs/librouter.so "$jnilibs/librouter.so"
           # Bundled eval runtimes: PIE launchers (libaragent_py.so/
           # libaragent_qjs.so), libpython + suffixed deps, and the flattened
@@ -1567,7 +1593,7 @@ jobs:
             android/agent-app/src/main/assets/THIRD-PARTY-NOTICES.apk.txt
           chmod 0755 "$jnilibs/libaragent_py.so" "$jnilibs/libaragent_qjs.so"
           chmod 0755 "$jnilibs/libaragent_git.so" "$jnilibs/libaragent_git_https.so"
-          chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so"
+          chmod 0755 "$jnilibs/libaragent_android.so" "$jnilibs/librouter.so" "$jnilibs/libaragent_highlight.so"
           chmod +x android/gradlew
           cd android
           ./gradlew --build-cache --parallel --stacktrace \
@@ -1581,6 +1607,7 @@ jobs:
             listing="$(unzip -l "$APK")"
             for entry in \
               lib/arm64-v8a/libaragent_android.so \
+              lib/arm64-v8a/libaragent_highlight.so \
               lib/arm64-v8a/librouter.so \
               lib/arm64-v8a/libaragent_py.so \
               lib/arm64-v8a/libaragent_qjs.so \

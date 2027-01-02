@@ -432,6 +432,136 @@ class SyntaxHighlighterTest {
         assertTrue(plain.spanStyles.isEmpty())
     }
 
+    private fun withFakeTokenizer(
+        tokenizer: SyntaxTokenizer,
+        block: () -> Unit,
+    ) {
+        val previous = SyntaxHighlighter.syntaxTokenizer
+        SyntaxHighlighter.syntaxTokenizer = tokenizer
+        try {
+            block()
+        } finally {
+            SyntaxHighlighter.syntaxTokenizer = previous
+        }
+    }
+
+    private fun fakeTokenizer(result: List<SyntaxSpan>?): SyntaxTokenizer =
+        object : SyntaxTokenizer {
+            override fun tokenize(
+                code: String,
+                language: SyntaxLanguage,
+                hint: String,
+            ): List<SyntaxSpan>? = result
+        }
+
+    @Test
+    fun fakeTokenizerSpansWinOverLegacyScanner() {
+        val code = "val x = 1"
+        val fake = listOf(SyntaxSpan(0, 3, SyntaxTokenKind.Comment))
+        withFakeTokenizer(fakeTokenizer(fake)) {
+            assertEquals(fake, SyntaxHighlighter.tokenize(code, "kotlin"))
+        }
+    }
+
+    @Test
+    fun nullOrEmptyTokenizerResultFallsBackToLegacyScanner() {
+        val code = "val x = 1"
+        val legacy = LegacySyntaxScanner.tokenize(code, SyntaxLanguage.Kotlin)
+        assertTrue(legacy.any { it.kind == SyntaxTokenKind.Keyword })
+        withFakeTokenizer(fakeTokenizer(null)) {
+            assertEquals(legacy, SyntaxHighlighter.tokenize(code, "kotlin"))
+        }
+        withFakeTokenizer(fakeTokenizer(emptyList())) {
+            assertEquals(legacy, SyntaxHighlighter.tokenize(code, "kotlin"))
+        }
+    }
+
+    @Test
+    fun invalidNativeOutputFallsBackToLegacyScanner() {
+        val code = "val x = 1"
+        val broken = fakeTokenizer(parseNativeSpans("[[0,9999,0]]", code))
+        withFakeTokenizer(broken) {
+            assertEquals(
+                LegacySyntaxScanner.tokenize(code, SyntaxLanguage.Kotlin),
+                SyntaxHighlighter.tokenize(code, "kotlin"),
+            )
+        }
+    }
+
+    @Test
+    fun nativeByteOffsetsConvertToCharIndicesAcrossMultibyteAndSurrogates() {
+        val code = "val s = \"café𝄞\" // x"
+        val stringStart = code.indexOf('"')
+        val stringEnd = stringStart + "\"café𝄞\"".length
+        val commentStart = code.indexOf("//")
+        fun byteOffset(charIndex: Int): Int =
+            code.substring(0, charIndex).toByteArray(Charsets.UTF_8).size
+        val payload = "[[${byteOffset(stringStart)},${byteOffset(stringEnd)},1]," +
+            "[${byteOffset(commentStart)},${byteOffset(code.length)},2]]"
+        assertEquals(
+            listOf(
+                SyntaxSpan(stringStart, stringEnd, SyntaxTokenKind.String),
+                SyntaxSpan(commentStart, code.length, SyntaxTokenKind.Comment),
+            ),
+            parseNativeSpans(payload, code),
+        )
+
+        // Unpaired surrogate: one byte / one Char in the synthetic payload
+        // contract validated here (real JNI payloads fail closed to legacy).
+        val lone = "val \uD800 x = 1"
+        val numberChar = lone.indexOf('1')
+        assertEquals(
+            listOf(SyntaxSpan(numberChar, numberChar + 1, SyntaxTokenKind.Number)),
+            parseNativeSpans("[[$numberChar,${numberChar + 1},3]]", lone),
+        )
+    }
+
+    @Test
+    fun malformedNativePayloadsAreRejected() {
+        val code = "café = 1"
+        val rejected = listOf(
+            "",
+            "not json",
+            "[]extra",
+            "[[0,3]]",
+            "[[0,3,0]",
+            "[[0,3,7]]",
+            "[[3,0,0]]",
+            "[[0,99,0]]",
+            "[[0,3,0],[2,4,1]]",
+            "[[4,8,1]]",
+            "[[-1,3,0]]",
+        )
+        for (payload in rejected) {
+            assertNull(payload, parseNativeSpans(payload, code))
+        }
+        assertEquals(emptyList<SyntaxSpan>(), parseNativeSpans("[]", code))
+        assertEquals(
+            listOf(SyntaxSpan(0, 3, SyntaxTokenKind.Keyword)),
+            parseNativeSpans("[[0,3,0]]", code),
+        )
+    }
+
+    @Test
+    fun diffOverlayDominatesSpansFromNativeTokenizer() {
+        val code = "+val a = 1\n val b = 2"
+        val addedEnd = code.indexOf('\n')
+        val fake = listOf(
+            SyntaxSpan(1, 4, SyntaxTokenKind.Keyword),
+            SyntaxSpan(code.lastIndexOf('2'), code.length, SyntaxTokenKind.Number),
+        )
+        withFakeTokenizer(fakeTokenizer(fake)) {
+            val spans = SyntaxHighlighter.tokenize(code, "kotlin", diffLines = true)
+            assertEquals(
+                listOf(
+                    SyntaxSpan(0, addedEnd, SyntaxTokenKind.DiffAdded),
+                    fake[1],
+                ),
+                spans,
+            )
+        }
+    }
+
     private fun assertMalformedCase(language: String, snippet: String, diffLines: Boolean) {
         val spans = SyntaxHighlighter.tokenize(snippet, language, diffLines)
         for (span in spans) {

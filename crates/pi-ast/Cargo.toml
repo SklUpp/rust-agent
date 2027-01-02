@@ -84,6 +84,18 @@ full-grammars = [
 # so no grammar needs a C++ toolchain or an NDK exclusion. Alias rather than
 # restating the list so the two sets can never drift apart again.
 android-grammars = ["full-grammars"]
+# Embedded tree-sitter highlighting for the Android UI: the twelve core
+# grammars plus the six extra ones the UI languages need (css/html/java/
+# kotlin/sql/xml), so `pi_ast::highlight` covers every UI SyntaxLanguage.
+highlight-grammars = [
+	"core-grammars",
+	"dep:tree-sitter-css",
+	"dep:tree-sitter-html",
+	"dep:tree-sitter-java",
+	"dep:tree-sitter-kotlin",
+	"dep:tree-sitter-sql",
+	"dep:tree-sitter-xml",
+]
 default = ["core-grammars", "full-grammars"]
 
 [dependencies]

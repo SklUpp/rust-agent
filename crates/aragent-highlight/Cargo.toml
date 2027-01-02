@@ -1,0 +1,22 @@
+[package]
+name = "aragent-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+repository.workspace = true
+
+[lib]
+name = "aragent_highlight"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pi-ast = { path = "../pi-ast", default-features = false, features = ["highlight-grammars"] }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[lints]
+workspace = true
