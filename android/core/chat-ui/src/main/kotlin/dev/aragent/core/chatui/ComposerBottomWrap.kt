@@ -59,12 +59,12 @@ private fun firstNarrowLineIndex(
     fullLayout: TextLayoutResult,
     metrics: ComposerWrapMetrics,
 ): Int {
-    val lineHeight = (fullLayout.getLineBottom(0) - fullLayout.getLineTop(0)).coerceAtLeast(1)
+    val lineHeight = (fullLayout.getLineBottom(0) - fullLayout.getLineTop(0)).coerceAtLeast(1f)
     val maxHeight = metrics.maxFieldHeightPx.coerceAtLeast(1)
     val minHeight = metrics.minFieldHeightPx.coerceIn(0, maxHeight)
     val viewportHeight = fullLayout.size.height.coerceIn(minHeight, maxHeight)
     val controlsTop = (viewportHeight - metrics.controlsHeightPx).coerceAtLeast(0)
-    return (controlsTop / lineHeight).coerceAtLeast(0)
+    return (controlsTop / lineHeight).toInt().coerceAtLeast(0)
 }
 
 private class WrapResult(
